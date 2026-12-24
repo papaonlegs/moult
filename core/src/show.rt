@@ -53,15 +53,26 @@ pub(crate) fn push_safe(out: &mut String, text: &str, lines: bool) {
     }
 }
 
-/// Characters that show nothing, or reorder what is around them.
+/// Characters that show nothing, or reorder what is around them, or that can
+/// carry a hidden text along. The two that only choose how an emoji is drawn
+/// (U+FE0E and U+FE0F) stay.
 fn is_hidden(c: char) -> bool {
     c == '\u{ad}'
+        || c == '\u{34f}'
         || c == '\u{61c}'
+        || (c >= '\u{115f}' && c <= '\u{1160}')
+        || (c >= '\u{17b4}' && c <= '\u{17b5}')
+        || (c >= '\u{180b}' && c <= '\u{180f}')
         || (c >= '\u{200b}' && c <= '\u{200f}')
         || (c >= '\u{202a}' && c <= '\u{202e}')
         || (c >= '\u{2060}' && c <= '\u{206f}')
+        || c == '\u{3164}'
+        || (c >= '\u{fe00}' && c <= '\u{fe0d}')
         || c == '\u{feff}'
-        || (c >= '\u{e0000}' && c <= '\u{e007f}')
+        || c == '\u{ffa0}'
+        || (c >= '\u{fff0}' && c <= '\u{fffb}')
+        || (c >= '\u{1d173}' && c <= '\u{1d17a}')
+        || (c >= '\u{e0000}' && c <= '\u{e0fff}')
 }
 
 pub fn safe(text: &str, lines: bool) -> String {

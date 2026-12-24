@@ -67,6 +67,11 @@ says() { local want=$1; shift; "$@" 2>&1 </dev/null | grep -qF -- "$want"; }
 check "--also gives other words to find a note by" says "#4 log" "$moult" search wagon
 "$moult" remember --kind summary --covers 4 "The shed holds the car." >/dev/null
 check "--covers says which logs a summary is of" has 5 "covers=#4"
+check "list shows one session's notes" says "#5 summary" "$moult" list --author quiet-heron
+check "and nobody else's" bash -c "test -z \"\$('$moult' list --author brisk-heron)\""
+check "or one kind" bash -c "test \"\$('$moult' list --kind log | grep -c '^#')\" = 1"
+check "search takes the same" bash -c "test \"\$('$moult' search shed --kind summary | grep -c '^#')\" = 1"
+check "a refused note says only why" bash -c "! '$moult' rule 'Knock.' --key gate 2>&1 </dev/null | grep -q 'stored as reported'"
 check "status names what was written as the user" says "Pushing to main" "$moult" status
 check "a hook gives the user's words" says "Pushing to main" "$moult" hook start
 check "status says who was told" says "quiet-heron: yes" "$moult" status
@@ -79,6 +84,7 @@ check "an export holds every note" grep -rqF "The car is in the shed." "$dir/pag
 check "a session can't put a store in place of another" says "needs you at a terminal" "$moult" restore "$dir/page"
 printf '# Barn\n\nThe owl is back.\n' >"$dir/barn.md"
 check "a file is imported" says "1" "$moult" import --under "$dir" "$dir/barn.md"
+check "and listed by its name" says "owl is back" "$moult" list --from barn.md
 check "and waits for a sign-off" says "1 waiting" "$moult" files
 "$moult" deny "No boats at night." --quote "no boats, please" >/dev/null 2>&1 </dev/null
 check "a refusal that a session reports has the user's words" says "as quoted: no boats, please" "$moult" get "$("$moult" search "boats night" | grep -o '^#[0-9]*' | head -1 | tr -d '#')"

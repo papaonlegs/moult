@@ -1354,6 +1354,28 @@ impl Notes {
         }
     }
 
+    /// The records that a search without words would choose from, newest first,
+    /// if `from` is somewhere in their source.
+    #[unconfined]
+    pub fn list(&self, ask: &Ask, from: &str) -> Result<Vec<Note>, Error> {
+        let fits = self.view.among(ask);
+        let mut out: Vec<Note> = Vec::new();
+        for head in self.view.heads.iter().rev() {
+            if out.len() >= ask.limit {
+                break;
+            }
+            if !fits.has(head.id) {
+                continue;
+            }
+            if let Some(note) = self.get(head.id)? {
+                if from.is_empty() || note.body.as_ref().is_some_and(|body| body.source.contains(from)) {
+                    out.push(note);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Known words like those of a query that nobody used.
     #[unconfined]
     pub fn nearest(&mut self, query: &str) -> Result<Vec<String>, Error> {

@@ -28,6 +28,10 @@ impl Among {
     pub fn add(&mut self, id: u64) {
         self.ids.insert(id, true);
     }
+
+    pub fn has(&self, id: u64) -> bool {
+        self.ids.contains_key(&id)
+    }
 }
 
 impl Filter for Among {
