@@ -165,6 +165,7 @@ fn hooks(t: &mut Tally, base: &str) -> Result<(), Error> {
     let _ = hook_prompt(dir, "quiet-heron", "", TIME + 53);
     let _ = fs::write(log.as_str(), good.as_slice());
     let _ = Notes::open(dir)?.republish();
+    t.check(has(hook_prompt(dir, "amber-otter", "", TIME + 53).as_str(), "may board"), "a session that knew the rules before the damage hears of the repair too");
     let told = hook_prompt(dir, "quiet-heron", "", TIME + 53);
     t.check(!has(told.as_str(), "DAMAGED") && has(told.as_str(), "may board"), "a session that was told of the damage at a prompt is told the rest once the store is whole");
     t.check(hook_prompt(dir, "quiet-heron", "", TIME + 53).is_empty(), "once");

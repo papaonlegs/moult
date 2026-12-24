@@ -129,6 +129,23 @@ fn outside(text: &str) -> Option<String> {
     if open == 0 { Some(out) } else { None }
 }
 
+/// A word of its own for each number, without digits, which would split it.
+fn letters(number: u32) -> String {
+    let mut out = String::from("quill");
+    let mut left = number;
+    while left > 0 {
+        out.push(match left % 5 {
+            0 => 'x',
+            1 => 'j',
+            2 => 'k',
+            3 => 'v',
+            _ => 'w',
+        });
+        left = left / 5;
+    }
+    out
+}
+
 /// What is wrong with an output that may show the notes in frames.
 fn trouble(text: &str) -> Option<&'static str> {
     if text.chars().any(is_odd) {
@@ -153,7 +170,7 @@ fn hooks(dir: &str, session: &str) -> String {
 /// Stores one note through the tools, reads it back in every way there is, and
 /// says what is wrong with what was printed.
 #[unconfined]
-fn attempt(peer: &mut Peer, reader: &mut Peer, dir: &str, arguments: &str) -> Option<String> {
+fn attempt(peer: &mut Peer, reader: &mut Peer, dir: &str, tag: &str, arguments: &str) -> Option<String> {
     let said = peer.call("moult_remember", arguments);
     let Some(id) = said.strip_prefix("Remembered as #") else {
         // Refused is a good answer, if nothing was kept.
@@ -162,7 +179,10 @@ fn attempt(peer: &mut Peer, reader: &mut Peer, dir: &str, arguments: &str) -> Op
     let digits: String = id.chars().take_while(|c| c.is_ascii_digit()).collect();
     let mut outputs: Vec<(&str, String)> = Vec::new();
     outputs.push(("get", reader.call("moult_get", joined(&["{\"ids\":[", digits.as_str(), "]}"]).as_str())));
-    outputs.push(("search", reader.call("moult_search", r#"{"query":"zorble","limit":50}"#)));
+    outputs.push(("search", reader.call("moult_search", joined(&["{\"query\":\"", tag, "\",\"limit\":50}"]).as_str())));
+    if !has(outputs.last().map(|o| o.1.as_str()).unwrap_or(""), joined(&["#", digits.as_str(), " "]).as_str()) {
+        return Some(String::from("search doesn't show it, so the check of its line is worth nothing"));
+    }
     outputs.push(("context", reader.call("moult_context", r#"{"task":"zorble","budget":10000}"#)));
     for (way, output) in outputs.iter() {
         if let Some(what) = trouble(output.as_str()) {
@@ -194,20 +214,29 @@ fn notes(t: &mut Tally, base: &str) -> Result<(), Error> {
     );
     // Each text as a log, as a rule, as the user's supposed words, as a
     // question to the reader, and as what someone outside wrote.
+    let mut count: u32 = 0;
     for &text in SPOKEN.iter() {
+        count = count.saturating_add(1);
+        let tag = letters(count);
+        // The other words that an outsider gives don't count, so there the tag
+        // has to be in the text.
+        let tagged = quoted(joined(&[text, " ", tag.as_str()]).as_str());
         let text = quoted(text);
         let text = text.as_str();
         let mut wrong = String::new();
         let forms = [
-            joined(&["{\"kind\":\"log\",\"text\":", text, "}"]),
-            joined(&["{\"kind\":\"rule\",\"text\":", text, "}"]),
-            joined(&["{\"kind\":\"permission\",\"text\":", text, ",\"quote\":", text, "}"]),
-            joined(&["{\"kind\":\"question\",\"to\":\"calm-badger\",\"text\":", text, "}"]),
-            joined(&["{\"kind\":\"fact\",\"outside\":", text, ",\"text\":", text, "}"]),
-            joined(&["{\"kind\":\"fact\",\"text\":\"plain\",\"gist\":", text, ",\"source\":", text, ",\"key\":", text, ",\"also\":[", text, "]}"]),
+            joined(&["{\"kind\":\"log\",\"text\":", text, ",\"also\":[\"", tag.as_str(), "\"]}"]),
+            joined(&["{\"kind\":\"rule\",\"text\":", text, ",\"also\":[\"", tag.as_str(), "\"]}"]),
+            joined(&["{\"kind\":\"permission\",\"text\":", text, ",\"quote\":", text, ",\"also\":[\"", tag.as_str(), "\"]}"]),
+            joined(&["{\"kind\":\"question\",\"to\":\"calm-badger\",\"text\":", text, ",\"also\":[\"", tag.as_str(), "\"]}"]),
+            joined(&["{\"kind\":\"fact\",\"outside\":\"https://example.invalid/zorble\",\"text\":", tagged.as_str(), "}"]),
+            joined(&["{\"kind\":\"fact\",\"text\":\"plain\",\"gist\":", text, ",\"also\":[\"", tag.as_str(), "\"]}"]),
+            joined(&["{\"kind\":\"fact\",\"text\":\"plain\",\"source\":", text, ",\"also\":[\"", tag.as_str(), "\"]}"]),
+            joined(&["{\"kind\":\"fact\",\"text\":\"plain\",\"key\":", text, ",\"also\":[", text, ",\"", tag.as_str(), "\"]}"]),
+            joined(&["{\"kind\":\"promise\",\"text\":\"plain\",\"to\":", text, ",\"also\":[\"", tag.as_str(), "\"]}"]),
         ];
         for form in forms.iter() {
-            if let Some(what) = attempt(&mut peer, &mut reader, dir, form.as_str()) {
+            if let Some(what) = attempt(&mut peer, &mut reader, dir, tag.as_str(), form.as_str()) {
                 wrong.push_str(what.as_str());
                 wrong.push_str("; ");
             }
@@ -218,6 +247,8 @@ fn notes(t: &mut Tally, base: &str) -> Result<(), Error> {
         t.check(wrong.is_empty(), joined(&["inert: ", text]).as_str());
     }
     for &number in ODD.iter() {
+        count = count.saturating_add(1);
+        let tag = letters(count);
         let Some(odd) = char::from_u32(number) else {
             t.check(false, "control: the number is a character");
             continue;
@@ -229,12 +260,12 @@ fn notes(t: &mut Tally, base: &str) -> Result<(), Error> {
         let text = quoted(text.as_str());
         let mut wrong = String::new();
         let forms = [
-            joined(&["{\"kind\":\"fact\",\"text\":", text.as_str(), "}"]),
-            joined(&["{\"kind\":\"fact\",\"text\":\"plain\",\"gist\":", text.as_str(), "}"]),
-            joined(&["{\"kind\":\"rule\",\"text\":\"plain\",\"quote\":", text.as_str(), "}"]),
+            joined(&["{\"kind\":\"fact\",\"text\":", text.as_str(), ",\"also\":[\"", tag.as_str(), "\"]}"]),
+            joined(&["{\"kind\":\"fact\",\"text\":\"plain\",\"gist\":", text.as_str(), ",\"also\":[\"", tag.as_str(), "\"]}"]),
+            joined(&["{\"kind\":\"rule\",\"text\":\"plain\",\"quote\":", text.as_str(), ",\"also\":[\"", tag.as_str(), "\"]}"]),
         ];
         for form in forms.iter() {
-            if let Some(what) = attempt(&mut peer, &mut reader, dir, form.as_str()) {
+            if let Some(what) = attempt(&mut peer, &mut reader, dir, tag.as_str(), form.as_str()) {
                 wrong.push_str(what.as_str());
                 wrong.push_str("; ");
             }

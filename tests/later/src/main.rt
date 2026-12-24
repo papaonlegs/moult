@@ -1,0 +1,39 @@
+//! Runs the forgetting pass once for each of the coming days, as if they had
+//! gone by, and says what is left.
+//!
+//!   later STORE DAYS
+
+#![targets("x86_64-linux")]
+
+use moult_store::{Error, Notes, now};
+
+#[unconfined]
+fn pass(dir: &str, days: u64) -> Result<(), Error> {
+    let start = now();
+    let mut notes = Notes::open(dir)?;
+    let before = notes.summary()?;
+    let mut gone: usize = 0;
+    for day in 1..=days {
+        gone = gone.saturating_add(notes.forget("", start.saturating_add(day.saturating_mul(86400)))?.len());
+    }
+    let after = Notes::open(dir)?.summary()?;
+    println!("{} days later: {} archived; notes {} -> {}, current {} -> {}", days, gone, before.notes, after.notes, before.current, after.current);
+    Ok(())
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut arguments = std::env::args();
+    let _program = arguments.next();
+    let (Some(dir), Some(days)) = (arguments.next(), arguments.next().and_then(|text| text.parse::<u64>().ok())) else {
+        println!("later STORE DAYS");
+        return 2;
+    };
+    match pass(dir.as_str(), days) {
+        Ok(()) => 0,
+        Err(why) => {
+            println!("{}", why.message());
+            1
+        }
+    }
+}

@@ -87,8 +87,9 @@ be read into a new folder, and changes nothing in place.
 are in [`core/specs/Lib.antt`](core/specs/Lib.antt).
 
 - Every function in `core/` returns for any input, without a panic or overflow.
-- Who may change a record: its author, you, or anyone if it was left open; and a
-  session never one of yours.
+- Who may replace a record: its author, you, or anyone if it was left open; and a
+  session never one of yours. For the other changes (close, withdraw, archive,
+  restore, purge, sign) the same is tested, not proved.
 - A replaced record is never among the current ones, and archiving, restoring or
   purging never makes one current again.
 - What may be forgotten never includes a protected record, and forgetting leaves
