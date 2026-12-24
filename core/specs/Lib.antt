@@ -355,7 +355,9 @@ Spared before after = Protected before → after ≡ before
 -- was asked for and differs in the one way written there.
 --
 -- The head that is tested is the first with its id, the one that `find` gives. The store gives no
--- id twice. Of a list that has an id twice, these contracts say that the first head with it was
+-- id twice, and in a list that is `Distinct` the head that `find` gives is the only one with its
+-- id (`find-only` in proofs/Who.antt): there, a head that differs afterwards is a head that was
+-- tested. Of a list that has an id twice, these contracts say that the first head with it was
 -- tested and that the others with it may have changed as well, and no more.
 --
 -- The six don't ask the same of a session:
@@ -370,6 +372,11 @@ Spared before after = Protected before → after ≡ before
 --     and `restore` ask what `may_change` asks, so a head that was left open is closed or brought
 --     back by any session, and `close` lets in the session that a question is put to as well.
 --     `archive` doesn't ask who the session is at all.
+
+-- No two heads of the list have the same id.
+abbrev pub Distinct : List Head → Type 0
+Distinct [] = Unit {0}
+Distinct (head ∷ rest) = Each (λ (other : Head). ¬ (other.id ≡ head.id)) rest × Distinct rest
 
 -- What nothing changes in a stored head but its being signed off: its id, kind, trust and author,
 -- its scope and key, the session it is put to, the time it was recorded, whether its author left
