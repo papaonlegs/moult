@@ -1,3 +1,5 @@
+<img src="brand/moult-icon.svg" alt="" width="96">
+
 # Moult
 
 A context store for AI agents that knows what's safe to forget. Coding sessions
@@ -152,6 +154,8 @@ bazel test //...                        # the tests that need no terminal
 tests/disk/run.sh ./moult ./kill         # a full disk, a stopped writer (needs sudo)
 soak /tmp/store 60                      # tests/soak: months of notes in minutes
 tests/terminal/run.sh ./moult           # what a person can do and a session can't
+tests/agree/run.sh ./agree 1 10000      # random steps next to a plain model
+tests/fuzz/run.sh ./fuzz 1 10000        # random and changed bytes for every reader
 tests/kill/run.sh ./kill 60 4           # writers killed at random moments
 tools/gate.sh ./moult                   # before a release, on the kind of machine it is for
 ```

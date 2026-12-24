@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="t d">
+  <title id="t">Moult</title>
+  <desc id="d">A letter m made by a snake: the left arch is its empty old skin, the right arch is the snake moving on.</desc>
+  <rect width="512" height="512" rx="112" fill="#12291F"/>
+  <!-- the old skin: hollow, with faint scale lines -->
+  <path d="M100 384V222a66 66 0 0 1 132 0V300" fill="none" stroke="#CFE3D4" stroke-width="64" stroke-linecap="round"/>
+  <path d="M100 384V222a66 66 0 0 1 132 0V300" fill="none" stroke="#12291F" stroke-width="48" stroke-linecap="round"/>
+  <path d="M100 392V222a66 66 0 0 1 132 0" fill="none" stroke="#CFE3D4" stroke-width="34" stroke-dasharray="5 21" opacity=".55"/>
+  <!-- the snake -->
+  <path d="M232 384V222a66 66 0 0 1 132 0V322q0 50 48 50" fill="none" stroke="#12291F" stroke-width="84" stroke-linecap="round"/>
+  <path d="M232 384V222a66 66 0 0 1 132 0V322q0 50 48 50" fill="none" stroke="#FFB43F" stroke-width="64" stroke-linecap="round"/>
+  <path d="M232 380V222a66 66 0 0 1 132 0V318" fill="none" stroke="#D9771F" stroke-width="22" stroke-linecap="round" stroke-dasharray="0.1 38"/>
+  <!-- head -->
+  <path d="M452 374h20l12-9M472 374l12 9" fill="none" stroke="#FF6B57" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <ellipse cx="414" cy="372" rx="46" ry="38" fill="#FFB43F"/>
+  <circle cx="426" cy="359" r="9" fill="#12291F"/>
+</svg>
