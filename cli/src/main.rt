@@ -66,9 +66,11 @@ session says that you said, and the others are refused. There, too, unarchive an
 purge work on any note; elsewhere only on the session's own ordinary ones.
 
 remember, rule, allow and deny also take --gist, --source, --key, --until (Unix
-time), --replaces and --disputes (ids with commas), --scope; remember takes
---quote (the user's own words), --outside (where text by others is from), --to
-and --open yes.
+time), --replaces and --disputes (ids with commas), --scope, --also (other words
+to find it by, with commas); rule takes --trigger (words that have to be in a
+tool call for the rule to be shown before it); remember takes --quote (the user's
+own words), --outside (where text by others is from), --to, --open yes, and
+--covers (ids of the logs that a summary is of).
 
 The store is the folder in --dir, or else in MOULT_DIR. The author of a note is
 MOULT_SESSION, or \"terminal\" if that isn't set. The kinds: rule, permission,
@@ -147,8 +149,8 @@ fn init(given: Vec<String>) -> Result<(), Stop> {
 }
 
 /// The options of every command that writes a note.
-const NOTE: [&str; 9] =
-    ["--dir", "--gist", "--source", "--key", "--until", "--replaces", "--disputes", "--scope", "--trigger"];
+const NOTE: [&str; 10] =
+    ["--dir", "--gist", "--source", "--key", "--until", "--replaces", "--disputes", "--scope", "--trigger", "--also"];
 
 #[total]
 fn ids(args: &Args, name: &str) -> Result<Vec<u64>, Stop> {
@@ -175,6 +177,12 @@ fn body(args: &Args, text: &str) -> Result<Body, Stop> {
     out.source = String::from(args.option("--source").unwrap_or(""));
     out.quote = String::from(args.option("--quote").unwrap_or(""));
     out.trigger = String::from(args.option("--trigger").unwrap_or(""));
+    for word in args.option("--also").unwrap_or("").split(',') {
+        if !word.trim().is_empty() {
+            out.also.push(String::from(word.trim()));
+        }
+    }
+    out.covers = ids(args, "--covers")?;
     out.replaces = ids(args, "--replaces")?;
     out.disputes = ids(args, "--disputes")?;
     match args.option("--until") {
@@ -212,7 +220,7 @@ fn store(args: &Args, draft: Draft) -> Result<(), Stop> {
 #[unconfined]
 fn remember(given: Vec<String>) -> Result<(), Stop> {
     let mut known: Vec<&str> = NOTE.to_vec();
-    known.extend_from_slice(&["--kind", "--quote", "--outside", "--to", "--open"]);
+    known.extend_from_slice(&["--kind", "--quote", "--outside", "--to", "--open", "--covers"]);
     let args = Args::read(given, known.as_slice()).map_err(Stop::Usage)?;
     let Some(text) = args.only() else {
         return Err(usage("remember takes one text; put it in quotes"));

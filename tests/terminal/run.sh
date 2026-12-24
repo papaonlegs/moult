@@ -60,4 +60,26 @@ at_terminal right "$moult" retire 2
 check "the user retires a rule" has 2 "[withdrawn]"
 at_terminal right "$moult" retire 2
 check "control: once" none 4
+
+# The commands themselves, once each, as a session's shell runs them.
+says() { local want=$1; shift; "$@" 2>&1 </dev/null | grep -qF -- "$want"; }
+"$moult" remember --kind log --also "vehicle, wagon" "The car is in the shed." >/dev/null
+check "--also gives other words to find a note by" says "#4 log" "$moult" search wagon
+"$moult" remember --kind summary --covers 4 "The shed holds the car." >/dev/null
+check "--covers says which logs a summary is of" has 5 "covers=#4"
+check "status names what was written as the user" says "Pushing to main" "$moult" status
+check "a hook gives the user's words" says "Pushing to main" "$moult" hook start
+check "status says who was told" says "quiet-heron: yes" "$moult" status
+at_terminal right "$moult" rule "--trigger" "\"git push\"" "\"Ask before a push.\""
+check "and who wasn't told the latest" says "quiet-heron: NO" "$moult" status
+check "the next prompt tells it" says "Ask before a push." "$moult" hook prompt
+check "a rule with a trigger comes before a call that fits" bash -c "echo '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git push\"}}' | '$moult' hook tool | grep -q 'Ask before a push'"
+"$moult" export "$dir/page" >/dev/null
+check "an export holds every note" grep -rqF "The car is in the shed." "$dir/page"
+check "a session can't put a store in place of another" says "needs you at a terminal" "$moult" restore "$dir/page"
+printf '# Barn\n\nThe owl is back.\n' >"$dir/barn.md"
+check "a file is imported" says "1" "$moult" import --under "$dir" "$dir/barn.md"
+check "and waits for a sign-off" says "1 waiting" "$moult" files
+check "doctor finds a whole store" says "The store is whole" "$moult" doctor
+MOULT_DIR=$dir/nowhere check "with no store a hook says so and doesn't fail" says "NO STORE" "$moult" hook start
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi

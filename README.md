@@ -1,90 +1,151 @@
 # Moult
 
-Notes that AI agents share, in plain [Rattle](https://github.com/anthropics/rattle):
-one program that stores small notes in a folder, finds them again by words, and
-offers both to agents as tools over the Model Context Protocol.
+A context store for AI agents that knows what's safe to forget. Coding sessions
+on one machine share rules, decisions, promises and the present state of their
+work: one program, one folder, no server, in plain
+[Rattle](https://github.com/anthropics/rattle).
 
-> **Status: a first thin slice, for measuring.** Don't keep notes you need in
-> it yet. It has had no outside review.
+> **Status: experimental.** Parts of it are proved and much of it is tested
+> (below), but it has had no outside review and little real use. Keep the files
+> that you have now beside it.
 
-## What there is
-
-| Part | Crate | What it does |
-|---|---|---|
-| `core/` | `moult_core` | The note and its bytes, the words of a text, ranking, display. No IO. |
-| `store/` | `moult_store` | Making, opening, writing and reading a store, on `rattle_store`. |
-| `mcp/` | `moult_mcp` | Three tools on `rattle_mcp`: `moult_remember`, `moult_search`, `moult_get`. |
-| `cli/` | `moult` | The program. `moult help` lists its commands. |
-| `tests/cases/` | `cases` | Self-checking tests. |
-| `tools/gate.sh` | | The release check, below. |
+## A first look
 
 ```sh
 export MOULT_DIR=/path/to/store
 moult init
-moult remember --kind fact "The copper kettle is in the cedar cellar."
+MOULT_SESSION=quiet-heron moult remember --kind fact "The copper kettle is in the cedar cellar."
 moult search "cedar kettle"
 moult get 1
-MOULT_SESSION=quiet-heron moult mcp    # the tools, on standard input and output
+moult rule "Never move the kettle."     # yours: it asks for a code at a terminal
+moult help                              # every command
 ```
 
-A note has one of eleven kinds: rule, permission, promise, question,
-correction, decision, fact, pointer, status, log or summary. Its text is at most
-8 KB and its gist at most 120 characters. A note can replace others: they stay,
-marked as superseded, and search leaves them out. The library does that, but no
-command or tool offers it yet. The author of a note comes from `MOULT_SESSION`.
-No tool takes it as an argument.
+For Claude Code, the tools and the hooks are configuration:
 
-Search is BM25 (k1 1.2, b 0.75) in whole numbers. Notes with every word of the
-query come before the rest. `rattle-journal`, `rattle_journal` and "rattle
-journal" find each other.
+```json
+{ "mcpServers": { "moult": { "command": "moult", "args": ["mcp"],
+    "env": { "MOULT_DIR": "/path/to/store", "MOULT_SESSION": "quiet-heron", "MOULT_PROJECT": "mill" } } } }
+```
+
+```json
+{ "hooks": {
+    "SessionStart":     [{ "hooks": [{ "type": "command", "command": "moult hook start" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "moult hook prompt" }] }],
+    "PreCompact":       [{ "hooks": [{ "type": "command", "command": "moult hook compact" }] }],
+    "PreToolUse":       [{ "hooks": [{ "type": "command", "command": "moult hook tool" }] }] } }
+```
+
+The hooks take the same three variables from their environment. The last one is
+only of use if one of your rules has a `--trigger`.
+
+## How it works
+
+**A note** has a kind (rule, permission, promise, question, correction,
+decision, fact, pointer, status, log or summary), a text of at most 8 KB, a gist
+of one line, an author, a scope and a source. It never changes. A newer one
+takes its place, by its id or by the same key, and then the old one leaves the
+search and says what replaced it. Nothing is ever replaced because two texts
+look alike.
+
+**Trust** comes from how a note arrived, never from what it says: `outside`
+(text by others), `agent`, `reported` (a session quotes you), or `user` (you, at
+a terminal). A session can't replace, close or purge what you wrote, and a text
+from outside can't be a rule.
+
+**Forgetting** puts notes in an archive and can be undone. Only logs, replaced
+notes, closed promises and questions, and notes that a summary covers may go,
+each after a time. Rules, permissions given or refused, corrections, open
+promises, and whatever quotes you never do, nor does an imported paragraph that
+nobody signed off. `moult purge` is the other thing: it destroys a text, in
+every file of the store, for passwords and private data.
+
+**Six tools** for sessions: `moult_context` (a briefing within a budget),
+`moult_search`, `moult_get`, `moult_remember`, `moult_update`, `moult_forget`.
+Stored text is shown between fences that it can't close, as data.
+
+**Four hooks.** At its start and after a compaction a session is given your
+rules word for word. At a prompt it is told what changed in them, and usually
+nothing. Before a tool call that fits a rule's trigger, it is given that rule.
+What sessions report is only ever counted there, never quoted.
+
+**Your files** stay as they are. `moult import` makes notes of the paragraphs of
+Markdown files, and of only what is new when they come again. `moult export`
+writes everything as Markdown that `moult restore` reads back.
+
+**Damage.** A store that is missing or can't be read is an error, never an empty
+one. Sessions can go on reading what stands before the damage, with a warning on
+top; what they write waits on disk for the repair. `moult doctor` saves what can
+be read into a new folder, and changes nothing in place.
 
 ## What is proved, tested and assumed
 
-**Proved**, by every build: `moult_core` is `#![total]`. Each function in it
-returns for any input, without a panic, an overflow, an index out of range or a
-cast that doesn't fit. That includes reading a note back from damaged bytes.
-There are no axioms and no skipped proofs, and no function in it is exempt. In
-the other crates, which do IO, overflows, indices and casts are proved too.
-Nothing says that they end.
+`core/` holds every decision, as pure functions over a list of records.
+`store/`, `mcp/` and `cli/` read and write, and carry the decisions out.
 
-**Tested, not proved:** that any answer is the right one. `tests/cases` has 106
-cases: notes and their limits, words, scores against BM25's formula worked out
-separately, order, reopening, replacing, copies, several sessions, refusals, and the tools driven message
-by message. The program's reading of its command line is only tried by hand.
+**Proved**, by every build, with no axiom and no skipped proof. The statements
+are in [`core/specs/Lib.antt`](core/specs/Lib.antt).
 
-**Assumed:** the compiler and its prover, the libraries' own claims, and that
-the system keeps what it says it has written.
+- Every function in `core/` returns for any input, without a panic or overflow.
+- Who may change a record: its author, you, or anyone if it was left open; and a
+  session never one of yours.
+- A replaced record is never among the current ones, and archiving, restoring or
+  purging never makes one current again.
+- What may be forgotten never includes a protected record, and forgetting leaves
+  the lists of obligations and of current knowledge as they were.
+- What an import makes is a session's unsigned log, whatever the file says.
+- A text that is printed in a frame doesn't hold the fence around it.
+- Each line of a list is made of the record at its place.
+- A briefing keeps to its budget. If your rules fit in it, all are shown;
+  whatever isn't shown is among those counted as left out.
+- The only words of records that a session-start hook prints are the exact texts
+  of current records with your trust.
+
+**Tested, not proved:** that the files hold what these functions decided; that a
+crash loses nothing that was acknowledged; several writers; purging; backups;
+the hooks, tools and commands themselves; and that search ranks by BM25.
+
+**Assumed:** the compiler and its prover; that the system keeps what it says it
+has written; and that nobody at the same Unix account sets out to deceive.
+`MOULT_SESSION` says who writes, and any process of yours can set it, edit the
+files, or type the code at a terminal that it made itself. The code stops a
+session that was talked into something. It doesn't stop a program built for it.
+Nor does anything make a model treat a note as data; the frame only helps.
+
+## Limits
+
+- One machine, one Unix account, a local disk with working file locks.
+- Search is by words. It doesn't know that "car" and "vehicle" are alike; give
+  other words with `--also` or the tool's `also`.
+- Each process reads the whole store at its start and keeps an index in memory.
+  With 4 MB of text that is 47 MB and about a second on a small server; after
+  that a search takes a few milliseconds. Imports stop at 4 MB in reach.
+- Of passwords and keys it knows some common shapes and leaves those out. Others
+  pass.
+- Purging can't reach backups, exports, or old blocks of the disk.
 
 ## Backups
 
-`moult backup FOLDER` writes a whole store into a new folder while others go on
-using this one, reads it back, and prints what `moult check` says about it: the
-number of notes, how many are current, the next id, and a mark over all of it.
-To restore, stop everything that uses the store, put the copy in its place, and
-compare `moult check`. Notes written since the backup are gone, and their ids
-will be given out again; nothing guards against that yet.
-
-## Known limits
-
-- The first search in a process reads and indexes the whole store. A command
-  does that every time; a running `moult mcp` once, and then follows the log.
-- Accents count: "café" doesn't find "cafe". Nor does "kettles" find "kettle".
+`moult backup FOLDER` writes a consistent copy while others go on, reads it back
+and prints what is in it. Keep every file of that folder, the archive too.
+`moult restore FOLDER`, at a terminal, puts a backup or an export in the store's
+place and keeps what was there beside it. Ids that were given since the backup
+are not given again.
 
 ## Building
 
 ```sh
 bazel build //...                       # builds and proves everything
-bazel test //tests/cases:cases_test     # or run the `cases` program, with a folder as its argument
-tools/gate.sh bazel-bin/cli/moult       # before a release, on the kind of machine it is for
+bazel test //...                        # the tests that need no terminal
+tests/terminal/run.sh ./moult           # what a person can do and a session can't
+tests/kill/run.sh ./kill 60 4           # writers killed at random moments
+tools/gate.sh ./moult                   # before a release, on the kind of machine it is for
 ```
 
 Bazel needs a bootstrapped Rattle checkout, for example with
 `--override_module=rattle=/path/to/rattle/rattle` in `user.bazelrc`. The other
-modules come from the registry in `.bazelrc`.
-
-`tools/gate.sh` refuses a program that holds AVX-512, SHA-NI, VAES or GFNI
-instructions, and then runs `moult selftest`. It needs `bash` and `objdump`. The
-program itself needs neither, nor anything else.
+modules come from the registry in `.bazelrc`. The scripts need bash, `script`
+and `objdump`; the program needs nothing.
 
 ## Licence
 
