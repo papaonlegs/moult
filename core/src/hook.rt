@@ -39,6 +39,7 @@ pub enum Label {
     OthersReported,
     YourImports,
     AndMore,
+    InAll,
     Call,
 }
 
@@ -56,14 +57,15 @@ impl Label {
             Label::ANote => "note",
             Label::IsExpired => " [expired]",
             Label::IsDenied => " [denied]",
-            Label::NotShown => "Records of the user's that are not shown here, for want of room: ",
-            Label::YourPromises => "Open promises of yours: ",
-            Label::YourQuestions => "Open questions of yours: ",
-            Label::ToYou => "Questions put to you: ",
-            Label::YouReported => "Rules, permissions and corrections that you reported, not confirmed: ",
-            Label::OthersReported => "Reported by other sessions, not confirmed: ",
-            Label::YourImports => "Imports of yours that wait for a signature: ",
-            Label::AndMore => " and more",
+            Label::NotShown => "Records of the user's that are not shown here, for want of room:",
+            Label::YourPromises => "Open promises of yours:",
+            Label::YourQuestions => "Open questions of yours:",
+            Label::ToYou => "Questions put to you:",
+            Label::YouReported => "Rules, permissions and corrections that you reported, not confirmed:",
+            Label::OthersReported => "Reported by other sessions, not confirmed:",
+            Label::YourImports => "Imports of yours that wait for a signature:",
+            Label::AndMore => " and more, ",
+            Label::InAll => " in all",
             Label::Call => "Call moult_context with your task: it gives these in full, the news and the best hits.\n",
         }
     }
@@ -166,7 +168,8 @@ fn entry(out: &mut Vec<Part>, words: Words, kind: Kind, expired: bool, denied: b
     fixed(out, Label::LineEnd);
 }
 
-/// A line of ids: at most `IDS_ON_A_LINE` of them, and then how many there are.
+/// A line of ids: at most `IDS_ON_A_LINE` of them, and then how many there
+/// are. Nothing if there is none.
 fn add_ids(out: &mut Vec<Part>, label: Label, ids: &[u64])
     ensures { specs.words_of out.new ≡ specs.words_of out.old }
 {
@@ -174,8 +177,6 @@ fn add_ids(out: &mut Vec<Part>, label: Label, ids: &[u64])
         return;
     }
     fixed(out, label);
-    number(out, ids.len() as u64);
-    fixed(out, Label::Colon);
     let mut named: usize = 0;
     for &id in ids {
         if named < IDS_ON_A_LINE {
@@ -187,6 +188,8 @@ fn add_ids(out: &mut Vec<Part>, label: Label, ids: &[u64])
     }
     if named < ids.len() {
         fixed(out, Label::AndMore);
+        number(out, ids.len() as u64);
+        fixed(out, Label::InAll);
     }
     fixed(out, Label::LineEnd);
 }
