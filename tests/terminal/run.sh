@@ -80,6 +80,8 @@ check "a session can't put a store in place of another" says "needs you at a ter
 printf '# Barn\n\nThe owl is back.\n' >"$dir/barn.md"
 check "a file is imported" says "1" "$moult" import --under "$dir" "$dir/barn.md"
 check "and waits for a sign-off" says "1 waiting" "$moult" files
+"$moult" deny "No boats at night." --quote "no boats, please" >/dev/null 2>&1 </dev/null
+check "a refusal that a session reports has the user's words" says "as quoted: no boats, please" "$moult" get "$("$moult" search "boats night" | grep -o '^#[0-9]*' | head -1 | tr -d '#')"
 check "doctor finds a whole store" says "The store is whole" "$moult" doctor
 MOULT_DIR=$dir/nowhere check "with no store a hook says so and doesn't fail" says "NO STORE" "$moult" hook start
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi

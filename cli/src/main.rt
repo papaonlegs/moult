@@ -67,10 +67,10 @@ purge work on any note; elsewhere only on the session's own ordinary ones.
 
 remember, rule, allow and deny also take --gist, --source, --key, --until (Unix
 time), --replaces and --disputes (ids with commas), --scope, --also (other words
-to find it by, with commas); rule takes --trigger (words that have to be in a
-tool call for the rule to be shown before it); remember takes --quote (the user's
-own words), --outside (where text by others is from), --to, --open yes, and
---covers (ids of the logs that a summary is of).
+to find it by, with commas), --quote (the user's own words); rule takes --trigger (words that have to be in a
+tool call for the rule to be shown before it); remember takes --outside
+(where text by others is from), --to, --open yes, and --covers (ids of the logs
+that a summary is of).
 
 The store is the folder in --dir, or else in MOULT_DIR. The author of a note is
 MOULT_SESSION, or \"terminal\" if that isn't set. The kinds: rule, permission,
@@ -151,8 +151,8 @@ fn init(given: Vec<String>) -> Result<(), Stop> {
 }
 
 /// The options of every command that writes a note.
-const NOTE: [&str; 10] =
-    ["--dir", "--gist", "--source", "--key", "--until", "--replaces", "--disputes", "--scope", "--trigger", "--also"];
+const NOTE: [&str; 11] =
+    ["--dir", "--gist", "--source", "--key", "--until", "--replaces", "--disputes", "--scope", "--trigger", "--also", "--quote"];
 
 #[total]
 fn ids(args: &Args, name: &str) -> Result<Vec<u64>, Stop> {
@@ -222,7 +222,7 @@ fn store(args: &Args, draft: Draft) -> Result<(), Stop> {
 #[unconfined]
 fn remember(given: Vec<String>) -> Result<(), Stop> {
     let mut known: Vec<&str> = NOTE.to_vec();
-    known.extend_from_slice(&["--kind", "--quote", "--outside", "--to", "--open", "--covers"]);
+    known.extend_from_slice(&["--kind", "--outside", "--to", "--open", "--covers"]);
     let args = Args::read(given, known.as_slice()).map_err(Stop::Usage)?;
     let Some(text) = args.only() else {
         return Err(usage("remember takes one text; put it in quotes"));
