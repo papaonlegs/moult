@@ -253,35 +253,6 @@ fn exporting(t: &mut Tally, base: &str) -> Result<(), Error> {
     let count = notes.write_export(first)?;
     t.check(count == notes.heads().len() as u64 && count > 20, "an export has every record");
     t.check(error(notes.write_export(first)) == Some(Error::NotEmpty), "it is never written over something");
-    // An export that fails half way: here because a month of the archive lost its end.
-    let months = path(dir, "/store/archive");
-    let mut month = String::new();
-    match fs::read_dir(months.as_str()) {
-        Ok(entries) => {
-            for entry in entries {
-                match entry {
-                    Ok(entry) => match entry.file_name().to_str() {
-                        Some(name) => {
-                            if name.ends_with(".log") {
-                                month = path(months.as_str(), "/");
-                                month.push_str(name);
-                            }
-                        }
-                        None => {}
-                    },
-                    Err(_) => {}
-                }
-            }
-        }
-        Err(_) => {}
-    }
-    let whole = fs::read(month.as_str()).unwrap_or(Vec::new());
-    let cut: Vec<u8> = whole.iter().take(whole.len() >> 1).copied().collect();
-    let _ = fs::write(month.as_str(), cut.as_slice());
-    let failed = path(dir, "/failed");
-    let fails = !whole.is_empty() && notes.write_export(failed.as_str()).is_err();
-    let _ = fs::write(month.as_str(), whole.as_slice());
-    t.check(fails && notes.write_export(failed.as_str()).is_ok(), "an export that failed half way leaves its place free for the next one");
     let text = fs::read_to_string(path(first, "/notes-000001.md").as_str()).unwrap_or(String::new());
     t.check(!text.contains("velvet"), "a purged text isn't in it");
     let mut one_end = true;
@@ -365,6 +336,36 @@ fn many(t: &mut Tally, base: &str) -> Result<(), Error> {
     let back = Notes::read_export(first.as_str(), path(dir, "/again").as_str())?;
     back.write_export(path(dir, "/second").as_str())?;
     t.check(same_files(first.as_str(), path(dir, "/second").as_str(), &["/about.md", "/notes-000001.md", "/notes-000002.md", "/notes-000003.md"]), "an export of several files comes back the same too");
+
+    // An export that fails after its first files are written: the archive has lost the text of a note far down.
+    notes.archive(Trust::User, "user", 2400, TIME + 1)?;
+    let months = path(dir, "/store/archive");
+    let mut month = String::new();
+    match fs::read_dir(months.as_str()) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry {
+                    Ok(entry) => match entry.file_name().to_str() {
+                        Some(name) => {
+                            if name.ends_with(".log") {
+                                month = path(months.as_str(), "/");
+                                month.push_str(name);
+                            }
+                        }
+                        None => {}
+                    },
+                    Err(_) => {}
+                }
+            }
+        }
+        Err(_) => {}
+    }
+    let whole = fs::read(month.as_str()).unwrap_or(Vec::new());
+    let _ = fs::write(month.as_str(), Vec::<u8>::new().as_slice());
+    let failed = path(dir, "/failed");
+    let fails = !whole.is_empty() && error(notes.write_export(failed.as_str())) == Some(Error::Damaged(2400));
+    let _ = fs::write(month.as_str(), whole.as_slice());
+    t.check(fails && notes.write_export(failed.as_str()).is_ok(), "an export that failed half way leaves its place free for the next one");
     Ok(())
 }
 
