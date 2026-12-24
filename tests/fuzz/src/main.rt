@@ -466,6 +466,8 @@ fn make_good(base: &str) -> Result<Good, Error> {
     // A second write to the month's file, so that damage can stand before something that is whole.
     notes.archive(Trust::User, "user", 9, then.saturating_add(600))?;
     archived.push(9);
+    notes.archive(Trust::User, "user", 10, then.saturating_add(600))?;
+    archived.push(10);
     let gone = notes.remember(draft(Kind::Log, ME, Trust::Agent, "A throwaway note.", then), then.saturating_add(700))?.id;
     notes.purge(Trust::Agent, ME, gone, then.saturating_add(800))?;
     // The snapshot has everything up to here, and the log one write after it.
@@ -832,7 +834,23 @@ fn queue_round(dice: &mut Dice, good: &Good) -> Found {
 fn archive_round(dice: &mut Dice, good: &Good) -> Found {
     let month = bytes_of(&good.files, good.month.as_str());
     let framed = dice.chance(30);
-    let given = if framed { one_record_changed(dice, month.as_slice()) } else { change(dice, month.as_slice()).bytes };
+    let mut middle = false;
+    let given = if framed {
+        one_record_changed(dice, month.as_slice())
+    } else {
+        let changed = change(dice, month.as_slice());
+        // Damage in what the second of the three writes framed, with the third
+        // as it was: that is no crash's torn end, and the month says so.
+        let ends = ends_in(month.as_slice());
+        let second = ends.get(1).copied().unwrap_or(0).saturating_add(8);
+        let third = ends.get(2).copied().unwrap_or(0);
+        middle = changed.bytes.len() == month.len()
+            && changed.bytes != month
+            && changed.at >= second
+            && third > second
+            && changed.bytes.get(third..) == month.get(third..);
+        changed.bytes
+    };
     lay_out(good.work.as_str(), &with_file(&good.files, good.month.as_str(), Some(&given)));
     let dir = good.work.as_str();
     let mut notes = match Notes::open(dir) {
@@ -843,6 +861,9 @@ fn archive_round(dice: &mut Dice, good: &Good) -> Found {
     for &id in good.archived.iter() {
         match notes.get(id) {
             Ok(Some(note)) => {
+                if middle {
+                    return wrong(format!("a month of the archive is damaged in its middle, and the text of #{} is given as if nothing were wrong", id), given);
+                }
                 if note.body.is_none() {
                     return wrong(format!("the archived note #{} is given without its text, and without an error", id), given);
                 }
@@ -1554,8 +1575,8 @@ fn controls(good: &Good) -> Option<String> {
         },
         Err(why) => return Some(format!("the good store doesn't open: {}", why.message())),
     }
-    if batches_in(bytes_of(&good.files, good.month.as_str()).as_slice()).len() < 2 {
-        return Some(String::from("the month of the archive was written at once, so nothing whole can stand after damage in it"));
+    if batches_in(bytes_of(&good.files, good.month.as_str()).as_slice()).len() != 3 {
+        return Some(String::from("the month of the archive wasn't written in three goes, so damage can't stand in the middle of it"));
     }
     if one_record_changed(&mut Dice { state: 1 }, &[]).len() != 0 || frame_all(&records_in(good.queue.as_slice())) != Some(good.queue.clone()) {
         return Some(String::from("the queue's file, taken apart and put together, isn't what it was"));
