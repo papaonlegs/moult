@@ -1,11 +1,30 @@
-from RattleGenerated.Prelude use ThisTarget, ⊤
+from RattleGenerated.Prelude use ThisTarget, ◌≡◌, ⊤
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌≤◌
 from native.List use length
-from Rattle.moult_core.crate.given {𝓁} use search-keep-given
+from std.List use ◌++◌
+from Rattle.moult_core.crate.given {𝓁} use
+    head-current-given, head-knowledge-given, head-obligations-given, search-keep-given
+from Rattle.moult_core.specs use current, knowledge, obligations
 
 abbrev pub search-keep : search-keep-given
 search-keep = record {
   loop-at = λ now. now.at ≤ length now.best.old;
   loop-at-measure = λ now. now.at;
+}
+
+-- What is kept so far, and then what the rest gives, is what the whole list gives.
+abbrev pub head-current : head-current-given
+head-current = record {
+  loop-head = λ now. now.out ++ current now.head-iterator ≡ current now.heads.now;
+}
+
+abbrev pub head-obligations : head-obligations-given
+head-obligations = record {
+  loop-head = λ now. now.out ++ obligations now.head-iterator ≡ obligations now.heads.now;
+}
+
+abbrev pub head-knowledge : head-knowledge-given
+head-knowledge = record {
+  loop-head = λ now. now.out ++ knowledge now.head-iterator ≡ knowledge now.heads.now;
 }

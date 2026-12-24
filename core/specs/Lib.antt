@@ -1,0 +1,118 @@
+-- What the contracts of moult_core's decision part speak of. Read this file to know what they
+-- promise. A `Head` is what decisions know of one record, and the model is a list of heads.
+
+from Prim.Native.Nat use ℕ
+from Rattle.moult_core.types use
+    Agent, Archived, Correction, Decision, Fact, Here, Imported, Log, Outside, Permission, Pointer,
+    Promise, Purged, Question, Reported, Rule, Status, Summary, User, Written, head-Head as Head,
+    head-Origin as Origin, head-Place as Place, head-Trust as Trust, head-Writer as Writer,
+    record-Kind as Kind
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- ---- Lists
+
+-- Every element has the property.
+abbrev pub Each : {A : Type 0} → (A → Type 0) → List A → Type 0
+Each _ [] = Unit {0}
+Each P (x ∷ rest) = P x × Each P rest
+
+-- The list has this element.
+abbrev pub In : {A : Type 0} → A → List A → Type 0
+In _ [] = ⊥
+In x (first ∷ rest) = (first ≡ x) ⊎ In x rest
+
+-- The elements that pass a test, in their order.
+abbrev pub keep : {A : Type 0} → (A → Bool) → List A → List A
+keep test [] = []
+keep test (x ∷ rest) = cond (test x) (x ∷ keep test rest) (keep test rest)
+
+-- ---- Trust and kinds
+
+-- Trust, from the least to the most.
+abbrev pub rank : Trust → ℕ
+rank Outside = 0
+rank Agent = 1
+rank Reported = 2
+rank User = 3
+
+-- A rule, a permission or a correction: what a session is held to.
+abbrev pub is_restriction : Kind → Bool
+is_restriction Rule = true
+is_restriction Permission = true
+is_restriction Promise = false
+is_restriction Question = false
+is_restriction Correction = true
+is_restriction Decision = false
+is_restriction Fact = false
+is_restriction Pointer = false
+is_restriction Status = false
+is_restriction Log = false
+is_restriction Summary = false
+
+-- A promise or a question: what stays open until it is closed.
+abbrev pub closes : Kind → Bool
+closes Rule = false
+closes Permission = false
+closes Promise = true
+closes Question = true
+closes Correction = false
+closes Decision = false
+closes Fact = false
+closes Pointer = false
+closes Status = false
+closes Log = false
+closes Summary = false
+
+-- A decision, a fact, a pointer or a status: what is known.
+abbrev pub is_lore : Kind → Bool
+is_lore Rule = false
+is_lore Permission = false
+is_lore Promise = false
+is_lore Question = false
+is_lore Correction = false
+is_lore Decision = true
+is_lore Fact = true
+is_lore Pointer = true
+is_lore Status = true
+is_lore Log = false
+is_lore Summary = false
+
+abbrev pub is_here : Place → Bool
+is_here Here = true
+is_here Archived = false
+is_here Purged = false
+
+-- ---- The views
+
+-- A head counts if it is here, nothing has replaced it, and it is not a closed promise or
+-- question.
+abbrev pub is_current : Head → Bool
+is_current head =
+    is_here head.place && (eqb head.replaced_by 0 && cond (closes head.kind) (eqb head.closed_at 0) true)
+
+-- What sessions are held to: the current rules, permissions, corrections, promises and questions,
+-- and every current head whose source is the user's own words.
+abbrev pub is_obligation : Head → Bool
+is_obligation head =
+    is_current head && (is_restriction head.kind || (closes head.kind || head.spoken))
+
+-- What is known now: the current decisions, facts, pointers and statuses.
+abbrev pub is_knowledge : Head → Bool
+is_knowledge head = is_current head && is_lore head.kind
+
+abbrev pub current : List Head → List Head
+current = keep is_current
+
+abbrev pub obligations : List Head → List Head
+obligations = keep is_obligation
+
+abbrev pub knowledge : List Head → List Head
+knowledge = keep is_knowledge
+
+-- Nothing has replaced it, and it is here.
+abbrev pub Stands : Head → Type 0
+Stands head = (head.replaced_by ≡ 0) × (head.place ≡ Here)

@@ -1,0 +1,64 @@
+-- Lists: what a test keeps, and what every element has.
+
+from Rattle.moult_core.specs use Each, In, keep
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A property of what a test chooses, from each of its two cases.
+pub cond-cases : {A : Type 0} (P : A → Type 0) (test : Bool) (one other : A)
+    → (test ≡ true → P one)
+    → (test ≡ false → P other)
+    → P (cond test one other)
+cond-cases P true one other on_true _ = on_true refl
+cond-cases P false one other _ on_false = on_false refl
+
+pub and-true : (one other : Bool) → (one && other) ≡ true → (one ≡ true) × (other ≡ true)
+and-true true true _ = (refl, refl)
+and-true true false never = absurd (cc only never)
+and-true false other never = absurd (cc only never)
+
+mod _ {A : Type 0} where
+  -- What a test keeps has every property that passing the test gives.
+  pub keep-each : (P : A → Type 0) (test : A → Bool)
+      → ((x : A) → test x ≡ true → P x)
+      → (list : List A)
+      → Each P (keep test list)
+  keep-each P test step [] = tt
+  keep-each P test step (x ∷ rest) =
+      cond-cases (λ list. Each P list) (test x) (x ∷ keep test rest) (keep test rest)
+        (λ passed. (step x passed, keep-each P test step rest))
+        (λ _. keep-each P test step rest)
+
+  -- One more turn of a loop that keeps what passes a test: the next element is kept or left out.
+  pub keep-step : (test : A → Bool) (out next_out left rest whole : List A) (x : A) (flag : Bool)
+      → left ≡ x ∷ rest
+      → flag ≡ test x
+      → ((flag ≡ true) × (next_out ≡ out ++ [ x ])) ⊎ ((flag ≡ false) × (next_out ≡ out))
+      → out ++ keep test left ≡ whole
+      → next_out ++ keep test rest ≡ whole
+  keep-step test out next_out left rest whole x flag step same way so_far =
+      elim way [
+        | inl passed ↦
+            ap (λ list. list ++ keep test rest) passed.1
+            ∙ append_assoc out [ x ] (keep test rest)
+            ∙ ap (λ list. out ++ list)
+                (sym (ap (λ t. cond t (x ∷ keep test rest) (keep test rest)) (sym same ∙ passed.0)))
+            ∙ ap (λ list. out ++ keep test list) (sym step)
+            ∙ so_far
+        | inr failed ↦
+            ap (λ list. list ++ keep test rest) failed.1
+            ∙ ap (λ list. out ++ list)
+                (sym (ap (λ t. cond t (x ∷ keep test rest) (keep test rest)) (sym same ∙ failed.0)))
+            ∙ ap (λ list. out ++ keep test list) (sym step)
+            ∙ so_far
+      ]
+
+  -- And when nothing is left.
+  pub keep-end : (test : A → Bool) (out left whole : List A)
+      → left ≡ []
+      → out ++ keep test left ≡ whole
+      → out ≡ whole
+  keep-end test out left whole empty so_far =
+      sym (append-nil out) ∙ ap (λ list. out ++ keep test list) (sym empty) ∙ so_far

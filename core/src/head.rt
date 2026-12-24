@@ -1,0 +1,253 @@
+//! What a decision may look at: one small `Head` for each record, and the
+//! views of a list of heads. The texts stay with the shell.
+
+use crate::record::Kind;
+
+/// How far a record's source is trusted. The order is the one written here.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Trust {
+    /// Text that somebody else wrote: a web page, a file, another program.
+    Outside,
+    /// What a session says of its own accord.
+    Agent,
+    /// The user's words, as a session quotes them.
+    Reported,
+    /// The user, after a code typed at a terminal.
+    User,
+}
+
+impl Trust {
+    /// 0 for `Outside` up to 3 for `User`.
+    pub fn rank(self) -> u8
+        ensures { result ≡ specs.rank self }
+    {
+        match self {
+            Trust::Outside => 0,
+            Trust::Agent => 1,
+            Trust::Reported => 2,
+            Trust::User => 3,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Trust::Outside => "outside",
+            Trust::Agent => "agent",
+            Trust::Reported => "reported",
+            Trust::User => "user",
+        }
+    }
+}
+
+/// Where a record is.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Place {
+    /// Among the records that are read and searched.
+    Here,
+    /// Put away. It can be brought back.
+    Archived,
+    /// Its text is gone. Nothing brings it back.
+    Purged,
+}
+
+/// How a record came into this store.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Origin {
+    /// Written here.
+    Written,
+    /// Brought in from another store, with or without a signature that was checked.
+    Imported { signed: bool },
+}
+
+/// A session, a scope, a key: the shell gives each name one number and never
+/// gives two names the same one. 0 is no name.
+pub type Name = u64;
+
+/// What decisions know of one record.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Head {
+    /// Never 0 for a stored record.
+    pub id: u64,
+    pub kind: Kind,
+    pub trust: Trust,
+    pub author: Name,
+    pub scope: Name,
+    /// 0, or the name under which only one current record of its scope may stand.
+    pub key: Name,
+    /// 0, or the session that a question is put to.
+    pub to: Name,
+    /// Seconds since 1970, UTC, as are the other times.
+    pub recorded: u64,
+    /// 0, or the id of the record that took its place. Its own id if it was
+    /// withdrawn. It is set once and never cleared.
+    pub replaced_by: u64,
+    pub replaced_at: u64,
+    /// 0 while a promise or a question is open.
+    pub closed_at: u64,
+    pub place: Place,
+    /// Its author lets anyone in its scope replace it.
+    pub open: bool,
+    /// Its source is the user's own words, whatever kind it was given.
+    pub spoken: bool,
+    pub origin: Origin,
+}
+
+/// Who asks. The shell makes it: `User` only after a code typed at a terminal,
+/// `Outside` when the caller says the text is somebody else's, `Reported` when
+/// the user's words are quoted, and `Agent` otherwise.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Writer {
+    pub channel: Trust,
+    pub author: Name,
+}
+
+/// A rule, a permission or a correction: what a session is held to.
+pub fn is_restriction(kind: Kind) -> bool
+    ensures { result ≡ specs.is_restriction kind }
+{
+    match kind {
+        Kind::Rule => true,
+        Kind::Permission => true,
+        Kind::Promise => false,
+        Kind::Question => false,
+        Kind::Correction => true,
+        Kind::Decision => false,
+        Kind::Fact => false,
+        Kind::Pointer => false,
+        Kind::Status => false,
+        Kind::Log => false,
+        Kind::Summary => false,
+    }
+}
+
+/// A promise or a question: what stays open until it is closed.
+pub fn closes(kind: Kind) -> bool
+    ensures { result ≡ specs.closes kind }
+{
+    match kind {
+        Kind::Rule => false,
+        Kind::Permission => false,
+        Kind::Promise => true,
+        Kind::Question => true,
+        Kind::Correction => false,
+        Kind::Decision => false,
+        Kind::Fact => false,
+        Kind::Pointer => false,
+        Kind::Status => false,
+        Kind::Log => false,
+        Kind::Summary => false,
+    }
+}
+
+/// A decision, a fact, a pointer or a status: what is known.
+pub fn is_lore(kind: Kind) -> bool
+    ensures { result ≡ specs.is_lore kind }
+{
+    match kind {
+        Kind::Rule => false,
+        Kind::Permission => false,
+        Kind::Promise => false,
+        Kind::Question => false,
+        Kind::Correction => false,
+        Kind::Decision => true,
+        Kind::Fact => true,
+        Kind::Pointer => true,
+        Kind::Status => true,
+        Kind::Log => false,
+        Kind::Summary => false,
+    }
+}
+
+pub fn is_here(place: Place) -> bool
+    ensures { result ≡ specs.is_here place }
+{
+    match place {
+        Place::Here => true,
+        Place::Archived => false,
+        Place::Purged => false,
+    }
+}
+
+/// Here, not replaced, and not closed if it is a promise or a question.
+pub fn is_current(head: &Head) -> bool
+    ensures { result ≡ specs.is_current head.now }
+{
+    if !is_here(head.place) {
+        return false;
+    }
+    if head.replaced_by != 0 {
+        return false;
+    }
+    if closes(head.kind) {
+        return head.closed_at == 0;
+    }
+    true
+}
+
+/// Current, and a rule, a permission, a correction, a promise, a question or
+/// the user's own words.
+pub fn is_obligation(head: &Head) -> bool
+    ensures { result ≡ specs.is_obligation head.now }
+{
+    if !is_current(head) {
+        return false;
+    }
+    if is_restriction(head.kind) {
+        return true;
+    }
+    if closes(head.kind) {
+        return true;
+    }
+    head.spoken
+}
+
+/// Current, and a decision, a fact, a pointer or a status.
+pub fn is_knowledge(head: &Head) -> bool
+    ensures { result ≡ specs.is_knowledge head.now }
+{
+    if !is_current(head) {
+        return false;
+    }
+    is_lore(head.kind)
+}
+
+/// The heads that count, in the order of the list.
+pub fn current(heads: &[Head]) -> Vec<Head>
+    ensures { result ≡ specs.current heads.now }
+    ensures sound { specs.Each specs.Stands result }
+{
+    let mut out: Vec<Head> = Vec::new();
+    for head in heads {
+        if is_current(head) {
+            out.push(*head);
+        }
+    }
+    prove! { out ≡ specs.current heads.now };
+    out
+}
+
+/// What sessions are held to, in the order of the list.
+pub fn obligations(heads: &[Head]) -> Vec<Head>
+    ensures { result ≡ specs.obligations heads.now }
+{
+    let mut out: Vec<Head> = Vec::new();
+    for head in heads {
+        if is_obligation(head) {
+            out.push(*head);
+        }
+    }
+    out
+}
+
+/// What is known now, in the order of the list.
+pub fn knowledge(heads: &[Head]) -> Vec<Head>
+    ensures { result ≡ specs.knowledge heads.now }
+{
+    let mut out: Vec<Head> = Vec::new();
+    for head in heads {
+        if is_knowledge(head) {
+            out.push(*head);
+        }
+    }
+    out
+}

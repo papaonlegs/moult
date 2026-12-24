@@ -9,11 +9,16 @@
 #![targets("x86_64-linux")]
 #![total]
 
+pub mod head;
 pub mod record;
 pub mod search;
 pub mod show;
 pub mod words;
 
+pub use head::{
+    Head, Name, Origin, Place, Trust, Writer, closes, current, is_current, is_here, is_knowledge, is_lore, is_obligation,
+    is_restriction, knowledge, obligations,
+};
 pub use record::{
     KINDS, Kind, MAX_GIST_CHARS, MAX_NAME_BYTES, MAX_REPLACES, MAX_TEXT_BYTES, Record, Refusal, State, check, decode, encode,
     gist_of,

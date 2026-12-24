@@ -1,0 +1,74 @@
+-- The goals that the default tactic leaves open.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Goals {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.moult_core.crate.needs as needs
+from Rattle.moult_core.crate.proofs.Lists use keep-each, keep-end, keep-step
+from Rattle.moult_core.crate.proofs.Views use current-stands
+from Rattle.moult_core.specs use
+    Each, Stands, current, is_current, is_knowledge, is_obligation, knowledge, obligations
+from std.Logic use inl, inr
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The views: a loop that keeps what passes a test
+
+pub head-current-loop-head-preserved : needs.head-current-loop-head-preserved-goal {𝓁}
+head-current-loop-head-preserved known =
+    keep-step is_current known.loop-head.out known.if-is_current.out known.loop-head.head-iterator
+      known.borrow-next.new (current known.args.heads.now) known.in-Some.field-0.now
+      known.is_current.result (rw known.in-Some.is at known.next.ensures.value.lower)
+      known.is_current.ensures.value
+      (elim known.if-is_current.branch [
+        | inl way ↦ inl (way.if-is_current.is, way.out-is ∙ way.push.ensures.value)
+        | inr way ↦ inr (way.if-is_current.is, way.out-is)
+      ])
+      known.loop-head.invariant
+
+pub head-current-prove : needs.head-current-prove-goal {𝓁}
+head-current-prove known =
+    keep-end is_current known.loop-head.out known.loop-head.head-iterator
+      (current known.args.heads.now) (rw known.in-None.is at known.next.ensures.value.lower).0
+      known.loop-head.invariant
+
+pub head-obligations-loop-head-preserved : needs.head-obligations-loop-head-preserved-goal {𝓁}
+head-obligations-loop-head-preserved known =
+    keep-step is_obligation known.loop-head.out known.if-is_obligation.out
+      known.loop-head.head-iterator known.borrow-next.new (obligations known.args.heads.now)
+      known.in-Some.field-0.now known.is_obligation.result
+      (rw known.in-Some.is at known.next.ensures.value.lower) known.is_obligation.ensures.value
+      (elim known.if-is_obligation.branch [
+        | inl way ↦ inl (way.if-is_obligation.is, way.out-is ∙ way.push.ensures.value)
+        | inr way ↦ inr (way.if-is_obligation.is, way.out-is)
+      ])
+      known.loop-head.invariant
+
+pub head-obligations-returns : needs.head-obligations-returns-goal {𝓁}
+head-obligations-returns known =
+    keep-end is_obligation known.loop-head.out known.loop-head.head-iterator
+      (obligations known.args.heads.now) (rw known.in-None.is at known.next.ensures.value.lower).0
+      known.loop-head.invariant
+
+pub head-knowledge-loop-head-preserved : needs.head-knowledge-loop-head-preserved-goal {𝓁}
+head-knowledge-loop-head-preserved known =
+    keep-step is_knowledge known.loop-head.out known.if-is_knowledge.out
+      known.loop-head.head-iterator known.borrow-next.new (knowledge known.args.heads.now)
+      known.in-Some.field-0.now known.is_knowledge.result
+      (rw known.in-Some.is at known.next.ensures.value.lower) known.is_knowledge.ensures.value
+      (elim known.if-is_knowledge.branch [
+        | inl way ↦ inl (way.if-is_knowledge.is, way.out-is ∙ way.push.ensures.value)
+        | inr way ↦ inr (way.if-is_knowledge.is, way.out-is)
+      ])
+      known.loop-head.invariant
+
+pub head-knowledge-returns : needs.head-knowledge-returns-goal {𝓁}
+head-knowledge-returns known =
+    keep-end is_knowledge known.loop-head.out known.loop-head.head-iterator
+      (knowledge known.args.heads.now) (rw known.in-None.is at known.next.ensures.value.lower).0
+      known.loop-head.invariant
+
+-- ---- Row 3: what `current` returns is not replaced, and is here
+
+pub head-current-returns-clause-sound : needs.head-current-returns-clause-sound-goal {𝓁}
+head-current-returns-clause-sound known =
+    subst (λ list. Each Stands list) (sym known.prove)
+      (keep-each Stands is_current current-stands known.args.heads.now)

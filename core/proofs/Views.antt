@@ -1,0 +1,24 @@
+-- The views: what a current head is.
+
+from Prim.Native.Nat use ℕ
+from Rattle.moult_core.crate.proofs.Lists use and-true
+from Rattle.moult_core.specs use Stands, closes, is_current, is_here
+from Rattle.moult_core.types use Archived, Here, Purged, head-Head as Head, head-Place as Place
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Path use refl, ◌≡◌
+
+pub here-is : (place : Place) → is_here place ≡ true → place ≡ Here
+here-is Here _ = refl
+here-is Archived never = absurd (cc only never)
+here-is Purged never = absurd (cc only never)
+
+pub eqb-is : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+eqb-is a b = grind (eqb-eq-true_iff, eqb-eq-false_iff)
+
+-- A current head is not replaced, and is here.
+pub current-stands : (head : Head) → is_current head ≡ true → Stands head
+current-stands head is =
+    let here = and-true (is_here head.place) (eqb head.replaced_by 0 && cond (closes head.kind) (eqb head.closed_at 0) true) is in
+    let rest = and-true (eqb head.replaced_by 0) (cond (closes head.kind) (eqb head.closed_at 0) true) here.1 in
+    (eqb-is head.replaced_by 0 rest.0, here-is head.place here.0)
