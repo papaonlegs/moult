@@ -119,6 +119,8 @@ pub fn all(t: &mut Tally, base: &str) {
     told(t, done);
     let done = weights(t, base);
     told(t, done);
+    let done = links(t, fresh(base, "links").as_str());
+    told(t, done);
     println!("\nmade-up histories");
     let done = histories(t, base);
     told(t, done);
@@ -134,6 +136,32 @@ pub fn all(t: &mut Tally, base: &str) {
     // A log that lost everything, the format number included.
     let _ = fs::write(path(dir, "/store.log").as_str(), "");
     t.check(error(Notes::open(dir)) == Some(Error::NotRead), "a store whose log was emptied is refused, not opened as new");
+}
+
+/// A note that replaces 64 others by naming them, and one more by its key.
+#[unconfined]
+fn links(t: &mut Tally, dir: &str) -> Result<(), Error> {
+    let mut notes = Notes::create(dir)?;
+    let mut held = note(Kind::Fact, "The quay crane is green.");
+    held.key = String::from("crane");
+    notes.remember(held, TIME)?;
+    let mut ids: Vec<u64> = Vec::new();
+    for _ in 0..64 {
+        ids.push(notes.remember(note(Kind::Fact, "A crate on the quay."), TIME)?.id);
+    }
+    let mut sweep = note(Kind::Fact, "The quay is clear and the crane is blue.");
+    sweep.key = String::from("crane");
+    sweep.body.replaces = ids;
+    t.check(
+        error(notes.remember(sweep.clone(), TIME)) == Some(Error::Refused(Refusal::TooManyLinks)),
+        "a note that would replace 64 notes and the holder of its key is refused",
+    );
+    t.check(Notes::open(dir)?.summary().is_ok() && notes.search(&Ask::new("quay", 100))?.len() == 65, "and the store can still be read and searched");
+    let _ = sweep.body.replaces.pop();
+    let saved = notes.remember(sweep, TIME)?;
+    let named = notes.get(saved.id)?.and_then(|n| n.body).is_some_and(|b| b.replaces.len() == 64);
+    t.check(saved.replaced.len() == 64 && named, "with one fewer it is stored, and names the 64 that it replaces");
+    Ok(())
 }
 
 #[unconfined]

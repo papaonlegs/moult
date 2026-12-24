@@ -33,7 +33,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moult_core::show::decimal;
 use moult_core::{
-    Among, Answer, Body, Clock, Draft, FORMAT, Finder, Head, Kind, Names, Note, Place, Refusal, Trust, USER, Why, Writer, accept,
+    Among, Answer, Body, Clock, Draft, FORMAT, Finder, Head, Kind, MAX_LINKS, Names, Note, Place, Refusal, Trust, USER, Why, Writer, accept,
     archive as put_away, channel_of, check, clean, close, decide, decode_body, decode_head, encode_body, encode_head, forget, head_of,
     is_current, is_here, plan, purge, restore, sign, withdraw, without,
 };
@@ -1074,6 +1074,11 @@ impl Notes {
             match answer {
                 Answer::Refused(why) => return Err(Error::Denied(why)),
                 Answer::Accepted { replaces, disputes } => {
+                    // With the holder of its key, a record may replace one more
+                    // than it may name, and its text could not be read again.
+                    if replaces.len() > MAX_LINKS {
+                        return Err(Error::Refused(Refusal::TooManyLinks));
+                    }
                     for &about in disputes.iter() {
                         match int(id) {
                             Some(this) => put(&mut batch, DISPUTES, about, this)?,

@@ -1,0 +1,1022 @@
+//! What a store of notes should hold after each step: a plain list of records
+//! with their texts, written from the design and from the words of the
+//! contracts in `core/specs/Lib.antt`. It opens no store, and it calls none of
+//! the functions by which `moult_core` decides. From `moult_core` it takes only
+//! the plain types that the answers are compared in.
+//!
+//! Where the store stops at the first thing that stands against a request, this
+//! names everything that does, and the store's reason has to be one of them.
+
+use moult_core::{Body, Draft, Kind, Origin, Place, Refusal, Trust, Why};
+use moult_store::{Brought, Saved, Source};
+
+pub const DAY: u64 = 86400;
+
+/// A key as no note should keep one. The store is to take it out of a text.
+pub const TOKEN: &str = "ghp_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8";
+const MARK: &str = "[removed]";
+
+/// One record, with its names spelled out.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Rec {
+    pub id: u64,
+    pub kind: Kind,
+    pub trust: Trust,
+    pub author: String,
+    pub scope: String,
+    pub key: String,
+    pub to: String,
+    pub recorded: u64,
+    pub replaced_by: u64,
+    pub replaced_at: u64,
+    pub closed_at: u64,
+    pub place: Place,
+    pub open: bool,
+    pub spoken: bool,
+    pub imported: bool,
+    pub signed: bool,
+    /// `None` once it is purged.
+    pub body: Option<Body>,
+    /// The file it came from, and the heading and text it is known by.
+    pub file: String,
+    pub heading: String,
+    pub piece: String,
+    /// Since when the file no longer has it, or 0.
+    pub gone: u64,
+}
+
+/// Who asks.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Who {
+    pub channel: Trust,
+    pub name: String,
+}
+
+/// Why not: any one of the reasons in a list.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub enum No {
+    Refused(Vec<Refusal>),
+    Denied(Vec<Why>),
+    Clock,
+    NoSuchNote(u64),
+    NotInIt(u64),
+    BadFile,
+}
+
+/// A part of a file as it should arrive.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Arrived {
+    pub heading: String,
+    pub first: u64,
+    pub last: u64,
+    pub text: String,
+}
+
+#[derive(Drop, Clone)]
+pub struct Model {
+    pub recs: Vec<Rec>,
+    /// The id that the next record gets.
+    pub next: u64,
+    /// The highest id that was ever given, also before a backup was put back.
+    pub ever: u64,
+    /// The time of the last write, and of the last jump of the clock.
+    pub last: u64,
+    pub jumped: u64,
+    /// Texts that were destroyed and may be in no file of the store.
+    pub destroyed: Vec<String>,
+}
+
+fn level(trust: Trust) -> u8 {
+    if trust == Trust::Outside {
+        0
+    } else if trust == Trust::Agent {
+        1
+    } else if trust == Trust::Reported {
+        2
+    } else {
+        3
+    }
+}
+
+pub fn restricts(kind: Kind) -> bool {
+    kind == Kind::Rule || kind == Kind::Permission || kind == Kind::Correction
+}
+
+pub fn stays_open(kind: Kind) -> bool {
+    kind == Kind::Promise || kind == Kind::Question
+}
+
+fn keyed(kind: Kind) -> bool {
+    kind == Kind::Status || kind == Kind::Fact || kind == Kind::Pointer || kind == Kind::Decision
+}
+
+/// Here, not replaced, and not closed.
+pub fn counts(rec: &Rec) -> bool {
+    rec.place == Place::Here && rec.replaced_by == 0 && !(stays_open(rec.kind) && rec.closed_at != 0)
+}
+
+/// What never leaves by itself.
+fn protected(rec: &Rec) -> bool {
+    rec.spoken || restricts(rec.kind) || (stays_open(rec.kind) && rec.closed_at == 0) || (rec.imported && !rec.signed)
+}
+
+fn aged(then: u64, limit: u64, now: u64) -> bool {
+    match now.checked_sub(then) {
+        Some(age) => age >= limit,
+        None => false,
+    }
+}
+
+fn jumps(last: u64, now: u64) -> bool {
+    last != 0 && (now.saturating_add(3600) < last || now > last.saturating_add(DAY.saturating_mul(30)))
+}
+
+fn listed(ids: &[u64], id: u64) -> bool {
+    for &other in ids {
+        if other == id {
+            return true;
+        }
+    }
+    false
+}
+
+/// The first line of a text, at most 120 characters of it.
+pub fn first_line(text: &str) -> String {
+    let mut out = String::new();
+    let mut kept: usize = 0;
+    for c in text.chars() {
+        if c == '\n' || kept >= 120 {
+            return out;
+        }
+        out.push(c);
+        kept = kept.saturating_add(1);
+    }
+    out
+}
+
+fn one_line(text: &str) -> bool {
+    for c in text.chars() {
+        if c < ' ' {
+            return false;
+        }
+    }
+    true
+}
+
+fn blank(text: &str) -> bool {
+    for c in text.chars() {
+        if c != ' ' && c != '\n' {
+            return false;
+        }
+    }
+    true
+}
+
+/// Takes the key out of a body, as the store should. True if there was one.
+fn scrub(body: &mut Body) -> bool {
+    if !body.text.as_str().contains(TOKEN) {
+        return false;
+    }
+    let cut = body.gist == first_line(body.text.as_str());
+    body.text = body.text.as_str().replace(TOKEN, MARK);
+    body.gist = if cut { first_line(body.text.as_str()) } else { body.gist.as_str().replace(TOKEN, MARK) };
+    true
+}
+
+/// What is wrong with a note as it is written, whoever writes it.
+fn limits(draft: &Draft, body: &Body) -> Vec<Refusal> {
+    let mut out: Vec<Refusal> = Vec::new();
+    if blank(body.text.as_str()) {
+        out.push(Refusal::NoText);
+    }
+    if body.text.len() > 8192 {
+        out.push(Refusal::TextTooLong);
+    }
+    if body.gist.is_empty() || !one_line(body.gist.as_str()) || body.gist.as_str().chars().count() > 120 {
+        out.push(Refusal::BadGist);
+    }
+    if !one_line(body.source.as_str()) || body.source.len() > 512 {
+        out.push(Refusal::BadSource);
+    }
+    if body.quote.len() > 4096 {
+        out.push(Refusal::QuoteTooLong);
+    }
+    if body.also.len() > 12 {
+        out.push(Refusal::BadAlso);
+    }
+    if body.denies && draft.kind != Kind::Permission {
+        out.push(Refusal::NoDenialHere);
+    }
+    if !body.covers.is_empty() && draft.kind != Kind::Summary {
+        out.push(Refusal::NoCoversHere);
+    }
+    if body.replaces.len() > 64 || body.disputes.len() > 64 || body.covers.len() > 64 {
+        out.push(Refusal::TooManyLinks);
+    }
+    let users = draft.channel == Trust::User;
+    if draft.author.is_empty() || (draft.author.as_str() == "user") != users {
+        out.push(Refusal::BadAuthor);
+    }
+    if draft.scope.is_empty() {
+        out.push(Refusal::BadScope);
+    }
+    if !draft.key.is_empty() && !keyed(draft.kind) {
+        out.push(Refusal::NoKeyHere);
+    }
+    if !draft.to.is_empty() && !stays_open(draft.kind) {
+        out.push(Refusal::NoAddresseeHere);
+    }
+    if !body.trigger.is_empty() && !(draft.kind == Kind::Rule && users) {
+        out.push(Refusal::NoTriggerHere);
+    }
+    out
+}
+
+/// The words of a text: its runs of letters and digits, in small letters.
+fn words(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut word = String::new();
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() {
+            word.push(c.to_ascii_lowercase());
+        } else if !word.is_empty() {
+            out.push(word);
+            word = String::new();
+        }
+    }
+    if !word.is_empty() {
+        out.push(word);
+    }
+    out
+}
+
+fn says(text: &str, word: &str) -> bool {
+    for other in words(text).iter() {
+        if other.as_str() == word {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a search for this word should find the record by its texts.
+pub fn has_word(rec: &Rec, word: &str) -> bool {
+    let Some(body) = &rec.body else {
+        return false;
+    };
+    if says(body.gist.as_str(), word) || says(rec.key.as_str(), word) || says(body.text.as_str(), word) {
+        return true;
+    }
+    if says(body.quote.as_str(), word) || says(body.source.as_str(), word) {
+        return true;
+    }
+    if rec.trust != Trust::Outside {
+        for also in body.also.iter() {
+            if says(also.as_str(), word) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// A text without a piece of it: the mark in its place, or a star if the text
+/// would be longer than a note may have it.
+fn taken_out(text: &str, secret: &str, bytes: usize, chars: usize) -> String {
+    let marked = text.replace(secret, MARK);
+    if marked.len() > bytes || marked.as_str().chars().count() > chars {
+        return text.replace(secret, "*");
+    }
+    marked
+}
+
+fn file_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 256 && one_line(name)
+}
+
+impl Model {
+    pub fn new() -> Model {
+        Model { recs: Vec::new(), next: 1, ever: 0, last: 0, jumped: 0, destroyed: Vec::new() }
+    }
+
+    pub fn rec(&self, id: u64) -> Option<&Rec> {
+        for rec in self.recs.iter() {
+            if rec.id == id {
+                return Some(rec);
+            }
+        }
+        None
+    }
+
+    /// A write at this time.
+    fn tick(&mut self, now: u64) {
+        if jumps(self.last, now) {
+            self.jumped = now;
+        }
+        self.last = now;
+    }
+
+    /// Whether dates can be compared with this time.
+    pub fn sound(&self, now: u64) -> bool {
+        if now == 0 || jumps(self.last, now) {
+            return false;
+        }
+        self.jumped == 0 || now >= self.jumped.saturating_add(DAY)
+    }
+
+    /// The user may; so may the author, and anyone if it is open. Somebody
+    /// else's text changes only somebody else's text.
+    fn may_change(&self, who: &Who, rec: &Rec) -> bool {
+        if who.channel == Trust::User {
+            return true;
+        }
+        if who.channel == Trust::Outside && rec.trust != Trust::Outside {
+            return false;
+        }
+        who.name == rec.author || rec.open
+    }
+
+    /// Trust doesn't go down, but for an author who takes back what it reported.
+    fn keeps_trust(&self, who: &Who, trust: Trust, rec: &Rec) -> bool {
+        if level(trust) >= level(rec.trust) {
+            return true;
+        }
+        who.name == rec.author && rec.trust == Trust::Reported && trust == Trust::Agent && !rec.spoken && !restricts(rec.kind)
+    }
+
+    /// What stands against a new record of this writer taking the place of one.
+    fn against(&self, who: &Who, trust: Trust, kind: Kind, scope: &str, id: u64) -> Vec<Why> {
+        let mut out: Vec<Why> = Vec::new();
+        let Some(rec) = self.rec(id) else {
+            out.push(Why::NoSuchId(id));
+            return out;
+        };
+        if rec.replaced_by != 0 {
+            out.push(Why::Replaced { id, by: rec.replaced_by });
+        }
+        let user = who.channel == Trust::User;
+        let author = who.name == rec.author;
+        if !self.may_change(who, rec) {
+            out.push(Why::NotYours(id));
+        }
+        // Who relies on its being open stays in its scope.
+        if !user && !author && scope != rec.scope.as_str() {
+            out.push(Why::NotYours(id));
+        }
+        if !self.keeps_trust(who, trust, rec) {
+            out.push(Why::TrustLower(id));
+        }
+        if !user && (rec.kind == Kind::Rule || rec.kind == Kind::Permission) && kind != rec.kind {
+            out.push(Why::KindDiffers(id));
+        }
+        out
+    }
+
+    /// The current records, other than `but`, that hold a key in a scope.
+    fn holders(&self, scope: &str, key: &str, but: u64) -> Vec<u64> {
+        let mut out: Vec<u64> = Vec::new();
+        if key.is_empty() {
+            return out;
+        }
+        for rec in self.recs.iter() {
+            if rec.id != but && rec.key.as_str() == key && rec.scope.as_str() == scope && counts(rec) {
+                out.push(rec.id);
+            }
+        }
+        out
+    }
+
+    /// One new note.
+    pub fn remember(&mut self, draft: &Draft, now: u64) -> Result<Saved, No> {
+        let mut body = draft.body.clone();
+        let blanked = scrub(&mut body);
+        let bad = limits(draft, &body);
+        if !bad.is_empty() {
+            return Err(No::Refused(bad));
+        }
+        // A summary is trusted no more than somebody else's text that it condenses.
+        let mut trust = draft.channel;
+        if trust != Trust::User {
+            for &id in body.covers.iter() {
+                match self.rec(id) {
+                    Some(rec) => {
+                        if rec.trust == Trust::Outside {
+                            trust = Trust::Outside;
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        let spoken = trust != Trust::Outside && (trust == Trust::User || !body.quote.is_empty());
+        let who = Who { channel: trust, name: draft.author.clone() };
+        let mut why: Vec<Why> = Vec::new();
+        if trust == Trust::Outside && restricts(draft.kind) {
+            why.push(Why::OutsideRestriction);
+        }
+        if spoken && level(trust) < 2 {
+            why.push(Why::NotTheUsersWords);
+        }
+        for &id in body.disputes.iter() {
+            if self.rec(id).is_none() {
+                why.push(Why::NoSuchId(id));
+            }
+        }
+        let mut replaced: Vec<u64> = Vec::new();
+        for &id in body.replaces.iter() {
+            for &one in self.against(&who, trust, draft.kind, draft.scope.as_str(), id).iter() {
+                why.push(one);
+            }
+            if !listed(replaced.as_slice(), id) {
+                replaced.push(id);
+            }
+        }
+        for &id in self.holders(draft.scope.as_str(), draft.key.as_str(), 0).iter() {
+            if !self.against(&who, trust, draft.kind, draft.scope.as_str(), id).is_empty() {
+                why.push(Why::KeyHeld(id));
+            }
+            if !listed(replaced.as_slice(), id) {
+                replaced.push(id);
+            }
+        }
+        if !why.is_empty() {
+            return Err(No::Denied(why));
+        }
+        // With the holder of its key a note can replace one more than it may name,
+        // and a note's text has room for no more links than it may name.
+        if replaced.len() > 64 {
+            return Err(No::Refused(vec![Refusal::TooManyLinks]));
+        }
+        let id = self.next;
+        for rec in self.recs.iter_mut() {
+            if listed(replaced.as_slice(), rec.id) {
+                rec.replaced_by = id;
+                rec.replaced_at = now;
+            }
+        }
+        body.replaces = replaced.clone();
+        let imported = draft.origin != Origin::Written;
+        self.recs.push(Rec {
+            id,
+            kind: draft.kind,
+            trust,
+            author: draft.author.clone(),
+            scope: draft.scope.clone(),
+            key: draft.key.clone(),
+            to: draft.to.clone(),
+            recorded: draft.recorded,
+            replaced_by: 0,
+            replaced_at: 0,
+            closed_at: 0,
+            place: Place::Here,
+            open: draft.open,
+            spoken,
+            imported,
+            signed: false,
+            body: Some(body),
+            file: String::new(),
+            heading: String::new(),
+            piece: String::new(),
+            gone: 0,
+        });
+        self.next = id.saturating_add(1);
+        self.ever = self.ever.max(id);
+        self.tick(now);
+        Ok(Saved { id, replaced, blanked })
+    }
+
+    /// Several notes, all of them or none.
+    pub fn remember_all(&mut self, drafts: &Vec<Draft>, now: u64) -> Result<Vec<Saved>, No> {
+        let mut next = self.clone();
+        let mut out: Vec<Saved> = Vec::new();
+        for draft in drafts.iter() {
+            out.push(next.remember(draft, now)?);
+        }
+        *self = next;
+        Ok(out)
+    }
+
+    /// Where in the list the record with this id is.
+    fn place(&self, id: u64) -> usize {
+        for (at, rec) in self.recs.iter().enumerate() {
+            if rec.id == id {
+                return at;
+            }
+        }
+        self.recs.len()
+    }
+
+    /// A promise that was kept, or a question that was answered.
+    pub fn close(&mut self, who: &Who, id: u64, now: u64) -> Result<(), No> {
+        let mut why: Vec<Why> = Vec::new();
+        match self.rec(id) {
+            None => why.push(Why::NoSuchId(id)),
+            Some(rec) => {
+                if !stays_open(rec.kind) {
+                    why.push(Why::NotClosable(id));
+                }
+                if rec.replaced_by != 0 {
+                    why.push(Why::Replaced { id, by: rec.replaced_by });
+                }
+                if rec.closed_at != 0 {
+                    why.push(Why::AlreadyClosed(id));
+                }
+                // Whoever may change it, and whoever a question is put to.
+                let asked = who.channel != Trust::Outside && rec.kind == Kind::Question && !rec.to.is_empty() && rec.to == who.name;
+                if !self.may_change(who, rec) && !asked {
+                    why.push(Why::NotYours(id));
+                }
+            }
+        }
+        if !why.is_empty() {
+            return Err(No::Denied(why));
+        }
+        let at = self.place(id);
+        match self.recs.get_mut(at) {
+            Some(rec) => rec.closed_at = now.max(1),
+            None => {}
+        }
+        self.tick(now);
+        Ok(())
+    }
+
+    /// A record taken back, with nothing in its place.
+    pub fn withdraw(&mut self, who: &Who, id: u64, now: u64) -> Result<(), No> {
+        let mut why: Vec<Why> = Vec::new();
+        match self.rec(id) {
+            None => why.push(Why::NoSuchId(id)),
+            Some(rec) => {
+                if rec.replaced_by != 0 {
+                    why.push(Why::Replaced { id, by: rec.replaced_by });
+                }
+                if who.channel != Trust::User {
+                    if !self.may_change(who, rec) || who.name != rec.author {
+                        why.push(Why::NotYours(id));
+                    }
+                    if rec.kind == Kind::Rule || rec.kind == Kind::Permission || rec.spoken {
+                        why.push(Why::NeedsUser(id));
+                    }
+                    if !self.keeps_trust(who, who.channel, rec) {
+                        why.push(Why::TrustLower(id));
+                    }
+                }
+            }
+        }
+        if !why.is_empty() {
+            return Err(No::Denied(why));
+        }
+        let at = self.place(id);
+        match self.recs.get_mut(at) {
+            Some(rec) => {
+                rec.replaced_by = id;
+                rec.replaced_at = now;
+            }
+            None => {}
+        }
+        self.tick(now);
+        Ok(())
+    }
+
+    /// Whether a summary of the same author and scope stands after a log.
+    fn summed_up(&self, log: &Rec, now: u64) -> bool {
+        for other in self.recs.iter() {
+            if other.kind == Kind::Summary
+                && counts(other)
+                && other.author == log.author
+                && other.scope == log.scope
+                && other.id > log.id
+                && other.recorded >= log.recorded
+                && other.recorded <= now
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The table of what may leave, row by row.
+    pub fn may_go(&self, rec: &Rec, now: u64) -> bool {
+        if rec.place != Place::Here || protected(rec) {
+            return false;
+        }
+        if rec.kind == Kind::Log {
+            return aged(rec.recorded, DAY.saturating_mul(7), now) || self.summed_up(rec, now);
+        }
+        if rec.kind == Kind::Status {
+            return rec.replaced_by != 0 && aged(rec.replaced_at, DAY.saturating_mul(2), now);
+        }
+        if rec.kind == Kind::Decision || rec.kind == Kind::Fact || rec.kind == Kind::Pointer {
+            return rec.replaced_by != 0 && aged(rec.replaced_at, DAY.saturating_mul(30), now);
+        }
+        if stays_open(rec.kind) {
+            return aged(rec.closed_at, DAY.saturating_mul(14), now);
+        }
+        rec.kind == Kind::Summary && rec.replaced_by != 0
+    }
+
+    /// What may be forgotten now, of everyone's or of one author's.
+    pub fn going(&self, author: &str, now: u64) -> Result<Vec<u64>, No> {
+        if !self.sound(now) {
+            return Err(No::Clock);
+        }
+        let mut out: Vec<u64> = Vec::new();
+        for rec in self.recs.iter() {
+            if self.may_go(rec, now) && (author.is_empty() || rec.author.as_str() == author) {
+                out.push(rec.id);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn forget(&mut self, author: &str, now: u64) -> Result<Vec<u64>, No> {
+        let ids = self.going(author, now)?;
+        if ids.is_empty() {
+            return Ok(ids);
+        }
+        for rec in self.recs.iter_mut() {
+            if listed(ids.as_slice(), rec.id) {
+                rec.place = Place::Archived;
+            }
+        }
+        self.tick(now);
+        Ok(ids)
+    }
+
+    /// One record put away.
+    pub fn archive(&mut self, who: &Who, id: u64, now: u64) -> Result<(), No> {
+        let mut why: Vec<Why> = Vec::new();
+        match self.rec(id) {
+            None => why.push(Why::NoSuchId(id)),
+            Some(rec) => {
+                if rec.place != Place::Here {
+                    why.push(Why::NotHere(id));
+                }
+                if who.channel != Trust::User && !self.may_go(rec, now) {
+                    why.push(Why::StillNeeded(id));
+                }
+            }
+        }
+        if !why.is_empty() {
+            return Err(No::Denied(why));
+        }
+        let at = self.place(id);
+        match self.recs.get_mut(at) {
+            Some(rec) => rec.place = Place::Archived,
+            None => {}
+        }
+        self.tick(now);
+        Ok(())
+    }
+
+    /// Back from the archive, to the state that it has.
+    pub fn restore(&mut self, who: &Who, id: u64, now: u64) -> Result<(), No> {
+        let mut why: Vec<Why> = Vec::new();
+        match self.rec(id) {
+            None => why.push(Why::NoSuchId(id)),
+            Some(rec) => {
+                if rec.place != Place::Archived {
+                    why.push(Why::NotArchived(id));
+                }
+                if who.channel != Trust::User {
+                    if protected(rec) {
+                        why.push(Why::NeedsUser(id));
+                    }
+                    if !self.may_change(who, rec) {
+                        why.push(Why::NotYours(id));
+                    }
+                }
+                // It would count again, and its key has another holder now.
+                if rec.replaced_by == 0 && !(stays_open(rec.kind) && rec.closed_at != 0) {
+                    for &holder in self.holders(rec.scope.as_str(), rec.key.as_str(), id).iter() {
+                        why.push(Why::KeyHeld(holder));
+                    }
+                }
+            }
+        }
+        if !why.is_empty() {
+            return Err(No::Denied(why));
+        }
+        let at = self.place(id);
+        match self.recs.get_mut(at) {
+            Some(rec) => rec.place = Place::Here,
+            None => {}
+        }
+        self.tick(now);
+        Ok(())
+    }
+
+    /// The text of a record destroyed.
+    pub fn purge(&mut self, who: &Who, id: u64, now: u64) -> Result<(), No> {
+        let mut why: Vec<Why> = Vec::new();
+        match self.rec(id) {
+            None => why.push(Why::NoSuchId(id)),
+            Some(rec) => {
+                if rec.place == Place::Purged {
+                    why.push(Why::Gone(id));
+                }
+                if who.channel != Trust::User {
+                    if protected(rec) {
+                        why.push(Why::NeedsUser(id));
+                    }
+                    if who.name != rec.author || !self.may_change(who, rec) {
+                        why.push(Why::NotYours(id));
+                    }
+                }
+            }
+        }
+        if !why.is_empty() {
+            return Err(No::Denied(why));
+        }
+        let at = self.place(id);
+        match self.recs.get_mut(at) {
+            Some(rec) => {
+                rec.place = Place::Purged;
+                rec.body = None;
+            }
+            None => {}
+        }
+        self.tick(now);
+        Ok(())
+    }
+
+    /// Records from files signed off.
+    pub fn sign(&mut self, who: &Who, ids: &Vec<u64>, now: u64) -> Result<(), No> {
+        let mut why: Vec<Why> = Vec::new();
+        for &id in ids.iter() {
+            match self.rec(id) {
+                None => why.push(Why::NoSuchId(id)),
+                Some(rec) => {
+                    if !rec.imported {
+                        why.push(Why::NotImported(id));
+                    } else if who.channel != Trust::User && (who.channel == Trust::Outside || who.name != rec.author) {
+                        why.push(Why::NotYours(id));
+                    }
+                }
+            }
+        }
+        if !why.is_empty() {
+            return Err(No::Denied(why));
+        }
+        for rec in self.recs.iter_mut() {
+            if listed(ids.as_slice(), rec.id) {
+                rec.signed = true;
+            }
+        }
+        self.tick(now);
+        Ok(())
+    }
+
+    /// Every record of a file that still waits for it signed off.
+    pub fn sign_file(&mut self, who: &Who, file: &str, now: u64) -> Result<u64, No> {
+        let mut ids: Vec<u64> = Vec::new();
+        for rec in self.recs.iter() {
+            if rec.imported && rec.file.as_str() == file && !rec.signed && rec.place == Place::Here {
+                ids.push(rec.id);
+            }
+        }
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        self.sign(who, &ids, now)?;
+        Ok(ids.len() as u64)
+    }
+
+    /// A piece of text taken out of a record, wherever it stands in it.
+    pub fn blank(&mut self, who: &Who, id: u64, secret: &str, now: u64) -> Result<(), No> {
+        let Some(rec) = self.rec(id) else {
+            return Err(No::NoSuchNote(id));
+        };
+        if who.channel != Trust::User && who.name != rec.author {
+            return Err(No::Denied(vec![Why::NotYours(id)]));
+        }
+        let Some(body) = &rec.body else {
+            return Err(No::Denied(vec![Why::Gone(id)]));
+        };
+        if secret.is_empty() {
+            return Err(No::NotInIt(id));
+        }
+        let mut left = body.clone();
+        left.gist = taken_out(body.gist.as_str(), secret, 8192, 120);
+        left.text = taken_out(body.text.as_str(), secret, 8192, 8192);
+        left.source = taken_out(body.source.as_str(), secret, 512, 512);
+        left.quote = taken_out(body.quote.as_str(), secret, 4096, 4096);
+        left.trigger = taken_out(body.trigger.as_str(), secret, 512, 512);
+        left.also = Vec::new();
+        for word in body.also.iter() {
+            left.also.push(taken_out(word.as_str(), secret, 128, 128));
+        }
+        if left == *body {
+            return Err(No::NotInIt(id));
+        }
+        let at = self.place(id);
+        match self.recs.get_mut(at) {
+            Some(rec) => rec.body = Some(left),
+            None => {}
+        }
+        self.tick(now);
+        Ok(())
+    }
+
+    /// A file's parts as a session's logs: those that didn't come from it before.
+    pub fn bring(&mut self, file: &str, parts: &Vec<Arrived>, author: &str, recorded: u64, now: u64) -> Result<Brought, No> {
+        if !file_name(file) {
+            return Err(No::BadFile);
+        }
+        let mut next = self.clone();
+        // What is known of this file, and whether it is there now.
+        let mut there: Vec<(u64, bool)> = Vec::new();
+        for rec in next.recs.iter() {
+            if rec.imported && rec.file.as_str() == file {
+                there.push((rec.id, false));
+            }
+        }
+        let mut added: u64 = 0;
+        for part in parts.iter() {
+            let mut known: Option<u64> = None;
+            for rec in next.recs.iter() {
+                if rec.imported && rec.file.as_str() == file && rec.heading == part.heading && rec.piece == part.text {
+                    known = Some(rec.id);
+                }
+            }
+            match known {
+                Some(id) => {
+                    for (other, seen) in there.iter_mut() {
+                        if *other == id {
+                            *seen = true;
+                        }
+                    }
+                }
+                None => {
+                    let mut source = String::from(file);
+                    source.push_str(format!(":{}", part.first).as_str());
+                    if part.last > part.first {
+                        source.push_str(format!("-{}", part.last).as_str());
+                    }
+                    if !part.heading.is_empty() {
+                        source.push_str(" > ");
+                        source.push_str(part.heading.as_str());
+                    }
+                    let mut body = Body::new("");
+                    body.gist = first_line(part.text.as_str());
+                    body.text = part.text.clone();
+                    body.source = source;
+                    let draft = Draft {
+                        channel: Trust::Agent,
+                        kind: Kind::Log,
+                        author: String::from(author),
+                        scope: String::from("shared"),
+                        key: String::new(),
+                        to: String::new(),
+                        open: false,
+                        recorded: recorded.min(now),
+                        origin: Origin::Imported { signed: false },
+                        body,
+                    };
+                    let saved = next.remember(&draft, now)?;
+                    match next.recs.last_mut() {
+                        Some(rec) => {
+                            rec.file = String::from(file);
+                            rec.heading = part.heading.clone();
+                            rec.piece = part.text.clone();
+                        }
+                        None => {}
+                    }
+                    there.push((saved.id, true));
+                    added = added.saturating_add(1);
+                }
+            }
+        }
+        let mut left: u64 = 0;
+        let mut moved = added > 0;
+        for (id, seen) in there.iter() {
+            if !*seen {
+                left = left.saturating_add(1);
+            }
+            for rec in next.recs.iter_mut() {
+                if rec.id == *id && *seen != (rec.gone == 0) {
+                    rec.gone = if *seen { 0 } else { now.max(1) };
+                    moved = true;
+                }
+            }
+        }
+        let all = parts.len() as u64;
+        if moved {
+            next.tick(now);
+            *self = next;
+        }
+        Ok(Brought { added, known: all.saturating_sub(added), gone: left })
+    }
+
+    /// The files that records came from, each with its author.
+    pub fn sources(&self) -> Vec<Source> {
+        let mut out: Vec<Source> = Vec::new();
+        for rec in self.recs.iter() {
+            if !rec.imported {
+                continue;
+            }
+            let mut at: Option<usize> = None;
+            for (place, source) in out.iter().enumerate() {
+                if source.file == rec.file && source.author == rec.author {
+                    at = Some(place);
+                }
+            }
+            let at = match at {
+                Some(at) => at,
+                None => {
+                    out.push(Source { file: rec.file.clone(), author: rec.author.clone(), notes: 0, waiting: 0, gone: 0 });
+                    out.len().saturating_sub(1)
+                }
+            };
+            match out.get_mut(at) {
+                Some(source) => {
+                    source.notes = source.notes.saturating_add(1);
+                    if !rec.signed && rec.place == Place::Here {
+                        source.waiting = source.waiting.saturating_add(1);
+                    }
+                    if rec.gone > 0 {
+                        source.gone = source.gone.saturating_add(1);
+                    }
+                }
+                None => {}
+            }
+        }
+        out
+    }
+
+    /// The current records that dispute this one, as far as it is current itself.
+    pub fn disputed_by(&self, id: u64) -> Vec<u64> {
+        let mut out: Vec<u64> = Vec::new();
+        match self.rec(id) {
+            Some(rec) => {
+                if !counts(rec) {
+                    return out;
+                }
+            }
+            None => return out,
+        }
+        for other in self.recs.iter() {
+            // What a purged record disputed is still known.
+            let disputes = match &other.body {
+                Some(body) => listed(body.disputes.as_slice(), id),
+                None => false,
+            };
+            if disputes && counts(other) {
+                out.push(other.id);
+            }
+        }
+        out
+    }
+
+    /// The ids of the current records, in their order.
+    pub fn current(&self) -> Vec<u64> {
+        let mut out: Vec<u64> = Vec::new();
+        for rec in self.recs.iter() {
+            if counts(rec) {
+                out.push(rec.id);
+            }
+        }
+        out
+    }
+
+    /// What the hooks' file should have, newest first: what sessions are held
+    /// to, what is open, and what waits for a signature.
+    pub fn told(&self) -> Vec<u64> {
+        let mut out: Vec<u64> = Vec::new();
+        for rec in self.recs.iter().rev() {
+            if counts(rec) && (restricts(rec.kind) || stays_open(rec.kind) || (rec.imported && !rec.signed)) {
+                out.push(rec.id);
+            }
+        }
+        out
+    }
+
+    /// What a briefing may be about, newest first.
+    pub fn to_brief(&self, since: u64) -> Vec<u64> {
+        let mut out: Vec<u64> = Vec::new();
+        for rec in self.recs.iter().rev() {
+            let news = rec.kind != Kind::Log && rec.recorded > since;
+            if counts(rec) && (restricts(rec.kind) || stays_open(rec.kind) || news) {
+                out.push(rec.id);
+            }
+        }
+        out
+    }
+
+    /// The ids that a search for one word should give, in the order of ids.
+    pub fn found(&self, word: &str, archived: bool, scope: &str, kind: Option<Kind>, author: &str) -> Vec<u64> {
+        let mut out: Vec<u64> = Vec::new();
+        for rec in self.recs.iter() {
+            let looked_at = if archived { rec.place == Place::Archived } else { rec.place == Place::Here && rec.replaced_by == 0 };
+            let fits = (scope.is_empty() || rec.scope.as_str() == scope)
+                && (author.is_empty() || rec.author.as_str() == author)
+                && match kind {
+                    Some(kind) => rec.kind == kind,
+                    None => true,
+                };
+            if looked_at && fits && has_word(rec, word) {
+                out.push(rec.id);
+            }
+        }
+        out
+    }
+}

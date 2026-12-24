@@ -1,0 +1,1302 @@
+//! The store against a model, step by step.
+//!
+//!   agree SEED SEQUENCES STEPS [FIRST]
+//!
+//! Each sequence makes a store in a folder of its own and does about STEPS
+//! random things to it through what `moult_store` offers to everyone. The same
+//! things are done to the model in `model.rt`, which is a plain list. After
+//! every step the two are compared: the answer, every record with its text, what
+//! is current, who disputes what, what may be forgotten, the hooks' file and
+//! what searches find. At the end of a sequence the store is exported and read
+//! back, and a backup is put in its place.
+//!
+//! The first difference is printed with the seed, the number of the sequence
+//! and its last steps, and the program ends with 1. `agree SEED 1 STEPS NUMBER`
+//! runs that sequence again. The folders are made under AGREE_TMP, or /dev/shm,
+//! or /tmp. Every note in here is made up.
+
+#![targets("x86_64-linux")]
+
+mod model;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use moult_core::{Body, Draft, Head, KINDS, Kind, Origin, Place, Trust};
+use moult_store::{Act, Ask, Error, Notes, read_rules};
+
+use model::{Arrived, DAY, Model, No, Rec, TOKEN, Who, first_line};
+
+/// 2026-01-01.
+const START: u64 = 1767225600;
+/// The clock is never set back before 2010.
+const EARLIEST: u64 = 1262304000;
+const SESSIONS: [&str; 3] = ["amber-otter", "birch-wren", "cedar-pike"];
+const SCOPES: [&str; 3] = ["shared", "project:mill", "session:amber-otter"];
+const KEYS: [&str; 3] = ["k1", "k2", "dock/gate"];
+/// Words that searches ask for. None is an English word, so each is its own stem.
+const WORDS: [&str; 12] = ["ab1", "cd2", "ef3", "gh4", "ij5", "kl6", "mn7", "pq8", "rs9", "tu1", "wx2", "yz3"];
+const FILES: [&str; 2] = ["notes/tide.md", "log.md"];
+const TITLES: [&str; 3] = ["Tides", "ab1 locks", "Weir"];
+/// So many of the last steps are printed with a difference.
+const TRACE: usize = 14;
+
+#[derive(Drop)]
+struct Dice {
+    state: u64,
+}
+
+fn mix(x: u64) -> u64 {
+    let mut z = x.wrapping_add(0x9e3779b97f4a7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+    z ^ (z >> 31)
+}
+
+impl Dice {
+    fn below(&mut self, most: u64) -> u64 {
+        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.state >> 33).checked_rem(most).unwrap_or(0)
+    }
+
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+
+    fn of(&mut self, list: &[&str]) -> String {
+        match list.get(self.below(list.len() as u64) as usize) {
+            Some(text) => String::from(*text),
+            None => String::new(),
+        }
+    }
+}
+
+/// A part of a made-up file: a heading of level 1 or 2, or a paragraph (0).
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+struct Part {
+    level: u8,
+    text: String,
+}
+
+#[derive(Drop, Clone, Debug)]
+enum Step {
+    Notes(Vec<Draft>),
+    Change(Act, Who, u64),
+    Forget(String),
+    Archive(Who, u64),
+    Purge(Who, u64),
+    Blank(Who, u64, String),
+    Sign(Who, Vec<u64>),
+    SignFile(Who, String),
+    Bring(String, Vec<Part>, String, u64),
+    Reopen,
+    Second,
+    Backup,
+    PutBack,
+}
+
+fn label(step: &Step) -> &'static str {
+    match step {
+        Step::Notes(drafts) => if drafts.len() == 1 { "note" } else { "several notes" },
+        Step::Change(act, _, _) => match act {
+            Act::Close => "close",
+            Act::Withdraw => "withdraw",
+            Act::Restore => "restore",
+        },
+        Step::Forget(_) => "forget",
+        Step::Archive(_, _) => "archive",
+        Step::Purge(_, _) => "purge",
+        Step::Blank(_, _, _) => "blank",
+        Step::Sign(_, _) => "sign",
+        Step::SignFile(_, _) => "sign a file",
+        Step::Bring(_, _, _, _) => "import",
+        Step::Reopen => "reopen",
+        Step::Second => "second store",
+        Step::Backup => "backup",
+        Step::PutBack => "put back",
+    }
+}
+
+fn word(dice: &mut Dice) -> String {
+    dice.of(&WORDS)
+}
+
+fn session(dice: &mut Dice) -> String {
+    dice.of(&SESSIONS)
+}
+
+fn any_id(dice: &mut Dice, model: &Model) -> u64 {
+    let count = model.recs.len() as u64;
+    let roll = dice.below(100);
+    if count > 0 && roll < 88 {
+        // The newer ones more often.
+        let back = if dice.chance(50) { dice.below(count.min(6)) } else { dice.below(count) };
+        match model.recs.get(count.saturating_sub(1).saturating_sub(back) as usize) {
+            Some(rec) => rec.id,
+            None => 0,
+        }
+    } else if roll < 96 {
+        dice.below(model.next.saturating_add(3))
+    } else {
+        0
+    }
+}
+
+/// More often than not a record that the act could be done to: one that is
+/// open for closing, one that is archived for bringing back.
+fn id_for(dice: &mut Dice, model: &Model, act: Act) -> u64 {
+    let mut fit: Vec<u64> = Vec::new();
+    for rec in model.recs.iter() {
+        let fits = match act {
+            Act::Close => model::stays_open(rec.kind) && rec.closed_at == 0 && rec.replaced_by == 0,
+            Act::Restore => rec.place == Place::Archived,
+            Act::Withdraw => false,
+        };
+        if fits {
+            fit.push(rec.id);
+        }
+    }
+    if !fit.is_empty() && dice.chance(65) {
+        return fit.get(dice.below(fit.len() as u64) as usize).copied().unwrap_or(0);
+    }
+    any_id(dice, model)
+}
+
+fn any_who(dice: &mut Dice) -> Who {
+    let roll = dice.below(100);
+    if roll < 20 {
+        Who { channel: Trust::User, name: String::from("user") }
+    } else if roll < 30 {
+        Who { channel: Trust::Outside, name: session(dice) }
+    } else if roll < 40 {
+        Who { channel: Trust::Reported, name: session(dice) }
+    } else if roll < 97 {
+        Who { channel: Trust::Agent, name: session(dice) }
+    } else {
+        Who { channel: Trust::Agent, name: String::from("nobody") }
+    }
+}
+
+/// Somebody for this record: more often than not its author.
+fn who_for(dice: &mut Dice, model: &Model, id: u64) -> Who {
+    match model.rec(id) {
+        Some(rec) => {
+            if dice.chance(55) {
+                let channel = if rec.author.as_str() == "user" {
+                    Trust::User
+                } else if dice.chance(80) {
+                    Trust::Agent
+                } else {
+                    rec.trust
+                };
+                return Who { channel, name: rec.author.clone() };
+            }
+        }
+        None => {}
+    }
+    any_who(dice)
+}
+
+fn some_words(dice: &mut Dice, least: u64, more: u64) -> String {
+    let mut out = String::new();
+    let count = least.saturating_add(dice.below(more));
+    for at in 0..count {
+        if at > 0 {
+            out.push_str(" ");
+        }
+        out.push_str(word(dice).as_str());
+    }
+    out
+}
+
+/// The word that only this text has.
+fn own_word(text: &str) -> Option<String> {
+    for part in text.split(|c: char| c == ' ' || c == '\n') {
+        if part.starts_with("uniq") {
+            return Some(String::from(part));
+        }
+    }
+    None
+}
+
+fn any_text(dice: &mut Dice, serial: &mut u64) -> String {
+    *serial = serial.saturating_add(1);
+    let roll = dice.below(100);
+    if roll == 0 {
+        return String::from(if dice.chance(50) { "" } else { "   " });
+    }
+    let mut out = String::new();
+    if dice.chance(20) {
+        out.push_str("The barges were moored at ");
+    }
+    out.push_str(some_words(dice, 2, 6).as_str());
+    if roll < 14 {
+        // A first line that is longer than a gist.
+        out.push_str(" ");
+        out.push_str(some_words(dice, 26, 20).as_str());
+    }
+    out.push_str(format!(" uniq{}", *serial).as_str());
+    if roll >= 14 && roll < 18 {
+        out.push_str(" ");
+        out.push_str(TOKEN);
+        out.push_str(" was the key");
+    }
+    if roll >= 18 && roll < 28 {
+        out.push_str("\nSecond line: ");
+        out.push_str(some_words(dice, 1, 3).as_str());
+    }
+    if roll == 99 {
+        for _ in 0..2100 {
+            out.push_str(" moss");
+        }
+    }
+    out
+}
+
+fn any_kind(dice: &mut Dice) -> Kind {
+    let roll = dice.below(100);
+    if roll < 20 {
+        Kind::Log
+    } else if roll < 35 {
+        Kind::Status
+    } else if roll < 47 {
+        Kind::Fact
+    } else if roll < 55 {
+        Kind::Summary
+    } else {
+        match KINDS.get(dice.below(KINDS.len() as u64) as usize) {
+            Some(kind) => *kind,
+            None => Kind::Log,
+        }
+    }
+}
+
+fn some_ids(dice: &mut Dice, model: &Model, author: &str, most: u64) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    let count = 1u64.saturating_add(dice.below(most));
+    for _ in 0..count {
+        // More often than not one of the writer's own that still counts.
+        let mut own: Vec<u64> = Vec::new();
+        for rec in model.recs.iter() {
+            if rec.author.as_str() == author && model::counts(rec) {
+                own.push(rec.id);
+            }
+        }
+        let pick = own.get(dice.below(own.len() as u64) as usize).copied();
+        match pick {
+            Some(id) => out.push(if dice.chance(60) { id } else { any_id(dice, model) }),
+            None => out.push(any_id(dice, model)),
+        }
+    }
+    out
+}
+
+fn any_draft(dice: &mut Dice, model: &Model, now: u64, serial: &mut u64) -> Draft {
+    let roll = dice.below(20);
+    let channel = if roll < 11 {
+        Trust::Agent
+    } else if roll < 15 {
+        Trust::Reported
+    } else if roll < 18 {
+        Trust::User
+    } else {
+        Trust::Outside
+    };
+    let kind = any_kind(dice);
+    let mut author = if channel == Trust::User { String::from("user") } else { session(dice) };
+    if dice.chance(1) {
+        author = String::from(if channel == Trust::User { "amber-otter" } else { "user" });
+    }
+    let text = any_text(dice, serial);
+    let mut body = Body::new("");
+    body.gist = if dice.chance(80) { first_line(text.as_str()) } else { some_words(dice, 1, 3) };
+    if dice.chance(1) {
+        body.gist = String::from("two\nlines");
+    }
+    body.text = text;
+    if dice.chance(15) {
+        body.source = String::from("seen at the weir, ");
+        body.source.push_str(word(dice).as_str());
+    }
+    let quoted = match channel {
+        Trust::Outside => 10,
+        Trust::Agent => 4,
+        Trust::Reported => 90,
+        Trust::User => 50,
+    };
+    if dice.chance(quoted) {
+        body.quote = String::from("He said: ");
+        body.quote.push_str(some_words(dice, 1, 3).as_str());
+    }
+    if dice.chance(30) {
+        for _ in 0..1u64.saturating_add(dice.below(2)) {
+            body.also.push(word(dice));
+        }
+    }
+    if dice.chance(15) {
+        body.until = now.saturating_add(dice.below(DAY.saturating_mul(20))).saturating_sub(DAY.saturating_mul(10));
+    }
+    body.denies = dice.chance(if kind == Kind::Permission { 50 } else { 2 });
+    if dice.chance(if kind == Kind::Rule && channel == Trust::User { 40 } else { 2 }) {
+        body.trigger = String::from("Bash rm ");
+        body.trigger.push_str(word(dice).as_str());
+    }
+    let mut draft = Draft {
+        channel,
+        kind,
+        author,
+        scope: dice.of(&SCOPES),
+        key: String::new(),
+        to: String::new(),
+        open: dice.chance(20),
+        recorded: now,
+        origin: Origin::Written,
+        body,
+    };
+    let keyed = kind == Kind::Status || kind == Kind::Fact || kind == Kind::Pointer || kind == Kind::Decision;
+    if dice.chance(if keyed { 45 } else { 3 }) {
+        draft.key = dice.of(&KEYS);
+    }
+    let asked = kind == Kind::Question || kind == Kind::Promise;
+    if dice.chance(if asked { 40 } else { 2 }) {
+        draft.to = if dice.chance(25) { String::from("user") } else { session(dice) };
+    }
+    if dice.chance(25) {
+        draft.body.replaces = some_ids(dice, model, draft.author.as_str(), 2);
+    }
+    if dice.chance(12) {
+        draft.body.disputes = some_ids(dice, model, "", 2);
+    }
+    if dice.chance(if kind == Kind::Summary { 60 } else { 2 }) {
+        draft.body.covers = some_ids(dice, model, draft.author.as_str(), 3);
+    }
+    let roll = dice.below(100);
+    if roll < 10 {
+        draft.recorded = now.saturating_sub((8u64.saturating_add(dice.below(32))).saturating_mul(DAY));
+    } else if roll < 15 {
+        draft.recorded = now.saturating_add(DAY.saturating_mul(5));
+    }
+    draft
+}
+
+fn paragraph(n: u64) -> String {
+    let first = WORDS.get(n.checked_rem(12).unwrap_or(0) as usize).copied().unwrap_or("");
+    let second = WORDS.get(n.saturating_mul(5).saturating_add(1).checked_rem(12).unwrap_or(0) as usize).copied().unwrap_or("");
+    let mut out = format!("para{} {} {}", n, first, second);
+    if n.checked_rem(2) == Some(1) {
+        out.push_str("\nmore ");
+        out.push_str(WORDS.get(n.saturating_add(3).checked_rem(12).unwrap_or(0) as usize).copied().unwrap_or(""));
+    }
+    out
+}
+
+/// A file: now and then a heading, and under each one at least a paragraph.
+fn any_doc(dice: &mut Dice) -> Vec<Part> {
+    let mut out: Vec<Part> = Vec::new();
+    let sections = 1u64.saturating_add(dice.below(3));
+    for at in 0..sections {
+        if at > 0 || dice.chance(60) {
+            if dice.chance(70) {
+                out.push(Part { level: 1, text: dice.of(&TITLES) });
+                if dice.chance(35) {
+                    out.push(Part { level: 2, text: dice.of(&TITLES) });
+                }
+            } else {
+                out.push(Part { level: 2, text: dice.of(&TITLES) });
+            }
+        }
+        for _ in 0..1u64.saturating_add(dice.below(3)) {
+            out.push(Part { level: 0, text: paragraph(dice.below(8)) });
+        }
+    }
+    out
+}
+
+/// The file as Markdown.
+fn written(doc: &Vec<Part>) -> String {
+    let mut out = String::new();
+    for part in doc.iter() {
+        if part.level == 1 {
+            out.push_str("# ");
+        } else if part.level == 2 {
+            out.push_str("## ");
+        }
+        out.push_str(part.text.as_str());
+        out.push_str("\n\n");
+    }
+    out
+}
+
+/// What should come of the file: each paragraph with its headings and lines.
+fn arriving(doc: &Vec<Part>) -> Vec<Arrived> {
+    let mut out: Vec<Arrived> = Vec::new();
+    let mut line: u64 = 1;
+    let mut outer = String::new();
+    let mut inner = String::new();
+    for part in doc.iter() {
+        if part.level == 1 {
+            outer = part.text.clone();
+            inner = String::new();
+            line = line.saturating_add(2);
+        } else if part.level == 2 {
+            inner = part.text.clone();
+            line = line.saturating_add(2);
+        } else {
+            let mut more: u64 = 0;
+            for c in part.text.as_str().chars() {
+                if c == '\n' {
+                    more = more.saturating_add(1);
+                }
+            }
+            let mut heading = outer.clone();
+            if !outer.is_empty() && !inner.is_empty() {
+                heading.push_str(" > ");
+            }
+            heading.push_str(inner.as_str());
+            out.push(Arrived { heading, first: line, last: line.saturating_add(more), text: part.text.clone() });
+            line = line.saturating_add(more).saturating_add(2);
+        }
+    }
+    out
+}
+
+fn any_step(dice: &mut Dice, model: &Model, now: u64, serial: &mut u64, kept: bool) -> Step {
+    let roll = dice.below(100);
+    if roll < 40 {
+        let mut drafts: Vec<Draft> = Vec::new();
+        let count = if dice.chance(12) { 2u64.saturating_add(dice.below(2)) } else { 1 };
+        for _ in 0..count {
+            drafts.push(any_draft(dice, model, now, serial));
+        }
+        Step::Notes(drafts)
+    } else if roll < 52 {
+        let act = match dice.below(3) {
+            0 => Act::Close,
+            1 => Act::Withdraw,
+            _ => Act::Restore,
+        };
+        let id = id_for(dice, model, act);
+        Step::Change(act, who_for(dice, model, id), id)
+    } else if roll < 60 {
+        Step::Forget(if dice.chance(60) { String::new() } else { session(dice) })
+    } else if roll < 65 {
+        let id = any_id(dice, model);
+        Step::Archive(who_for(dice, model, id), id)
+    } else if roll < 69 {
+        let id = any_id(dice, model);
+        Step::Purge(who_for(dice, model, id), id)
+    } else if roll < 73 {
+        let id = any_id(dice, model);
+        let own = match model.rec(id) {
+            Some(rec) => match &rec.body {
+                Some(body) => own_word(body.text.as_str()),
+                None => None,
+            },
+            None => None,
+        };
+        let what = dice.below(10);
+        let secret = if what < 4 {
+            word(dice)
+        } else if what < 7 {
+            own.unwrap_or(String::from("uniq0"))
+        } else if what < 8 {
+            String::from("a")
+        } else if what < 9 {
+            String::from("moored at")
+        } else {
+            String::new()
+        };
+        Step::Blank(who_for(dice, model, id), id, secret)
+    } else if roll < 76 {
+        let mut ids: Vec<u64> = Vec::new();
+        for rec in model.recs.iter() {
+            if rec.imported && dice.chance(40) {
+                ids.push(rec.id);
+            }
+        }
+        if dice.chance(15) {
+            ids.push(any_id(dice, model));
+        }
+        let id = ids.first().copied().unwrap_or(0);
+        Step::Sign(who_for(dice, model, id), ids)
+    } else if roll < 79 {
+        Step::SignFile(any_who(dice), if dice.chance(90) { dice.of(&FILES) } else { String::from("shared") })
+    } else if roll < 88 {
+        let file = if dice.chance(97) { dice.of(&FILES) } else { String::from(if dice.chance(50) { "" } else { "two\nlines.md" }) };
+        let recorded = if dice.chance(85) { now.saturating_sub(dice.below(DAY.saturating_mul(3))) } else { now.saturating_add(DAY) };
+        Step::Bring(file, any_doc(dice), session(dice), recorded)
+    } else if roll < 91 {
+        Step::Reopen
+    } else if roll < 95 {
+        Step::Second
+    } else if roll < 97 || !kept {
+        Step::Backup
+    } else {
+        Step::PutBack
+    }
+}
+
+/// The clock goes on, mostly by a little; now and then it jumps back or far ahead.
+fn later(dice: &mut Dice, now: u64) -> u64 {
+    let roll = dice.below(100);
+    if roll < 50 {
+        now.saturating_add(1).saturating_add(dice.below(3600))
+    } else if roll < 82 {
+        now.saturating_add(1).saturating_add(dice.below(DAY.saturating_mul(3)))
+    } else if roll < 92 {
+        now.saturating_add(DAY.saturating_mul(5)).saturating_add(dice.below(DAY.saturating_mul(15)))
+    } else if roll < 95 {
+        now.saturating_add(DAY.saturating_mul(31)).saturating_add(dice.below(DAY.saturating_mul(30)))
+    } else {
+        now.saturating_sub(7200).saturating_sub(dice.below(DAY.saturating_mul(10))).max(EARLIEST)
+    }
+}
+
+/// What came of a step, or of a comparison.
+#[derive(Drop)]
+struct Verdict {
+    differs: Option<String>,
+    accepted: bool,
+}
+
+fn fits(why: &Error, no: &No) -> bool {
+    match (why, no) {
+        (Error::Refused(refusal), No::Refused(list)) => list.contains(refusal),
+        (Error::Denied(reason), No::Denied(list)) => list.contains(reason),
+        (Error::Clock, No::Clock) => true,
+        (Error::NoSuchNote(a), No::NoSuchNote(b)) => a == b,
+        (Error::NotInIt(a), No::NotInIt(b)) => a == b,
+        (Error::BadFile, No::BadFile) => true,
+        _ => false,
+    }
+}
+
+fn verdict(got: Result<String, Error>, want: Result<String, No>) -> Verdict {
+    match (got, want) {
+        (Ok(a), Ok(b)) => {
+            if a == b {
+                Verdict { differs: None, accepted: true }
+            } else {
+                Verdict { differs: Some(format!("the store answers {} and the model {}", a, b)), accepted: true }
+            }
+        }
+        (Err(why), Err(no)) => {
+            if fits(&why, &no) {
+                Verdict { differs: None, accepted: false }
+            } else {
+                Verdict { differs: Some(format!("the store refuses with {:?} and the model with {:?}", why, no)), accepted: false }
+            }
+        }
+        (Ok(a), Err(no)) => Verdict { differs: Some(format!("the store accepts ({}) what the model refuses with {:?}", a, no)), accepted: true },
+        (Err(why), Ok(b)) => Verdict { differs: Some(format!("the store refuses with {:?} what the model accepts ({})", why, b)), accepted: false },
+    }
+}
+
+fn done(result: Result<(), No>) -> Result<String, No> {
+    match result {
+        Ok(()) => Ok(String::from("done")),
+        Err(no) => Err(no),
+    }
+}
+
+#[unconfined]
+fn did(result: Result<(), Error>) -> Result<String, Error> {
+    match result {
+        Ok(()) => Ok(String::from("done")),
+        Err(why) => Err(why),
+    }
+}
+
+/// Does one step to a store and to the model, and compares the answers.
+#[unconfined]
+fn act(notes: &mut Notes, model: &mut Model, step: &Step, now: u64) -> Verdict {
+    match step {
+        Step::Notes(drafts) => {
+            if drafts.len() == 1 {
+                let Some(draft) = drafts.first() else {
+                    return Verdict { differs: None, accepted: false };
+                };
+                let got = match notes.remember(draft.clone(), now) {
+                    Ok(saved) => Ok(format!("{:?}", saved)),
+                    Err(why) => Err(why),
+                };
+                let want = match model.remember(draft, now) {
+                    Ok(saved) => Ok(format!("{:?}", saved)),
+                    Err(no) => Err(no),
+                };
+                verdict(got, want)
+            } else {
+                let got = match notes.remember_all(drafts.clone(), now) {
+                    Ok(saved) => Ok(format!("{:?}", saved)),
+                    Err(why) => Err(why),
+                };
+                let want = match model.remember_all(drafts, now) {
+                    Ok(saved) => Ok(format!("{:?}", saved)),
+                    Err(no) => Err(no),
+                };
+                verdict(got, want)
+            }
+        }
+        Step::Change(act, who, id) => {
+            let got = did(notes.change(*act, who.channel, who.name.as_str(), *id, now));
+            let want = match act {
+                Act::Close => model.close(who, *id, now),
+                Act::Withdraw => model.withdraw(who, *id, now),
+                Act::Restore => model.restore(who, *id, now),
+            };
+            verdict(got, done(want))
+        }
+        Step::Forget(author) => {
+            let got = match notes.forget(author.as_str(), now) {
+                Ok(ids) => Ok(format!("{:?}", ids)),
+                Err(why) => Err(why),
+            };
+            let want = match model.forget(author.as_str(), now) {
+                Ok(ids) => Ok(format!("{:?}", ids)),
+                Err(no) => Err(no),
+            };
+            verdict(got, want)
+        }
+        Step::Archive(who, id) => verdict(did(notes.archive(who.channel, who.name.as_str(), *id, now)), done(model.archive(who, *id, now))),
+        Step::Purge(who, id) => {
+            let own = match model.rec(*id) {
+                Some(rec) => match &rec.body {
+                    Some(body) => if rec.imported { None } else { own_word(body.text.as_str()) },
+                    None => None,
+                },
+                None => None,
+            };
+            let out = verdict(did(notes.purge(who.channel, who.name.as_str(), *id, now)), done(model.purge(who, *id, now)));
+            match own {
+                Some(own) => {
+                    if out.accepted {
+                        model.destroyed.push(own);
+                    }
+                }
+                None => {}
+            }
+            out
+        }
+        Step::Blank(who, id, secret) => {
+            let out = verdict(did(notes.blank(who.channel, who.name.as_str(), *id, secret.as_str(), now)), done(model.blank(who, *id, secret.as_str(), now)));
+            if out.accepted && secret.as_str().starts_with("uniq") {
+                model.destroyed.push(secret.clone());
+            }
+            out
+        }
+        Step::Sign(who, ids) => verdict(did(notes.sign(who.channel, who.name.as_str(), ids, now)), done(model.sign(who, ids, now))),
+        Step::SignFile(who, file) => {
+            let got = match notes.sign_file(who.channel, who.name.as_str(), file.as_str(), now) {
+                Ok(count) => Ok(format!("{}", count)),
+                Err(why) => Err(why),
+            };
+            let want = match model.sign_file(who, file.as_str(), now) {
+                Ok(count) => Ok(format!("{}", count)),
+                Err(no) => Err(no),
+            };
+            verdict(got, want)
+        }
+        Step::Bring(file, doc, author, recorded) => {
+            let got = match notes.bring(file.as_str(), written(doc).as_str(), author.as_str(), *recorded, now) {
+                Ok(brought) => Ok(format!("{:?}", brought)),
+                Err(why) => Err(why),
+            };
+            let want = match model.bring(file.as_str(), &arriving(doc), author.as_str(), *recorded, now) {
+                Ok(brought) => Ok(format!("{:?}", brought)),
+                Err(no) => Err(no),
+            };
+            verdict(got, want)
+        }
+        _ => Verdict { differs: None, accepted: true },
+    }
+}
+
+/// The head that the store should have for a record. Names have the numbers
+/// that this store gave them.
+fn head_for(notes: &Notes, rec: &Rec) -> Head {
+    Head {
+        id: rec.id,
+        kind: rec.kind,
+        trust: rec.trust,
+        author: notes.number(rec.author.as_str()),
+        scope: notes.number(rec.scope.as_str()),
+        key: notes.number(rec.key.as_str()),
+        to: notes.number(rec.to.as_str()),
+        recorded: rec.recorded,
+        replaced_by: rec.replaced_by,
+        replaced_at: rec.replaced_at,
+        closed_at: rec.closed_at,
+        place: rec.place,
+        open: rec.open,
+        spoken: rec.spoken,
+        origin: if rec.imported { Origin::Imported { signed: rec.signed } } else { Origin::Written },
+    }
+}
+
+fn sorted(ids: Vec<u64>) -> Vec<u64> {
+    let mut out = ids;
+    out.sort();
+    out
+}
+
+/// One search, in the store and in the model.
+#[unconfined]
+fn search_differs(model: &Model, notes: &mut Notes, dice: &mut Dice) -> Result<Option<String>, Error> {
+    let word = word(dice);
+    let mut ask = Ask::new(word.as_str(), 100000);
+    let how = dice.below(10);
+    let mut scope = String::new();
+    let mut author = String::new();
+    let mut kind: Option<Kind> = None;
+    if how == 0 {
+        ask.archived = true;
+    } else if how == 1 {
+        scope = dice.of(&SCOPES);
+        ask.scopes.push(scope.clone());
+    } else if how == 2 {
+        author = session(dice);
+        ask.author = author.clone();
+    } else if how == 3 {
+        let any = any_kind(dice);
+        kind = Some(any);
+        ask.kinds.push(any);
+    }
+    let found = if how == 4 { notes.search_once(&ask)? } else { notes.search(&ask)? };
+    let mut got: Vec<u64> = Vec::new();
+    for note in found.iter() {
+        got.push(note.head.id);
+    }
+    let want = model.found(word.as_str(), ask.archived, scope.as_str(), kind, author.as_str());
+    if sorted(got.clone()) != want {
+        return Ok(Some(format!(
+            "a search for {} (way {}, scope {:?}, author {:?}, kind {:?}) gives {:?} in the store and {:?} in the model",
+            word, how, scope, author, kind, got, want
+        )));
+    }
+    Ok(None)
+}
+
+/// Compares everything that can be read of a store with the model.
+#[unconfined]
+fn looked(model: &Model, notes: &mut Notes, dir: &str, now: u64, dice: &mut Dice) -> Result<Option<String>, Error> {
+    notes.refresh()?;
+    let heads: Vec<Head> = notes.heads().to_vec();
+    if heads.len() != model.recs.len() {
+        return Ok(Some(format!("the store has {} notes and the model {}", heads.len(), model.recs.len())));
+    }
+    for (at, rec) in model.recs.iter().enumerate() {
+        let want = head_for(notes, rec);
+        match heads.get(at) {
+            Some(head) => {
+                if *head != want {
+                    return Ok(Some(format!("the store has {:?} where the model has {:?}", head, want)));
+                }
+            }
+            None => {}
+        }
+        let Some(note) = notes.get(rec.id)? else {
+            return Ok(Some(format!("the store gives nothing for #{}", rec.id)));
+        };
+        if note.head != want || note.author != rec.author || note.scope != rec.scope || note.key != rec.key || note.to != rec.to {
+            return Ok(Some(format!("#{} is {:?} by {:?} in the store, and in the model {:?}", rec.id, note.head, note.author, rec)));
+        }
+        if note.body != rec.body {
+            return Ok(Some(format!("the text of #{} is {:?} in the store and {:?} in the model", rec.id, note.body, rec.body)));
+        }
+        let disputed = model.disputed_by(rec.id);
+        if note.disputed_by != disputed {
+            return Ok(Some(format!("#{} is disputed by {:?} in the store and by {:?} in the model", rec.id, note.disputed_by, disputed)));
+        }
+    }
+    if notes.get(model.next)?.is_some() {
+        return Ok(Some(format!("the store has a note #{} that was never written", model.next)));
+    }
+    let sum = notes.summary()?;
+    let current = model.current().len() as u64;
+    if sum.current != current || sum.notes != model.recs.len() as u64 || sum.next != model.next {
+        return Ok(Some(format!("the store says {}, and the model {} current, next #{}", sum.line(), current, model.next)));
+    }
+    let one = session(dice);
+    for author in ["", one.as_str()].iter() {
+        let got = match notes.may_go(*author, now) {
+            Ok(ids) => Ok(format!("{:?}", ids)),
+            Err(why) => Err(why),
+        };
+        let want = match model.going(*author, now) {
+            Ok(ids) => Ok(format!("{:?}", ids)),
+            Err(no) => Err(no),
+        };
+        match verdict(got, want).differs {
+            Some(text) => return Ok(Some(format!("what may be forgotten of {:?}: {}", author, text))),
+            None => {}
+        }
+    }
+    // The hooks' file.
+    let rules = read_rules(dir)?;
+    let mut ids: Vec<u64> = Vec::new();
+    for note in rules.notes.iter() {
+        ids.push(note.head.id);
+    }
+    let told = model.told();
+    if ids != told || rules.damaged {
+        return Ok(Some(format!("the hooks' file has {:?} and the model {:?}", ids, told)));
+    }
+    for note in rules.notes.iter() {
+        let Some(rec) = model.rec(note.head.id) else {
+            continue;
+        };
+        let text = if rec.trust == Trust::User { rec.body.clone() } else { None };
+        if note.head != head_for(notes, rec) || note.author != rec.author || note.scope != rec.scope || note.to != rec.to || note.body != text {
+            return Ok(Some(format!("the hooks' file has {:?} for #{}, and the model {:?}", note, rec.id, rec)));
+        }
+    }
+    let since = now.saturating_sub(dice.below(DAY.saturating_mul(4)));
+    let mut brief: Vec<u64> = Vec::new();
+    for note in notes.to_brief(since)?.iter() {
+        brief.push(note.head.id);
+    }
+    if brief != model.to_brief(since) {
+        return Ok(Some(format!("a briefing since {} is about {:?} in the store and {:?} in the model", since, brief, model.to_brief(since))));
+    }
+    for _ in 0..3 {
+        match search_differs(model, notes, dice)? {
+            Some(text) => return Ok(Some(text)),
+            None => {}
+        }
+    }
+    let sources = notes.sources()?;
+    if sources != model.sources() {
+        return Ok(Some(format!("the files are {:?} in the store and {:?} in the model", sources, model.sources())));
+    }
+    Ok(None)
+}
+
+#[unconfined]
+fn state_differs(model: &Model, notes: &mut Notes, dir: &str, now: u64, dice: &mut Dice) -> Option<String> {
+    match looked(model, notes, dir, now, dice) {
+        Ok(differs) => differs,
+        Err(why) => Some(format!("reading the store failed: {:?}: {}", why, why.message())),
+    }
+}
+
+fn joined(dir: &str, name: &str) -> String {
+    let mut out = String::from(dir);
+    out.push_str("/");
+    out.push_str(name);
+    out
+}
+
+/// The names of the files in a folder, in order.
+#[unconfined]
+fn names_in(dir: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    match fs::read_dir(dir) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry {
+                    Ok(entry) => match entry.file_name().to_str() {
+                        Some(name) => out.push(String::from(name)),
+                        None => {}
+                    },
+                    Err(_) => {}
+                }
+            }
+        }
+        Err(_) => {}
+    }
+    out.sort();
+    out
+}
+
+/// Whether two folders hold the same files, byte for byte.
+#[unconfined]
+fn folders_differ(a: &str, b: &str) -> Option<String> {
+    let names = names_in(a);
+    if names != names_in(b) || names.is_empty() {
+        return Some(format!("the exports have other files: {:?} and {:?}", names, names_in(b)));
+    }
+    for name in names.iter() {
+        let one = fs::read(joined(a, name.as_str()).as_str()).unwrap_or(Vec::new());
+        let two = fs::read(joined(b, name.as_str()).as_str()).unwrap_or(Vec::new());
+        if one != two || one.is_empty() {
+            return Some(format!("{} differs between the export and the export of what was read back from it", name));
+        }
+    }
+    None
+}
+
+/// A destroyed text that a file of the store still holds.
+#[unconfined]
+fn left_behind(store: &str, destroyed: &Vec<String>) -> Option<String> {
+    let mut files: Vec<String> = Vec::new();
+    for name in ["store.log", "store.snap", "rules"].iter() {
+        files.push(joined(store, name));
+    }
+    let archive = joined(store, "archive");
+    for name in names_in(archive.as_str()).iter() {
+        files.push(joined(archive.as_str(), name.as_str()));
+    }
+    for file in files.iter() {
+        let bytes = fs::read(file.as_str()).unwrap_or(Vec::new());
+        for text in destroyed.iter() {
+            // Not `uniq1` in `uniq12`: the text ends where a word ends.
+            for (at, some) in bytes.windows(text.len().max(1)).enumerate() {
+                if some == text.as_bytes() {
+                    let next = bytes.get(at.saturating_add(text.len())).copied().unwrap_or(32);
+                    if !next.is_ascii_digit() {
+                        return Some(format!("{} was destroyed and is still in {}", text, file));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// One sequence: its folder, the store twice, and the model.
+#[derive(Drop)]
+struct Run {
+    dir: String,
+    store: String,
+    model: Model,
+    first: Notes,
+    second: Option<Notes>,
+    now: u64,
+    serial: u64,
+    backups: u64,
+    /// The last backup: its folder, and the model as it was then.
+    kept: Option<(String, Model)>,
+    trace: Vec<String>,
+}
+
+/// How often each kind of step was taken, and how often it was refused.
+#[derive(Drop)]
+struct Tally {
+    steps: BTreeMap<String, (u64, u64)>,
+    all: u64,
+    notes: u64,
+}
+
+impl Tally {
+    fn count(&mut self, label: &str, accepted: bool) {
+        let (yes, no) = self.steps.get(label).copied().unwrap_or((0, 0));
+        let next = if accepted { (yes.saturating_add(1), no) } else { (yes, no.saturating_add(1)) };
+        self.steps.insert(String::from(label), next);
+        self.all = self.all.saturating_add(1);
+    }
+}
+
+fn shown(step: &Step, now: u64, second: bool) -> String {
+    let mut out = format!("at {}{}: {:?}", now, if second { " (second store)" } else { "" }, step);
+    if out.len() > 900 {
+        let mut cut = String::new();
+        for c in out.as_str().chars() {
+            if cut.len() > 900 {
+                break;
+            }
+            cut.push(c);
+        }
+        cut.push_str(" ...");
+        out = cut;
+    }
+    out
+}
+
+/// Takes one step and compares. Gives the first difference.
+#[unconfined]
+fn take(run: &mut Run, step: &Step, on_second: bool, dice: &mut Dice, tally: &mut Tally) -> Result<Option<String>, Error> {
+    let now = run.now;
+    let mut wrote_second = false;
+    let outcome = match step {
+        Step::Reopen => {
+            run.first = Notes::open(run.store.as_str())?;
+            Verdict { differs: None, accepted: true }
+        }
+        Step::Second => {
+            if run.second.is_some() {
+                run.second = None;
+            } else {
+                run.second = Some(Notes::open(run.store.as_str())?);
+            }
+            Verdict { differs: None, accepted: true }
+        }
+        Step::Backup => {
+            run.backups = run.backups.saturating_add(1);
+            let to = joined(run.dir.as_str(), format!("backup{}", run.backups).as_str());
+            run.first.copy_to(to.as_str())?;
+            run.kept = Some((to, run.model.clone()));
+            Verdict { differs: None, accepted: true }
+        }
+        Step::PutBack => {
+            let Some((from, then)) = &run.kept else {
+                return Ok(None);
+            };
+            let mut put = Notes::put_back(from.as_str(), run.store.as_str(), now)?;
+            let next = put.summary()?.next;
+            let ever = run.model.ever.max(then.ever);
+            run.model = then.clone();
+            run.model.ever = ever;
+            run.model.next = next;
+            if next <= ever {
+                return Ok(Some(format!("after a backup was put back the next note would be #{}, and #{} was given before", next, ever)));
+            }
+            match state_differs(&run.model, &mut put, run.store.as_str(), now, dice) {
+                Some(text) => return Ok(Some(format!("in the store that was put back: {}", text))),
+                None => {}
+            }
+            // A store that was open all along may say that another one is there now.
+            // Whoever uses it opens it again then, as the tools do.
+            if run.first.refresh().is_err() {
+                run.first = Notes::open(run.store.as_str())?;
+            }
+            let again = match &mut run.second {
+                Some(second) => second.refresh().is_err(),
+                None => false,
+            };
+            if again {
+                run.second = Some(Notes::open(run.store.as_str())?);
+            }
+            Verdict { differs: None, accepted: true }
+        }
+        _ => match &mut run.second {
+            Some(second) => {
+                if on_second {
+                    wrote_second = true;
+                    act(second, &mut run.model, step, now)
+                } else {
+                    act(&mut run.first, &mut run.model, step, now)
+                }
+            }
+            None => act(&mut run.first, &mut run.model, step, now),
+        },
+    };
+    tally.count(label(step), outcome.accepted);
+    match outcome.differs {
+        Some(text) => return Ok(Some(text)),
+        None => {}
+    }
+    match state_differs(&run.model, &mut run.first, run.store.as_str(), now, dice) {
+        Some(text) => return Ok(Some(text)),
+        None => {}
+    }
+    let look = wrote_second || dice.chance(50);
+    match &mut run.second {
+        Some(second) => {
+            if look {
+                match state_differs(&run.model, second, run.store.as_str(), now, dice) {
+                    Some(text) => return Ok(Some(format!("in the second store: {}", text))),
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+    Ok(None)
+}
+
+/// The end of a sequence: out as Markdown and back, and that again.
+#[unconfined]
+fn round_trip(run: &mut Run, dice: &mut Dice) -> Result<Option<String>, Error> {
+    let out = joined(run.dir.as_str(), "export");
+    let count = run.first.write_export(out.as_str())?;
+    if count != run.model.recs.len() as u64 {
+        return Ok(Some(format!("the export has {} notes and the model {}", count, run.model.recs.len())));
+    }
+    let again = joined(run.dir.as_str(), "again");
+    let mut back = match Notes::read_export(out.as_str(), again.as_str()) {
+        Ok(back) => back,
+        Err(why) => return Ok(Some(format!("the store's own export can't be read back: {:?}: {}", why, why.message()))),
+    };
+    match state_differs(&run.model, &mut back, again.as_str(), run.now, dice) {
+        Some(text) => return Ok(Some(format!("in the store made from the export: {}", text))),
+        None => {}
+    }
+    let second = joined(run.dir.as_str(), "export2");
+    let _ = back.write_export(second.as_str())?;
+    Ok(folders_differ(out.as_str(), second.as_str()))
+}
+
+/// A fact with a key and 65 without, all by one session.
+fn many_facts(now: u64) -> Vec<Draft> {
+    let mut out: Vec<Draft> = Vec::new();
+    for at in 0..66u64 {
+        let mut draft = Draft::new(Kind::Fact, "amber-otter", now, Body::new(format!("wide{} ab1 cd2", at).as_str()));
+        if at == 0 {
+            draft.key = String::from("k1");
+        }
+        out.push(draft);
+    }
+    out
+}
+
+/// A note that replaces 63, 64 or 65 of the notes that are there, and now and
+/// then the holder of the key k1 as well.
+fn sweep(model: &Model, dice: &mut Dice, now: u64) -> Vec<Draft> {
+    let mut draft = Draft::new(Kind::Fact, "amber-otter", now, Body::new("sweep ab1 ef3"));
+    let count = 63usize.saturating_add(dice.below(3) as usize);
+    for rec in model.recs.iter().skip(1).take(count) {
+        draft.body.replaces.push(rec.id);
+    }
+    if dice.chance(70) {
+        draft.key = String::from("k1");
+    }
+    vec![draft]
+}
+
+#[unconfined]
+fn sequence(seed: u64, number: u64, steps: u64, base: &str, tally: &mut Tally) -> Option<String> {
+    let mut dice = Dice { state: mix(seed ^ mix(number)) };
+    let dir = joined(base, format!("agree-{}-{}", seed, number).as_str());
+    let _ = fs::remove_dir_all(dir.as_str());
+    if fs::create_dir_all(dir.as_str()).is_err() {
+        return Some(format!("the folder {} can't be made", dir));
+    }
+    let store = joined(dir.as_str(), "store");
+    let first = match Notes::create(store.as_str()) {
+        Ok(first) => first,
+        Err(why) => return Some(format!("no store could be made in {}: {}", store, why.message())),
+    };
+    let mut run = Run {
+        dir: dir.clone(),
+        store,
+        model: Model::new(),
+        first,
+        second: None,
+        now: START,
+        serial: 0,
+        backups: 0,
+        kept: None,
+        trace: Vec::new(),
+    };
+    let count = steps.saturating_mul(3).checked_div(4).unwrap_or(0).saturating_add(dice.below(steps.checked_div(2).unwrap_or(0).saturating_add(1)));
+    let mut differs: Option<String> = None;
+    let mut taken: u64 = 0;
+    // One sequence in a hundred starts with more notes than one note may replace.
+    let wide: u64 = if number.checked_rem(100) == Some(7) { 2 } else { 0 };
+    for at in 0..wide {
+        let next = Step::Notes(if at == 0 { many_facts(run.now) } else { sweep(&run.model, &mut dice, run.now) });
+        run.trace.push(shown(&next, run.now, false));
+        taken = taken.saturating_add(1);
+        let found = match take(&mut run, &next, false, &mut dice, tally) {
+            Ok(found) => found,
+            Err(why) => Some(format!("the store failed: {:?}: {}", why, why.message())),
+        };
+        if found.is_some() {
+            differs = found;
+            break;
+        }
+    }
+    // After the random steps: a backup, the backup put back, and a note to the store that was open all along.
+    for at in 0..count.saturating_add(4) {
+        if differs.is_some() {
+            break;
+        }
+        run.now = later(&mut dice, run.now);
+        let next = if at < count {
+            any_step(&mut dice, &run.model, run.now, &mut run.serial, run.kept.is_some())
+        } else if at == count {
+            Step::Backup
+        } else if at == count.saturating_add(1) {
+            Step::Notes(vec![any_draft(&mut dice, &run.model, run.now, &mut run.serial)])
+        } else if at == count.saturating_add(2) {
+            Step::PutBack
+        } else {
+            Step::Notes(vec![any_draft(&mut dice, &run.model, run.now, &mut run.serial)])
+        };
+        let on_second = run.second.is_some() && dice.chance(35);
+        run.trace.push(shown(&next, run.now, on_second));
+        taken = taken.saturating_add(1);
+        let found = match take(&mut run, &next, on_second, &mut dice, tally) {
+            Ok(found) => found,
+            Err(why) => Some(format!("the store failed: {:?}: {}", why, why.message())),
+        };
+        if found.is_some() {
+            differs = found;
+            break;
+        }
+        if at.saturating_add(1) == count {
+            let found = match round_trip(&mut run, &mut dice) {
+                Ok(found) => found,
+                Err(why) => Some(format!("the export failed: {:?}: {}", why, why.message())),
+            };
+            if found.is_some() {
+                differs = found;
+                break;
+            }
+        }
+    }
+    if differs.is_none() {
+        differs = left_behind(run.store.as_str(), &run.model.destroyed);
+    }
+    tally.notes = tally.notes.saturating_add(run.model.recs.len() as u64);
+    match differs {
+        Some(text) => {
+            let mut out = format!("DIFFERENCE with seed {} in sequence {} at step {} of {}:\n  {}\n", seed, number, taken, count, text);
+            out.push_str(format!("again: agree {} 1 {} {}; its folder is {}\nthe last steps:\n", seed, steps, number, dir).as_str());
+            let skip = run.trace.len().saturating_sub(TRACE);
+            for line in run.trace.iter().skip(skip) {
+                out.push_str("  ");
+                out.push_str(line.as_str());
+                out.push_str("\n");
+            }
+            Some(out)
+        }
+        None => {
+            let _ = fs::remove_dir_all(dir.as_str());
+            None
+        }
+    }
+}
+
+#[unconfined]
+fn millis() -> u64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(since) => since.as_secs().saturating_mul(1000).saturating_add(since.subsec_millis() as u64),
+        Err(_) => 0,
+    }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let number = |at: usize, or: u64| match args.get(at) {
+        Some(text) => text.as_str().parse::<u64>().unwrap_or(or),
+        None => or,
+    };
+    let seed = number(0, 1);
+    let sequences = number(1, 100);
+    let steps = number(2, 30);
+    let from = number(3, 0);
+    let base = match std::env::var("AGREE_TMP") {
+        Ok(set) => set,
+        Err(_) => String::from(if fs::metadata("/dev/shm").is_ok() { "/dev/shm" } else { "/tmp" }),
+    };
+    let mut tally = Tally { steps: BTreeMap::new(), all: 0, notes: 0 };
+    let began = millis();
+    for at in 0..sequences {
+        match sequence(seed, from.saturating_add(at), steps, base.as_str(), &mut tally) {
+            Some(report) => {
+                println!("{}", report);
+                println!("FAIL after {} sequences", at);
+                return 1;
+            }
+            None => {}
+        }
+    }
+    let took = millis().saturating_sub(began).max(1);
+    for (label, (yes, no)) in tally.steps.iter() {
+        println!("{:>14}: {} accepted, {} refused", label, yes, no);
+    }
+    println!(
+        "PASS: seed {}, sequences {} to {}, {} steps, {} notes at the end of them, {} ms, {} sequences a second",
+        seed,
+        from,
+        from.saturating_add(sequences),
+        tally.all,
+        tally.notes,
+        took,
+        sequences.saturating_mul(1000).checked_div(took).unwrap_or(0)
+    );
+    0
+}
