@@ -121,6 +121,8 @@ Nor does anything make a model treat a note as data; the frame only helps.
 - Each process reads the whole store at its start and keeps an index in memory.
   With 4 MB of text that is 47 MB and about a second on a small server; after
   that a search takes a few milliseconds. Imports stop at 4 MB in reach.
+- Every note ever written keeps a small entry in the store, also when it is
+  forgotten or purged. That costs each process about 1 KB of memory a note.
 - Of passwords and keys it knows some common shapes and leaves those out. Others
   pass.
 - Purging can't reach backups, exports, or old blocks of the disk.
@@ -138,6 +140,8 @@ are not given again.
 ```sh
 bazel build //...                       # builds and proves everything
 bazel test //...                        # the tests that need no terminal
+tests/disk/run.sh ./moult ./kill         # a full disk, a stopped writer (needs sudo)
+soak /tmp/store 60                      # tests/soak: months of notes in minutes
 tests/terminal/run.sh ./moult           # what a person can do and a session can't
 tests/kill/run.sh ./kill 60 4           # writers killed at random moments
 tools/gate.sh ./moult                   # before a release, on the kind of machine it is for
