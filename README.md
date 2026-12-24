@@ -162,7 +162,9 @@ tools/gate.sh ./moult                   # before a release, on the kind of machi
 
 Bazel needs a bootstrapped Rattle checkout, for example with
 `--override_module=rattle=/path/to/rattle/rattle` in `user.bazelrc`. The other
-modules come from the registry in `.bazelrc`. The scripts need bash, `script`
+modules come from the registry in `.bazelrc`. (`rattle_words`, `rattle_outline`
+and `rattle_search` are on their way into it; until then, override them with
+checkouts of their repositories in the same way.) The scripts need bash, `script`
 and `objdump`; the program needs nothing.
 
 ## Licence
