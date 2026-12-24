@@ -115,20 +115,32 @@ impl Body {
 /// What stands where a secret was taken out.
 pub const REMOVED: &str = "[removed]";
 
-/// The body without a piece of text, wherever it stands. `None` if it isn't there.
+/// A text without a piece of it. The mark stands in its place, or a star where
+/// the mark would make the text longer than it may be: a star is never longer
+/// than what it replaces.
+fn blanked(text: &str, secret: &str, most_bytes: usize, most_chars: usize) -> String {
+    let out = text.replace(secret, REMOVED);
+    if out.len() <= most_bytes && out.as_str().chars().count() <= most_chars {
+        return out;
+    }
+    text.replace(secret, "*")
+}
+
+/// The body without a piece of text, wherever it stands. `None` if it isn't
+/// there. A body that met the limits still meets them.
 pub fn without(body: &Body, secret: &str) -> Option<Body> {
     if secret.is_empty() {
         return None;
     }
     let mut out = body.clone();
-    out.gist = body.gist.as_str().replace(secret, REMOVED);
-    out.text = body.text.as_str().replace(secret, REMOVED);
-    out.source = body.source.as_str().replace(secret, REMOVED);
-    out.quote = body.quote.as_str().replace(secret, REMOVED);
-    out.trigger = body.trigger.as_str().replace(secret, REMOVED);
+    out.gist = blanked(body.gist.as_str(), secret, MAX_TEXT_BYTES, MAX_GIST_CHARS);
+    out.text = blanked(body.text.as_str(), secret, MAX_TEXT_BYTES, MAX_TEXT_BYTES);
+    out.source = blanked(body.source.as_str(), secret, MAX_LINE_BYTES, MAX_LINE_BYTES);
+    out.quote = blanked(body.quote.as_str(), secret, MAX_QUOTE_BYTES, MAX_QUOTE_BYTES);
+    out.trigger = blanked(body.trigger.as_str(), secret, MAX_LINE_BYTES, MAX_LINE_BYTES);
     out.also = Vec::new();
     for word in body.also.iter() {
-        out.also.push(word.as_str().replace(secret, REMOVED));
+        out.also.push(blanked(word.as_str(), secret, MAX_NAME_BYTES, MAX_NAME_BYTES));
     }
     if out == *body { None } else { Some(out) }
 }

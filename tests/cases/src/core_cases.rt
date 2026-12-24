@@ -2,7 +2,7 @@
 
 use moult_core::{
     Among, Body, Draft, Finder, Head, KINDS, Kind, Names, Note, Origin, Place, Refusal, Trust, age, channel_of, check, decode_body,
-    decode_head, encode_body, encode_head, full, Line, gist_of, head_of, line,
+    decode_head, encode_body, encode_head, full, Line, gist_of, head_of, line, without,
 };
 
 use crate::{TIME, Tally, has, note};
@@ -197,6 +197,18 @@ pub fn limits(t: &mut Tally) {
     one.body.denies = false;
     one.body.covers.push(1);
     refuses(t, &one, Refusal::NoCoversHere, "only a summary covers others");
+    // A piece taken out of a body that is as long as it may be.
+    let mut full = note(Kind::Fact, repeat("moss 4711 ", 819).as_str());
+    full.body.also.push(repeat("4711", 32));
+    let short = without(&full.body, "4711");
+    t.check(
+        short.as_ref().is_some_and(|b| b.gist.as_str().chars().count() <= 120 && b.text.len() <= 8192 && !b.text.as_str().contains("4711") && !b.gist.as_str().contains("4711")),
+        "a piece taken out of a full gist and a full text leaves both within their limits",
+    );
+    full.body = short.unwrap_or(Body::new(""));
+    t.check(check(&full).is_ok(), "so the note could still be stored, and its export read");
+    let roomy = without(&Body::new("The pin is 4711."), "4711");
+    t.check(roomy.is_some_and(|b| b.text == "The pin is [removed]." && b.gist == b.text), "control: where there is room, the mark says that something was removed");
     let mut one = note(Kind::Fact, "Moss.");
     one.body.replaces = vec![1; 65];
     refuses(t, &one, Refusal::TooManyLinks, "a note replaces at most 64");
