@@ -8,6 +8,7 @@
 
 mod carry_cases;
 mod core_cases;
+mod damage_cases;
 mod forget_cases;
 mod mcp_cases;
 mod store_cases;
@@ -77,6 +78,7 @@ fn main() -> u8 {
     store_cases::all(&mut t, base.as_str());
     forget_cases::all(&mut t, base.as_str());
     carry_cases::all(&mut t, base.as_str());
+    damage_cases::all(&mut t, base.as_str());
     mcp_cases::all(&mut t, base.as_str());
     if t.failed.is_empty() {
         println!("\nPASS: {} cases", t.passes);

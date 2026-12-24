@@ -17,8 +17,10 @@
 
 mod archive;
 mod carry;
+mod damage;
 
 pub use carry::{Brought, Source};
+pub use damage::Replayed;
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -86,6 +88,8 @@ pub enum Error {
     Clock,
     /// The text to take out of a record isn't in it.
     NotInIt(u64),
+    /// The store is damaged, so nothing is written to it.
+    Damage,
     /// The file's name is longer than 256 bytes, or holds control characters.
     BadFile,
     /// The export isn't as Moult wrote it. The number is the id last read.
@@ -119,6 +123,7 @@ impl Error {
                 String::from("the clock jumped since the last write, so nothing is forgotten until it has run on for a day")
             }
             Error::NotInIt(id) => with_number("that text isn't in #", *id),
+            Error::Damage => String::from("the store is damaged, so nothing is written; run `moult doctor`"),
             Error::BadFile => String::from("the file's name has to be one line of 1 to 256 bytes"),
             Error::BadExport(id) => with_number("the export isn't as Moult wrote it, somewhere after #", *id),
             Error::NotEmpty => String::from("the folder isn't empty, so nothing is put there"),
@@ -130,7 +135,9 @@ impl Error {
                 out.push_str(format!("{:?}", kind).as_str());
                 out
             }
-            Error::Store(StoreError::Corrupt) => String::from("the store's log is damaged; nothing was changed"),
+            Error::Store(StoreError::Corrupt) => {
+                String::from("the store's log is damaged; nothing was changed. Run `moult doctor`")
+            }
             Error::Store(why) => {
                 let mut out = String::from("the store refused: ");
                 out.push_str(format!("{:?}", why).as_str());
@@ -837,6 +844,8 @@ pub struct Notes {
     dir: String,
     store: Store,
     view: View,
+    /// A part of its log can't be read.
+    damaged: bool,
 }
 
 impl Notes {
@@ -865,7 +874,7 @@ impl Notes {
             writer.commit(&batch).map_err(refusal)?;
         }
         let view = View::read(store.state())?;
-        Ok(Notes { dir: String::from(dir), store, view })
+        Ok(Notes { dir: String::from(dir), store, view, damaged: false })
     }
 
     /// Opens the store in `dir`. It never makes one.
@@ -881,7 +890,7 @@ impl Notes {
             None => return Err(Error::NotRead),
         }
         let view = View::read(store.state())?;
-        Ok(Notes { dir: String::from(dir), store, view })
+        Ok(Notes { dir: String::from(dir), store, view, damaged: false })
     }
 
     /// Reads what other processes have written since the last look.
@@ -1268,6 +1277,9 @@ impl Notes {
                 let mut note = self.view.note(self.store.state(), &head)?;
                 if note.body.is_none() && head.place == Place::Archived {
                     note.body = archived_body(self.dir.as_str(), self.store.state(), id)?;
+                }
+                if self.damaged {
+                    damage::without_grant(&mut note);
                 }
                 Ok(Some(note))
             }

@@ -147,13 +147,14 @@ fn bringing(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(notes.bring("other.md", FILE, "brisk-heron", TIME, TIME)?.added == 6, "another file is another source");
     t.check(error(notes.bring("bad\nname", FILE, "amber-otter", TIME, TIME)) == Some(Error::BadFile), "a file's name is one line");
     t.check(notes.bring("twice.md", "Moss.\n\nMoss.\n", "amber-otter", TIME, TIME)? == brought(1, 1, 0), "the same paragraph twice under one heading is one note");
+    t.check(notes.bring("under.md", "# One\n\nMoss.\n\n# Two\n\nMoss.\n", "amber-otter", TIME, TIME)? == brought(2, 0, 0), "under two headings it is two");
 
     let sources = notes.sources()?;
     let mut shown = String::new();
     for s in sources.iter() {
         shown.push_str(format!("{} {} {} {} {};", s.file, s.author, s.notes, s.waiting, s.gone).as_str());
     }
-    t.check(shown.as_str() == "harbor.md amber-otter 8 7 1;other.md brisk-heron 6 6 0;twice.md amber-otter 1 1 0;", "the files are listed, with what waits for a sign-off");
+    t.check(shown.as_str() == "harbor.md amber-otter 8 7 1;other.md brisk-heron 6 6 0;twice.md amber-otter 1 1 0;under.md amber-otter 2 2 0;", "the files are listed, with what waits for a sign-off");
     let later = TIME + 20 * DAY;
     t.check(notes.may_go("", later)?.is_empty(), "nothing of a file goes by age");
     t.check(error(notes.sign_file(Trust::Agent, "brisk-heron", "harbor.md", later)).is_some(), "another session can't sign a file off");
@@ -254,6 +255,15 @@ fn exporting(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(error(notes.write_export(first)) == Some(Error::NotEmpty), "it is never written over something");
     let text = fs::read_to_string(path(first, "/notes-000001.md").as_str()).unwrap_or(String::new());
     t.check(!text.contains("velvet"), "a purged text isn't in it");
+    let mut one_end = true;
+    let mut comments = 0u32;
+    for line in text.as_str().lines() {
+        if line.starts_with("<!-- moult {") {
+            comments = comments.saturating_add(1);
+            one_end = one_end && line.split("-->").count() == 2 && line.ends_with("-->");
+        }
+    }
+    t.check(one_end && comments > 20, "no text can end the comment that its line stands in");
     let entries = read_page(text.as_str()).unwrap_or(Vec::new());
     let mut ids = 0u64;
     let mut agrees = true;
@@ -338,7 +348,11 @@ fn putting_back(t: &mut Tally, base: &str) -> Result<(), Error> {
     let written = back.heads().len() == count.saturating_add(1);
     t.check(stale.is_some() != written, "a session that had the old store open writes to the new one or says no");
     let aside = path(store, format!("/replaced-{}", TIME + 9 * DAY).as_str());
-    t.check(Notes::open(aside.as_str())?.get(late)?.is_some(), "what was there before is kept beside it");
+    let mut old = Notes::open(aside.as_str())?;
+    t.check(old.get(late)?.is_some() && old.search(&ask)?.len() == 2 && old.summary().is_ok(), "what was there before is kept beside it, whole");
+    let page = path(dir.as_str(), "/page");
+    back.write_export(page.as_str())?;
+    t.check(Notes::read_export(page.as_str(), path(dir.as_str(), "/from-page").as_str())?.summary()?.next == back.summary()?.next, "an export too knows which ids were given");
     let fresh_place = path(dir.as_str(), "/elsewhere");
     t.check(Notes::put_back(backup, fresh_place.as_str(), TIME)?.heads().len() as u64 == kept, "a backup can go where no store is");
     t.check(error(Notes::put_back(path(dir.as_str(), "/nothing").as_str(), store, TIME)) == Some(Error::NoStore) && Notes::open(store)?.heads().len() == back.heads().len(), "a folder that is no backup changes nothing");

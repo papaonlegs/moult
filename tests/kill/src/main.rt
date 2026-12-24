@@ -1,0 +1,271 @@
+//! One of several processes that write to a store until they are killed, and
+//! the check afterwards. `run.sh` starts and kills them.
+//!
+//!   kill write STORE NAME STEPS     does STEPS random things; one line on
+//!                                   standard output before and after each
+//!   kill check STORE LOGS...        reads those lines and compares
+//!
+//! A line `did` comes after the store has answered, so whatever it says has to
+//! be there afterwards. A line `will` comes before, so it may or may not be.
+
+#![targets("x86_64-linux")]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Write};
+
+use moult_core::show::decimal;
+use moult_core::{Body, Draft, Kind, Place, Trust};
+use moult_store::{Act, Ask, Error, Notes, now};
+
+const DAY: u64 = 86400;
+
+fn text(name: &str, n: u64) -> String {
+    let mut out = String::from("harbor note secret-");
+    out.push_str(name);
+    out.push_str("-");
+    out.push_str(decimal(n).as_str());
+    out.push_str("-end");
+    out
+}
+
+#[unconfined]
+fn say(verb: &str, what: &str, id: u64, n: u64) {
+    let mut out = String::from(verb);
+    out.push_str(" ");
+    out.push_str(what);
+    out.push_str(" ");
+    out.push_str(decimal(id).as_str());
+    out.push_str(" ");
+    out.push_str(decimal(n).as_str());
+    out.push_str("\n");
+    let mut stdout = io::stdout();
+    let _ = stdout.write_all(out.as_bytes());
+    let _ = stdout.flush();
+}
+
+#[derive(Drop)]
+struct Dice {
+    state: u64,
+}
+
+impl Dice {
+    fn below(&mut self, most: u64) -> u64 {
+        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        if most == 0 { 0 } else { (self.state >> 33) % most }
+    }
+}
+
+/// Being kept waiting is no failure here; anything else is.
+#[unconfined]
+fn bad(step: &str, why: &Error) -> bool {
+    match why {
+        Error::Busy => false,
+        Error::Denied(_) => false,
+        _ => {
+            eprintln!("{}: {}", step, why.message());
+            true
+        }
+    }
+}
+
+#[unconfined]
+fn write(dir: &str, name: &str, steps: u64) -> bool {
+    let mut seed: u64 = now();
+    for &byte in name.as_bytes().iter() {
+        seed = seed.wrapping_mul(31).wrapping_add(byte as u64);
+    }
+    let mut dice = Dice { state: seed };
+    let mut notes = match Notes::open(dir) {
+        Ok(notes) => notes,
+        Err(why) => return !bad("open", &why),
+    };
+    let mut mine: Vec<(u64, u64)> = Vec::new();
+    for n in 1..=steps {
+        let time = now();
+        let what = dice.below(40);
+        let some = mine.get(dice.below(mine.len() as u64) as usize).copied();
+        if what == 0 {
+            match notes.forget(name, time) {
+                Ok(_) => {}
+                Err(why) => if bad("forget", &why) { return false; },
+            }
+        } else if what < 3 {
+            match some {
+                Some((id, number)) => {
+                    say("will", "purge", id, number);
+                    match notes.purge(Trust::Agent, name, id, time) {
+                        Ok(()) => say("did", "purge", id, number),
+                        Err(why) => if bad("purge", &why) { return false; },
+                    }
+                }
+                None => {}
+            }
+        } else if what < 5 {
+            match some {
+                Some((id, _)) => match notes.change(Act::Restore, Trust::Agent, name, id, time) {
+                    Ok(()) => {}
+                    Err(why) => if bad("restore", &why) { return false; },
+                },
+                None => {}
+            }
+        } else if what == 5 {
+            let file = format!("# File\n\n{}\n\n{}\n", text(name, n), "the same in all");
+            match notes.bring(name, file.as_str(), name, time, time) {
+                Ok(_) => {}
+                Err(why) => if bad("import", &why) { return false; },
+            }
+        } else if what == 6 {
+            let mut ask = Ask::new("harbor", 20);
+            ask.archived = dice.below(2) == 0;
+            match notes.search(&ask) {
+                Ok(_) => {}
+                Err(why) => if bad("search", &why) { return false; },
+            }
+        } else {
+            // Old enough to be forgotten at once.
+            let mut draft = Draft::new(Kind::Log, name, time.saturating_sub(30 * DAY), Body::new(text(name, n).as_str()));
+            draft.scope = String::from(name);
+            match notes.remember(draft, time) {
+                Ok(saved) => {
+                    say("did", "note", saved.id, n);
+                    mine.push((saved.id, n));
+                }
+                Err(why) => if bad("note", &why) { return false; },
+            }
+        }
+    }
+    true
+}
+
+/// Whether a file under this folder holds one of these texts.
+#[unconfined]
+fn held(dir: &str, parts: &BTreeMap<String, u64>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        out.push(String::from("a folder that can't be read"));
+        return out;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let path = entry.path();
+        let Some(path) = path.to_str() else {
+            continue;
+        };
+        match fs::read(path) {
+            Ok(bytes) => {
+                // Every such text starts and ends the same way.
+                let all = String::from_utf8_lossy(bytes.as_slice()).into_owned();
+                for rest in all.as_str().split("secret-").skip(1) {
+                    match rest.split_once("-end") {
+                        Some((middle, _)) => {
+                            if parts.contains_key(&String::from(middle)) {
+                                out.push(String::from(middle));
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+            Err(_) => {
+                for found in held(path, parts) {
+                    out.push(found);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[unconfined]
+fn check(dir: &str, logs: &Vec<String>) -> Result<bool, Error> {
+    let mut notes = Notes::open(dir)?;
+    // Whatever was cut short is finished by the next write.
+    notes.remember(Draft::new(Kind::Log, "checker", now(), Body::new("The check begins.")), now())?;
+    let _ = notes.summary()?;
+    let mut written: u64 = 0;
+    let mut wrong: u64 = 0;
+    let mut purged: BTreeMap<String, u64> = BTreeMap::new();
+    let mut maybe: BTreeMap<u64, bool> = BTreeMap::new();
+    let mut said: Vec<(String, u64, u64)> = Vec::new();
+    for log in logs.iter() {
+        let name = log.as_str().rsplit_once('/').map_or(log.as_str(), |(_, name)| name);
+        let lines = fs::read_to_string(log.as_str()).unwrap_or(String::new());
+        for line in lines.as_str().lines() {
+            let mut words = line.split(' ');
+            let verb = words.next().unwrap_or("");
+            let what = words.next().unwrap_or("");
+            let id = words.next().unwrap_or("").parse::<u64>().unwrap_or(0);
+            let n = words.next().unwrap_or("").parse::<u64>().unwrap_or(0);
+            if what == "note" {
+                said.push((String::from(name), id, n));
+            } else if what == "purge" {
+                maybe.insert(id, true);
+                if verb == "did" {
+                    let mut key = String::from(name);
+                    key.push_str("-");
+                    key.push_str(decimal(n).as_str());
+                    purged.insert(key, id);
+                }
+            }
+        }
+    }
+    let mut archived: u64 = 0;
+    for (name, id, n) in said.iter() {
+        written = written.saturating_add(1);
+        let note = notes.get(*id)?;
+        let right = match &note {
+            Some(note) => {
+                if note.head.place == Place::Archived {
+                    archived = archived.saturating_add(1);
+                }
+                match &note.body {
+                    Some(body) => body.text == text(name.as_str(), *n) && note.author == *name,
+                    None => note.head.place == Place::Purged && maybe.contains_key(id),
+                }
+            }
+            None => false,
+        };
+        if !right {
+            wrong = wrong.saturating_add(1);
+            println!("lost or changed: #{} of {}", id, name);
+        }
+    }
+    let left = held(dir, &purged);
+    for part in left.iter() {
+        println!("purged and still there: {}", part);
+    }
+    println!(
+        "{} notes acknowledged, {} of them archived, {} purged; {} wrong, {} purged texts left",
+        written, archived, purged.len(), wrong, left.len()
+    );
+    Ok(wrong == 0 && left.is_empty() && written > 0)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let part = |at: usize| match args.get(at) {
+        Some(part) => part.as_str(),
+        None => "",
+    };
+    let good = if part(0) == "write" {
+        write(part(1), part(2), part(3).parse::<u64>().unwrap_or(0))
+    } else if part(0) == "init" {
+        Notes::create(part(1)).is_ok()
+    } else if part(0) == "check" {
+        let logs: Vec<String> = args.iter().skip(2).cloned().collect();
+        match check(part(1), &logs) {
+            Ok(good) => good,
+            Err(why) => {
+                println!("{}", why.message());
+                false
+            }
+        }
+    } else {
+        false
+    };
+    if good { 0 } else { 1 }
+}

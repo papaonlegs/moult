@@ -10,7 +10,7 @@ mod terminal;
 use std::io::{self, Write};
 
 use args::{Args, number};
-use moult_core::show::{decimal, safe};
+use moult_core::show::{date, decimal, safe};
 use moult_core::{Body, Draft, Kind, Trust, USER, full, line};
 use moult_store::{Act, Ask, Brought, Error, Notes, now};
 use sample::Dice;
@@ -36,6 +36,9 @@ const USAGE: &str = "moult: notes that agents share
   moult files                      list imported files and what waits for sign-off
   moult sign FILE                  its imported notes may go in time
   moult export FOLDER              write every note as Markdown into a new folder
+  moult doctor                     say whether the store is whole, and store what
+                                   waited for its repair; --into FOLDER saves what
+                                   can be read of a damaged one
   moult check                      read everything, and say what is there
   moult backup FOLDER              write a copy into a new folder
   moult mcp                        serve the tools on standard input and output
@@ -523,6 +526,54 @@ fn files(given: Vec<String>) -> Result<(), Stop> {
 }
 
 #[unconfined]
+fn doctor(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir", "--into"]).map_err(Stop::Usage)?;
+    if !args.rest.is_empty() {
+        return Err(usage("doctor takes only options"));
+    }
+    let dir = folder(&args)?;
+    let notes = Notes::open_anyway(dir.as_str()).map_err(failed)?;
+    if !notes.is_damaged() {
+        let mut notes = open(&args)?;
+        let done = notes.replay(now()).map_err(failed)?;
+        let mut out = String::from("The store is whole: ");
+        out.push_str(notes.summary().map_err(failed)?.line().as_str());
+        out.push_str(".\n");
+        if done.stored > 0 || done.refused > 0 {
+            out.push_str("Notes that waited for this: ");
+            out.push_str(decimal(done.stored).as_str());
+            out.push_str(" stored, ");
+            out.push_str(decimal(done.refused).as_str());
+            out.push_str(" refused and kept in the folder `queue`.\n");
+        }
+        say(out.as_str());
+        return Ok(());
+    }
+    let mut out = String::from("The store is damaged. It can be read up to its last whole write, of ");
+    out.push_str(date(notes.last_write().map_err(failed)?).as_str());
+    out.push_str(": ");
+    out.push_str(decimal(notes.heads().len() as u64).as_str());
+    out.push_str(" notes.\n");
+    match args.option("--into") {
+        Some(to) => {
+            let later = notes.salvage(to).map_err(failed)?;
+            out.push_str("They are a whole store now in ");
+            out.push_str(safe(to, false).as_str());
+            out.push_str(".\n");
+            if later > 0 {
+                out.push_str("Notes found after the damage, in after-damage.md there: ");
+                out.push_str(decimal(later).as_str());
+                out.push_str(". They are not in that store.\n");
+            }
+            out.push_str("Compare it with the last backup, then run `moult restore` on the better one at a terminal.\n");
+        }
+        None => out.push_str("`moult doctor --into FOLDER` saves them; nothing is changed in place.\n"),
+    }
+    say(out.as_str());
+    Err(Stop::Failed(String::from("the store is damaged")))
+}
+
+#[unconfined]
 fn export(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
     let Some(to) = args.only() else {
@@ -717,6 +768,7 @@ fn run() -> Result<(), Stop> {
         "unarchive" => put_back(rest),
         "import" => bring(rest),
         "files" => files(rest),
+        "doctor" => doctor(rest),
         "export" => export(rest),
         "restore" => put_store_back(rest),
         "archive" => put_away(rest),

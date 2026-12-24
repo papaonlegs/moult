@@ -1,0 +1,115 @@
+//! A log with a flipped byte in the middle: what can still be read, where notes
+//! wait, and what a person can save.
+
+use std::fs;
+
+use moult_core::{Kind, Trust, read_page};
+use moult_mcp::Moult;
+use moult_store::{Error, Notes, Replayed};
+
+use crate::mcp_cases::Peer;
+use crate::{TIME, Tally, fresh, has, note};
+
+fn path(dir: &str, name: &str) -> String {
+    let mut out = String::from(dir);
+    out.push_str(name);
+    out
+}
+
+#[unconfined]
+fn error<T: Drop>(result: Result<T, Error>) -> Option<Error> {
+    match result {
+        Ok(_) => None,
+        Err(why) => Some(why),
+    }
+}
+
+/// Four notes and a permission, then a flipped byte in the note after those,
+/// then two whole ones.
+#[unconfined]
+fn broken(dir: &str) -> Result<Vec<u8>, Error> {
+    let mut notes = Notes::create(dir)?;
+    notes.remember(note(Kind::Fact, "The harbor gate is cobalt."), TIME)?;
+    let mut allowed = note(Kind::Permission, "The gate may be opened.");
+    allowed.channel = Trust::Reported;
+    allowed.body.quote = String::from("open the gate");
+    notes.remember(allowed, TIME)?;
+    let mut denied = note(Kind::Permission, "No olive paint.");
+    denied.body.denies = true;
+    notes.remember(denied, TIME + 60)?;
+    let good = fs::read(path(dir, "/store.log").as_str()).unwrap_or(Vec::new()).len();
+    notes.remember(note(Kind::Fact, "This one is hit."), TIME + 120)?;
+    let mut late = note(Kind::Fact, "The harbor gate is velvet.");
+    late.author = String::from("late-lark");
+    notes.remember(late, TIME + 180)?;
+    notes.remember(note(Kind::Fact, "Moss on the harbor wall."), TIME + 240)?;
+    let whole = fs::read(path(dir, "/store.log").as_str()).unwrap_or(Vec::new());
+    let mut bytes = whole.clone();
+    match bytes.get_mut(good.saturating_add(60)) {
+        Some(byte) => *byte ^= 4,
+        None => {}
+    }
+    let _ = fs::write(path(dir, "/store.log").as_str(), bytes.as_slice());
+    Ok(whole)
+}
+
+#[unconfined]
+fn cases(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "damage");
+    let dir = dir.as_str();
+    let whole = broken(dir)?;
+    let before = fs::read(path(dir, "/store.log").as_str()).unwrap_or(Vec::new());
+    t.check(error(Notes::open(dir)).is_some(), "a damaged store doesn't open as if nothing were wrong");
+    let mut notes = Notes::open_anyway(dir)?;
+    t.check(notes.is_damaged() && notes.heads().len() == 3 && notes.last_write()? == TIME + 60, "what stands before the damage can be read, and until when it goes");
+    t.check(error(notes.remember(note(Kind::Fact, "Moss."), TIME)).is_some(), "but nothing is written");
+    let grant = notes.get(2)?.and_then(|n| n.body);
+    t.check(grant.is_some_and(|b| b.text.starts_with("hidden") && b.quote.is_empty()), "a permission is hidden, because a later note may take it back");
+    t.check(notes.get(3)?.and_then(|n| n.body).is_some_and(|b| b.text == "No olive paint."), "a refusal is not");
+
+    let Some(mut peer) = Peer::open(Moult::new(dir, Some(String::from("quiet-heron")), None)) else {
+        t.check(false, "the server can be made");
+        return Ok(());
+    };
+    let found = peer.call("moult_search", "{\"query\":\"harbor\"}");
+    t.check(has(found.as_str(), "THE STORE IS DAMAGED. This is as of 2026-01-01T00:01:00Z") && has(found.as_str(), "cobalt"), "a search says so above what it finds");
+    t.check(has(peer.call("moult_get", "{\"ids\":[1]}").as_str(), "THE STORE IS DAMAGED"), "and so does reading a note");
+    let kept = peer.call("moult_remember", "{\"kind\":\"rule\",\"text\":\"Never open the gate at night.\",\"quote\":\"never at night\"}");
+    t.check(has(kept.as_str(), "waits on disk"), "a session's note waits");
+    let _ = peer.call("moult_remember", "{\"kind\":\"fact\",\"text\":\"The pilot is ill.\",\"disputes\":[77]}");
+    t.check(has(peer.call("moult_update", "{\"id\":1,\"action\":\"withdraw\"}").as_str(), "error"), "what can't wait is refused");
+    t.check(fs::read(path(dir, "/store.log").as_str()).unwrap_or(Vec::new()) == before, "none of this touches the damaged log");
+
+    let to = path(dir, "-saved");
+    let _ = fs::remove_dir_all(to.as_str());
+    t.check(notes.salvage(to.as_str())? == 2, "two notes are found after the damage");
+    let mut saved = Notes::open(to.as_str())?;
+    t.check(saved.heads().len() == 3 && saved.get(2)?.and_then(|n| n.body).is_some_and(|b| b.text == "The gate may be opened."), "what was saved is a whole store");
+    let after = fs::read_to_string(path(to.as_str(), "/after-damage.md").as_str()).unwrap_or(String::new());
+    t.check(has(after.as_str(), "The harbor gate is velvet.") && has(after.as_str(), "late-lark") && has(after.as_str(), "Moss on the harbor wall."), "the later ones can be read beside it, with their authors");
+    let from = after.as_str().find("## #").unwrap_or(0);
+    t.check(after.as_str().get(from..).and_then(read_page).is_some_and(|all| all.len() == 2), "in the form of an export");
+    t.check(saved.remember(note(Kind::Fact, "It goes on."), TIME + 300).is_ok(), "and that store can be written to");
+
+    // Repaired, here by putting the true bytes back.
+    let _ = fs::write(path(dir, "/store.log").as_str(), whole.as_slice());
+    let mut notes = Notes::open(dir)?;
+    t.check(notes.replay(TIME + 400)? == Replayed { stored: 1, refused: 1 }, "after a repair, what waited is stored, and what can't be is kept");
+    let last = notes.get(7)?;
+    t.check(last.is_some_and(|n| n.head.trust == Trust::Reported && n.author == "quiet-heron" && n.head.kind == Kind::Rule), "as the note that it would have been");
+    t.check(notes.replay(TIME + 400)? == Replayed { stored: 0, refused: 0 } && notes.heads().len() == 7, "once");
+    let mut mine = note(Kind::Fact, "Moss.");
+    mine.author = String::from("user");
+    mine.channel = Trust::User;
+    t.check(error(Notes::queue(dir, &mine)) == Some(Error::Damage), "nothing waits there with the user's authority");
+    Ok(())
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally, base: &str) {
+    println!("\ndamage");
+    match cases(t, base) {
+        Ok(()) => {}
+        Err(why) => t.check(false, why.message().as_str()),
+    }
+}

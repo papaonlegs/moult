@@ -10,13 +10,22 @@ use crate::{Tally, fresh, has};
 const START: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"cases","version":"1"}}}"#;
 
 #[derive(Drop)]
-struct Peer {
+pub struct Peer {
     server: Server,
     session: Session,
     tools: Moult,
 }
 
 impl Peer {
+    /// A client that is past the greeting.
+    #[unconfined]
+    pub fn open(tools: Moult) -> Option<Peer> {
+        let mut peer = Peer { server: server()?, session: Session::new(), tools };
+        let _ = peer.send(START);
+        let _ = peer.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        Some(peer)
+    }
+
     #[unconfined]
     fn send(&mut self, message: &str) -> String {
         match handle_message(&self.server, &mut self.session, &mut self.tools, &CallContext::empty(), message.as_bytes()) {
@@ -27,7 +36,7 @@ impl Peer {
 
     /// Calls a tool. Gives the text of its result, after "error: " if it is one.
     #[unconfined]
-    fn call(&mut self, tool: &str, arguments: &str) -> String {
+    pub fn call(&mut self, tool: &str, arguments: &str) -> String {
         let mut message = String::from(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":""#);
         message.push_str(tool);
         message.push_str(r#"","arguments":"#);

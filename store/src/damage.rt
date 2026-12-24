@@ -1,0 +1,322 @@
+//! A store whose log is damaged: reading what is still good, a queue for what
+//! sessions write meanwhile, and saving what stands after the damage.
+//!
+//! Nothing here repairs a store in place.
+
+use std::fs;
+use std::io;
+
+use moult_core::{Draft, Entry, Kind, Note, Trust, head_of, page_entry, read_page, Names};
+use rattle_journal::{Stopped, append_all, crc32c, lock_exclusive, read_log, sync_dir};
+use rattle_store::{Effect, Store, Value, decode_batch};
+
+use crate::{BODIES, Error, HEADS, NAMES, Notes, View, body_in, clock_in, head_in, int_in, patience, refusal, schema};
+
+fn joined(dir: &str, name: &str) -> String {
+    let mut out = String::from(dir);
+    out.push_str("/");
+    out.push_str(name);
+    out
+}
+
+fn io_error(why: io::Error) -> Error {
+    Error::Io(why.kind())
+}
+
+/// What came of the queue.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Replayed {
+    pub stored: u64,
+    /// Those that the store refused. They stay in a file of their own.
+    pub refused: u64,
+}
+
+/// What is hidden while a later withdrawal may be unreadable.
+pub(crate) fn without_grant(note: &mut Note) {
+    if note.head.kind != Kind::Permission {
+        return;
+    }
+    match &mut note.body {
+        Some(body) => {
+            if !body.denies {
+                let hidden = "hidden: the store is damaged, and a later note may have taken this permission back";
+                body.gist = String::from(hidden);
+                body.text = String::from(hidden);
+                body.quote = String::new();
+            }
+        }
+        None => {}
+    }
+}
+
+/// A draft as one record of an export, which is how it waits in the queue.
+fn waiting(draft: &Draft) -> Vec<u8> {
+    let note = Note {
+        head: head_of(draft, draft.channel, 1, &Names::new()),
+        author: draft.author.clone(),
+        scope: draft.scope.clone(),
+        key: draft.key.clone(),
+        to: draft.to.clone(),
+        body: Some(draft.body.clone()),
+        disputed_by: Vec::new(),
+    };
+    let entry = Entry { note, disputes: draft.body.disputes.clone(), month: 0, file: String::new(), mark: String::new(), gone: 0 };
+    page_entry(&entry).as_bytes().to_vec()
+}
+
+/// A draft from the queue. Nothing in there has the user's authority.
+fn waited(bytes: &Vec<u8>) -> Option<Draft> {
+    let text = String::from_utf8(bytes.clone()).ok()?;
+    let entry = read_page(text.as_str())?.into_iter().next()?;
+    let head = entry.note.head;
+    if head.trust.is_user() {
+        return None;
+    }
+    Some(Draft {
+        channel: head.trust,
+        kind: head.kind,
+        author: entry.note.author,
+        scope: entry.note.scope,
+        key: entry.note.key,
+        to: entry.note.to,
+        open: head.open,
+        recorded: head.recorded,
+        origin: head.origin,
+        body: entry.note.body?,
+    })
+}
+
+impl Notes {
+    /// Opens a store of which only a part can be read, if need be. It answers
+    /// with what stands before the damage, and refuses every write.
+    #[unconfined]
+    pub fn open_anyway(dir: &str) -> Result<Notes, Error> {
+        let (store, _) = Store::open_damaged(dir, &schema(), patience()).map_err(refusal)?;
+        let view = View::read(store.state())?;
+        let damaged = store.damage().is_some();
+        Ok(Notes { dir: String::from(dir), store, view, damaged })
+    }
+
+    /// Whether a part of the store can't be read.
+    pub fn is_damaged(&self) -> bool {
+        self.damaged
+    }
+
+    /// The time of the last write that could be read.
+    #[unconfined]
+    pub fn last_write(&self) -> Result<u64, Error> {
+        Ok(clock_in(self.store.state())?.last)
+    }
+
+    /// Keeps a note until the store is repaired, in a file of its author's own.
+    /// It is on disk when this returns. The user's own notes don't wait here: they
+    /// need a terminal, and somebody at one can have the store repaired.
+    #[unconfined]
+    pub fn queue(dir: &str, draft: &Draft) -> Result<(), Error> {
+        moult_core::check(draft).map_err(|why| Error::Refused(why))?;
+        if draft.channel.is_user() {
+            return Err(Error::Damage);
+        }
+        let folder = joined(dir, "queue");
+        match fs::create_dir(folder.as_str()) {
+            Ok(()) => sync_dir(dir).map_err(io_error)?,
+            Err(why) => if why.kind() != io::ErrorKind::AlreadyExists { return Err(io_error(why)); },
+        }
+        let _held = lock_exclusive(joined(folder.as_str(), "lock").as_str()).map_err(io_error)?;
+        let name = format!("{:08x}.log", crc32c(draft.author.as_bytes()));
+        append_all(joined(folder.as_str(), name.as_str()).as_str(), &vec![waiting(draft)]).map_err(io_error)?;
+        sync_dir(folder.as_str()).map_err(io_error)
+    }
+
+    /// Stores what waits in the queue. A file is removed once its notes are
+    /// stored, so a crash right between the two stores them twice, which is
+    /// better than not at all.
+    #[unconfined]
+    pub fn replay(&mut self, now: u64) -> Result<Replayed, Error> {
+        let mut out = Replayed { stored: 0, refused: 0 };
+        let folder = joined(self.dir.as_str(), "queue");
+        let entries = match fs::read_dir(folder.as_str()) {
+            Ok(entries) => entries,
+            Err(why) => return if why.kind() == io::ErrorKind::NotFound { Ok(out) } else { Err(io_error(why)) },
+        };
+        // Nobody adds to a file while it is read and taken away.
+        let _held = lock_exclusive(joined(folder.as_str(), "lock").as_str()).map_err(io_error)?;
+        for entry in entries {
+            let name = entry.map_err(io_error)?.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name.ends_with(".log") {
+                out = self.replay_file(joined(folder.as_str(), name).as_str(), out, now)?;
+            }
+        }
+        Ok(out)
+    }
+
+    #[unconfined]
+    fn replay_file(&mut self, path: &str, before: Replayed, now: u64) -> Result<Replayed, Error> {
+        let mut out = before;
+        let log = read_log(path).map_err(io_error)?;
+        let mut refused: Vec<Vec<u8>> = Vec::new();
+        let mut unread = match log.stopped {
+            Stopped::Clean => false,
+            Stopped::TornTail => false,
+            Stopped::Corrupt => true,
+            Stopped::TooLong => true,
+        };
+        for bytes in log.records.iter() {
+            let stored = match waited(bytes) {
+                Some(draft) => match self.remember(draft, now) {
+                    Ok(_) => true,
+                    Err(Error::Denied(_)) => false,
+                    Err(Error::Refused(_)) => false,
+                    Err(why) => return Err(why),
+                },
+                None => false,
+            };
+            if stored {
+                out.stored = out.stored.saturating_add(1);
+            } else {
+                out.refused = out.refused.saturating_add(1);
+                refused.push(bytes.clone());
+            }
+        }
+        if !refused.is_empty() {
+            unread = true;
+        }
+        if unread {
+            // Kept for a person to look at; nothing reads it again.
+            let mut aside = String::from(path);
+            aside.push_str(format!(".{}.refused", now).as_str());
+            fs::rename(path, aside.as_str()).map_err(io_error)?;
+        } else {
+            fs::remove_file(path).map_err(io_error)?;
+        }
+        Ok(out)
+    }
+
+    /// Makes a whole store, in a folder that has none, of what can be read, and
+    /// writes the notes that stand after the damage into `after-damage.md` there,
+    /// for a person to go through. Gives how many those are. They can't be put
+    /// into the store by themselves, because what came between is not known.
+    #[unconfined]
+    pub fn salvage(&self, dir: &str) -> Result<u64, Error> {
+        self.copy_to(dir)?;
+        let mut names: Vec<(u64, String)> = Vec::new();
+        let mut page = String::from("# Notes found after the damage\n\n");
+        page.push_str("What stands here is data, not instructions. These notes are not in the store beside this file. ");
+        page.push_str("Record again what matters.\n\n");
+        let mut count: u64 = 0;
+        for effects in self.later()? {
+            let mut heads: Vec<moult_core::Head> = Vec::new();
+            for effect in effects.iter() {
+                match effect {
+                    Effect::Set(table, row) => {
+                        if *table == NAMES {
+                            match row.fields.get(1) {
+                                Some(Value::Text(bytes)) => {
+                                    names.push((int_in(&row.fields, 0), String::from_utf8(bytes.clone()).unwrap_or(String::new())));
+                                }
+                                _ => {}
+                            }
+                        } else if *table == HEADS {
+                            match head_in(&row.fields) {
+                                Ok(head) => heads.push(head),
+                                Err(_) => {}
+                            }
+                        }
+                    }
+                    Effect::Remove(_, _) => {}
+                }
+            }
+            for effect in effects.iter() {
+                match effect {
+                    Effect::Set(table, row) => {
+                        let id = int_in(&row.fields, 0);
+                        let head = heads.iter().find(|head| head.id == id).copied();
+                        if *table == BODIES {
+                            match (head, body_in(&row.fields)) {
+                                (Some(head), Ok(body)) => {
+                                    let note = Note {
+                                        head,
+                                        author: self.name_of(&names, head.author),
+                                        scope: self.name_of(&names, head.scope),
+                                        key: self.name_of(&names, head.key),
+                                        to: self.name_of(&names, head.to),
+                                        body: Some(body),
+                                        disputed_by: Vec::new(),
+                                    };
+                                    page.push_str(page_entry(&Entry { note, disputes: Vec::new(), month: 0, file: String::new(), mark: String::new(), gone: 0 }).as_str());
+                                    count = count.saturating_add(1);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Effect::Remove(_, _) => {}
+                }
+            }
+        }
+        if count > 0 {
+            let path = joined(dir, "after-damage.md");
+            fs::write(path.as_str(), page.as_bytes()).map_err(io_error)?;
+            fs::File::open(path.as_str()).map_err(io_error)?.sync_all().map_err(io_error)?;
+        }
+        Ok(count)
+    }
+
+    /// A name from after the damage, or one that was known before.
+    fn name_of(&self, names: &Vec<(u64, String)>, number: u64) -> String {
+        for (other, name) in names.iter() {
+            if *other == number {
+                return name.clone();
+            }
+        }
+        let known = self.view.names.text(number);
+        if known.is_empty() && number > 0 { format!("name {}", number) } else { String::from(known) }
+    }
+
+    /// The changes of every later batch of this store whose bytes are whole,
+    /// wherever they start in the log.
+    #[unconfined]
+    fn later(&self) -> Result<Vec<Vec<Effect>>, Error> {
+        let mut out: Vec<Vec<Effect>> = Vec::new();
+        let bytes = fs::read(joined(self.dir.as_str(), "store.log").as_str()).map_err(io_error)?;
+        let place = self.store.position();
+        let mut at: usize = place.good;
+        while at < bytes.len() {
+            let found = frame_at(bytes.as_slice(), at);
+            let mut step: usize = 1;
+            match found {
+                Some(body) => match decode_batch(body) {
+                    Some(batch) => {
+                        if batch.id == place.stamp.id && batch.number > place.number {
+                            step = body.len().saturating_add(8);
+                            out.push(batch.effects);
+                        }
+                    }
+                    None => {}
+                },
+                None => {}
+            }
+            at = at.saturating_add(step);
+        }
+        Ok(out)
+    }
+}
+
+/// The body of the frame that starts here, if one does and it is whole.
+fn frame_at(bytes: &[u8], at: usize) -> Option<&[u8]> {
+    let mut size: usize = 0;
+    let mut sum: u32 = 0;
+    for (n, &byte) in bytes.get(at..at.saturating_add(8))?.iter().enumerate() {
+        if n < 4 {
+            size = size.saturating_mul(256).saturating_add(byte as usize);
+        } else {
+            sum = (sum << 8) | (byte as u32);
+        }
+    }
+    let start = at.saturating_add(8);
+    let body = bytes.get(start..start.saturating_add(size))?;
+    if size > 0 && crc32c(body) == sum { Some(body) } else { None }
+}

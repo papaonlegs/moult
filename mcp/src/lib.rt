@@ -9,7 +9,7 @@
 
 use mcp_core::{Annotations, CallOutcome, Json, RegisterError, Server, ServerInfo, Tool, ToolResult};
 use mcp_io::{CallContext, Tools, serve_stdio};
-use moult_core::show::decimal;
+use moult_core::show::{date, decimal};
 use moult_core::{Body, Draft, Kind, Note, Trust, full, gist_of, line};
 use moult_store::{Act, Ask, Error, Notes, now};
 
@@ -73,7 +73,41 @@ impl Moult {
                 // Such as a store put back from a backup. Read what is there now.
                 Err(_) => Notes::open(self.dir.as_str()).map_err(|why| why.message()),
             },
-            None => Notes::open(self.dir.as_str()).map_err(|why| why.message()),
+            None => {
+                let mut notes = Notes::open(self.dir.as_str()).map_err(|why| why.message())?;
+                // What sessions wrote while the store was damaged.
+                let _ = notes.replay(now()).map_err(|why| why.message())?;
+                Ok(notes)
+            }
+        }
+    }
+
+    /// The store for reading, and what to say first. If a part of it can't be
+    /// read, this is what stood before that part.
+    #[unconfined]
+    fn readable(&mut self) -> Result<(Notes, String), String> {
+        let why = match self.current() {
+            Ok(notes) => return Ok((notes, String::new())),
+            Err(why) => why,
+        };
+        let Ok(notes) = Notes::open_anyway(self.dir.as_str()) else {
+            return Err(why);
+        };
+        if !notes.is_damaged() {
+            return Err(why);
+        }
+        let mut stamp = String::from("THE STORE IS DAMAGED. This is as of ");
+        stamp.push_str(date(notes.last_write().map_err(|why| why.message())?).as_str());
+        stamp.push_str("; later notes can't be read. Tell the user to run `moult doctor`.\n");
+        Ok((notes, stamp))
+    }
+
+    /// Whether the store is there and a part of it can't be read.
+    #[unconfined]
+    fn is_damaged(&self) -> bool {
+        match Notes::open_anyway(self.dir.as_str()) {
+            Ok(notes) => notes.is_damaged(),
+            Err(_) => false,
         }
     }
 
@@ -127,7 +161,18 @@ impl Moult {
     fn remember(&mut self, arguments: &Json) -> Result<String, String> {
         let time = now();
         let draft = self.draft(arguments, time)?;
-        let mut notes = self.current()?;
+        let mut notes = match self.current() {
+            Ok(notes) => notes,
+            Err(why) => {
+                if !self.is_damaged() {
+                    return Err(why);
+                }
+                Notes::queue(self.dir.as_str(), &draft).map_err(|why| why.message())?;
+                return Ok(String::from(
+                    "THE STORE IS DAMAGED. This note waits on disk without an id and is stored once the store is repaired. Tell the user to run `moult doctor`.",
+                ));
+            }
+        };
         let saved = match notes.remember(draft, time) {
             Ok(saved) => saved,
             Err(why) => {
@@ -197,19 +242,19 @@ impl Moult {
                 None => return Err(String::from("there is no such kind")),
             }
         }
-        let mut notes = self.current()?;
+        let (mut notes, mut out) = self.readable()?;
         let found = notes.search(&ask).map_err(|why| why.message())?;
-        self.notes = Some(notes);
-        if found.is_empty() {
-            return Ok(String::from("No note matches."));
+        if !notes.is_damaged() {
+            self.notes = Some(notes);
         }
-        Ok(lines(&found, now()))
+        out.push_str(if found.is_empty() { "No note matches." } else { "" });
+        out.push_str(lines(&found, now()).as_str());
+        Ok(out)
     }
 
     #[unconfined]
     fn get(&mut self, arguments: &Json) -> Result<String, String> {
-        let notes = self.current()?;
-        let mut out = String::new();
+        let (notes, mut out) = self.readable()?;
         match arguments.get("ids") {
             Some(Json::Array(ids)) => {
                 for id in ids.iter() {
@@ -218,7 +263,9 @@ impl Moult {
             }
             _ => {}
         }
-        self.notes = Some(notes);
+        if !notes.is_damaged() {
+            self.notes = Some(notes);
+        }
         Ok(out)
     }
 }
