@@ -16,6 +16,7 @@ pub mod draft;
 pub mod forget;
 pub mod frame;
 pub mod head;
+pub mod hook;
 pub mod moves;
 pub mod names;
 pub mod record;

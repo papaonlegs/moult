@@ -6,6 +6,8 @@ from RattleGenerated.Prelude use Err, Ok, Result
 from Rattle.moult_core.types use
     Accepted, Refused, decide-Answer as Answer,
     Confirmed, Found, News, Owed, Told, brief-Class as Class, brief-Item as Item,
+    Fixed, Number, Said, draft-Note as Note, hook-Part as Part, hook-Words as Words, record-Body as Body,
+    show-Line as Line,
     Agent, Archived, Correction, Decision, Fact, Here, Imported, Log, Outside, Permission, Pointer,
     Promise, Purged, Question, Reported, Rule, Status, Summary, User, Written, head-Head as Head,
     head-Origin as Origin, head-Place as Place, head-Trust as Trust, head-Writer as Writer,
@@ -425,3 +427,67 @@ fence text = larger 3 (longest_run tick text + 1)
 abbrev pub framed : List ℕ → List ℕ
 framed text =
     copies (fence text) tick ++ (10 ∷ (text ++ (10 ∷ (copies (fence text) tick ++ [ 10 ]))))
+
+-- ---- What a list shows of a record
+
+-- The gist of a record, or nothing if its text is gone.
+abbrev pub gist_in : Option Body → List ℕ
+gist_in none = []
+gist_in (some body) = body.gist
+
+-- A time to end at is set and has come.
+abbrev pub is_past : (until now : ℕ) → Bool
+is_past until now = not (eqb until 0) && leb until now
+
+abbrev pub is_expired : Option Body → (now : ℕ) → Bool
+is_expired none now = false
+is_expired (some body) now = is_past body.until now
+
+-- A line holds what the record holds: its head (with the id, the kind, the trust, the time it was
+-- recorded and where it came from), its author and its gist. And it says whether the record's
+-- time is over.
+abbrev pub LineOf : Note → (now : ℕ) → Line → Type 0
+LineOf note now line =
+    (line.head ≡ note.head)
+    × (line.author ≡ note.author)
+    × (line.gist ≡ gist_in note.body)
+    × (line.expired ≡ is_expired note.body now)
+
+-- ---- What a hook prints
+
+-- What holds of the value, if there is one.
+abbrev pub WhenSome : {T : Type 0} → Option T → (T → Type 0) → Type 0
+WhenSome (some value) P = P value
+WhenSome none _ = Unit {0}
+
+abbrev pub text_in : Option Body → Option (List ℕ)
+text_in none = none
+text_in (some body) = some body.text
+
+-- The words are the text of the record, which has the user's trust and is current.
+abbrev pub Says : Note → Words → Type 0
+Says note words =
+    (note.head.trust ≡ User)
+    × (is_current note.head ≡ true)
+    × (words.id ≡ note.head.id)
+    × (text_in note.body ≡ some words.text)
+
+-- The words are those of a record of the list that has the user's trust and is current.
+abbrev pub UsersOwn : List Note → Words → Type 0
+UsersOwn notes words = (note : Note) × In note notes × Says note words
+
+-- A part is words of the hook's own, a number, or the words of a record.
+abbrev pub word_of : Part → List Words
+word_of (Fixed _) = []
+word_of (Number _) = []
+word_of (Said words) = [ words ]
+
+-- All the words of records in a list of parts.
+abbrev pub words_of : List Part → List Words
+words_of [] = []
+words_of (part ∷ rest) = word_of part ++ words_of rest
+
+-- The words are as they were, or one record's words were added, and they are that record's.
+abbrev pub Grown : Note → (before after : List Words) → Type 0
+Grown note before after =
+    (after ≡ before) ⊎ ((words : Words) × Says note words × (after ≡ before ++ [ words ]))

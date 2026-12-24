@@ -7,12 +7,14 @@ from Rattle.moult_core.crate.proofs.Budget use
     by_class-in, first-shown, fits-end, fits-or-misses, fits-step, fits-within, five, misses-end, misses-step
 from Rattle.moult_core.crate.proofs.Fence use
     copies-end, copies-step, fence-large, fence-small, framed-built, framed-closed
-from Rattle.moult_core.crate.proofs.Lists use keep-end, keep-step
+from Rattle.moult_core.crate.proofs.Lists use each-push, keep-end, keep-step
+from Rattle.moult_core.crate.proofs.Parts use words-append
 from Rattle.moult_core.specs use
-    In, by_class, copies, fence, fits, is_class, larger, longest_run, misses, of_class, tick, total
-from Rattle.moult_core.types use Confirmed, Found, News, Owed, Told, brief-Item as Item
+    Each, In, UsersOwn, by_class, copies, fence, fits, is_class, larger, longest_run, misses, of_class, tick,
+    total, words_of
+from Rattle.moult_core.types use Confirmed, Fixed, Found, News, Number, Owed, Said, Told, brief-Item as Item
 from Prim.Native.Nat use ◌+◌, ◌≤◌
-from std.List use [], ◌++◌, ◌∷◌
+from std.List use [], append-nil, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -146,3 +148,55 @@ frame-push_framed-returns known =
 
 pub frame-push_framed-returns-clause-closed : needs.frame-push_framed-returns-clause-closed-goal {𝓁}
 frame-push_framed-returns-clause-closed known = framed-closed known.args.text.now
+
+-- ---- The hook: a part that is no record's words adds none
+
+pub hook-fixed-returns : needs.hook-fixed-returns-goal {𝓁}
+hook-fixed-returns known =
+    ap words_of known.push.ensures.value
+    ∙ words-append known.args.out.old [ Fixed known.args.label ]
+    ∙ append-nil (words_of known.args.out.old)
+
+pub hook-number-returns : needs.hook-number-returns-goal {𝓁}
+hook-number-returns known =
+    ap words_of known.push.ensures.value
+    ∙ words-append known.args.out.old [ Number known.args.n ]
+    ∙ append-nil (words_of known.args.out.old)
+
+pub hook-said-returns : needs.hook-said-returns-goal {𝓁}
+hook-said-returns known =
+    ap words_of known.push.ensures.value ∙ words-append known.args.out.old [ Said known.args.words ]
+
+-- ---- The hook: every record's words in it are those of a record of the list that has the user's
+-- trust and is current
+
+pub hook-said_parts-loop-note-init : needs.hook-said_parts-loop-note-init-goal {𝓁}
+hook-said_parts-loop-note-init known =
+    (elim known.if-not-is_empty.branch [
+       | inl way ↦
+           subst (λ list. Each (UsersOwn known.args.notes.now) list)
+             (sym (ap words_of way.out-is ∙ way.fixed.ensures.value ∙ ap words_of known.new-out.ensures.value))
+             tt
+       | inr way ↦
+           subst (λ list. Each (UsersOwn known.args.notes.now) list)
+             (sym (ap words_of (way.out-is ∙ known.new-out.ensures.value))) tt
+     ],
+     λ x here. subst (λ list. In x list) known.into_iter.ensures.value here)
+
+pub hook-said_parts-loop-note-preserved : needs.hook-said_parts-loop-note-preserved-goal {𝓁}
+hook-said_parts-loop-note-preserved known =
+    let step = rw known.in-Some.is at known.next.ensures.value.lower in
+    let note = known.in-Some.field-0.now in
+    let notes = known.args.notes.now in
+    (elim known.add_said.ensures.value [
+       | inl same ↦ subst (λ list. Each (UsersOwn notes) list) (sym same) known.loop-note.invariant.0
+       | inr grew ↦
+           subst (λ list. Each (UsersOwn notes) list) (sym grew.2)
+             (each-push (UsersOwn notes) (words_of known.loop-note.out) grew.0 known.loop-note.invariant.0
+               (note, known.loop-note.invariant.1 note (subst (λ list. In note list) (sym step) (inl refl)),
+                grew.1))
+     ],
+     λ x later. known.loop-note.invariant.1 x (subst (λ list. In x list) (sym step) (inr later)))
+
+pub hook-said_parts-returns : needs.hook-said_parts-returns-goal {𝓁}
+hook-said_parts-returns known = known.loop-note.invariant.0

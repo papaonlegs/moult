@@ -1,10 +1,18 @@
 //! Records as text, for the terminal and for tools alike.
+//!
+//! What the store itself wrote of a record stands on a line of its own: the
+//! id, the kind, the trust, times and marks. Everything that was stored as
+//! text (author, scope, key, addressee, gist, source, quote and the text)
+//! comes below it in a frame, with every character that could move a cursor,
+//! hide a letter or turn the direction of writing spelled out. It is escaped
+//! first and the fence is measured afterwards, on the bytes that are printed.
 
 use rattle_time::format_rfc3339;
 
 use crate::draft::Note;
-use crate::head::{Origin, Place, closes};
-use crate::record::{Kind, is_control};
+use crate::frame::push_framed;
+use crate::head::{Head, Origin, Place, closes};
+use crate::record::{Body, Kind, is_control};
 
 /// The decimal digits of `n`.
 pub fn decimal(n: u64) -> String {
@@ -31,7 +39,7 @@ pub fn age(now: u64, then: u64) -> String {
 /// Adds a text with every character that could move a cursor, hide a letter or
 /// turn the direction of writing spelled out as `\u{..}`. Line ends and tabs stay
 /// if `lines` is set.
-fn push_safe(out: &mut String, text: &str, lines: bool) {
+pub(crate) fn push_safe(out: &mut String, text: &str, lines: bool) {
     for c in text.chars() {
         if lines && (c == '\n' || c == '\t') {
             out.push(c);
@@ -69,10 +77,98 @@ fn push_ids(out: &mut String, label: &str, ids: &Vec<u64>) {
     }
 }
 
+/// The gist of a record, or nothing if its text is gone.
+fn gist_in(body: &Option<Body>) -> String
+    ensures { result ≡ specs.gist_in body.now }
+{
+    match body {
+        Some(body) => body.gist.clone(),
+        None => String::new(),
+    }
+}
+
+/// Whether a time to end at is set and has come.
+pub fn is_past(until: u64, now: u64) -> bool
+    ensures { result ≡ specs.is_past until now }
+{
+    if until == 0 {
+        return false;
+    }
+    until <= now
+}
+
+/// Whether a record's time is over.
+pub fn is_expired(body: &Option<Body>, now: u64) -> bool
+    ensures { result ≡ specs.is_expired body.now now }
+{
+    match body {
+        Some(body) => is_past(body.until, now),
+        None => false,
+    }
+}
+
+fn is_denied(body: &Option<Body>) -> bool {
+    match body {
+        Some(body) => body.denies,
+        None => false,
+    }
+}
+
+/// What a list shows of one record. Its fields are private and only
+/// `Line::of` makes one, so a line can say nothing of a record but what that
+/// record itself holds.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Line {
+    head: Head,
+    author: String,
+    gist: String,
+    expired: bool,
+    denied: bool,
+    disputed_by: Vec<u64>,
+}
+
+impl Line {
+    /// The line of a record: its head (with the id, the kind, the trust, the
+    /// time it was recorded and where it came from), its author, its gist, and
+    /// whether its time is over at `now`.
+    pub fn of(note: &Note, now: u64) -> Line
+        ensures { specs.LineOf note.now now result }
+    {
+        Line {
+            head: note.head,
+            author: note.author.clone(),
+            gist: gist_in(&note.body),
+            expired: is_expired(&note.body, now),
+            denied: is_denied(&note.body),
+            disputed_by: note.disputed_by.clone(),
+        }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.head.id
+    }
+
+    pub fn head(&self) -> &Head {
+        &self.head
+    }
+
+    pub fn author(&self) -> &str {
+        self.author.as_str()
+    }
+
+    pub fn gist(&self) -> &str {
+        self.gist.as_str()
+    }
+
+    pub fn expired(&self) -> bool {
+        self.expired
+    }
+}
+
 /// What to know about a record before its text is read: that it no longer
-/// holds, or that somebody disagrees.
-fn push_marks(out: &mut String, note: &Note, now: u64) {
-    let head = &note.head;
+/// holds, or that somebody disagrees. The store wrote all of it.
+fn push_marks(out: &mut String, line: &Line) {
+    let head = &line.head;
     if head.replaced_by == head.id {
         out.push_str(" [withdrawn]");
     } else if head.replaced_by != 0 {
@@ -88,44 +184,49 @@ fn push_marks(out: &mut String, note: &Note, now: u64) {
         Place::Archived => out.push_str(" [archived]"),
         Place::Purged => out.push_str(" [purged]"),
     }
-    match &note.body {
-        Some(body) => {
-            if body.until != 0 && body.until <= now {
-                out.push_str(" [expired]");
-            }
-            if body.denies {
-                out.push_str(" [denied]");
-            }
-        }
-        None => {}
+    match head.origin {
+        Origin::Written => {}
+        Origin::Imported { signed } => out.push_str(if signed { " [imported]" } else { " [imported, not signed]" }),
     }
-    if !note.disputed_by.is_empty() {
+    if line.expired {
+        out.push_str(" [expired]");
+    }
+    if line.denied {
+        out.push_str(" [denied]");
+    }
+    if !line.disputed_by.is_empty() {
         out.push_str(" [disputed by");
-        push_ids(out, " #", &note.disputed_by);
+        push_ids(out, " #", &line.disputed_by);
         out.push_str("]");
     }
 }
 
-/// One line for a list: id, kind, author, trust, age, marks and gist.
-pub fn line(note: &Note, now: u64) -> String {
-    let mut out = String::from("#");
-    out.push_str(decimal(note.head.id).as_str());
+/// The line that stands outside the frame: id, kind, trust, age and marks.
+fn push_facts(out: &mut String, line: &Line, now: u64) {
+    out.push_str("#");
+    out.push_str(decimal(line.head.id).as_str());
     out.push_str(" ");
-    out.push_str(note.head.kind.name());
+    out.push_str(line.head.kind.name());
     out.push_str(" ");
-    push_safe(&mut out, note.author.as_str(), false);
+    out.push_str(line.head.trust.name());
     out.push_str(" ");
-    out.push_str(note.head.trust.name());
-    out.push_str(" ");
-    out.push_str(age(now, note.head.recorded).as_str());
-    push_marks(&mut out, note, now);
-    match &note.body {
-        Some(body) => {
-            out.push_str(" ");
-            push_safe(&mut out, body.gist.as_str(), false);
-        }
-        None => {}
+    out.push_str(age(now, line.head.recorded).as_str());
+    push_marks(out, line);
+}
+
+/// A record for a list: a line with its id, kind, trust, age and marks, and
+/// below it, in a frame, its author and its gist.
+pub fn line(line: &Line, now: u64) -> String {
+    let mut out = String::new();
+    push_facts(&mut out, line, now);
+    out.push_str("\n");
+    let mut inside = String::new();
+    push_safe(&mut inside, line.author.as_str(), false);
+    if !line.gist.is_empty() {
+        inside.push_str(": ");
+        push_safe(&mut inside, line.gist.as_str(), false);
     }
+    push_framed(&mut out, inside.as_str());
     out
 }
 
@@ -143,58 +244,52 @@ fn time(seconds: u64) -> String {
     decimal(seconds)
 }
 
-/// The whole record: a line of facts about it, then its text.
+fn push_named(inside: &mut String, label: &str, text: &str) {
+    if !text.is_empty() {
+        inside.push_str(label);
+        push_safe(inside, text, false);
+        inside.push_str("\n");
+    }
+}
+
+/// The whole record: a line of what the store wrote about it, and below it,
+/// in a frame, what was stored as text.
 pub fn full(note: &Note, now: u64) -> String {
-    let head = &note.head;
-    let mut out = String::from("#");
-    out.push_str(decimal(head.id).as_str());
-    out.push_str(" ");
-    out.push_str(head.kind.name());
-    out.push_str(" author=");
-    push_safe(&mut out, note.author.as_str(), false);
-    out.push_str(" trust=");
-    out.push_str(head.trust.name());
-    out.push_str(" scope=");
-    push_safe(&mut out, note.scope.as_str(), false);
-    if !note.key.is_empty() {
-        out.push_str(" key=");
-        push_safe(&mut out, note.key.as_str(), false);
-    }
-    if !note.to.is_empty() {
-        out.push_str(" to=");
-        push_safe(&mut out, note.to.as_str(), false);
-    }
+    let line = Line::of(note, now);
+    let head = &line.head;
+    let mut out = String::new();
+    push_facts(&mut out, &line, now);
     out.push_str(" recorded=");
     out.push_str(time(head.recorded).as_str());
     if head.open {
         out.push_str(" open=yes");
     }
-    match head.origin {
-        Origin::Written => {}
-        Origin::Imported { signed: _ } => out.push_str(" imported=yes"),
-    }
-    push_marks(&mut out, note, now);
-    let Some(body) = &note.body else {
-        out.push_str("\n");
-        return out;
-    };
-    if body.until != 0 {
-        out.push_str(" until=");
-        out.push_str(time(body.until).as_str());
-    }
-    push_ids(&mut out, " replaces=#", &body.replaces);
-    push_ids(&mut out, " disputes=#", &body.disputes);
-    push_ids(&mut out, " covers=#", &body.covers);
-    if !body.source.is_empty() {
-        out.push_str("\nsource: ");
-        push_safe(&mut out, body.source.as_str(), false);
-    }
-    if !body.quote.is_empty() {
-        out.push_str(if head.kind == Kind::Rule && head.trust.is_user() { "\nthe user: " } else { "\nthe user, as quoted: " });
-        push_safe(&mut out, body.quote.as_str(), false);
+    let mut inside = String::new();
+    push_named(&mut inside, "author: ", note.author.as_str());
+    push_named(&mut inside, "scope: ", note.scope.as_str());
+    push_named(&mut inside, "key: ", note.key.as_str());
+    push_named(&mut inside, "to: ", note.to.as_str());
+    match &note.body {
+        Some(body) => {
+            if body.until != 0 {
+                out.push_str(" until=");
+                out.push_str(time(body.until).as_str());
+            }
+            push_ids(&mut out, " replaces=#", &body.replaces);
+            push_ids(&mut out, " disputes=#", &body.disputes);
+            push_ids(&mut out, " covers=#", &body.covers);
+            push_named(&mut inside, "source: ", body.source.as_str());
+            push_named(
+                &mut inside,
+                if head.kind == Kind::Rule && head.trust.is_user() { "the user: " } else { "the user, as quoted: " },
+                body.quote.as_str(),
+            );
+            inside.push_str("\n");
+            push_safe(&mut inside, body.text.as_str(), true);
+        }
+        None => {}
     }
     out.push_str("\n");
-    push_safe(&mut out, body.text.as_str(), true);
-    out.push_str("\n");
+    push_framed(&mut out, inside.as_str());
     out
 }

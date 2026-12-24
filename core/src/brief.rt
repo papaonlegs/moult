@@ -1,5 +1,7 @@
 //! What fits: which records a briefing shows within a budget in bytes.
 
+use crate::draft::Note;
+
 /// Why a record is in a briefing. The order written here is the order in
 /// which a budget is spent.
 #[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
@@ -114,4 +116,18 @@ pub fn choose(items: &[Item], budget: usize) -> Chosen
 {
     let ordered = by_class(items);
     fill(ordered.as_slice(), budget)
+}
+
+/// Whether a record is in one of the session's scopes. A session with no
+/// scopes named reaches every record.
+pub(crate) fn in_reach(note: &Note, scopes: &[String]) -> bool {
+    if scopes.is_empty() {
+        return true;
+    }
+    for scope in scopes {
+        if scope.as_str() == note.scope.as_str() {
+            return true;
+        }
+    }
+    false
 }
