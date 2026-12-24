@@ -1,8 +1,91 @@
-//! Self-checking tests for Moult.
+//! Self-checking tests for Moult. Prints a line per case and exits non-zero if
+//! any fails.
+//!
+//! It writes under the folder in its first argument, or else in TEST_TMPDIR
+//! (which Bazel sets), or else /tmp. Every note in here is made up.
+
 #![targets("x86_64-linux")]
 
+mod core_cases;
+mod mcp_cases;
+mod store_cases;
+
+use std::fs;
+
+use moult_core::{Kind, Record, State, gist_of};
+
+#[derive(Drop)]
+pub struct Tally {
+    fails: u32,
+    passes: u32,
+}
+
+impl Tally {
+    #[unconfined]
+    pub fn check(&mut self, ok: bool, label: &str) {
+        if ok {
+            println!("ok   {}", label);
+            self.passes = self.passes.saturating_add(1);
+        } else {
+            println!("FAIL {}", label);
+            self.fails = self.fails.saturating_add(1);
+        }
+    }
+}
+
+/// A made-up note, as one comes before it is stored.
+pub fn note(kind: Kind, text: &str) -> Record {
+    Record {
+        id: 0,
+        kind,
+        state: State::Live,
+        recorded: 1767225600,
+        author: String::from("amber-otter"),
+        scope: String::from("shared"),
+        gist: gist_of(text),
+        text: String::from(text),
+        replaces: Vec::new(),
+    }
+}
+
+pub fn has(text: &str, part: &str) -> bool {
+    text.contains(part)
+}
+
+/// An empty folder for one case.
 #[unconfined]
-#[partial]
+pub fn fresh(base: &str, name: &str) -> String {
+    let mut dir = String::from(base);
+    dir.push_str("/moult-cases-");
+    dir.push_str(name);
+    let _ = fs::remove_dir_all(dir.as_str());
+    let _ = fs::create_dir_all(dir.as_str());
+    dir
+}
+
+#[unconfined]
 fn main() -> u8 {
-    if moult_core::format_number() == 1 { 0 } else { 1 }
+    let mut arguments = std::env::args();
+    let _program = arguments.next();
+    let base = match arguments.next() {
+        Some(given) => given,
+        None => match std::env::var("TEST_TMPDIR") {
+            Ok(set) => set,
+            Err(_) => String::from("/tmp"),
+        },
+    };
+    let mut t = Tally { fails: 0, passes: 0 };
+    core_cases::records(&mut t);
+    core_cases::words_of_texts(&mut t);
+    core_cases::ranking(&mut t);
+    core_cases::display(&mut t);
+    store_cases::all(&mut t, base.as_str());
+    mcp_cases::all(&mut t, base.as_str());
+    if t.fails == 0 {
+        println!("\nPASS: {} cases", t.passes);
+        0
+    } else {
+        println!("\nFAILED: {} of {} cases", t.fails, t.fails.saturating_add(t.passes));
+        1
+    }
 }

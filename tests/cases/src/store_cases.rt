@@ -1,0 +1,105 @@
+//! The store on disk: making, opening, refusing, writing, reopening.
+
+use std::fs;
+
+use moult_core::{Kind, Refusal, State};
+use moult_store::{Error, Notes};
+
+use crate::{Tally, fresh, note};
+
+#[unconfined]
+fn error<T: Drop>(result: Result<T, Error>) -> Option<Error> {
+    match result {
+        Ok(_) => None,
+        Err(why) => Some(why),
+    }
+}
+
+#[unconfined]
+fn path(dir: &str, name: &str) -> String {
+    let mut out = String::from(dir);
+    out.push_str(name);
+    out
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally, base: &str) {
+    println!("\nstore");
+    let dir = fresh(base, "store");
+    let dir = dir.as_str();
+    t.check(error(Notes::open(dir)) == Some(Error::NoStore), "open refuses a folder with no store");
+    t.check(fs::metadata(path(dir, "/store.log").as_str()).is_err(), "and makes none there");
+    t.check(error(Notes::open(path(dir, "/nowhere").as_str())) == Some(Error::NoStore), "nor does it make a folder");
+    t.check(fs::metadata(path(dir, "/nowhere").as_str()).is_err(), "control: that folder still isn't there");
+    match filled(dir) {
+        Ok(ids) => t.check(ids == vec![1, 2, 3], "create, then three notes get ids 1, 2 and 3"),
+        Err(why) => t.check(false, why.message().as_str()),
+    }
+    t.check(error(Notes::create(dir)) == Some(Error::Exists), "create refuses a folder that has a store");
+    match reopened(t, dir) {
+        Ok(()) => {}
+        Err(why) => t.check(false, why.message().as_str()),
+    }
+    match replaced(t, dir) {
+        Ok(()) => {}
+        Err(why) => t.check(false, why.message().as_str()),
+    }
+    match Notes::open(dir) {
+        Ok(held) => {
+            t.check(error(Notes::open(dir)) == Some(Error::Busy), "a second open while one is held gives up as busy");
+            t.check(held.all_live().is_ok(), "control: the first one still works");
+        }
+        Err(_) => t.check(false, "open before the busy case"),
+    }
+    t.check(Notes::open(dir).is_ok(), "and once that is dropped it opens");
+
+    // An unreadable log looks empty to rattle_store 0.1.0, so stand in an empty one.
+    let _ = fs::write(path(dir, "/store.log").as_str(), "");
+    t.check(error(Notes::open(dir)) == Some(Error::NotRead), "a store whose log reads as empty is refused, not opened as new");
+}
+
+#[unconfined]
+fn filled(dir: &str) -> Result<Vec<u64>, Error> {
+    let mut notes = Notes::create(dir)?;
+    let mut ids: Vec<u64> = Vec::new();
+    ids.push(notes.remember(note(Kind::Fact, "The copper kettle is in the cedar cellar."))?);
+    ids.push(notes.remember(note(Kind::Rule, "Water the lemon-tree every third morning."))?);
+    ids.push(notes.remember(note(Kind::Status, "The lantern by the bridge is lit."))?);
+    Ok(ids)
+}
+
+#[unconfined]
+fn reopened(t: &mut Tally, dir: &str) -> Result<(), Error> {
+    let mut notes = Notes::open(dir)?;
+    t.check(notes.all_live()?.len() == 3, "after a reopen all three are there");
+    let mut wanted = note(Kind::Rule, "Water the lemon-tree every third morning.");
+    wanted.id = 2;
+    t.check(notes.get(2)? == Some(wanted), "get gives a note back whole");
+    t.check(notes.get(0)?.is_none() && notes.get(4)?.is_none() && notes.get(u64::MAX)?.is_none(), "ids nobody has give none");
+    let found = notes.search("lemon tree", 10)?;
+    t.check(found.len() == 1 && found.first().map(|hit| hit.id) == Some(2), "search finds a note by the parts of a name");
+    t.check(notes.search("the", 2)?.len() == 2, "and keeps to its limit");
+    t.check(error(notes.remember(note(Kind::Fact, ""))) == Some(Error::Refused(Refusal::NoText)), "a note over or under the limits is refused");
+    let mut orphan = note(Kind::Fact, "Moss.");
+    orphan.replaces.push(99);
+    t.check(error(notes.remember(orphan)) == Some(Error::NoSuchNote(99)), "so is one that replaces a note nobody has");
+    t.check(notes.all_live()?.len() == 3, "and neither leaves anything behind");
+    Ok(())
+}
+
+#[unconfined]
+fn replaced(t: &mut Tally, dir: &str) -> Result<(), Error> {
+    {
+        let mut notes = Notes::open(dir)?;
+        let mut newer = note(Kind::Status, "The lantern by the bridge is out.");
+        newer.replaces.push(3);
+        t.check(notes.remember(newer)? == 4, "a note that replaces another gets the next id");
+    }
+    let notes = Notes::open(dir)?;
+    let old = notes.get(3)?.map(|record| record.state);
+    t.check(old == Some(State::Superseded), "after a reopen the old one is there, marked as superseded");
+    let found = notes.search("lantern", 10)?;
+    t.check(found.len() == 1 && found.first().map(|hit| hit.id) == Some(4), "and search gives only the new one");
+    t.check(notes.all_live()?.len() == 3, "three are live");
+    Ok(())
+}

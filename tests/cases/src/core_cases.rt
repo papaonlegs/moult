@@ -1,0 +1,269 @@
+//! The pure core: records and their bytes, words, ranking, display.
+
+use moult_core::search::log2;
+use moult_core::{
+    Hit, Index, KINDS, Kind, Record, Refusal, State, age, check, decode, encode, full, gist_of, line, words,
+};
+
+use crate::{Tally, note};
+
+fn repeat(piece: &str, count: usize) -> String {
+    let mut out = String::new();
+    for _ in 0..count {
+        out.push_str(piece);
+    }
+    out
+}
+
+fn sample() -> Record {
+    let mut record = note(Kind::Decision, "Paint the harbor gate cobalt.\nNot ivory: it stains. \u{e9}\u{4e16}\u{1f98a}");
+    record.id = 42;
+    record.state = State::Superseded;
+    record.replaces.push(7);
+    record.replaces.push(u64::MAX);
+    record
+}
+
+#[unconfined]
+pub fn records(t: &mut Tally) {
+    println!("\nrecords");
+    let record = sample();
+    let bytes = encode(&record);
+    t.check(decode(bytes.as_slice()) == Some(record.clone()), "a record with every field set reads back the same");
+
+    let mut every = true;
+    for &kind in KINDS.iter() {
+        let one = note(kind, "Moss grows on the north wall.");
+        every = every && decode(encode(&one).as_slice()) == Some(one) && Kind::from_name(kind.name()) == Some(kind);
+    }
+    t.check(every && KINDS.len() == 11, "so does one of each of the eleven kinds, and each kind's name finds it");
+    t.check(Kind::from_name("rumour").is_none() && Kind::from_name("").is_none(), "a kind that isn't one is refused");
+
+    let mut refused = true;
+    for cut in 0..bytes.len() {
+        match bytes.get(..cut) {
+            Some(part) => refused = refused && decode(part).is_none(),
+            None => refused = false,
+        }
+    }
+    t.check(refused, "bytes cut short at any place are refused");
+    let mut longer = bytes.clone();
+    longer.push(0);
+    t.check(decode(longer.as_slice()).is_none(), "one byte too many is refused");
+    let mut other = bytes.clone();
+    match other.first_mut() {
+        Some(version) => *version = 2,
+        None => {}
+    }
+    t.check(decode(other.as_slice()).is_none(), "another version is refused");
+
+    t.check(check(&record).is_ok(), "control: the sample meets the limits");
+    let mut longest = note(Kind::Fact, repeat("a", 8192).as_str());
+    t.check(check(&longest).is_ok(), "8192 bytes of text are allowed");
+    longest.text.push('a');
+    t.check(check(&longest) == Err(Refusal::TextTooLong), "8193 are not");
+    t.check(check(&note(Kind::Fact, " \n ")) == Err(Refusal::NoText), "nor is a text of spaces");
+    let mut gist = note(Kind::Fact, "Moss.");
+    gist.gist = repeat("\u{e9}", 120);
+    t.check(check(&gist).is_ok(), "a gist of 120 characters in 240 bytes is allowed");
+    gist.gist.push('e');
+    t.check(check(&gist) == Err(Refusal::BadGist), "one of 121 characters is not");
+    gist.gist = String::from("two\nlines");
+    t.check(check(&gist) == Err(Refusal::BadGist), "nor one of two lines");
+    let mut author = note(Kind::Fact, "Moss.");
+    author.author = String::from("a\u{1b}[31m");
+    t.check(check(&author) == Err(Refusal::BadAuthor), "nor an author with a terminal's escape character");
+    t.check(gist_of("\n  \n  Oak door.\nMore.").as_str() == "Oak door.", "a gist is the first line that isn't blank");
+    t.check(gist_of(repeat("\u{4e16}", 200).as_str()).as_str().chars().count() == 120, "and at most 120 characters");
+}
+
+/// A text's words joined by spaces, with a star before each whole name.
+fn listed(text: &str) -> String {
+    let mut out = String::new();
+    for word in words(text) {
+        if !out.is_empty() {
+            out.push_str(" ");
+        }
+        if word.whole {
+            out.push_str("*");
+        }
+        out.push_str(word.term.as_str());
+    }
+    out
+}
+
+#[unconfined]
+fn gives(t: &mut Tally, text: &str, expected: &str, label: &str) {
+    t.check(listed(text).as_str() == expected, label);
+}
+
+#[unconfined]
+pub fn words_of_texts(t: &mut Tally) {
+    println!("\nwords");
+    gives(t, "Water the LEMON, tree!", "water the lemon tree", "lower case, and split at anything else");
+    gives(t, "rattle-journal", "rattle journal *rattle-journal", "a hyphenated name gives its parts and itself");
+    gives(t, "Rattle_Journal", "rattle journal *rattle-journal", "with an underscore it is the same name");
+    gives(t, "a-b_c d", "a b c *a-b-c d", "three parts, then a plain word");
+    gives(t, "--or-burst -x y- a--b", "or burst *or-burst x y a b", "hyphens at an end or in pairs join nothing");
+    gives(t, "store.snap.new v1.2", "store snap new v1 2", "dots split");
+    gives(t, "\u{c9}T\u{c9} \u{4e16}\u{754c}\u{2014}x", "\u{e9}t\u{e9} \u{4e16}\u{754c} x", "letters past ASCII are letters, and a dash is not");
+    gives(t, " \n-_- ", "", "no words in no text");
+}
+
+fn index_of(texts: &[&str]) -> Index {
+    let mut index = Index::new();
+    let mut id: u64 = 0;
+    for text in texts.iter() {
+        id = id.saturating_add(1);
+        index.add(id, words(*text));
+    }
+    index
+}
+
+/// The ids of the hits, as in `3 1 2`.
+fn ids(hits: &Vec<Hit>) -> String {
+    let mut out = String::new();
+    for hit in hits.iter() {
+        if !out.is_empty() {
+            out.push_str(" ");
+        }
+        out.push_str(hit.id.to_string().as_str());
+    }
+    out
+}
+
+/// Whether the hits have these ids and these scores, give or take 32 of 65536.
+fn is_near(hits: &Vec<Hit>, expected: &[(u64, u64)]) -> bool {
+    if hits.len() != expected.len() {
+        return false;
+    }
+    for (hit, wanted) in hits.iter().zip(expected.iter()) {
+        if hit.id != wanted.0 || hit.score.abs_diff(wanted.1) > 32 {
+            return false;
+        }
+    }
+    true
+}
+
+const CORPUS: [&str; 4] = [
+    "the copper kettle is in the cedar cellar",
+    "copper wire copper pipe copper nail",
+    "water the lemon tree by the cedar fence every third morning before the sun is high",
+    "a silver kettle",
+];
+
+#[unconfined]
+pub fn ranking(t: &mut Tally) {
+    println!("\nranking");
+    let near = |n: u64, wanted: u64| -> bool { log2(n).abs_diff(wanted) <= 2 };
+    t.check(log2(1) == 0 && log2(2) == 65536 && log2(1 << 20) == 20 * 65536, "log2 of a power of two is exact");
+    t.check(near(3, 103872) && near(10, 217706) && near(1000, 653118) && near(123456789, 1761570), "and near otherwise");
+
+    // Scores worked out from BM25's formula in floating point, outside this program.
+    let index = index_of(&CORPUS);
+    let one = index.search(&words("copper"), 10);
+    t.check(is_near(&one, &[(2, 109377), (1, 66359)]), "one word: scores match the formula, best first");
+    t.check(is_near(&index.search(&words("cedar"), 10), &[(1, 66359), (3, 47342)]), "a longer record scores less");
+    t.check(is_near(&index.search(&words("the"), 10), &[(1, 90887), (3, 85728)]), "repeats count for less and less");
+    let two = index.search(&words("Kettle copper"), 10);
+    t.check(is_near(&two, &[(1, 132717), (2, 109377), (4, 88602)]), "two words: their scores add up");
+    t.check(two.iter().map(|hit| hit.all).collect::<Vec<bool>>() == vec![true, false, false], "and only one record has both");
+    t.check(index.search(&words("copper copper"), 10) == one, "a word given twice counts once");
+    t.check(ids(&index.search(&words("copper kettle"), 2)).as_str() == "1 2", "no more than were asked for, and the best ones");
+    t.check(index.search(&words("copper"), 0).is_empty(), "none, if none were asked for");
+    t.check(index.search(&words("zeppelin"), 9).is_empty() && index.search(&words(""), 9).is_empty(), "no match, no result");
+
+    let index = index_of(&[
+        "zinc zinc zinc",
+        "a long and winding note that goes on about the garden and the weather and at last says zinc and then tin",
+        "tin",
+        "oak",
+        "elm",
+        "tin",
+    ]);
+    let hits = index.search(&words("zinc tin"), 10);
+    t.check(ids(&hits).as_str() == "2 1 3 6", "a record with all the words comes first, and equal scores go by id");
+    let scores: Vec<u64> = hits.iter().map(|hit| hit.score).collect();
+    t.check(scores.first() < scores.get(1), "control: its score alone would not have put it first");
+
+    let index = index_of(&["rattle journal", "rattle_journal", "rattle-journal", "a journal", "rattle"]);
+    for query in ["rattle journal", "rattle-journal", "rattle_journal"].iter() {
+        let hits = index.search(&words(*query), 10);
+        let all = hits.iter().filter(|hit| hit.all).count();
+        t.check(hits.len() == 5 && all == 3, "each spelling of a name finds all three spellings as whole matches");
+    }
+
+    let mut index = index_of(&["oak", "elm"]);
+    t.check(!index.add(2, words("ash")) && !index.add(1, words("ash")) && index.len() == 2, "an id that doesn't go up is refused");
+    t.check(index.search(&words("ash"), 5).is_empty() && index.add(9, words("ash")), "and leaves nothing behind");
+
+    let (index, names) = many();
+    let mut ok = true;
+    for name in names.iter() {
+        let every = index.search(&words(name.as_str()), 1000);
+        ok = ok && is_ordered(&every) && every.len() > 10;
+        let some = index.search(&words(name.as_str()), 10);
+        ok = ok && some.as_slice() == every.as_slice().get(..10).unwrap_or(&[]);
+    }
+    t.check(ok, "500 records, 40 queries: in order, no repeats, and the best 10 are the first 10 of all");
+}
+
+/// 500 records of ten words from a list of 60, and 40 queries of two.
+fn many() -> (Index, Vec<String>) {
+    let mut index = Index::new();
+    let mut state: u64 = 7;
+    let mut queries: Vec<String> = Vec::new();
+    for id in 1..541u64 {
+        let mut text = String::new();
+        let count = if id <= 500 { 10 } else { 2 };
+        for _ in 0..count {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            text.push_str("w");
+            text.push_str(((state >> 33) % 60).to_string().as_str());
+            text.push_str(" ");
+        }
+        if id <= 500 {
+            index.add(id, words(text.as_str()));
+        } else {
+            queries.push(text);
+        }
+    }
+    (index, queries)
+}
+
+fn is_ordered(hits: &Vec<Hit>) -> bool {
+    let mut before: Option<Hit> = None;
+    for hit in hits.iter() {
+        match before {
+            Some(last) => {
+                let falls = (last.all && !hit.all)
+                    || (last.all == hit.all && (last.score > hit.score || (last.score == hit.score && last.id < hit.id)));
+                if !falls {
+                    return false;
+                }
+            }
+            None => {}
+        }
+        before = Some(*hit);
+    }
+    true
+}
+
+#[unconfined]
+pub fn display(t: &mut Tally) {
+    println!("\ndisplay");
+    let ages = [age(100, 41), age(100, 40), age(7200, 1), age(7200, 0), age(200000, 0), age(5, 9)];
+    let mut listed = String::new();
+    for one in ages.iter() {
+        listed.push_str(one.as_str());
+        listed.push_str(" ");
+    }
+    t.check(listed.as_str() == "59s 1min 1h 2h 2d 0s ", "ages in their largest unit, and 0 for a time yet to come");
+    let record = sample();
+    t.check(line(&record, 1767225600 + 7200).as_str() == "#42 decision amber-otter 2h Paint the harbor gate cobalt.", "one line for a list");
+    let whole = full(&record);
+    t.check(
+        whole.as_str().starts_with("#42 decision superseded author=amber-otter scope=shared recorded=2026-01-01T00:00:00Z replaces=#7 replaces=#18446744073709551615\nPaint"),
+        "the whole record, with its time in UTC",
+    );
+}

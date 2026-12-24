@@ -1,0 +1,124 @@
+//! The tools, driven message by message without standard input or output.
+
+use mcp_core::{Json, Server, Session, read};
+use mcp_io::{CallContext, handle_message};
+use moult_mcp::{Moult, server};
+use moult_store::Notes;
+
+use crate::{Tally, fresh, has};
+
+const START: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"cases","version":"1"}}}"#;
+
+#[derive(Drop)]
+struct Peer {
+    server: Server,
+    session: Session,
+    tools: Moult,
+}
+
+impl Peer {
+    #[unconfined]
+    fn send(&mut self, message: &str) -> String {
+        match handle_message(&self.server, &mut self.session, &mut self.tools, &CallContext::empty(), message.as_bytes()) {
+            Some(reply) => String::from_utf8(reply).unwrap_or(String::new()),
+            None => String::new(),
+        }
+    }
+
+    /// Calls a tool. Gives the text of its result, after "error: " if it is one.
+    #[unconfined]
+    fn call(&mut self, tool: &str, arguments: &str) -> String {
+        let mut message = String::from(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":""#);
+        message.push_str(tool);
+        message.push_str(r#"","arguments":"#);
+        message.push_str(arguments);
+        message.push_str("}}");
+        let reply = self.send(message.as_str());
+        let Some(json) = read(reply.as_str().as_bytes()) else {
+            return String::from("no reply");
+        };
+        let Some(result) = json.get("result") else {
+            return String::from("no result");
+        };
+        let mut out = match result.get("isError") {
+            Some(Json::Bool(true)) => String::from("error: "),
+            _ => String::new(),
+        };
+        match result.get("content") {
+            Some(Json::Array(blocks)) => match blocks.first() {
+                Some(block) => match block.get("text") {
+                    Some(Json::String(text)) => out.push_str(text.as_str()),
+                    _ => {}
+                },
+                None => {}
+            },
+            _ => {}
+        }
+        out
+    }
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally, base: &str) {
+    println!("\ntools");
+    let dir = fresh(base, "mcp");
+    let Some(made) = server() else {
+        t.check(false, "the server and its three tools can be made");
+        return;
+    };
+    let tools = Moult::new(dir.as_str(), Some(String::from("quiet-heron")));
+    let mut peer = Peer { server: made, session: Session::new(), tools };
+    t.check(has(peer.send(START).as_str(), r#""name":"moult""#), "initialize gives the server's name");
+    t.check(peer.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_empty(), "a notification gets no reply");
+    let list = peer.send(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#);
+    let list = list.as_str();
+    t.check(
+        has(list, r#""name":"moult_remember""#) && has(list, r#""name":"moult_search""#) && has(list, r#""name":"moult_get""#),
+        "tools/list has the three tools",
+    );
+    let early = peer.call("moult_search", r#"{"query":"kettle"}"#);
+    t.check(has(early.as_str(), "error: there is no store here"), "with no store a tool says so, and makes none");
+    t.check(Notes::create(dir.as_str()).is_ok(), "control: then one is made");
+
+    let first = peer.call("moult_remember", r#"{"kind":"fact","text":"The copper kettle is in the cedar cellar.\nUnder the stairs."}"#);
+    t.check(first.as_str() == "Remembered as #1", "moult_remember gives the id");
+    let second = peer.call("moult_remember", r#"{"kind":"rule","text":"Never move the kettle.","gist":"Kettle stays put"}"#);
+    t.check(second.as_str() == "Remembered as #2", "and the next one");
+    let found = peer.call("moult_search", r#"{"query":"cedar kettle"}"#);
+    let mut lines = found.as_str().lines();
+    let top = lines.next().unwrap_or("");
+    let next = lines.next().unwrap_or("");
+    t.check(
+        top.starts_with("#1 fact quiet-heron ") && top.ends_with(" The copper kettle is in the cedar cellar."),
+        "moult_search gives id, kind, the session as author, age and gist",
+    );
+    t.check(next.starts_with("#2 rule quiet-heron ") && next.ends_with(" Kettle stays put") && lines.next().is_none(), "one line per note");
+    let one = peer.call("moult_search", r#"{"query":"cedar kettle","limit":1}"#);
+    t.check(one.as_str().lines().count() == 1, "limit 1 gives one");
+    t.check(peer.call("moult_search", r#"{"query":"zeppelin"}"#).as_str() == "No note matches.", "no match says so");
+    let whole = peer.call("moult_get", r#"{"ids":[2,1,9]}"#);
+    let whole = whole.as_str();
+    t.check(
+        has(whole, "author=quiet-heron") && has(whole, "Never move the kettle.") && has(whole, "Under the stairs.") && has(whole, "there is no note #9"),
+        "moult_get gives whole notes, and says which id nobody has",
+    );
+
+    let bad = peer.call("moult_remember", r#"{"kind":"fact","text":"Moss.","author":"someone-else"}"#);
+    t.check(has(bad.as_str(), "error: ") && has(bad.as_str(), "author"), "an author given as an argument is refused");
+    let bad = peer.call("moult_remember", r#"{"kind":"rumour","text":"Moss."}"#);
+    t.check(has(bad.as_str(), "error: "), "so is a kind that isn't one");
+    let bad = peer.call("moult_remember", r#"{"kind":"fact","text":"Moss.","gist":"two\nlines"}"#);
+    t.check(has(bad.as_str(), "error: the gist has to be one line"), "and a gist of two lines");
+    peer.tools = Moult::new(dir.as_str(), None);
+    let bad = peer.call("moult_remember", r#"{"kind":"fact","text":"Moss."}"#);
+    t.check(has(bad.as_str(), "error: this server was started without MOULT_SESSION"), "with no session name nothing is stored");
+    t.check(!has(peer.call("moult_search", r#"{"query":"kettle"}"#).as_str(), "error: "), "control: but searching still works");
+    let count = match Notes::open(dir.as_str()) {
+        Ok(notes) => match notes.all_live() {
+            Ok(live) => live.len(),
+            Err(_) => 0,
+        },
+        Err(_) => 0,
+    };
+    t.check(count == 2, "none of the refused notes was stored");
+}
