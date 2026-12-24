@@ -1,15 +1,15 @@
 from RattleGenerated.Prelude use ThisTarget, ◌≡◌, ⊤
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ◌≤◌
+from Prim.Native.Nat use ◌+◌, ◌≤◌
 from native.List use length
 from std.List use ◌++◌
 from Rattle.moult_core.crate.given {𝓁} use
     decide-decide-given, decide-find-given, forget-covered-given, forget-forget-given,
-    forget-plan-given, head-current-given, brief-add_class-given, brief-fill-given, moves-with_change-given, head-knowledge-given,
+    forget-plan-given, head-current-given, brief-add_class-given, brief-fill-given, frame-longest-given, frame-push_fence-given, moves-with_change-given, head-knowledge-given,
     head-obligations-given
 from Rattle.moult_core.specs use
     Allowed, Each, Lasting, Matched, Spared, covered, current, find, fits, knowledge, leaves, misses, obligations,
-    of_class, pick, plan
+    of_class, pick, plan, copies, runs, tick
 from Rattle.moult_core.types use head-Head as Head
 
 -- What is kept so far, and then what the rest gives, is what the whole list gives.
@@ -89,4 +89,20 @@ brief-fill = record {
   loop-item = λ now.
       (now.shown ++ fits now.room now.item-iterator ≡ fits now.budget now.items.now)
       × (now.left ++ misses now.room now.item-iterator ≡ misses now.budget now.items.now);
+}
+
+-- The run and the longest so far, and then the bytes that are left, give the longest run of all.
+abbrev pub frame-longest : frame-longest-given
+frame-longest = record {
+  loop-b = λ now.
+      (now.run + length now.b-iterator ≤ length now.bytes.now)
+      × (now.best + length now.b-iterator ≤ length now.bytes.now)
+      × (runs tick now.run now.best now.b-iterator ≡ runs tick 0 0 now.bytes.now);
+}
+
+-- The fence so far, and then what is left of it, is the whole fence.
+abbrev pub frame-push_fence : frame-push_fence-given
+frame-push_fence = record {
+  loop-left = λ now. now.out.old ++ copies now.left tick ≡ now.args.out.old ++ copies now.count tick;
+  loop-left-measure = λ now. now.left;
 }

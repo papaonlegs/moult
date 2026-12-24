@@ -1,7 +1,7 @@
 -- What the contracts of moult_core's decision part speak of. Read this file to know what they
 -- promise. A `Head` is what decisions know of one record, and the model is a list of heads.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
 from RattleGenerated.Prelude use Err, Ok, Result
 from Rattle.moult_core.types use
     Accepted, Refused, decide-Answer as Answer,
@@ -387,3 +387,41 @@ abbrev pub misses : (room : ℕ) → List Item → List Item
 misses room [] = []
 misses room (item ∷ rest) =
     cond (leb item.size room) (misses (room - item.size) rest) (item ∷ misses room rest)
+
+-- ---- The frame around stored text
+
+-- The fence character, a backtick.
+abbrev pub tick : ℕ
+tick = 96
+
+-- So many copies of a byte.
+abbrev pub copies : (count byte : ℕ) → List ℕ
+copies zero byte = []
+copies (suc count) byte = byte ∷ copies count byte
+
+-- Nowhere in the text do `count` copies of the byte stand in a row.
+abbrev pub NoRun : (count byte : ℕ) → List ℕ → Type 0
+NoRun count byte text = (before after : List ℕ) → ¬ (text ≡ before ++ (copies count byte ++ after))
+
+abbrev pub larger : ℕ → ℕ → ℕ
+larger a b = cond (ltb a b) b a
+
+-- The longest run of a byte in a text, if `run` copies of it stand just before the text and the
+-- longest run before that was `best`.
+abbrev pub runs : (byte run best : ℕ) → List ℕ → ℕ
+runs byte run best [] = best
+runs byte run best (b ∷ rest) =
+    cond (eqb b byte) (runs byte (run + 1) (larger best (run + 1)) rest) (runs byte 0 best rest)
+
+abbrev pub longest_run : (byte : ℕ) → List ℕ → ℕ
+longest_run byte text = runs byte 0 0 text
+
+-- How long the fence of a text is: three characters, or one more than the longest run of the
+-- fence character in the text.
+abbrev pub fence : List ℕ → ℕ
+fence text = larger 3 (longest_run tick text + 1)
+
+-- A text in its frame: a line that is the fence, the text, and a line that is the fence again.
+abbrev pub framed : List ℕ → List ℕ
+framed text =
+    copies (fence text) tick ++ (10 ∷ (text ++ (10 ∷ (copies (fence text) tick ++ [ 10 ]))))

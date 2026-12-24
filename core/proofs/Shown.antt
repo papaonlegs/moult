@@ -5,11 +5,14 @@ mod Shown {𝓁} ⦃this_target : ThisTarget⦄ where
 use Rattle.moult_core.crate.needs as needs
 from Rattle.moult_core.crate.proofs.Budget use
     by_class-in, first-shown, fits-end, fits-or-misses, fits-step, fits-within, five, misses-end, misses-step
+from Rattle.moult_core.crate.proofs.Fence use
+    copies-end, copies-step, fence-large, fence-small, framed-built, framed-closed
 from Rattle.moult_core.crate.proofs.Lists use keep-end, keep-step
-from Rattle.moult_core.specs use In, by_class, fits, is_class, misses, of_class, total
+from Rattle.moult_core.specs use
+    In, by_class, copies, fence, fits, is_class, larger, longest_run, misses, of_class, tick, total
 from Rattle.moult_core.types use Confirmed, Found, News, Owed, Told, brief-Item as Item
-from Prim.Native.Nat use ◌≤◌
-from std.List use ◌++◌
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+from std.List use [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -107,3 +110,39 @@ brief-choose-returns-clause-rules known =
           ∙ ap (λ list. fits known.args.budget list)
               (known.as_slice.ensures.value ∙ known.by_class-ordered.ensures.value)))
         (first-shown known.args.budget known.args.items.now item fit here)
+
+-- ---- The frame: what is written is the frame of the text, and its fence is nowhere in the text
+
+pub frame-push_fence-loop-left-preserved : needs.frame-push_fence-loop-left-preserved-goal {𝓁}
+frame-push_fence-loop-left-preserved known =
+    copies-step known.loop-left.left known.left.result tick known.loop-left.out known.borrow-push_str.new
+      (known.args.out.old ++ copies known.args.count tick) known.loop-left-test.is known.left.is
+      known.push_str.ensures.value known.loop-left.invariant
+
+pub frame-push_fence-returns : needs.frame-push_fence-returns-goal {𝓁}
+frame-push_fence-returns known =
+    known.end-out
+    ∙ copies-end known.loop-left.left tick known.loop-left.out
+        (known.args.out.old ++ copies known.args.count tick) known.loop-left-test.is
+        known.loop-left.invariant
+
+pub frame-push_framed-returns : needs.frame-push_framed-returns-goal {𝓁}
+frame-push_framed-returns known =
+    let text = known.args.text.now in
+    let longest = known.longest-longest.result in
+    let is_longest : longest ≡ longest_run tick text =
+      known.longest-longest.ensures.value ∙ ap (λ bytes. longest_run tick bytes) known.as_bytes.ensures.same in
+    let is_fence : known.if-longest-lt3.count ≡ fence text =
+      elim known.if-longest-lt3.branch [
+        | inl way ↦ way.count-is ∙ fence-small longest way.if-longest-lt3.is
+        | inr way ↦ way.count-is ∙ way.count.is ∙ fence-large longest way.if-longest-lt3.is
+      ]
+      ∙ ap (λ n. larger 3 (n + 1)) is_longest in
+    framed-built known.if-longest-lt3.count text [ 10 ] known.args.out.old known.borrow-push_fence.new
+      known.borrow-push_str.new known.borrow-push_str-2.new known.borrow-push_str-3.new
+      known.borrow-push_fence-2.new known.args.out.new refl is_fence known.push_fence.ensures.value
+      known.push_str.ensures.value known.push_str-2.ensures.value known.push_str-3.ensures.value
+      known.push_fence-2.ensures.value known.push_str-4.ensures.value
+
+pub frame-push_framed-returns-clause-closed : needs.frame-push_framed-returns-clause-closed-goal {𝓁}
+frame-push_framed-returns-clause-closed known = framed-closed known.args.text.now

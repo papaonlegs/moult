@@ -14,6 +14,7 @@ pub mod bytes;
 pub mod decide;
 pub mod draft;
 pub mod forget;
+pub mod frame;
 pub mod head;
 pub mod moves;
 pub mod names;
