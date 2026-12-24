@@ -1,10 +1,11 @@
 -- What the contracts of moult_core's decision part speak of. Read this file to know what they
 -- promise. A `Head` is what decisions know of one record, and the model is a list of heads.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
 from RattleGenerated.Prelude use Err, Ok, Result
 from Rattle.moult_core.types use
     Accepted, Refused, decide-Answer as Answer,
+    Confirmed, Found, News, Owed, Told, brief-Class as Class, brief-Item as Item,
     Agent, Archived, Correction, Decision, Fact, Here, Imported, Log, Outside, Permission, Pointer,
     Promise, Purged, Question, Reported, Rule, Status, Summary, User, Written, head-Head as Head,
     head-Origin as Origin, head-Place as Place, head-Trust as Trust, head-Writer as Writer,
@@ -346,3 +347,43 @@ Spared before after = Protected before → after ≡ before
 -- The id is in the set to search among.
 abbrev pub among : (id : ℕ) (ids : List (ℕ × Bool)) → Bool
 among id ids = is_some (lookup (λ (key : ℕ). nat_cmp id key) ids)
+
+-- ---- What fits into a briefing
+
+-- The place of a class in the order in which a budget is spent.
+abbrev pub class_rank : Class → ℕ
+class_rank Confirmed = 0
+class_rank Told = 1
+class_rank Owed = 2
+class_rank News = 3
+class_rank Found = 4
+
+abbrev pub is_class : Class → Item → Bool
+is_class class item = eqb (class_rank item.class) (class_rank class)
+
+-- The items of one class, in their order.
+abbrev pub of_class : Class → List Item → List Item
+of_class class = keep (is_class class)
+
+-- The items class by class.
+abbrev pub by_class : List Item → List Item
+by_class items =
+    of_class Confirmed items
+    ++ (of_class Told items ++ (of_class Owed items ++ (of_class News items ++ of_class Found items)))
+
+-- The bytes that the items take together.
+abbrev pub total : List Item → ℕ
+total [] = 0
+total (item ∷ rest) = item.size + total rest
+
+-- What is shown when `room` bytes are free: each item in turn, if it fits whole.
+abbrev pub fits : (room : ℕ) → List Item → List Item
+fits room [] = []
+fits room (item ∷ rest) =
+    cond (leb item.size room) (item ∷ fits (room - item.size) rest) (fits room rest)
+
+-- And what is left out.
+abbrev pub misses : (room : ℕ) → List Item → List Item
+misses room [] = []
+misses room (item ∷ rest) =
+    cond (leb item.size room) (misses (room - item.size) rest) (item ∷ misses room rest)

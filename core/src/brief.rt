@@ -1,0 +1,117 @@
+//! What fits: which records a briefing shows within a budget in bytes.
+
+/// Why a record is in a briefing. The order written here is the order in
+/// which a budget is spent.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Class {
+    /// A rule or a permission that the user confirmed.
+    Confirmed,
+    /// A rule, a permission or a correction that a session reported.
+    Told,
+    /// The session's own open promises and questions, and questions put to it.
+    Owed,
+    /// What other sessions recorded since this one last looked.
+    News,
+    /// The best hits for the task.
+    Found,
+}
+
+impl Class {
+    /// 0 for `Confirmed` up to 4 for `Found`.
+    pub fn rank(self) -> u8
+        ensures { result ≡ specs.class_rank self }
+    {
+        match self {
+            Class::Confirmed => 0,
+            Class::Told => 1,
+            Class::Owed => 2,
+            Class::News => 3,
+            Class::Found => 4,
+        }
+    }
+}
+
+/// One record that might be shown: why, which, and the bytes that it takes
+/// with everything that is printed for it.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Item {
+    pub class: Class,
+    pub id: u64,
+    pub size: usize,
+}
+
+/// What a budget allows: the items to show, in the order to show them, and
+/// those that are left out.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Chosen {
+    pub shown: Vec<Item>,
+    pub left: Vec<Item>,
+}
+
+fn is_class(class: Class, item: &Item) -> bool
+    ensures { result ≡ specs.is_class class item.now }
+{
+    item.class.rank() == class.rank()
+}
+
+/// Adds the items of one class, in the order of the list.
+fn add_class(out: &mut Vec<Item>, items: &[Item], class: Class)
+    ensures { out.new ≡ out.old ++ specs.of_class class items.now }
+{
+    for item in items {
+        if is_class(class, item) {
+            out.push(*item);
+        }
+    }
+}
+
+/// The items class by class, each class in the order of the list.
+fn by_class(items: &[Item]) -> Vec<Item>
+    ensures { result ≡ specs.by_class items.now }
+{
+    let mut out: Vec<Item> = Vec::new();
+    add_class(&mut out, items, Class::Confirmed);
+    add_class(&mut out, items, Class::Told);
+    add_class(&mut out, items, Class::Owed);
+    add_class(&mut out, items, Class::News);
+    add_class(&mut out, items, Class::Found);
+    out
+}
+
+/// Each item in turn is shown if it fits whole into what is still free.
+fn fill(items: &[Item], budget: usize) -> Chosen
+    ensures shown { result.shown ≡ specs.fits budget items.now }
+    ensures left { result.left ≡ specs.misses budget items.now }
+{
+    let mut shown: Vec<Item> = Vec::new();
+    let mut left: Vec<Item> = Vec::new();
+    let mut room = budget;
+    for item in items {
+        if item.size <= room {
+            room -= item.size;
+            shown.push(*item);
+        } else {
+            left.push(*item);
+        }
+    }
+    Chosen { shown, left }
+}
+
+/// Which items to show within `budget` bytes. The classes come in their
+/// order, whatever the order of the list, and each class in the order of the
+/// list. An item is shown whole or not at all: each in turn, if it fits into
+/// what is still free. So a small item may be shown after a large one was
+/// left out.
+pub fn choose(items: &[Item], budget: usize) -> Chosen
+    ensures shown { result.shown ≡ specs.fits budget (specs.by_class items.now) }
+    ensures left { result.left ≡ specs.misses budget (specs.by_class items.now) }
+    ensures within { specs.total result.shown ≤ budget }
+    ensures counted { (item : _) → specs.In item items.now → specs.In item result.shown ⊎ specs.In item result.left }
+    ensures rules {
+        specs.total (specs.of_class types.Confirmed items.now) ≤ budget
+          → (item : _) → specs.In item (specs.of_class types.Confirmed items.now) → specs.In item result.shown
+    }
+{
+    let ordered = by_class(items);
+    fill(ordered.as_slice(), budget)
+}

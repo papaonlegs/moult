@@ -1,0 +1,109 @@
+-- The goals of what a session is shown that the default tactic leaves open.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Shown {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.moult_core.crate.needs as needs
+from Rattle.moult_core.crate.proofs.Budget use
+    by_class-in, first-shown, fits-end, fits-or-misses, fits-step, fits-within, five, misses-end, misses-step
+from Rattle.moult_core.crate.proofs.Lists use keep-end, keep-step
+from Rattle.moult_core.specs use In, by_class, fits, is_class, misses, of_class, total
+from Rattle.moult_core.types use Confirmed, Found, News, Owed, Told, brief-Item as Item
+from Prim.Native.Nat use ◌≤◌
+from std.List use ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The budget: the items in the order of their classes
+
+pub brief-add_class-loop-item-preserved : needs.brief-add_class-loop-item-preserved-goal {𝓁}
+brief-add_class-loop-item-preserved known =
+    keep-step (is_class known.args.class) known.loop-item.out known.if-is_class.out
+      known.loop-item.item-iterator known.borrow-next.new
+      (known.args.out.old ++ of_class known.args.class known.args.items.now) known.in-Some.field-0.now
+      known.is_class.result (rw known.in-Some.is at known.next.ensures.value.lower)
+      known.is_class.ensures.value
+      (elim known.if-is_class.branch [
+        | inl way ↦ inl (way.if-is_class.is, way.out-is ∙ way.push.ensures.value)
+        | inr way ↦ inr (way.if-is_class.is, way.out-is)
+      ])
+      known.loop-item.invariant
+
+pub brief-add_class-returns : needs.brief-add_class-returns-goal {𝓁}
+brief-add_class-returns known =
+    known.end-out
+    ∙ keep-end (is_class known.args.class) known.loop-item.out known.loop-item.item-iterator
+        (known.args.out.old ++ of_class known.args.class known.args.items.now)
+        (rw known.in-None.is at known.next.ensures.value.lower).0 known.loop-item.invariant
+
+pub brief-by_class-returns : needs.brief-by_class-returns-goal {𝓁}
+brief-by_class-returns known =
+    let items = known.args.items.now in
+    five (of_class Confirmed items) (of_class Told items) (of_class Owed items) (of_class News items)
+      (of_class Found items) known.new-out.result known.borrow-add_class.new known.borrow-add_class-2.new
+      known.borrow-add_class-3.new known.borrow-add_class-4.new known.borrow-add_class-5.new
+      known.new-out.ensures.value known.add_class.ensures.value known.add_class-2.ensures.value
+      known.add_class-3.ensures.value known.add_class-4.ensures.value known.add_class-5.ensures.value
+
+-- ---- The budget: each item in turn, if it fits
+
+pub brief-fill-loop-item-preserved : needs.brief-fill-loop-item-preserved-goal {𝓁}
+brief-fill-loop-item-preserved known =
+    let step = rw known.in-Some.is at known.next.ensures.value.lower in
+    (fits-step known.loop-item.room known.if-size-room.room known.loop-item.shown known.if-size-room.shown
+       known.loop-item.item-iterator known.borrow-next.new (fits known.args.budget known.args.items.now)
+       known.in-Some.field-0.now step
+       (elim known.if-size-room.branch [
+         | inl way ↦
+             inl (way.if-size-room.is, way.shown-is ∙ way.push.ensures.value, way.room-is ∙ way.room.is)
+         | inr way ↦ inr (way.if-size-room.is, way.shown-is, way.room-is)
+       ])
+       known.loop-item.invariant.0,
+     misses-step known.loop-item.room known.if-size-room.room known.loop-item.left known.if-size-room.left
+       known.loop-item.item-iterator known.borrow-next.new (misses known.args.budget known.args.items.now)
+       known.in-Some.field-0.now step
+       (elim known.if-size-room.branch [
+         | inl way ↦ inl (way.if-size-room.is, way.left-is, way.room-is ∙ way.room.is)
+         | inr way ↦
+             inr (way.if-size-room.is, way.left-is ∙ way.push-else-size-room.ensures.value, way.room-is)
+       ])
+       known.loop-item.invariant.1)
+
+pub brief-fill-returns-clause-shown : needs.brief-fill-returns-clause-shown-goal {𝓁}
+brief-fill-returns-clause-shown known =
+    fits-end known.loop-item.room known.loop-item.shown known.loop-item.item-iterator
+      (fits known.args.budget known.args.items.now)
+      (rw known.in-None.is at known.next.ensures.value.lower).0 known.loop-item.invariant.0
+
+pub brief-fill-returns-clause-left : needs.brief-fill-returns-clause-left-goal {𝓁}
+brief-fill-returns-clause-left known =
+    misses-end known.loop-item.room known.loop-item.left known.loop-item.item-iterator
+      (misses known.args.budget known.args.items.now)
+      (rw known.in-None.is at known.next.ensures.value.lower).0 known.loop-item.invariant.1
+
+-- ---- The budget: what is shown takes no more than it, each item is shown or left out, and the
+-- user's rules are all shown if together they fit
+
+pub brief-choose-returns-clause-within : needs.brief-choose-returns-clause-within-goal {𝓁}
+brief-choose-returns-clause-within known =
+    subst (λ list. total list ≤ known.args.budget) (sym known.fill.ensures.shown)
+      (fits-within known.args.budget known.as_slice.result.now)
+
+pub brief-choose-returns-clause-counted : needs.brief-choose-returns-clause-counted-goal {𝓁}
+brief-choose-returns-clause-counted known =
+    λ item here.
+      let ordered = known.as_slice.result.now in
+      let there : In item ordered =
+        subst (λ list. In item list) (sym (known.as_slice.ensures.value ∙ known.by_class-ordered.ensures.value))
+          (by_class-in known.args.items.now item here) in
+      subst (λ list. In item list ⊎ In item known.fill.result.left) (sym known.fill.ensures.shown)
+        (subst (λ list. In item (fits known.args.budget ordered) ⊎ In item list) (sym known.fill.ensures.left)
+          (fits-or-misses known.args.budget ordered item there))
+
+pub brief-choose-returns-clause-rules : needs.brief-choose-returns-clause-rules-goal {𝓁}
+brief-choose-returns-clause-rules known =
+    λ fit item here.
+      subst (λ list. In item list)
+        (sym (known.fill.ensures.shown
+          ∙ ap (λ list. fits known.args.budget list)
+              (known.as_slice.ensures.value ∙ known.by_class-ordered.ensures.value)))
+        (first-shown known.args.budget known.args.items.now item fit here)

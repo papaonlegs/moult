@@ -1,0 +1,256 @@
+-- What fits into a budget: the bytes shown, that nothing is lost, and that what stands first and
+-- fits is shown.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.moult_core.crate.proofs.Lists use cond-cases
+from Rattle.moult_core.crate.proofs.Who use eqb-same
+from Rattle.moult_core.specs use In, by_class, class_rank, fits, is_class, keep, misses, of_class, total
+from Rattle.moult_core.types use Confirmed, Found, News, Owed, Told, brief-Class as Class, brief-Item as Item
+from native.Bool use eqb, leb, leb-eq-false_iff, leb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub leb-fits : (a b : ℕ) → a ≤ b → leb a b ≡ true
+leb-fits a b = grind (leb-eq-true_iff, leb-eq-false_iff)
+
+pub leb-over : (a b : ℕ) → b < a → leb a b ≡ false
+leb-over a b = grind (leb-eq-true_iff, leb-eq-false_iff)
+
+pub leb-true : (a b : ℕ) → leb a b ≡ true → a ≤ b
+leb-true a b = grind (leb-eq-true_iff, leb-eq-false_iff)
+
+-- ---- Lists
+
+mod _ {A : Type 0} where
+  pub in-left : (x : A) (one other : List A) → In x one → In x (one ++ other)
+  in-left x [] other never = absurd never
+  in-left x (first ∷ rest) other here =
+      elim here [
+        | inl same ↦ inl same
+        | inr later ↦ inr (in-left x rest other later)
+      ]
+
+  pub in-right : (x : A) (one other : List A) → In x other → In x (one ++ other)
+  in-right x [] other here = here
+  in-right x (first ∷ rest) other here = inr (in-right x rest other here)
+
+  -- An element that passes the test is among those that the test keeps.
+  pub keep-in : (test : A → Bool) (list : List A) (x : A) → In x list → test x ≡ true → In x (keep test list)
+  keep-in test [] x never _ = absurd never
+  keep-in test (first ∷ rest) x here passes =
+      elim here [
+        | inl same ↦
+            subst (λ flag. In x (cond flag (first ∷ keep test rest) (keep test rest)))
+              (sym (ap test same ∙ passes)) (inl same)
+        | inr later ↦
+            cond-cases (λ list. In x list) (test first) (first ∷ keep test rest) (keep test rest)
+              (λ _. inr (keep-in test rest x later passes))
+              (λ _. keep-in test rest x later passes)
+      ]
+
+  pub five : (a b c d e o0 o1 o2 o3 o4 o5 : List A)
+      → o0 ≡ []
+      → o1 ≡ o0 ++ a
+      → o2 ≡ o1 ++ b
+      → o3 ≡ o2 ++ c
+      → o4 ≡ o3 ++ d
+      → o5 ≡ o4 ++ e
+      → o5 ≡ a ++ (b ++ (c ++ (d ++ e)))
+  five a b c d e o0 o1 o2 o3 o4 o5 s0 s1 s2 s3 s4 s5 =
+      s5
+      ∙ ap (λ list. list ++ e) s4
+      ∙ ap (λ list. (list ++ d) ++ e) s3
+      ∙ ap (λ list. ((list ++ c) ++ d) ++ e) s2
+      ∙ ap (λ list. (((list ++ b) ++ c) ++ d) ++ e) s1
+      ∙ ap (λ list. ((((list ++ a) ++ b) ++ c) ++ d) ++ e) s0
+      ∙ append_assoc ((a ++ b) ++ c) d e
+      ∙ append_assoc (a ++ b) c (d ++ e)
+      ∙ append_assoc a b (c ++ (d ++ e))
+
+-- ---- The loop that fills
+
+pub fits-step : (room next_room : ℕ) (out next_out left rest whole : List Item) (x : Item)
+    → left ≡ x ∷ rest
+    → ((x.size ≤ room) × (next_out ≡ out ++ [ x ]) × (next_room ≡ room - x.size))
+      ⊎ ((room < x.size) × (next_out ≡ out) × (next_room ≡ room))
+    → out ++ fits room left ≡ whole
+    → next_out ++ fits next_room rest ≡ whole
+fits-step room next_room out next_out left rest whole x step way so_far =
+    elim way [
+      | inl took ↦
+          ap (λ list. list ++ fits next_room rest) took.1
+          ∙ append_assoc out [ x ] (fits next_room rest)
+          ∙ ap (λ free. out ++ (x ∷ fits free rest)) took.2
+          ∙ ap (λ list. out ++ list)
+              (sym (ap (λ t. cond t (x ∷ fits (room - x.size) rest) (fits room rest)) (leb-fits x.size room took.0)))
+          ∙ ap (λ list. out ++ fits room list) (sym step)
+          ∙ so_far
+      | inr past ↦
+          ap (λ list. list ++ fits next_room rest) past.1
+          ∙ ap (λ free. out ++ fits free rest) past.2
+          ∙ ap (λ list. out ++ list)
+              (sym (ap (λ t. cond t (x ∷ fits (room - x.size) rest) (fits room rest)) (leb-over x.size room past.0)))
+          ∙ ap (λ list. out ++ fits room list) (sym step)
+          ∙ so_far
+    ]
+
+pub misses-step : (room next_room : ℕ) (out next_out left rest whole : List Item) (x : Item)
+    → left ≡ x ∷ rest
+    → ((x.size ≤ room) × (next_out ≡ out) × (next_room ≡ room - x.size))
+      ⊎ ((room < x.size) × (next_out ≡ out ++ [ x ]) × (next_room ≡ room))
+    → out ++ misses room left ≡ whole
+    → next_out ++ misses next_room rest ≡ whole
+misses-step room next_room out next_out left rest whole x step way so_far =
+    elim way [
+      | inl took ↦
+          ap (λ list. list ++ misses next_room rest) took.1
+          ∙ ap (λ free. out ++ misses free rest) took.2
+          ∙ ap (λ list. out ++ list)
+              (sym (ap (λ t. cond t (misses (room - x.size) rest) (x ∷ misses room rest)) (leb-fits x.size room took.0)))
+          ∙ ap (λ list. out ++ misses room list) (sym step)
+          ∙ so_far
+      | inr past ↦
+          ap (λ list. list ++ misses next_room rest) past.1
+          ∙ append_assoc out [ x ] (misses next_room rest)
+          ∙ ap (λ free. out ++ (x ∷ misses free rest)) past.2
+          ∙ ap (λ list. out ++ list)
+              (sym (ap (λ t. cond t (misses (room - x.size) rest) (x ∷ misses room rest)) (leb-over x.size room past.0)))
+          ∙ ap (λ list. out ++ misses room list) (sym step)
+          ∙ so_far
+    ]
+
+pub fits-end : (room : ℕ) (out left whole : List Item)
+    → left ≡ []
+    → out ++ fits room left ≡ whole
+    → out ≡ whole
+fits-end room out left whole empty so_far =
+    sym (append-nil out) ∙ ap (λ list. out ++ fits room list) (sym empty) ∙ so_far
+
+pub misses-end : (room : ℕ) (out left whole : List Item)
+    → left ≡ []
+    → out ++ misses room left ≡ whole
+    → out ≡ whole
+misses-end room out left whole empty so_far =
+    sym (append-nil out) ∙ ap (λ list. out ++ misses room list) (sym empty) ∙ so_far
+
+-- ---- What is shown takes no more than the budget
+
+pub fits-within : (room : ℕ) (items : List Item) → total (fits room items) ≤ room
+fits-within room [] = omega
+fits-within room (item ∷ rest) =
+    cond-cases (λ list. total list ≤ room) (leb item.size room)
+      (item ∷ fits (room - item.size) rest) (fits room rest)
+      (λ fit.
+        let small : item.size ≤ room = leb-true item.size room fit in
+        let below : total (fits (room - item.size) rest) ≤ room - item.size =
+          fits-within (room - item.size) rest in
+        omega)
+      (λ _. fits-within room rest)
+
+-- ---- Each item is shown or left out
+
+either-way : (flag : Bool) (x item : Item) (s1 l1 s2 l2 : List Item)
+    → (item ≡ x) ⊎ ((In x s1 ⊎ In x l1) × (In x s2 ⊎ In x l2))
+    → In x (cond flag (item ∷ s1) s2) ⊎ In x (cond flag l1 (item ∷ l2))
+either-way true x item s1 l1 s2 l2 way =
+    elim way [
+      | inl same ↦ inl (inl same)
+      | inr both ↦ elim both.0 [ | inl shown ↦ inl (inr shown) | inr left ↦ inr left ]
+    ]
+either-way false x item s1 l1 s2 l2 way =
+    elim way [
+      | inl same ↦ inr (inl same)
+      | inr both ↦ elim both.1 [ | inl shown ↦ inl shown | inr left ↦ inr (inr left) ]
+    ]
+
+pub fits-or-misses : (room : ℕ) (items : List Item) (x : Item)
+    → In x items
+    → In x (fits room items) ⊎ In x (misses room items)
+fits-or-misses room [] x never = absurd never
+fits-or-misses room (item ∷ rest) x here =
+    either-way (leb item.size room) x item (fits (room - item.size) rest) (misses (room - item.size) rest)
+      (fits room rest) (misses room rest)
+      (elim here [
+        | inl same ↦ inl same
+        | inr later ↦
+            inr (fits-or-misses (room - item.size) rest x later, fits-or-misses room rest x later)
+      ])
+
+-- An item is among those of its class.
+in-class : (class : Class) (items : List Item) (x : Item)
+    → In x items
+    → x.class ≡ class
+    → In x (of_class class items)
+in-class class items x here is =
+    keep-in (is_class class) items x here
+      (ap (λ (it : Class). eqb (class_rank it) (class_rank class)) is
+       ∙ eqb-same (class_rank class) (class_rank class) refl)
+
+by_class-of : (class : Class) (items : List Item) (x : Item)
+    → In x items
+    → x.class ≡ class
+    → In x (by_class items)
+by_class-of Confirmed items x here is =
+    in-left x (of_class Confirmed items)
+      (of_class Told items ++ (of_class Owed items ++ (of_class News items ++ of_class Found items)))
+      (in-class Confirmed items x here is)
+by_class-of Told items x here is =
+    in-right x (of_class Confirmed items)
+      (of_class Told items ++ (of_class Owed items ++ (of_class News items ++ of_class Found items)))
+      (in-left x (of_class Told items) (of_class Owed items ++ (of_class News items ++ of_class Found items))
+        (in-class Told items x here is))
+by_class-of Owed items x here is =
+    in-right x (of_class Confirmed items)
+      (of_class Told items ++ (of_class Owed items ++ (of_class News items ++ of_class Found items)))
+      (in-right x (of_class Told items) (of_class Owed items ++ (of_class News items ++ of_class Found items))
+        (in-left x (of_class Owed items) (of_class News items ++ of_class Found items)
+          (in-class Owed items x here is)))
+by_class-of News items x here is =
+    in-right x (of_class Confirmed items)
+      (of_class Told items ++ (of_class Owed items ++ (of_class News items ++ of_class Found items)))
+      (in-right x (of_class Told items) (of_class Owed items ++ (of_class News items ++ of_class Found items))
+        (in-right x (of_class Owed items) (of_class News items ++ of_class Found items)
+          (in-left x (of_class News items) (of_class Found items) (in-class News items x here is))))
+by_class-of Found items x here is =
+    in-right x (of_class Confirmed items)
+      (of_class Told items ++ (of_class Owed items ++ (of_class News items ++ of_class Found items)))
+      (in-right x (of_class Told items) (of_class Owed items ++ (of_class News items ++ of_class Found items))
+        (in-right x (of_class Owed items) (of_class News items ++ of_class Found items)
+          (in-right x (of_class News items) (of_class Found items) (in-class Found items x here is))))
+
+-- Putting the items in the order of their classes loses none.
+pub by_class-in : (items : List Item) (x : Item) → In x items → In x (by_class items)
+by_class-in items x here = by_class-of x.class items x here refl
+
+-- ---- What stands first and fits is shown
+
+pub fits-first : (room : ℕ) (first rest : List Item)
+    → total first ≤ room
+    → fits room (first ++ rest) ≡ first ++ fits (room - total first) rest
+fits-first room [] rest fit =
+    let same : room ≡ room - 0 = omega in
+    ap (λ free. fits free rest) same
+fits-first room (item ∷ more) rest fit =
+    let small : item.size ≤ room = omega in
+    let others : total more ≤ room - item.size = omega in
+    let same : room - item.size - total more ≡ room - (item.size + total more) = omega in
+    ap (λ t. cond t (item ∷ fits (room - item.size) (more ++ rest)) (fits room (more ++ rest)))
+      (leb-fits item.size room small)
+    ∙ ap (λ list. item ∷ list)
+        (fits-first (room - item.size) more rest others ∙ ap (λ free. more ++ fits free rest) same)
+
+-- The items of the first class are shown, if together they fit.
+pub first-shown : (room : ℕ) (items : List Item) (x : Item)
+    → total (of_class Confirmed items) ≤ room
+    → In x (of_class Confirmed items)
+    → In x (fits room (by_class items))
+first-shown room items x fit here =
+    subst (λ list. In x list)
+      (sym (fits-first room (of_class Confirmed items)
+        (of_class Told items ++ (of_class Owed items ++ (of_class News items ++ of_class Found items))) fit))
+      (in-left x (of_class Confirmed items)
+        (fits (room - total (of_class Confirmed items))
+          (of_class Told items ++ (of_class Owed items ++ (of_class News items ++ of_class Found items))))
+        here)
