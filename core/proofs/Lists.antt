@@ -1,6 +1,6 @@
 -- Lists: what a test keeps, and what every element has.
 
-from Rattle.moult_core.specs use Each, In, keep
+from Rattle.moult_core.specs use Each, In, keep, pick
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -66,3 +66,88 @@ mod _ {A : Type 0} where
       → out ≡ whole
   keep-end test out left whole empty so_far =
       sym (append-nil out) ∙ ap (λ list. out ++ keep test list) (sym empty) ∙ so_far
+
+  cons-cond : (test : Bool) (x : A) (rest : List A)
+      → cond test (x ∷ []) [] ++ rest ≡ cond test (x ∷ rest) rest
+  cons-cond true x rest = refl
+  cons-cond false x rest = refl
+
+  pub keep-append : (test : A → Bool) (one other : List A)
+      → keep test (one ++ other) ≡ keep test one ++ keep test other
+  keep-append test [] other = refl
+  keep-append test (x ∷ rest) other =
+      ap (λ list. cond (test x) (x ∷ list) list) (keep-append test rest other)
+      ∙ sym (cons-cond (test x) x (keep test rest ++ keep test other))
+      ∙ sym (append_assoc (cond (test x) (x ∷ []) []) (keep test rest) (keep test other))
+      ∙ ap (λ list. list ++ keep test other) (cons-cond (test x) x (keep test rest))
+
+  -- One more turn of a loop that puts another element in the place of each: the new one is the
+  -- old one, or the test keeps neither.
+  pub view-step : (test : A → Bool) (out left rest whole : List A) (x next : A)
+      → left ≡ x ∷ rest
+      → (next ≡ x) ⊎ ((test x ≡ false) × (test next ≡ false))
+      → keep test out ++ keep test left ≡ whole
+      → keep test (out ++ [ next ]) ++ keep test rest ≡ whole
+  view-step test out left rest whole x next step way so_far =
+      ap (λ list. list ++ keep test rest) (keep-append test out [ next ])
+      ∙ append_assoc (keep test out) (keep test [ next ]) (keep test rest)
+      ∙ ap (λ list. keep test out ++ list)
+          (elim way [
+            | inl same ↦
+                ap (λ (it : A). keep test [ it ] ++ keep test rest) same
+                ∙ cons-cond (test x) x (keep test rest)
+            | inr neither ↦
+                ap (λ flag. cond flag (next ∷ []) [] ++ keep test rest) neither.1
+                ∙ sym (ap (λ flag. cond flag (x ∷ keep test rest) (keep test rest)) neither.0)
+          ])
+      ∙ ap (λ list. keep test out ++ keep test list) (sym step)
+      ∙ so_far
+
+  pub view-end : (test : A → Bool) (out left whole : List A)
+      → left ≡ []
+      → keep test out ++ keep test left ≡ whole
+      → keep test out ≡ whole
+  view-end test out left whole empty so_far =
+      sym (append-nil (keep test out)) ∙ ap (λ list. keep test out ++ keep test list) (sym empty) ∙ so_far
+
+mod _ {A B : Type 0} where
+  pub pick-step : (test : A → Bool) (f : A → B) (out next_out whole : List B) (left rest : List A)
+      (x : A) (flag : Bool)
+      → left ≡ x ∷ rest
+      → flag ≡ test x
+      → ((flag ≡ true) × (next_out ≡ out ++ [ f x ])) ⊎ ((flag ≡ false) × (next_out ≡ out))
+      → out ++ pick test f left ≡ whole
+      → next_out ++ pick test f rest ≡ whole
+  pick-step test f out next_out whole left rest x flag step same way so_far =
+      elim way [
+        | inl passed ↦
+            ap (λ list. list ++ pick test f rest) passed.1
+            ∙ append_assoc out [ f x ] (pick test f rest)
+            ∙ ap (λ list. out ++ list)
+                (sym (ap (λ t. cond t (f x ∷ pick test f rest) (pick test f rest)) (sym same ∙ passed.0)))
+            ∙ ap (λ list. out ++ pick test f list) (sym step)
+            ∙ so_far
+        | inr failed ↦
+            ap (λ list. list ++ pick test f rest) failed.1
+            ∙ ap (λ list. out ++ list)
+                (sym (ap (λ t. cond t (f x ∷ pick test f rest) (pick test f rest)) (sym same ∙ failed.0)))
+            ∙ ap (λ list. out ++ pick test f list) (sym step)
+            ∙ so_far
+      ]
+
+  pub pick-end : (test : A → Bool) (f : A → B) (out whole : List B) (left : List A)
+      → left ≡ []
+      → out ++ pick test f left ≡ whole
+      → out ≡ whole
+  pick-end test f out whole left empty so_far =
+      sym (append-nil out) ∙ ap (λ list. out ++ pick test f list) (sym empty) ∙ so_far
+
+  -- What is picked has every property that an element of the list which passes the test gives.
+  pub pick-each : (P : B → Type 0) (test : A → Bool) (f : A → B) (list : List A)
+      → ((x : A) → In x list → test x ≡ true → P (f x))
+      → Each P (pick test f list)
+  pick-each P test f [] step = tt
+  pick-each P test f (x ∷ rest) step =
+      cond-cases (λ list. Each P list) (test x) (f x ∷ pick test f rest) (pick test f rest)
+        (λ passed. (step x (inl refl) passed, pick-each P test f rest (λ y later. step y (inr later))))
+        (λ _. pick-each P test f rest (λ y later. step y (inr later)))

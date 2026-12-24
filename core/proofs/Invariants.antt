@@ -4,9 +4,12 @@ from Prim.Native.Nat use ◌≤◌
 from native.List use length
 from std.List use ◌++◌
 from Rattle.moult_core.crate.given {𝓁} use
-    decide-decide-given, decide-find-given, head-current-given, head-knowledge-given,
+    decide-decide-given, decide-find-given, forget-covered-given, forget-forget-given,
+    forget-plan-given, head-current-given, head-knowledge-given,
     head-obligations-given, search-keep-given
-from Rattle.moult_core.specs use Allowed, Each, current, find, knowledge, obligations
+from Rattle.moult_core.specs use
+    Allowed, Each, covered, current, find, knowledge, leaves, obligations, pick, plan
+from Rattle.moult_core.types use head-Head as Head
 
 abbrev pub search-keep : search-keep-given
 search-keep = record {
@@ -41,4 +44,29 @@ abbrev pub decide-decide : decide-decide-given
 decide-decide = record {
   loop-id = λ now. Each (Allowed now.args.writer now.args.heads.now) now.out;
   loop-head = λ now. Each (Allowed now.args.writer now.args.heads.now) now.out;
+}
+
+-- The log is covered by a head that is left, if it is covered at all.
+abbrev pub forget-covered : forget-covered-given
+forget-covered = record {
+  loop-head = λ now.
+      covered now.args.log.now now.args.now now.head-iterator
+      ≡ covered now.args.log.now now.args.now now.args.heads.now;
+}
+
+-- The ids so far, and then those of the rest, are the plan.
+abbrev pub forget-plan : forget-plan-given
+forget-plan = record {
+  loop-head = λ now.
+      now.out
+      ++ pick (leaves now.args.heads.now now.args.now) (λ (head : Head). head.id) now.head-iterator
+      ≡ plan now.args.heads.now now.args.now;
+}
+
+-- Each view of the heads that are done, and then of those that are left, is that view of them all.
+abbrev pub forget-forget : forget-forget-given
+forget-forget = record {
+  loop-head = λ now.
+      (obligations now.out ++ obligations now.head-iterator ≡ obligations now.args.heads.now)
+      × (knowledge now.out ++ knowledge now.head-iterator ≡ knowledge now.args.heads.now);
 }

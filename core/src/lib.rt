@@ -10,6 +10,7 @@
 #![total]
 
 pub mod decide;
+pub mod forget;
 pub mod head;
 pub mod record;
 pub mod search;
@@ -17,6 +18,7 @@ pub mod show;
 pub mod words;
 
 pub use decide::{Answer, Why, decide, find, may_change};
+pub use forget::{CLOSED_STAYS, LOG_STAYS, LORE_STAYS, STATUS_STAYS, forget, may_leave, old, plan, protected};
 pub use head::{
     Head, Name, Origin, Place, Trust, Writer, closes, current, is_current, is_here, is_knowledge, is_lore, is_obligation,
     is_restriction, knowledge, obligations,

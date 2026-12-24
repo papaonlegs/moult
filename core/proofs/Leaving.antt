@@ -1,0 +1,84 @@
+-- What may leave: it is not protected, and it is in neither view.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.moult_core.crate.proofs.Lists use and-true, pick-each
+from Rattle.moult_core.specs use
+    Each, In, Left, Protected, Unprotected, at_place, closes, covered, covers, is_current, is_here,
+    is_knowledge, is_lore, is_obligation, is_restriction, is_unsigned, leaves, old, pick, plan,
+    protected, table
+from Rattle.moult_core.types use
+    Archived, Correction, Decision, Fact, Here, Imported, Log, Permission, Pointer, Promise, Purged,
+    Question, Rule, Status, Summary, Written, head-Head as Head, head-Origin as Origin,
+    head-Place as Place, record-Kind as Kind
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The loop that looks for a summary
+
+pub covered-here : (log : Head) (now : ℕ) (left rest whole : List Head) (x : Head)
+    → left ≡ x ∷ rest
+    → covers log now x ≡ true
+    → covered log now left ≡ covered log now whole
+    → true ≡ covered log now whole
+covered-here log now left rest whole x step is so_far =
+    sym (ap (λ t. cond t true (covered log now rest)) is)
+    ∙ ap (λ list. covered log now list) (sym step)
+    ∙ so_far
+
+pub covered-past : (log : Head) (now : ℕ) (left rest whole : List Head) (x : Head)
+    → left ≡ x ∷ rest
+    → covers log now x ≡ false
+    → covered log now left ≡ covered log now whole
+    → covered log now rest ≡ covered log now whole
+covered-past log now left rest whole x step is so_far =
+    sym (ap (λ t. cond t true (covered log now rest)) is)
+    ∙ ap (λ list. covered log now list) (sym step)
+    ∙ so_far
+
+pub covered-end : (log : Head) (now : ℕ) (left whole : List Head)
+    → left ≡ []
+    → covered log now left ≡ covered log now whole
+    → false ≡ covered log now whole
+covered-end log now left whole empty so_far = ap (λ list. covered log now list) (sym empty) ∙ so_far
+
+-- ---- Row 4: what may leave is not protected
+
+-- The planner's test says yes to every head that is protected.
+pub protected-of : (head : Head) → Protected head → protected head ≡ true
+protected-of head = grind (eqb-eq-true_iff, eqb-eq-false_iff)
+
+pub leaves-free : (heads : List Head) (now : ℕ) (head : Head)
+    → leaves heads now head ≡ true
+    → ¬ Protected head
+leaves-free heads now head leave is =
+    let no : not (protected head) ≡ true =
+      (and-true (not (protected head))
+        (is_here head.place && table head.kind head (covered head now heads) now) leave).0 in
+    absurd (cc only (no, protected-of head is))
+
+pub plan-free : (heads : List Head) (now : ℕ) → Each (Unprotected heads) (plan heads now)
+plan-free heads now =
+    pick-each (Unprotected heads) (leaves heads now) (λ (head : Head). head.id) heads
+      (λ head here leave. (head, here, refl, leaves-free heads now head leave))
+
+-- ---- Row 5: what may leave is in neither view
+
+pub leaves-unseen : (heads : List Head) (now : ℕ) (head : Head)
+    → leaves heads now head ≡ true
+    → (is_obligation head ≡ false) × (is_knowledge head ≡ false)
+leaves-unseen heads now head = grind (eqb-eq-true_iff, eqb-eq-false_iff)
+
+-- What a plan does to a head changes neither view.
+pub left-unseen : (test : Head → Bool) (heads : List Head) (now : ℕ) (before after : Head)
+    → ((head : Head) → leaves heads now head ≡ true → test head ≡ false)
+    → test (at_place Archived before) ≡ false
+    → Left heads now before after
+    → (after ≡ before) ⊎ ((test before ≡ false) × (test after ≡ false))
+left-unseen test heads now before after gone away way =
+    elim way [
+      | inl same ↦ inl same
+      | inr went ↦ inr (gone before went.0, ap test went.1 ∙ away)
+    ]

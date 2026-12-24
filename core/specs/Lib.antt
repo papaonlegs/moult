@@ -1,14 +1,14 @@
 -- What the contracts of moult_core's decision part speak of. Read this file to know what they
 -- promise. A `Head` is what decisions know of one record, and the model is a list of heads.
 
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌+◌
 from Rattle.moult_core.types use
     Accepted, Refused, decide-Answer as Answer,
     Agent, Archived, Correction, Decision, Fact, Here, Imported, Log, Outside, Permission, Pointer,
     Promise, Purged, Question, Reported, Rule, Status, Summary, User, Written, head-Head as Head,
     head-Origin as Origin, head-Place as Place, head-Trust as Trust, head-Writer as Writer,
     record-Kind as Kind
-from native.Bool use eqb
+from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use ◌⊎◌
@@ -26,6 +26,11 @@ Each P (x ∷ rest) = P x × Each P rest
 abbrev pub In : {A : Type 0} → A → List A → Type 0
 In _ [] = ⊥
 In x (first ∷ rest) = (first ≡ x) ⊎ In x rest
+
+-- What a function gives for the elements that pass a test, in their order.
+abbrev pub pick : {A B : Type 0} → (A → Bool) → (A → B) → List A → List B
+pick test f [] = []
+pick test f (x ∷ rest) = cond (test x) (f x ∷ pick test f rest) (pick test f rest)
 
 -- The elements that pass a test, in their order.
 abbrev pub keep : {A : Type 0} → (A → Bool) → List A → List A
@@ -171,3 +176,108 @@ Admitted writer new =
 abbrev pub WhenAccepted : Answer → (List ℕ → List ℕ → Type 0) → Type 0
 WhenAccepted (Refused _) _ = Unit {0}
 WhenAccepted (Accepted replaces disputes) P = P replaces disputes
+
+-- ---- What may be forgotten
+
+-- What never leaves, from four fields of a head: the user's own words; a rule, a permission or a
+-- correction; a promise or a question that is open; and an import with no signature.
+abbrev pub Protected : Head → Type 0
+Protected head =
+    (head.spoken ≡ true)
+    ⊎ (head.kind ≡ Rule)
+    ⊎ (head.kind ≡ Permission)
+    ⊎ (head.kind ≡ Correction)
+    ⊎ ((head.kind ≡ Promise) × (head.closed_at ≡ 0))
+    ⊎ ((head.kind ≡ Question) × (head.closed_at ≡ 0))
+    ⊎ (head.origin ≡ Imported false)
+
+-- The id is that of a head of the list which is not protected.
+abbrev pub Unprotected : List Head → ℕ → Type 0
+Unprotected heads id = (head : Head) × In head heads × (head.id ≡ id) × ¬ Protected head
+
+-- `then` lies at least `limit` seconds before `now`. A time after `now` is never old.
+abbrev pub old : (then limit now : ℕ) → Bool
+old then limit now = leb (then + limit) now
+
+abbrev pub is_unsigned : Origin → Bool
+is_unsigned Written = false
+is_unsigned (Imported signed) = not signed
+
+-- The planner's own test for what never leaves.
+abbrev pub protected : Head → Bool
+protected head =
+    cond head.spoken true
+      (cond (is_restriction head.kind) true
+        (cond (closes head.kind && eqb head.closed_at 0) true (is_unsigned head.origin)))
+
+abbrev pub is_summary : Kind → Bool
+is_summary Rule = false
+is_summary Permission = false
+is_summary Promise = false
+is_summary Question = false
+is_summary Correction = false
+is_summary Decision = false
+is_summary Fact = false
+is_summary Pointer = false
+is_summary Status = false
+is_summary Log = false
+is_summary Summary = true
+
+-- A summary covers a log if it is current, is by the log's author and in the log's scope, was
+-- stored after the log (a higher id and no earlier time), and is not from the future.
+abbrev pub covers : (log : Head) (now : ℕ) (summary : Head) → Bool
+covers log now summary =
+    is_summary summary.kind
+    && (is_current summary
+      && (eqb summary.author log.author
+        && (eqb summary.scope log.scope
+          && (ltb log.id summary.id && (leb log.recorded summary.recorded && leb summary.recorded now)))))
+
+-- Some head of the list covers the log.
+abbrev pub covered : (log : Head) (now : ℕ) → List Head → Bool
+covered log now [] = false
+covered log now (head ∷ rest) = cond (covers log now head) true (covered log now rest)
+
+-- Replaced, and that at least `limit` seconds ago.
+abbrev pub replaced_for : (limit : ℕ) → Head → (now : ℕ) → Bool
+replaced_for limit head now = not (eqb head.replaced_by 0) && old head.replaced_at limit now
+
+-- Closed, and that at least 14 days ago.
+abbrev pub closed_long : Head → (now : ℕ) → Bool
+closed_long head now = not (eqb head.closed_at 0) && old head.closed_at 1209600 now
+
+-- When a head of each kind may leave: a closed promise or question after 14 days, a replaced
+-- decision, fact or pointer after 30 days, a replaced status after 2 days, a log after 7 days or
+-- when a summary covers it, a summary when it is replaced. A rule, a permission and a correction
+-- never do.
+abbrev pub table : Kind → Head → (covered : Bool) → (now : ℕ) → Bool
+table Rule head seen now = false
+table Permission head seen now = false
+table Promise head seen now = closed_long head now
+table Question head seen now = closed_long head now
+table Correction head seen now = false
+table Decision head seen now = replaced_for 2592000 head now
+table Fact head seen now = replaced_for 2592000 head now
+table Pointer head seen now = replaced_for 2592000 head now
+table Status head seen now = replaced_for 172800 head now
+table Log head seen now = cond (old head.recorded 604800 now) true seen
+table Summary head seen now = not (eqb head.replaced_by 0)
+
+-- A head may leave if the planner's test doesn't protect it, it is here, and the table lets it.
+abbrev pub leaves : List Head → (now : ℕ) → Head → Bool
+leaves heads now head =
+    not (protected head)
+    && (is_here head.place && table head.kind head (covered head now heads) now)
+
+-- The plan: the ids of the heads that may leave.
+abbrev pub plan : List Head → (now : ℕ) → List ℕ
+plan heads now = pick (leaves heads now) (λ (head : Head). head.id) heads
+
+-- The head at another place.
+abbrev pub at_place : Place → Head → Head
+at_place place head = record head { place = place }
+
+-- What a plan does to a head: it stays as it was, or it might leave and is now in the archive.
+abbrev pub Left : List Head → (now : ℕ) → (before after : Head) → Type 0
+Left heads now before after =
+    (after ≡ before) ⊎ ((leaves heads now before ≡ true) × (after ≡ at_place Archived before))

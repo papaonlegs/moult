@@ -1,0 +1,225 @@
+//! What may be forgotten, and when. All times are seconds, and `now` is given.
+
+use crate::head::{Head, Origin, Place, closes, is_current, is_here, is_restriction};
+use crate::record::Kind;
+
+/// A log may leave 7 days after it was recorded.
+pub const LOG_STAYS: u64 = 604800;
+/// A replaced status may leave 2 days after it was replaced.
+pub const STATUS_STAYS: u64 = 172800;
+/// A replaced decision, fact or pointer may leave 30 days after it was replaced.
+pub const LORE_STAYS: u64 = 2592000;
+/// A closed promise or question may leave 14 days after it was closed.
+pub const CLOSED_STAYS: u64 = 1209600;
+
+/// Whether `then` lies at least `limit` seconds before `now`. A time that is
+/// after `now` is never old, and nothing here can wrap.
+pub fn old(then: u64, limit: u64, now: u64) -> bool
+    ensures { result ≡ specs.old then limit now }
+{
+    if now < then {
+        return false;
+    }
+    now - then >= limit
+}
+
+fn is_unsigned(origin: Origin) -> bool
+    ensures { result ≡ specs.is_unsigned origin }
+{
+    match origin {
+        Origin::Written => false,
+        Origin::Imported { signed } => !signed,
+    }
+}
+
+/// What never leaves: the user's own words, a rule, a permission, a
+/// correction, an open promise or question, and an import that isn't signed.
+pub fn protected(head: &Head) -> bool
+    ensures { result ≡ specs.protected head.now }
+{
+    if head.spoken {
+        return true;
+    }
+    if is_restriction(head.kind) {
+        return true;
+    }
+    if closes(head.kind) {
+        if head.closed_at == 0 {
+            return true;
+        }
+    }
+    is_unsigned(head.origin)
+}
+
+fn is_summary(kind: Kind) -> bool
+    ensures { result ≡ specs.is_summary kind }
+{
+    match kind {
+        Kind::Rule => false,
+        Kind::Permission => false,
+        Kind::Promise => false,
+        Kind::Question => false,
+        Kind::Correction => false,
+        Kind::Decision => false,
+        Kind::Fact => false,
+        Kind::Pointer => false,
+        Kind::Status => false,
+        Kind::Log => false,
+        Kind::Summary => true,
+    }
+}
+
+/// Whether a summary covers a log: it is current, by the log's author and in
+/// the log's scope, was stored after the log, and is not from the future.
+fn covers(summary: &Head, log: &Head, now: u64) -> bool
+    ensures { result ≡ specs.covers log.now now summary.now }
+{
+    if !is_summary(summary.kind) {
+        return false;
+    }
+    if !is_current(summary) {
+        return false;
+    }
+    if summary.author != log.author {
+        return false;
+    }
+    if summary.scope != log.scope {
+        return false;
+    }
+    if log.id >= summary.id {
+        return false;
+    }
+    if log.recorded > summary.recorded {
+        return false;
+    }
+    summary.recorded <= now
+}
+
+/// Whether some head of the list covers this log.
+fn covered(log: &Head, heads: &[Head], now: u64) -> bool
+    ensures { result ≡ specs.covered log.now now heads.now }
+{
+    for head in heads {
+        if covers(head, log, now) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Replaced, and that at least `limit` seconds ago.
+fn replaced_for(head: &Head, limit: u64, now: u64) -> bool
+    ensures { result ≡ specs.replaced_for limit head.now now }
+{
+    if head.replaced_by == 0 {
+        return false;
+    }
+    old(head.replaced_at, limit, now)
+}
+
+/// Closed, and that at least 14 days ago.
+fn closed_long(head: &Head, now: u64) -> bool
+    ensures { result ≡ specs.closed_long head.now now }
+{
+    if head.closed_at == 0 {
+        return false;
+    }
+    old(head.closed_at, CLOSED_STAYS, now)
+}
+
+/// The table of what may leave, for a head that is here and not protected.
+fn table(head: &Head, heads: &[Head], now: u64) -> bool
+    ensures { result ≡ specs.table head.now.kind head.now (specs.covered head.now now heads.now) now }
+{
+    match head.kind {
+        Kind::Rule => false,
+        Kind::Permission => false,
+        Kind::Promise => closed_long(head, now),
+        Kind::Question => closed_long(head, now),
+        Kind::Correction => false,
+        Kind::Decision => replaced_for(head, LORE_STAYS, now),
+        Kind::Fact => replaced_for(head, LORE_STAYS, now),
+        Kind::Pointer => replaced_for(head, LORE_STAYS, now),
+        Kind::Status => replaced_for(head, STATUS_STAYS, now),
+        Kind::Log => {
+            let seen = covered(head, heads, now);
+            if old(head.recorded, LOG_STAYS, now) { true } else { seen }
+        }
+        Kind::Summary => head.replaced_by != 0,
+    }
+}
+
+/// Whether this head may leave now: it is here, nothing protects it, and the
+/// table for its kind lets it go.
+pub fn may_leave(head: &Head, heads: &[Head], now: u64) -> bool
+    ensures { result ≡ specs.leaves heads.now now head.now }
+{
+    if protected(head) {
+        return false;
+    }
+    if !is_here(head.place) {
+        return false;
+    }
+    table(head, heads, now)
+}
+
+/// The ids of the heads that may leave now, in the order of the list.
+pub fn plan(heads: &[Head], now: u64) -> Vec<u64>
+    ensures { result ≡ specs.plan heads.now now }
+    ensures free { specs.Each (specs.Unprotected heads.now) result }
+{
+    let mut out: Vec<u64> = Vec::new();
+    for head in heads {
+        if may_leave(head, heads, now) {
+            out.push(head.id);
+        }
+    }
+    prove! { out ≡ specs.plan heads.now now };
+    out
+}
+
+/// The head at another place.
+pub(crate) fn at_place(head: &Head, place: Place) -> Head
+    ensures { result ≡ specs.at_place place head.now }
+{
+    let mut next = *head;
+    next.place = place;
+    next
+}
+
+fn among(ids: &[u64], id: u64) -> bool {
+    for &other in ids {
+        if other == id {
+            return true;
+        }
+    }
+    false
+}
+
+/// What a head becomes when a plan is carried out: it goes to the archive if
+/// the plan names it and it may leave, and stays as it is otherwise.
+fn after_plan(head: &Head, heads: &[Head], ids: &[u64], now: u64) -> Head
+    ensures { specs.Left heads.now now head.now result }
+{
+    if !may_leave(head, heads, now) {
+        return *head;
+    }
+    if !among(ids, head.id) {
+        return *head;
+    }
+    at_place(head, Place::Archived)
+}
+
+/// The list after a plan is carried out: each head that the plan names goes
+/// to the archive, if it still may leave at `now`. Every other head stays as
+/// it is, whatever the plan says.
+pub fn forget(heads: &[Head], ids: &[u64], now: u64) -> Vec<Head>
+    ensures held { specs.obligations result ≡ specs.obligations heads.now }
+    ensures known { specs.knowledge result ≡ specs.knowledge heads.now }
+{
+    let mut out: Vec<Head> = Vec::new();
+    for head in heads {
+        out.push(after_plan(head, heads, ids, now));
+    }
+    out
+}
