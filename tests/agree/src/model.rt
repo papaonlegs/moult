@@ -442,6 +442,11 @@ impl Model {
         if !why.is_empty() {
             return Err(No::Denied(why));
         }
+        // With the holder of its key a note can replace one more than it may name,
+        // and a note's text has room for no more links than it may name.
+        if replaced.len() > 64 {
+            return Err(No::Refused(vec![Refusal::TooManyLinks]));
+        }
         let id = self.next;
         for rec in self.recs.iter_mut() {
             if listed(replaced.as_slice(), rec.id) {

@@ -1117,6 +1117,33 @@ fn round_trip(run: &mut Run, dice: &mut Dice) -> Result<Option<String>, Error> {
     Ok(folders_differ(out.as_str(), second.as_str()))
 }
 
+/// A fact with a key and 65 without, all by one session.
+fn many_facts(now: u64) -> Vec<Draft> {
+    let mut out: Vec<Draft> = Vec::new();
+    for at in 0..66u64 {
+        let mut draft = Draft::new(Kind::Fact, "amber-otter", now, Body::new(format!("wide{} ab1 cd2", at).as_str()));
+        if at == 0 {
+            draft.key = String::from("k1");
+        }
+        out.push(draft);
+    }
+    out
+}
+
+/// A note that replaces 63, 64 or 65 of the notes that are there, and now and
+/// then the holder of the key k1 as well.
+fn sweep(model: &Model, dice: &mut Dice, now: u64) -> Vec<Draft> {
+    let mut draft = Draft::new(Kind::Fact, "amber-otter", now, Body::new("sweep ab1 ef3"));
+    let count = 63usize.saturating_add(dice.below(3) as usize);
+    for rec in model.recs.iter().skip(1).take(count) {
+        draft.body.replaces.push(rec.id);
+    }
+    if dice.chance(70) {
+        draft.key = String::from("k1");
+    }
+    vec![draft]
+}
+
 #[unconfined]
 fn sequence(seed: u64, number: u64, steps: u64, base: &str, tally: &mut Tally) -> Option<String> {
     let mut dice = Dice { state: mix(seed ^ mix(number)) };
@@ -1145,8 +1172,26 @@ fn sequence(seed: u64, number: u64, steps: u64, base: &str, tally: &mut Tally) -
     let count = steps.saturating_mul(3).checked_div(4).unwrap_or(0).saturating_add(dice.below(steps.checked_div(2).unwrap_or(0).saturating_add(1)));
     let mut differs: Option<String> = None;
     let mut taken: u64 = 0;
+    // One sequence in a hundred starts with more notes than one note may replace.
+    let wide: u64 = if number.checked_rem(100) == Some(7) { 2 } else { 0 };
+    for at in 0..wide {
+        let next = Step::Notes(if at == 0 { many_facts(run.now) } else { sweep(&run.model, &mut dice, run.now) });
+        run.trace.push(shown(&next, run.now, false));
+        taken = taken.saturating_add(1);
+        let found = match take(&mut run, &next, false, &mut dice, tally) {
+            Ok(found) => found,
+            Err(why) => Some(format!("the store failed: {:?}: {}", why, why.message())),
+        };
+        if found.is_some() {
+            differs = found;
+            break;
+        }
+    }
     // After the random steps: a backup, the backup put back, and a note to the store that was open all along.
     for at in 0..count.saturating_add(4) {
+        if differs.is_some() {
+            break;
+        }
         run.now = later(&mut dice, run.now);
         let next = if at < count {
             any_step(&mut dice, &run.model, run.now, &mut run.serial, run.kept.is_some())

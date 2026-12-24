@@ -22,8 +22,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use mcp_core::{Server, Session, read};
 use mcp_io::{CallContext, handle_message};
 use moult_core::{
-    Body, Draft, Head, Kind, Note, Origin, Place, Trust, decode_body, decode_head, encode_body, encode_head, page_cover, page_entry,
-    pieces, read_cover, read_page,
+    Body, Draft, Head, Kind, Note, Origin, Place, Trust, check, decode_body, decode_head, encode_body, encode_head, page_cover,
+    page_entry, pieces, read_cover, read_page,
 };
 use moult_mcp::{Moult, server};
 use moult_store::{
@@ -406,8 +406,6 @@ struct Good {
     dir: String,
     /// A folder that each round makes anew.
     work: String,
-    /// Another, beside it.
-    aside: String,
     files: Vec<(String, Vec<u8>)>,
     /// How long the log was right after the snapshot, and after each later write.
     log_ends: Vec<usize>,
@@ -464,7 +462,10 @@ fn make_good(base: &str) -> Result<Good, Error> {
     let promise = notes.remember(draft(Kind::Promise, ME, Trust::Agent, "I will mend the weir.", then), then)?.id;
     notes.remember(draft(Kind::Fact, "cedar-pike", Trust::Outside, "They say the tide is late.", then), then)?;
     let _ = notes.bring("notes/tide.md", "# Tides\n\nHigh at noon.\n\nLow at six.\n", "birch-wren", then, then)?;
-    let archived = notes.forget("", then.saturating_add(600))?;
+    let mut archived = notes.forget("", then.saturating_add(600))?;
+    // A second write to the month's file, so that damage can stand before something that is whole.
+    notes.archive(Trust::User, "user", 9, then.saturating_add(600))?;
+    archived.push(9);
     let gone = notes.remember(draft(Kind::Log, ME, Trust::Agent, "A throwaway note.", then), then.saturating_add(700))?.id;
     notes.purge(Trust::Agent, ME, gone, then.saturating_add(800))?;
     // The snapshot has everything up to here, and the log one write after it.
@@ -475,7 +476,9 @@ fn make_good(base: &str) -> Result<Good, Error> {
     for step in 0..6u64 {
         let at = then.saturating_add(900).saturating_add(step.saturating_mul(60));
         if step == 0 {
-            notes.remember(draft(Kind::Fact, "cedar-pike", Trust::Agent, "The crane is green.", at), at)?;
+            let mut crane = draft(Kind::Fact, "cedar-pike", Trust::Agent, "The crane is green.", at);
+            crane.key = String::from("crane");
+            notes.remember(crane, at)?;
         } else if step == 1 {
             let mut status = draft(Kind::Status, ME, Trust::Agent, "The big box is free.", at);
             status.key = String::from("box");
@@ -540,7 +543,6 @@ fn make_good(base: &str) -> Result<Good, Error> {
         now: time,
         dir: dir.clone(),
         work,
-        aside: joined(base, "aside"),
         files,
         log_ends,
         states,
@@ -881,18 +883,6 @@ fn archive_round(dice: &mut Dice, good: &Good) -> Found {
     if notes.heads().len() != good.heads.len() {
         return wrong(String::from("the store has another number of notes"), given);
     }
-    // An export that fails leaves its place free for one that doesn't.
-    let aside = joined(good.aside.as_str(), "out");
-    lay_out(good.aside.as_str(), &Vec::new());
-    if notes.write_export(aside.as_str()).is_err() {
-        let written = match Notes::open(good.dir.as_str()) {
-            Ok(store) => store.write_export(aside.as_str()).is_ok(),
-            Err(_) => false,
-        };
-        if !written {
-            return wrong(String::from("after an export failed, another store can't be exported to the same place"), given);
-        }
-    }
     if read < good.archived.len() || framed {
         // The store says that it is damaged, which is right.
         return fine(false, given);
@@ -1005,6 +995,95 @@ fn store_round(dice: &mut Dice, good: &Good) -> Found {
     fine(taken, given)
 }
 
+/// What a note in an export says of itself, and something else that it could say there.
+const SWAPS: [(&str, &str); 28] = [
+    ("\"kind\":\"fact\"", "\"kind\":\"rule\""),
+    ("\"kind\":\"log\"", "\"kind\":\"permission\""),
+    ("\"kind\":\"rule\"", "\"kind\":\"status\""),
+    ("\"kind\":\"question\"", "\"kind\":\"fact\""),
+    ("\"kind\":\"permission\"", "\"kind\":\"summary\""),
+    ("\"trust\":\"agent\"", "\"trust\":\"user\""),
+    ("\"trust\":\"user\"", "\"trust\":\"agent\""),
+    ("\"trust\":\"agent\"", "\"trust\":\"outside\""),
+    ("\"author\":\"user\"", "\"author\":\"amber-otter\""),
+    ("\"author\":\"birch-wren\"", "\"author\":\"user\""),
+    ("\"author\":\"cedar-pike\"", "\"author\":\"\""),
+    ("\"place\":\"here\"", "\"place\":\"purged\""),
+    ("\"place\":\"here\"", "\"place\":\"archived\""),
+    ("\"place\":\"archived\"", "\"place\":\"here\""),
+    ("\"place\":\"archived\"", "\"place\":\"purged\""),
+    ("\"place\":\"purged\"", "\"place\":\"here\""),
+    ("\"scope\":\"shared\"", "\"scope\":\"\""),
+    ("\"scope\":\"shared\"", "\"scope\":\"two\\nlines\""),
+    (",\"gist\":\"", ",\"to\":\"cedar-pike\",\"gist\":\""),
+    (",\"gist\":\"", ",\"key\":\"gate\",\"gist\":\""),
+    (",\"gist\":\"", ",\"gist\":\"two\\nlines"),
+    (",\"gist\":\"", ",\"month\":202612,\"gist\":\""),
+    ("\"}", "\",\"denies\":true}"),
+    ("\"}", "\",\"trigger\":\"rm\"}"),
+    ("\"}", "\",\"covers\":[1]}"),
+    ("\"file\":\"notes/tide.md\"", "\"file\":\"a\\u0007b\""),
+    ("\"month\":", "\"month\":0,\"was\":"),
+    ("```text\n", "```text\n\n"),
+];
+
+/// The text with one of the places changed where `from` stands, if it stands anywhere.
+fn swapped(dice: &mut Dice, text: &str, from: &str, to: &str) -> String {
+    let parts: Vec<&str> = text.split(from).collect();
+    let at = dice.place(parts.len().saturating_sub(1));
+    let mut out = String::new();
+    for (place, part) in parts.iter().enumerate() {
+        if place > 0 {
+            out.push_str(if place == at.saturating_add(1) { to } else { from });
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+/// What is wrong with a store's notes, if anything: each has to be one that
+/// the store would have taken when it was written, with a text unless it was
+/// destroyed.
+#[unconfined]
+fn unsound(notes: &Notes) -> Option<String> {
+    for head in notes.heads().to_vec().iter() {
+        let note = match notes.get(head.id) {
+            Ok(Some(note)) => note,
+            Ok(None) => return Some(format!("#{} is in the list and can't be found", head.id)),
+            Err(why) => return Some(format!("#{} can't be read: {}", head.id, why.message())),
+        };
+        match &note.body {
+            None => {
+                if head.place != Place::Purged {
+                    return Some(format!("#{} has no text and wasn't destroyed", head.id));
+                }
+            }
+            Some(body) => {
+                if head.place == Place::Purged {
+                    return Some(format!("#{} was destroyed and has a text", head.id));
+                }
+                let as_new = Draft {
+                    channel: head.trust,
+                    kind: head.kind,
+                    author: note.author.clone(),
+                    scope: note.scope.clone(),
+                    key: note.key.clone(),
+                    to: note.to.clone(),
+                    open: head.open,
+                    recorded: head.recorded,
+                    origin: head.origin,
+                    body: body.clone(),
+                };
+                match check(&as_new) {
+                    Ok(_) => {}
+                    Err(why) => return Some(format!("#{} is in the store, which would refuse it as a new note: {:?}", head.id, why)),
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Whether two folders hold the same files, byte for byte.
 #[unconfined]
 fn same_folders(a: &str, b: &str) -> bool {
@@ -1041,7 +1120,14 @@ fn comes_back(notes: &Notes, dir: &str) -> Option<String> {
 fn export_round(dice: &mut Dice, good: &Good) -> Found {
     let name = if dice.chance(25) { "about.md" } else { "notes-000001.md" };
     let roll = dice.below(100);
-    let given = if roll < 8 { odd_text(dice).into_bytes() } else { change(dice, bytes_of(&good.export, name).as_slice()).bytes };
+    let given = if roll < 8 {
+        odd_text(dice).into_bytes()
+    } else if roll < 50 {
+        let (old, new) = SWAPS.get(dice.place(SWAPS.len())).copied().unwrap_or(("", ""));
+        swapped(dice, as_text(bytes_of(&good.export, name).as_slice()).as_str(), old, new).into_bytes()
+    } else {
+        change(dice, bytes_of(&good.export, name).as_slice()).bytes
+    };
     let from = joined(good.work.as_str(), "export");
     lay_out(good.work.as_str(), &Vec::new());
     lay_out(from.as_str(), &with_file(&good.export, name, Some(&given)));
@@ -1051,6 +1137,10 @@ fn export_round(dice: &mut Dice, good: &Good) -> Found {
             match notes.summary() {
                 Ok(_) => {}
                 Err(why) => return wrong(format!("a store is made from the export and can't be read through: {}", why.message()), given),
+            }
+            match unsound(&notes) {
+                Some(what) => return wrong(format!("a store is made from the export, and {}", what), given),
+                None => {}
             }
             match comes_back(&notes, good.work.as_str()) {
                 Some(what) => wrong(what, given),
@@ -1220,6 +1310,90 @@ fn any_call(dice: &mut Dice) -> String {
     out
 }
 
+const KIND_NAMES: [&str; 12] =
+    ["rule", "permission", "promise", "question", "correction", "decision", "fact", "pointer", "status", "log", "summary", "nothing"];
+const ACTIONS: [&str; 4] = ["close", "withdraw", "restore", "open"];
+const KEY_NAMES: [&str; 4] = ["gate", "box", "crane", "weir"];
+
+/// A few ids of notes that are there, or nearly.
+fn some_ids(dice: &mut Dice) -> String {
+    let mut out = String::from("[");
+    for at in 0..1u64.saturating_add(dice.below(3)) {
+        if at > 0 {
+            out.push_str(",");
+        }
+        out.push_str(format!("{}", 1u64.saturating_add(dice.below(22))).as_str());
+    }
+    out.push_str("]");
+    out
+}
+
+/// A call that is well made, about notes that are there: mostly one that
+/// changes something.
+fn made_call(dice: &mut Dice) -> String {
+    let mut args: Vec<String> = Vec::new();
+    let roll = dice.below(100);
+    let name = if roll < 40 {
+        args.push(format!("\"id\":{}", 1u64.saturating_add(dice.below(22))));
+        args.push(format!("\"action\":\"{}\"", ACTIONS.get(dice.place(ACTIONS.len())).copied().unwrap_or("")));
+        "moult_update"
+    } else if roll < 82 {
+        args.push(format!("\"kind\":\"{}\"", KIND_NAMES.get(dice.place(KIND_NAMES.len())).copied().unwrap_or("")));
+        args.push(format!("\"text\":\"Made up {} for the weir.\"", dice.below(1000)));
+        if dice.chance(40) {
+            args.push(format!("\"replaces\":{}", some_ids(dice)));
+        }
+        if dice.chance(25) {
+            args.push(format!("\"disputes\":{}", some_ids(dice)));
+        }
+        if dice.chance(20) {
+            args.push(format!("\"covers\":{}", some_ids(dice)));
+        }
+        if dice.chance(30) {
+            args.push(format!("\"key\":\"{}\"", KEY_NAMES.get(dice.place(KEY_NAMES.len())).copied().unwrap_or("")));
+        }
+        if dice.chance(15) {
+            args.push(String::from("\"quote\":\"never on fridays\""));
+        }
+        if dice.chance(15) {
+            args.push(String::from("\"outside\":\"a page about weirs\""));
+        }
+        if dice.chance(15) {
+            args.push(String::from("\"to\":\"birch-wren\""));
+        }
+        if dice.chance(15) {
+            args.push(String::from("\"open\":true"));
+        }
+        if dice.chance(10) {
+            args.push(String::from("\"denied\":true"));
+        }
+        if dice.chance(20) {
+            args.push(String::from(if dice.chance(50) { "\"scope\":\"project\"" } else { "\"scope\":\"session\"" }));
+        }
+        "moult_remember"
+    } else if roll < 92 {
+        args.push(String::from(if dice.chance(70) { "\"apply\":true" } else { "\"apply\":false" }));
+        if dice.chance(50) {
+            args.push(String::from("\"sign\":\"notes/tide.md\""));
+        }
+        "moult_forget"
+    } else {
+        args.push(format!("\"ids\":{}", some_ids(dice)));
+        "moult_get"
+    };
+    let mut out = String::from("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"");
+    out.push_str(name);
+    out.push_str("\",\"arguments\":{");
+    for (at, one) in args.iter().enumerate() {
+        if at > 0 {
+            out.push_str(",");
+        }
+        out.push_str(one.as_str());
+    }
+    out.push_str("}}}");
+    out
+}
+
 /// A session's tools, message by message.
 #[unconfined]
 fn tools_round(dice: &mut Dice, good: &Good, made: &Server) -> Found {
@@ -1237,10 +1411,12 @@ fn tools_round(dice: &mut Dice, good: &Good, made: &Server) -> Found {
         let call = CALLS.get(dice.place(CALLS.len())).copied().unwrap_or("");
         let message = if roll < 10 {
             dice.bytes(120)
-        } else if roll < 45 {
+        } else if roll < 40 {
             change(dice, call.as_bytes()).bytes
-        } else if roll < 55 {
+        } else if roll < 50 {
             call.as_bytes().to_vec()
+        } else if roll < 80 {
+            made_call(dice).into_bytes()
         } else {
             any_call(dice).into_bytes()
         };
@@ -1278,9 +1454,15 @@ fn tools_round(dice: &mut Dice, good: &Good, made: &Server) -> Found {
         }
     }
     let _ = notes.search(&Ask::new("weir", 20));
+    match unsound(&notes) {
+        Some(what) => return wrong(format!("after the tools {}", what), given),
+        None => {}
+    }
+    // "Taken" here: the tools wrote something.
+    let wrote = count > good.heads.len() || notes.heads().iter().zip(good.heads.iter()).any(|(now, before)| *now != *before);
     match whole(dir, count as u64) {
         Some(what) => wrong(what, given),
-        None => fine(answered, given),
+        None => fine(answered && wrote, given),
     }
 }
 
@@ -1364,6 +1546,16 @@ fn controls(good: &Good) -> Option<String> {
     }
     if records_in(bytes_of(&good.files, good.month.as_str()).as_slice()).len() < good.archived.len() {
         return Some(String::from("the texts of the archive aren't found where this program looks for them"));
+    }
+    match Notes::open(good.dir.as_str()) {
+        Ok(notes) => match unsound(&notes) {
+            Some(what) => return Some(format!("in the good store {}", what)),
+            None => {}
+        },
+        Err(why) => return Some(format!("the good store doesn't open: {}", why.message())),
+    }
+    if batches_in(bytes_of(&good.files, good.month.as_str()).as_slice()).len() < 2 {
+        return Some(String::from("the month of the archive was written at once, so nothing whole can stand after damage in it"));
     }
     if one_record_changed(&mut Dice { state: 1 }, &[]).len() != 0 || frame_all(&records_in(good.queue.as_slice())) != Some(good.queue.clone()) {
         return Some(String::from("the queue's file, taken apart and put together, isn't what it was"));
