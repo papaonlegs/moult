@@ -64,6 +64,10 @@ fn checks(all: &mut Checks, dir: &str) -> Result<(), Error> {
     let found = notes.search("lemon tree", 10)?;
     all.check(found.len() == 1 && found.first().map(|hit| hit.id) == Some(2), "search finds the right note");
     all.check(notes.search("zeppelin", 10)?.is_empty(), "search for a word nobody used finds nothing");
+    let mut copy = String::from(dir);
+    copy.push_str("/copy");
+    notes.copy_to(copy.as_str())?;
+    all.check(Notes::open(copy.as_str())?.summary()? == notes.summary()?, "a copy holds the same notes");
     Ok(())
 }
 

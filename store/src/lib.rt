@@ -16,7 +16,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moult_core::show::decimal;
 use moult_core::{FORMAT, Index, Record, Refusal, State, check, decode, encode, words};
-use rattle_store::{Batch, Column, Effect, Refreshed, Store, StoreError, TableDef, Value, column, key1};
+use rattle_journal::crc32c;
+use rattle_store::{
+    Batch, Column, Effect, Refreshed, Store, StoreError, TableDef, Value, column, encode_effects, key1,
+};
 
 const ABOUT: usize = 0; // name INT key, value INT
 const NOTES: usize = 1; // id INT key, record BYTES
@@ -230,6 +233,71 @@ fn follow(index: Option<Index>, news: &Refreshed) -> Result<Option<Index>, Error
     Ok(Some(index))
 }
 
+/// What is in a store, in few enough words to compare it with a copy.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Summary {
+    pub notes: u64,
+    /// Those that nothing has replaced.
+    pub current: u64,
+    /// The id the next note gets, or 0 if there is none left.
+    pub next: u64,
+    /// A CRC-32C over every row. It tells copies apart; it is no protection
+    /// against somebody who wants to fool it.
+    pub mark: u32,
+}
+
+impl Summary {
+    pub fn line(&self) -> String {
+        let mut out = String::from(decimal(self.notes).as_str());
+        out.push_str(" notes, ");
+        out.push_str(decimal(self.current).as_str());
+        out.push_str(" current, next #");
+        out.push_str(decimal(self.next).as_str());
+        out.push_str(format!(", mark {:08x}", self.mark).as_str());
+        out
+    }
+}
+
+/// Reads every row, and every note as a note.
+fn summary_of(state: &rattle_store::State) -> Result<Summary, Error> {
+    let mut out = Summary { notes: 0, current: 0, next: 0, mark: 0 };
+    for table in [ABOUT, NOTES].iter() {
+        let mut from: Vec<u8> = Vec::new();
+        for _ in 0..state.count(*table).map_err(refusal)? {
+            let rows = state.scan(*table, from.as_slice(), 256).map_err(refusal)?;
+            match rows.last() {
+                Some(row) => {
+                    from = row.key.clone();
+                    from.push(0);
+                }
+                None => break,
+            }
+            let mut effects: Vec<Effect> = Vec::new();
+            for row in rows {
+                if *table == NOTES {
+                    let record = record_in(&row.fields, row_id(&row.fields))?;
+                    out.notes = out.notes.saturating_add(1);
+                    if record.state == State::Live {
+                        out.current = out.current.saturating_add(1);
+                    }
+                }
+                effects.push(Effect::Set(*table, row));
+            }
+            let mut bytes: Vec<u8> = Vec::new();
+            bytes.extend_from_slice(out.mark.to_be_bytes().as_slice());
+            bytes.extend_from_slice(encode_effects(&effects).as_slice());
+            out.mark = crc32c(bytes.as_slice());
+        }
+    }
+    out.next = match state.next_id(NOTES).map_err(refusal)? {
+        Some(next) => {
+            if next > 0 { next as u64 } else { 0 }
+        }
+        None => 0,
+    };
+    Ok(out)
+}
+
 /// Seconds since 1970 by the system's clock, or 0 if it is set before that.
 #[unconfined]
 pub fn now() -> u64 {
@@ -356,6 +424,19 @@ impl Notes {
             let _ = writer.checkpoint();
         }
         Ok(last)
+    }
+
+    /// Reads everything once and says what is there.
+    #[unconfined]
+    pub fn summary(&self) -> Result<Summary, Error> {
+        summary_of(self.store.state())
+    }
+
+    /// Writes what was last read into a folder that has no store: a whole store
+    /// again, in one piece, whatever is written to this one meanwhile.
+    #[unconfined]
+    pub fn copy_to(&self, dir: &str) -> Result<(), Error> {
+        self.store.copy_to(dir, patience()).map_err(refusal)
     }
 
     #[unconfined]

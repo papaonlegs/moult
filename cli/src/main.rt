@@ -20,6 +20,8 @@ const USAGE: &str = "moult: notes that agents share
   moult remember --kind K TEXT     store a note; --gist G gives its one line
   moult search QUERY               list the best matches; --limit N, 10 if left out
   moult get ID                     print a whole note
+  moult check                      read everything, and say what is there
+  moult backup FOLDER              write a copy into a new folder
   moult mcp                        serve the tools on standard input and output
   moult selftest                   check this program in a temporary folder
   moult gen --bytes N              add about N bytes of made-up notes
@@ -171,6 +173,38 @@ fn get(given: Vec<String>) -> Result<(), Stop> {
 }
 
 #[unconfined]
+fn check(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    if !args.rest.is_empty() {
+        return Err(usage("check takes only --dir"));
+    }
+    let mut out = open(&args)?.summary().map_err(failed)?.line();
+    out.push_str("\n");
+    say(out.as_str());
+    Ok(())
+}
+
+/// Prints what `check` says about the copy, read back from the disk, and fails
+/// if that isn't what the store holds.
+#[unconfined]
+fn backup(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let Some(to) = args.only() else {
+        return Err(usage("backup takes one folder, for the copy"));
+    };
+    let notes = open(&args)?;
+    notes.copy_to(to).map_err(failed)?;
+    let copy = Notes::open(to).map_err(failed)?.summary().map_err(failed)?;
+    if copy != notes.summary().map_err(failed)? {
+        return Err(Stop::Failed(String::from("the copy isn't the same as the store; don't use it")));
+    }
+    let mut out = copy.line();
+    out.push_str("\n");
+    say(out.as_str());
+    Ok(())
+}
+
+#[unconfined]
 fn mcp(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
     if moult_mcp::serve(folder(&args)?.as_str(), variable("MOULT_SESSION")) {
@@ -228,6 +262,8 @@ fn run() -> Result<(), Stop> {
         "remember" => remember(rest),
         "search" => search(rest),
         "get" => get(rest),
+        "check" => check(rest),
+        "backup" => backup(rest),
         "mcp" => mcp(rest),
         "gen" => generate(rest),
         "selftest" => {

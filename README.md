@@ -47,23 +47,27 @@ There are no axioms and no skipped proofs, and no function in it is exempt. In
 the other crates, which do IO, overflows, indices and casts are proved too.
 Nothing says that they end.
 
-**Tested, not proved:** that any answer is the right one. `tests/cases` has 86
+**Tested, not proved:** that any answer is the right one. `tests/cases` has 106
 cases: notes and their limits, words, scores against BM25's formula worked out
-separately, order, reopening, replacing, refusals, and the tools driven message
+separately, order, reopening, replacing, copies, several sessions, refusals, and the tools driven message
 by message. The program's reading of its command line is only tried by hand.
 
 **Assumed:** the compiler and its prover, the libraries' own claims, and that
 the system keeps what it says it has written.
 
+## Backups
+
+`moult backup FOLDER` writes a whole store into a new folder while others go on
+using this one, reads it back, and prints what `moult check` says about it: the
+number of notes, how many are current, the next id, and a mark over all of it.
+To restore, stop everything that uses the store, put the copy in its place, and
+compare `moult check`. Notes written since the backup are gone, and their ids
+will be given out again; nothing guards against that yet.
+
 ## Known limits
 
-- `rattle_store` 0.1.0 reads a log that it can't open as an empty one. Moult
-  refuses such a store, because its format number is then missing.
-- One process has the store open at a time. Others wait up to 5 seconds and then
-  report that it is busy.
-- Every command reads the whole store, and every search indexes all of it again,
-  so the time grows with its size.
-- The log is never compacted.
+- The first search in a process reads and indexes the whole store. A command
+  does that every time; a running `moult mcp` once, and then follows the log.
 - Accents count: "café" doesn't find "cafe". Nor does "kettles" find "kettle".
 
 ## Building

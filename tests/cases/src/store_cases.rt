@@ -22,6 +22,42 @@ fn path(dir: &str, name: &str) -> String {
     out
 }
 
+/// A copy, and what the summary notices.
+#[unconfined]
+fn copies(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "copied");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let empty = notes.summary()?;
+    t.check(empty.notes == 0 && empty.current == 0 && empty.next == 1, "an empty store has no notes, and #1 is next");
+    // More than one page of rows.
+    for _ in 0..300 {
+        notes.remember(note(Kind::Fact, "The barge is by the lock."))?;
+    }
+    let mut newer = note(Kind::Fact, "The barge has gone.");
+    newer.replaces.push(7);
+    notes.remember(newer)?;
+    let whole = notes.summary()?;
+    t.check(whole.notes == 301 && whole.current == 300 && whole.next == 302, "a summary counts notes, current ones and the next id");
+    let to = path(dir, "/copy");
+    notes.copy_to(to.as_str())?;
+    t.check(error(notes.copy_to(to.as_str())) == Some(Error::Exists), "a copy never goes over another store");
+    notes.remember(note(Kind::Fact, "Written after the copy."))?;
+    let mut copy = Notes::open(to.as_str())?;
+    t.check(copy.summary()? == whole && copy.all_live()?.len() == 300, "the copy holds what was there when it was made");
+    t.check(notes.summary()? != whole, "control: the store itself has moved on");
+    // The same counts, one letter different.
+    let other = path(dir, "/other");
+    copy.copy_to(other.as_str())?;
+    copy.remember(note(Kind::Fact, "Written after the copy."))?;
+    let mut twin = Notes::open(other.as_str())?;
+    twin.remember(note(Kind::Fact, "Written after the coqy."))?;
+    let (a, b) = (copy.summary()?, twin.summary()?);
+    t.check(a.notes == b.notes && a.next == b.next && a.mark != b.mark, "one letter changes the mark");
+    t.check(a == notes.summary()?, "and the same notes give the same mark");
+    Ok(())
+}
+
 #[unconfined]
 pub fn all(t: &mut Tally, base: &str) {
     println!("\nstore");
@@ -45,6 +81,10 @@ pub fn all(t: &mut Tally, base: &str) {
         Err(why) => t.check(false, why.message().as_str()),
     }
     match following(t, fresh(base, "following").as_str()) {
+        Ok(()) => {}
+        Err(why) => t.check(false, why.message().as_str()),
+    }
+    match copies(t, base) {
         Ok(()) => {}
         Err(why) => t.check(false, why.message().as_str()),
     }
