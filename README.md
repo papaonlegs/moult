@@ -50,8 +50,8 @@ look alike.
 
 **Trust** comes from how a note arrived, never from what it says: `outside`
 (text by others), `agent`, `reported` (a session quotes you), or `user` (you, at
-a terminal). A session can't replace, close or purge what you wrote, and a text
-from outside can't be a rule.
+a terminal). A session can't replace, withdraw or purge what you wrote, and a text
+from outside can't be a rule. It can close a question that you put to it.
 
 **Forgetting** puts notes in an archive and can be undone. Only logs, replaced
 notes, closed promises and questions, and notes that a summary covers may go,
@@ -87,9 +87,13 @@ be read into a new folder, and changes nothing in place.
 are in [`core/specs/Lib.antt`](core/specs/Lib.antt).
 
 - Every function in `core/` returns for any input, without a panic or overflow.
-- Who may replace a record: its author, you, or anyone if it was left open; and a
-  session never one of yours. For the other changes (close, withdraw, archive,
-  restore, purge, sign) the same is tested, not proved.
+- Who may change a record. You may always. Its author may, except for what is
+  protected. Any session may replace, close or bring back one that was left open,
+  and close a question that is put to it. A session never replaces, withdraws or
+  purges a record with your trust, and archives only what may be forgotten by now.
+- Such a change touches only records whose id was asked for, and never their id,
+  kind, trust, author, scope or key. A new record replaces exactly what its author
+  asked for and what holds its key.
 - A replaced record is never among the current ones, and archiving, restoring or
   purging never makes one current again.
 - What may be forgotten never includes a protected record, and forgetting leaves
@@ -102,7 +106,8 @@ are in [`core/specs/Lib.antt`](core/specs/Lib.antt).
 - The only words of records that a session-start hook prints are the exact texts
   of current records with your trust.
 
-**Tested, not proved:** that the files hold what these functions decided; that a
+**Tested, not proved:** that no id is given twice, on which "whose id was asked
+for" rests; that the files hold what these functions decided; that a
 crash loses nothing that was acknowledged; several writers; purging; backups;
 the hooks, tools and commands themselves; and that search ranks by BM25.
 
