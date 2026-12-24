@@ -2,6 +2,7 @@
 -- promise. A `Head` is what decisions know of one record, and the model is a list of heads.
 
 from Prim.Native.Nat use ℕ, ◌+◌
+from RattleGenerated.Prelude use Err, Ok, Result
 from Rattle.moult_core.types use
     Accepted, Refused, decide-Answer as Answer,
     Agent, Archived, Correction, Decision, Fact, Here, Imported, Log, Outside, Permission, Pointer,
@@ -10,7 +11,7 @@ from Rattle.moult_core.types use
     record-Kind as Kind
 from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
@@ -36,6 +37,19 @@ pick test f (x ∷ rest) = cond (test x) (f x ∷ pick test f rest) (pick test f
 abbrev pub keep : {A : Type 0} → (A → Bool) → List A → List A
 keep test [] = []
 keep test (x ∷ rest) = cond (test x) (x ∷ keep test rest) (keep test rest)
+
+-- The two lists are equally long, and each element of the first stands in the relation to the one
+-- at its place in the second.
+abbrev pub Matched : {A : Type 0} → (A → A → Type 0) → List A → List A → Type 0
+Matched R [] [] = Unit {0}
+Matched R [] (_ ∷ _) = ⊥
+Matched R (_ ∷ _) [] = ⊥
+Matched R (x ∷ xs) (y ∷ ys) = R x y × Matched R xs ys
+
+-- What holds of the value, if there is one and not a refusal.
+abbrev pub WhenOk : {T E : Type 0} → Result T E → (T → Type 0) → Type 0
+WhenOk (Ok value) P = P value
+WhenOk (Err _) _ = Unit {0}
 
 -- ---- Trust and kinds
 
@@ -281,3 +295,18 @@ at_place place head = record head { place = place }
 abbrev pub Left : List Head → (now : ℕ) → (before after : Head) → Type 0
 Left heads now before after =
     (after ≡ before) ⊎ ((leaves heads now before ≡ true) × (after ≡ at_place Archived before))
+
+-- ---- What is done to a stored record
+
+-- It is the same record afterwards, what replaced it still does, and if it was purged it still is.
+abbrev pub Lasting : (before after : Head) → Type 0
+Lasting before after =
+    (after.id ≡ before.id)
+    × (¬ (before.replaced_by ≡ 0) → after.replaced_by ≡ before.replaced_by)
+    × ((before.place ≡ Purged) → (after.place ≡ Purged))
+
+-- The list after a new record is stored: the heads that were there, each still the same record
+-- and still replaced if it was, and then the new one.
+abbrev pub Stored : List Head → (new : Head) → List Head → Type 0
+Stored heads new after =
+    (before : List Head) × (after ≡ before ++ [ new ]) × Matched Lasting heads before

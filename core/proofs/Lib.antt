@@ -4,5 +4,6 @@ mod Lists
 mod Views
 mod Who
 mod Leaving
+mod Moves
 pub mod Goals
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

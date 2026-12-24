@@ -1,6 +1,6 @@
 -- Lists: what a test keeps, and what every element has.
 
-from Rattle.moult_core.specs use Each, In, keep, pick
+from Rattle.moult_core.specs use Each, In, Matched, keep, pick
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -109,6 +109,24 @@ mod _ {A : Type 0} where
       → keep test out ≡ whole
   view-end test out left whole empty so_far =
       sym (append-nil (keep test out)) ∙ ap (λ list. keep test out ++ keep test list) (sym empty) ∙ so_far
+
+mod _ {A : Type 0} (R : A → A → Type 0) where
+  pub matched-same : ((x : A) → R x x) → (list : List A) → Matched R list list
+  matched-same same [] = tt
+  matched-same same (x ∷ rest) = (same x, matched-same same rest)
+
+  -- One more turn of a loop that puts another element in the place of each: the new one stands
+  -- in the relation to the one it comes from, and the relation passes on.
+  pub matched-step : ((a b c : A) → R a b → R b c → R a c)
+      → (all out rest : List A) (x next : A)
+      → Matched R all (out ++ x ∷ rest)
+      → R x next
+      → Matched R all ((out ++ [ next ]) ++ rest)
+  matched-step pass [] [] rest x next never _ = absurd never
+  matched-step pass (a ∷ others) [] rest x next (here, there) step = (pass a x next here step, there)
+  matched-step pass [] (o ∷ done) rest x next never _ = absurd never
+  matched-step pass (a ∷ others) (o ∷ done) rest x next (here, there) step =
+      (here, matched-step pass others done rest x next there step)
 
 mod _ {A B : Type 0} where
   pub pick-step : (test : A → Bool) (f : A → B) (out next_out whole : List B) (left rest : List A)

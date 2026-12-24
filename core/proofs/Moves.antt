@@ -1,0 +1,15 @@
+-- What is done to a stored record: it lasts.
+
+from Rattle.moult_core.specs use Lasting
+from Rattle.moult_core.types use head-Head as Head
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+pub lasting-same : (head : Head) → Lasting head head
+lasting-same head = (refl, (λ _. refl), (λ purged. purged))
+
+-- What lasts through one change and then another lasts through both.
+pub lasting-then : (a b c : Head) → Lasting a b → Lasting b c → Lasting a c
+lasting-then a b c first second =
+    (second.0 ∙ first.0,
+     (λ was. second.1 (λ gone. was (sym (first.1 was) ∙ gone)) ∙ first.1 was),
+     (λ purged. second.2 (first.2 purged)))

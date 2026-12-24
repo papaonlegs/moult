@@ -6,13 +6,15 @@ use Rattle.moult_core.crate.needs as needs
 from Rattle.moult_core.crate.proofs.Leaving use
     covered-end, covered-here, covered-past, leaves-unseen, left-unseen, plan-free
 from Rattle.moult_core.crate.proofs.Lists use
-    each-push, keep-each, keep-end, keep-step, pick-end, pick-step, view-end, view-step
+    each-push, keep-each, keep-end, keep-step, matched-same, matched-step, pick-end, pick-step,
+    view-end, view-step
+from Rattle.moult_core.crate.proofs.Moves use lasting-same, lasting-then
 from Rattle.moult_core.crate.proofs.Who use find-end, find-here, find-in, find-past
 from Rattle.moult_core.crate.proofs.Views use current-stands
 from Rattle.moult_core.specs use
-    Allowed, Each, Stands, Unprotected, leaves, plan, current, is_current, is_knowledge, is_obligation, knowledge, obligations
+    Allowed, Each, Lasting, Matched, Stands, Unprotected, leaves, plan, current, is_current, is_knowledge, is_obligation, knowledge, obligations
 from Rattle.moult_core.types use head-Head as Head
-from std.List use ◌++◌
+from std.List use append-nil, ◌++◌
 from std.Logic use inl, inr
 from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -228,3 +230,31 @@ forget-forget-returns-clause-known known =
     view-end is_knowledge known.loop-head.out known.loop-head.head-iterator
       (knowledge known.args.heads.now) (rw known.in-None.is at known.next.ensures.value.lower).0
       known.loop-head.invariant.1
+
+-- ---- Row 6: what is done to a stored record leaves each head the same record, replaced if it
+-- was, and purged if it was
+
+pub moves-with_change-loop-head-init : needs.moves-with_change-loop-head-init-goal {𝓁}
+moves-with_change-loop-head-init known =
+    subst (λ list. Matched Lasting known.args.heads.now (list ++ known.into_iter.result))
+      (sym known.new-out.ensures.value)
+      (subst (λ list. Matched Lasting known.args.heads.now list) (sym known.into_iter.ensures.value)
+        (matched-same Lasting lasting-same known.args.heads.now))
+
+pub moves-with_change-loop-head-preserved : needs.moves-with_change-loop-head-preserved-goal {𝓁}
+moves-with_change-loop-head-preserved known =
+    let heads = known.args.heads.now in
+    let step = rw known.in-Some.is at known.next.ensures.value.lower in
+    subst (λ list. Matched Lasting heads (list ++ known.borrow-next.new))
+      (sym known.push.ensures.value)
+      (matched-step Lasting lasting-then heads known.loop-head.out known.borrow-next.new
+        known.in-Some.field-0.now known.one_changed.result
+        (subst (λ list. Matched Lasting heads (known.loop-head.out ++ list)) step
+          known.loop-head.invariant)
+        known.one_changed.ensures.value)
+
+pub moves-with_change-returns : needs.moves-with_change-returns-goal {𝓁}
+moves-with_change-returns known =
+    subst (λ list. Matched Lasting known.args.heads.now list) (append-nil known.loop-head.out)
+      (subst (λ list. Matched Lasting known.args.heads.now (known.loop-head.out ++ list))
+        (rw known.in-None.is at known.next.ensures.value.lower).0 known.loop-head.invariant)

@@ -1,6 +1,6 @@
 //! Who may write what: a new record against the heads that are there.
 
-use crate::head::{Head, Trust, Writer, is_here, is_restriction};
+use crate::head::{Head, Trust, Writer, is_current, is_here, is_restriction};
 use crate::record::Kind;
 
 /// Why a request is refused. An id is that of the record that stands in the way.
@@ -151,12 +151,13 @@ fn in_reach(writer: Writer, new: &Head, head: &Head) -> bool {
     new.scope == head.scope
 }
 
-/// Trust never goes down: the new record is trusted as much as the head. The
+/// Trust never goes down: `trust`, the new record's or the channel's, is at
+/// least the head's. The
 /// one exception is an author who replaces what it reported of the user by
 /// what it says itself, and not where the head is the user's own words or a
 /// rule, a permission or a correction.
-fn keeps_trust(writer: Writer, new: &Head, head: &Head) -> bool {
-    if new.trust.rank() >= head.trust.rank() {
+pub(crate) fn keeps_trust(writer: Writer, trust: Trust, head: &Head) -> bool {
+    if trust.rank() >= head.trust.rank() {
         return true;
     }
     if writer.author != head.author {
@@ -168,10 +169,10 @@ fn keeps_trust(writer: Writer, new: &Head, head: &Head) -> bool {
     if is_restriction(head.kind) {
         return false;
     }
-    head.trust.rank() == 2 && new.trust.rank() == 1
+    head.trust.rank() == 2 && trust.rank() == 1
 }
 
-fn kind_code(kind: Kind) -> u8 {
+pub(crate) fn kind_code(kind: Kind) -> u8 {
     match kind {
         Kind::Rule => 1,
         Kind::Permission => 2,
@@ -261,7 +262,7 @@ fn objection(writer: Writer, new: &Head, heads: &[Head], id: u64) -> Option<Why>
     if !in_reach(writer, new, &head) {
         return Some(Why::NotYours(id));
     }
-    if !keeps_trust(writer, new, &head) {
+    if !keeps_trust(writer, new.trust, &head) {
         return Some(Why::TrustLower(id));
     }
     if !keeps_kind(writer, new, &head) {
@@ -282,7 +283,7 @@ fn missing(heads: &[Head], ids: &[u64]) -> Option<u64> {
 }
 
 /// Whether a head holds this key in this scope now.
-fn holds(head: &Head, scope: u64, key: u64) -> bool {
+pub(crate) fn holds(head: &Head, scope: u64, key: u64) -> bool {
     if key == 0 {
         return false;
     }
@@ -292,7 +293,7 @@ fn holds(head: &Head, scope: u64, key: u64) -> bool {
     if head.scope != scope {
         return false;
     }
-    crate::head::is_current(head)
+    is_current(head)
 }
 
 /// Whether a new record from this writer may be stored, and what it replaces.

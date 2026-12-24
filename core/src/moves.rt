@@ -1,0 +1,292 @@
+//! What may be done to a record that is stored: closing it, withdrawing it,
+//! putting it away, bringing it back and purging it. Each gives the list as
+//! it is afterwards, or says why not. None of them clears `replaced_by`, and
+//! none brings a purged record back.
+
+use crate::decide::{Why, find, holds, keeps_trust, kind_code, may_change};
+use crate::forget::{at_place, may_leave, protected};
+use crate::head::{Head, Place, Writer, closes, is_here};
+
+/// One change to a stored head.
+#[derive(Drop, Clone, Copy)]
+enum Change {
+    Moved(Place),
+    Retired { by: u64, at: u64 },
+    Shut { at: u64 },
+}
+
+/// What a change makes of a head. Every change to a stored head is made
+/// here: a purged head stays where it is, and one that was replaced keeps
+/// what replaced it.
+fn changed(head: &Head, change: Change) -> Head
+    ensures { specs.Lasting head.now result }
+{
+    match change {
+        Change::Moved(place) => match head.place {
+            Place::Here => at_place(head, place),
+            Place::Archived => at_place(head, place),
+            Place::Purged => *head,
+        },
+        Change::Retired { by, at } => {
+            if head.replaced_by != 0 {
+                return *head;
+            }
+            let mut next = *head;
+            next.replaced_by = by;
+            next.replaced_at = at;
+            next
+        }
+        Change::Shut { at } => {
+            let mut next = *head;
+            next.closed_at = at;
+            next
+        }
+    }
+}
+
+fn among(ids: &[u64], id: u64) -> bool {
+    for &other in ids {
+        if other == id {
+            return true;
+        }
+    }
+    false
+}
+
+fn one_changed(head: &Head, ids: &[u64], change: Change) -> Head
+    ensures { specs.Lasting head.now result }
+{
+    if among(ids, head.id) {
+        return changed(head, change);
+    }
+    *head
+}
+
+/// The list with one change made to each head that has one of these ids.
+fn with_change(heads: &[Head], ids: &[u64], change: Change) -> Vec<Head>
+    ensures { specs.Matched specs.Lasting heads.now result }
+{
+    let mut out: Vec<Head> = Vec::new();
+    for head in heads {
+        out.push(one_changed(head, ids, change));
+    }
+    out
+}
+
+fn with_one(heads: &[Head], id: u64, change: Change) -> Vec<Head>
+    ensures { specs.Matched specs.Lasting heads.now result }
+{
+    let mut one: Vec<u64> = Vec::new();
+    one.push(id);
+    with_change(heads, one.as_slice(), change)
+}
+
+/// The list after an accepted record is stored: the heads that it replaces
+/// name it from `now` on, and it comes last. `replaces` is what `decide`
+/// answered.
+pub fn record(heads: &[Head], new: &Head, replaces: &[u64], now: u64) -> Vec<Head>
+    ensures { specs.Stored heads.now new.now result }
+{
+    let mut out = with_change(heads, replaces, Change::Retired { by: new.id, at: now });
+    out.push(*new);
+    out
+}
+
+/// Whoever may change a promise or a question may close it, and so may the
+/// session that a question is put to.
+fn may_close(writer: Writer, head: &Head) -> bool {
+    if may_change(writer, head) {
+        return true;
+    }
+    if writer.channel.is_outside() {
+        return false;
+    }
+    if kind_code(head.kind) != 4 {
+        return false;
+    }
+    if head.to == 0 {
+        return false;
+    }
+    head.to == writer.author
+}
+
+/// Closes an open promise or question.
+pub fn close(writer: Writer, heads: &[Head], id: u64, now: u64) -> Result<Vec<Head>, Why>
+    ensures { specs.WhenOk result (specs.Matched specs.Lasting heads.now) }
+{
+    let head = match find(heads, id) {
+        Some(head) => head,
+        None => return Err(Why::NoSuchId(id)),
+    };
+    if !closes(head.kind) {
+        return Err(Why::NotClosable(id));
+    }
+    if head.replaced_by != 0 {
+        return Err(Why::Replaced { id: id, by: head.replaced_by });
+    }
+    if head.closed_at != 0 {
+        return Err(Why::AlreadyClosed(id));
+    }
+    if !may_close(writer, &head) {
+        return Err(Why::NotYours(id));
+    }
+    // 0 would say that it is still open.
+    let at = if now == 0 { 1 } else { now };
+    Ok(with_one(heads, id, Change::Shut { at: at }))
+}
+
+/// Whether this writer may take a record back with nothing in its place: the
+/// user may; its author may, unless it is a rule, a permission, the user's
+/// own words or trusted more than the author's channel.
+fn may_withdraw(writer: Writer, head: &Head) -> Option<Why> {
+    if writer.channel.is_user() {
+        return None;
+    }
+    if !may_change(writer, head) {
+        return Some(Why::NotYours(head.id));
+    }
+    if writer.author != head.author {
+        return Some(Why::NotYours(head.id));
+    }
+    let kind = kind_code(head.kind);
+    if kind == 1 {
+        return Some(Why::NeedsUser(head.id));
+    }
+    if kind == 2 {
+        return Some(Why::NeedsUser(head.id));
+    }
+    if head.spoken {
+        return Some(Why::NeedsUser(head.id));
+    }
+    if !keeps_trust(writer, writer.channel, head) {
+        return Some(Why::TrustLower(head.id));
+    }
+    None
+}
+
+/// Withdraws a record: it is marked as replaced by itself, and so is no
+/// longer current. What it had replaced stays replaced.
+pub fn withdraw(writer: Writer, heads: &[Head], id: u64, now: u64) -> Result<Vec<Head>, Why>
+    ensures { specs.WhenOk result (specs.Matched specs.Lasting heads.now) }
+{
+    if id == 0 {
+        return Err(Why::NoSuchId(id));
+    }
+    let head = match find(heads, id) {
+        Some(head) => head,
+        None => return Err(Why::NoSuchId(id)),
+    };
+    if head.replaced_by != 0 {
+        return Err(Why::Replaced { id: id, by: head.replaced_by });
+    }
+    match may_withdraw(writer, &head) {
+        Some(why) => return Err(why),
+        None => {}
+    }
+    Ok(with_one(heads, id, Change::Retired { by: id, at: now }))
+}
+
+/// Puts a record away. Anyone may do that to a record that may leave by the
+/// table; only the user may do it to any other.
+pub fn archive(writer: Writer, heads: &[Head], id: u64, now: u64) -> Result<Vec<Head>, Why>
+    ensures { specs.WhenOk result (specs.Matched specs.Lasting heads.now) }
+{
+    let head = match find(heads, id) {
+        Some(head) => head,
+        None => return Err(Why::NoSuchId(id)),
+    };
+    if !is_here(head.place) {
+        return Err(Why::NotHere(id));
+    }
+    if !writer.channel.is_user() {
+        if !may_leave(&head, heads, now) {
+            return Err(Why::StillNeeded(id));
+        }
+    }
+    Ok(with_one(heads, id, Change::Moved(Place::Archived)))
+}
+
+fn is_archived(place: Place) -> bool {
+    match place {
+        Place::Here => false,
+        Place::Archived => true,
+        Place::Purged => false,
+    }
+}
+
+/// Whether the head would count again if it were here.
+fn would_count(head: &Head) -> bool {
+    if head.replaced_by != 0 {
+        return false;
+    }
+    if closes(head.kind) {
+        return head.closed_at == 0;
+    }
+    true
+}
+
+/// A current head, other than this one, that holds this one's key in its scope.
+fn key_holder(heads: &[Head], head: &Head) -> Option<u64> {
+    for other in heads {
+        if other.id != head.id {
+            if holds(other, head.scope, head.key) {
+                return Some(other.id);
+            }
+        }
+    }
+    None
+}
+
+/// Brings a record back from the archive. The user may; so may whoever may
+/// change it, unless it is protected. A purged record is not in the archive,
+/// and nothing brings it back. A record that would count again is refused
+/// while another current record holds its key.
+pub fn restore(writer: Writer, heads: &[Head], id: u64) -> Result<Vec<Head>, Why>
+    ensures { specs.WhenOk result (specs.Matched specs.Lasting heads.now) }
+{
+    let head = match find(heads, id) {
+        Some(head) => head,
+        None => return Err(Why::NoSuchId(id)),
+    };
+    if !is_archived(head.place) {
+        return Err(Why::NotArchived(id));
+    }
+    if !writer.channel.is_user() {
+        if protected(&head) {
+            return Err(Why::NeedsUser(id));
+        }
+        if !may_change(writer, &head) {
+            return Err(Why::NotYours(id));
+        }
+    }
+    if would_count(&head) {
+        match key_holder(heads, &head) {
+            Some(holder) => return Err(Why::KeyHeld(holder)),
+            None => {}
+        }
+    }
+    Ok(with_one(heads, id, Change::Moved(Place::Here)))
+}
+
+/// Purges a record of the archive: its text is to be destroyed. The user
+/// may; so may whoever may change it, unless it is protected.
+pub fn purge(writer: Writer, heads: &[Head], id: u64) -> Result<Vec<Head>, Why>
+    ensures { specs.WhenOk result (specs.Matched specs.Lasting heads.now) }
+{
+    let head = match find(heads, id) {
+        Some(head) => head,
+        None => return Err(Why::NoSuchId(id)),
+    };
+    if !is_archived(head.place) {
+        return Err(Why::NotArchived(id));
+    }
+    if !writer.channel.is_user() {
+        if protected(&head) {
+            return Err(Why::NeedsUser(id));
+        }
+        if !may_change(writer, &head) {
+            return Err(Why::NotYours(id));
+        }
+    }
+    Ok(with_one(heads, id, Change::Moved(Place::Purged)))
+}
