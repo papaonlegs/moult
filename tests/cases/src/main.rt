@@ -7,6 +7,7 @@
 #![targets("x86_64-linux")]
 
 mod core_cases;
+mod forget_cases;
 mod mcp_cases;
 mod store_cases;
 
@@ -73,6 +74,7 @@ fn main() -> u8 {
     core_cases::finding(&mut t);
     core_cases::display(&mut t);
     store_cases::all(&mut t, base.as_str());
+    forget_cases::all(&mut t, base.as_str());
     mcp_cases::all(&mut t, base.as_str());
     if t.failed.is_empty() {
         println!("\nPASS: {} cases", t.passes);

@@ -20,10 +20,17 @@ const USAGE: &str = "moult: notes that agents share
 
   moult init                       make a store
   moult remember --kind K TEXT     store a note
-  moult search QUERY               list the best matches; --limit N, 10 if left out
+  moult search QUERY               list the best matches; --limit N, 10 if left out;
+                                   --archived yes looks among forgotten ones
   moult get ID                     print a whole note
   moult close ID                   a promise is kept, or a question answered
   moult withdraw ID                a note was wrong, and nothing takes its place
+  moult forget                     list what may go to the archive; --apply yes
+                                   puts it there; --author S for one session's
+  moult restore ID                 bring a note back from the archive
+  moult purge ID                   destroy a note's text for good, or with
+                                   --text T only that piece of it
+  moult sign IDS                   imported notes may go in time (ids with commas)
   moult check                      read everything, and say what is there
   moult backup FOLDER              write a copy into a new folder
   moult mcp                        serve the tools on standard input and output
@@ -37,9 +44,11 @@ Yours, at a terminal, where each asks for a code to be typed:
   moult deny TEXT                  something you forbid, or allowed once and take back
   moult confirm ID                 make a note that a session took down your own
   moult retire ID                  end any note
+  moult archive ID                 put any note away
 
 Run without a terminal, as from a session's shell, the first three store what a
-session says that you said, and the other two are refused.
+session says that you said, and the others are refused. There, too, restore and
+purge work on any note; elsewhere only on the session's own ordinary ones.
 
 remember, rule, allow and deny also take --gist, --source, --key, --until (Unix
 time), --replaces and --disputes (ids with commas), --scope; remember takes
@@ -295,6 +304,119 @@ fn retire(given: Vec<String>) -> Result<(), Stop> {
     }
 }
 
+/// The user, if a code is typed at a terminal, and else the session.
+#[unconfined]
+fn who(question: &str, text: &str) -> Result<(Trust, String), Stop> {
+    match ask(question, text) {
+        Consent::Given => Ok((Trust::User, String::from(USER))),
+        Consent::Refused => Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
+        Consent::NobodyThere => Ok((Trust::Agent, session())),
+    }
+}
+
+/// `yes`, `no` or left out.
+fn is_yes(args: &Args, name: &str) -> Result<bool, Stop> {
+    match args.option(name) {
+        Some("yes") => Ok(true),
+        Some("no") => Ok(false),
+        None => Ok(false),
+        Some(_) => Err(usage("such an option is yes or no")),
+    }
+}
+
+#[unconfined]
+fn forget(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir", "--apply", "--author"]).map_err(Stop::Usage)?;
+    if !args.rest.is_empty() {
+        return Err(usage("forget takes only options"));
+    }
+    let author = args.option("--author").unwrap_or("");
+    let mut notes = open(&args)?;
+    let time = now();
+    if is_yes(&args, "--apply")? {
+        let mut out = String::from("archived ");
+        out.push_str(decimal(notes.forget(author, time).map_err(failed)?.len() as u64).as_str());
+        out.push_str("\n");
+        say(out.as_str());
+        return Ok(());
+    }
+    for id in notes.may_go(author, time).map_err(failed)? {
+        match notes.get(id).map_err(failed)? {
+            Some(note) => {
+                let mut out = line(&note, time);
+                out.push_str("\n");
+                say(out.as_str());
+            }
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+/// What a question about one note shows.
+#[unconfined]
+fn shown(notes: &Notes, id: u64) -> Result<String, Stop> {
+    match notes.get(id).map_err(failed)? {
+        Some(note) => Ok(full(&note, now())),
+        None => Err(failed(Error::NoSuchNote(id))),
+    }
+}
+
+#[unconfined]
+fn put_back(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let id = one_id(&args)?;
+    let mut notes = open(&args)?;
+    let (channel, author) = who("This note comes back from the archive:", shown(&notes, id)?.as_str())?;
+    notes.change(Act::Restore, channel, author.as_str(), id, now()).map_err(failed)
+}
+
+#[unconfined]
+fn put_away(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let id = one_id(&args)?;
+    let mut notes = open(&args)?;
+    let (channel, author) = who("This note goes to the archive:", shown(&notes, id)?.as_str())?;
+    notes.archive(channel, author.as_str(), id, now()).map_err(failed)
+}
+
+#[unconfined]
+fn purge(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir", "--text"]).map_err(Stop::Usage)?;
+    let id = one_id(&args)?;
+    let mut notes = open(&args)?;
+    let text = shown(&notes, id)?;
+    match args.option("--text") {
+        Some(secret) => {
+            let (channel, author) = who("A piece of this note is destroyed for good:", text.as_str())?;
+            notes.blank(channel, author.as_str(), id, secret, now()).map_err(failed)?;
+        }
+        None => {
+            let (channel, author) = who("The text of this note is destroyed for good:", text.as_str())?;
+            notes.purge(channel, author.as_str(), id, now()).map_err(failed)?;
+        }
+    }
+    say("It is out of the store and its archive. Backups, exports and transcripts made before still have it.\n");
+    Ok(())
+}
+
+#[unconfined]
+fn sign(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let Some(list) = args.only() else {
+        return Err(usage("sign takes ids with commas between them"));
+    };
+    let mut ids: Vec<u64> = Vec::new();
+    for part in list.split(',') {
+        match number(part.strip_prefix("#").unwrap_or(part)) {
+            Some(id) => ids.push(id),
+            None => return Err(usage("ids are numbers with commas between them")),
+        }
+    }
+    let (channel, author) = who("These imported notes may be forgotten in time:", list)?;
+    open(&args)?.sign(channel, author.as_str(), &ids, now()).map_err(failed)
+}
+
 /// A change that a session makes to a note.
 #[unconfined]
 fn change(given: Vec<String>, act: Act) -> Result<(), Stop> {
@@ -305,7 +427,7 @@ fn change(given: Vec<String>, act: Act) -> Result<(), Stop> {
 
 #[unconfined]
 fn search(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir", "--limit"]).map_err(Stop::Usage)?;
+    let args = Args::read(given, &["--dir", "--limit", "--archived"]).map_err(Stop::Usage)?;
     let Some(query) = args.only() else {
         return Err(usage("search takes one query; put it in quotes"));
     };
@@ -322,7 +444,9 @@ fn search(given: Vec<String>) -> Result<(), Stop> {
         None => 10,
     };
     let time = now();
-    for note in open(&args)?.search(&Ask::new(query, limit)).map_err(failed)? {
+    let mut ask = Ask::new(query, limit);
+    ask.archived = is_yes(&args, "--archived")?;
+    for note in open(&args)?.search(&ask).map_err(failed)? {
         let mut out = line(&note, time);
         out.push_str("\n");
         say(out.as_str());
@@ -443,6 +567,11 @@ fn run() -> Result<(), Stop> {
         "deny" => decree(rest, Kind::Permission, true, "Moult will keep this as something you forbid:"),
         "confirm" => confirm(rest),
         "retire" => retire(rest),
+        "forget" => forget(rest),
+        "restore" => put_back(rest),
+        "archive" => put_away(rest),
+        "purge" => purge(rest),
+        "sign" => sign(rest),
         "check" => check(rest),
         "backup" => backup(rest),
         "mcp" => mcp(rest),

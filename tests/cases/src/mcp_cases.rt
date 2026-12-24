@@ -63,7 +63,7 @@ pub fn all(t: &mut Tally, base: &str) {
     println!("\ntools");
     let dir = fresh(base, "mcp");
     let Some(made) = server() else {
-        t.check(false, "the server and its four tools can be made");
+        t.check(false, "the server and its five tools can be made");
         return;
     };
     let tools = Moult::new(dir.as_str(), Some(String::from("quiet-heron")), None);
@@ -73,8 +73,8 @@ pub fn all(t: &mut Tally, base: &str) {
     let list = peer.send(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#);
     let list = list.as_str();
     t.check(
-        has(list, r#""name":"moult_remember""#) && has(list, r#""name":"moult_search""#) && has(list, r#""name":"moult_get""#) && has(list, r#""name":"moult_update""#),
-        "tools/list has the four tools",
+        has(list, r#""name":"moult_remember""#) && has(list, r#""name":"moult_search""#) && has(list, r#""name":"moult_get""#) && has(list, r#""name":"moult_update""#) && has(list, r#""name":"moult_forget""#),
+        "tools/list has the five tools",
     );
     let early = peer.call("moult_search", r#"{"query":"kettle"}"#);
     t.check(has(early.as_str(), "error: there is no store here"), "with no store a tool says so, and makes none");
@@ -185,6 +185,9 @@ fn lives(t: &mut Tally, base: &str) {
     t.check(has(peer.call("moult_update", r#"{"id":6,"action":"close"}"#).as_str(), "error: #6: this record is closed already"), "once");
     t.check(peer.call("moult_update", r#"{"id":3,"action":"withdraw"}"#).as_str() == "Withdrawn: #3", "a wrong note of one's own is taken back");
     t.check(!has(peer.call("moult_search", r#"{"query":"weir"}"#).as_str(), "#3 "), "and search no longer gives it");
+    t.check(peer.call("moult_forget", "{}").as_str() == "Of your notes, these may be archived now: 0", "nothing of today's may go");
+    t.check(has(peer.call("moult_forget", r#"{"sign":[2]}"#).as_str(), "error: #2: this record was written here"), "and only imports are signed off");
+    t.check(peer.call("moult_search", r#"{"query":"weir","archived":true}"#).as_str() == "No note matches.", "the archive is empty");
     let mut other = Moult::new(dir.as_str(), Some(String::from("brisk-otter")), None);
     core::mem::swap(&mut peer.tools, &mut other);
     t.check(peer.call("moult_search", r#"{"query":"weir"}"#).as_str() == "No note matches.", "a session outside the project doesn't see its notes");

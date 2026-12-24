@@ -5,7 +5,7 @@
 
 use crate::decide::{Why, find, holds, keeps_trust, kind_code, may_change};
 use crate::forget::{at_place, may_leave, protected};
-use crate::head::{Head, Place, Writer, closes, is_here};
+use crate::head::{Head, Origin, Place, Writer, closes, is_here};
 
 /// One change to a stored head.
 #[derive(Drop, Clone, Copy)]
@@ -13,6 +13,7 @@ enum Change {
     Moved(Place),
     Retired { by: u64, at: u64 },
     Shut { at: u64 },
+    Signed,
 }
 
 /// What a change makes of a head. Every change to a stored head is made
@@ -41,6 +42,14 @@ fn changed(head: &Head, change: Change) -> Head
             next.closed_at = at;
             next
         }
+        Change::Signed => match head.origin {
+            Origin::Written => *head,
+            Origin::Imported { signed: _ } => {
+                let mut next = *head;
+                next.origin = Origin::Imported { signed: true };
+                next
+            }
+        },
     }
 }
 
@@ -268,8 +277,16 @@ pub fn restore(writer: Writer, heads: &[Head], id: u64) -> Result<Vec<Head>, Why
     Ok(with_one(heads, id, Change::Moved(Place::Here)))
 }
 
-/// Purges a record of the archive: its text is to be destroyed. The user
-/// may; so may whoever may change it, unless it is protected.
+fn is_purged(place: Place) -> bool {
+    match place {
+        Place::Here => false,
+        Place::Archived => false,
+        Place::Purged => true,
+    }
+}
+
+/// Purges a record, wherever it is: its text is to be destroyed. The user may
+/// do that; so may its author, unless it is protected.
 pub fn purge(writer: Writer, heads: &[Head], id: u64) -> Result<Vec<Head>, Why>
     ensures { specs.WhenOk result (specs.Matched specs.Lasting heads.now) }
 {
@@ -277,16 +294,56 @@ pub fn purge(writer: Writer, heads: &[Head], id: u64) -> Result<Vec<Head>, Why>
         Some(head) => head,
         None => return Err(Why::NoSuchId(id)),
     };
-    if !is_archived(head.place) {
-        return Err(Why::NotArchived(id));
+    if is_purged(head.place) {
+        return Err(Why::Gone(id));
     }
     if !writer.channel.is_user() {
         if protected(&head) {
             return Err(Why::NeedsUser(id));
+        }
+        if writer.author != head.author {
+            return Err(Why::NotYours(id));
         }
         if !may_change(writer, &head) {
             return Err(Why::NotYours(id));
         }
     }
     Ok(with_one(heads, id, Change::Moved(Place::Purged)))
+}
+
+/// Why this writer can't sign off the record with this id, or `None`.
+fn cant_sign(writer: Writer, heads: &[Head], id: u64) -> Option<Why> {
+    let head = match find(heads, id) {
+        Some(head) => head,
+        None => return Some(Why::NoSuchId(id)),
+    };
+    match head.origin {
+        Origin::Written => return Some(Why::NotImported(id)),
+        Origin::Imported { signed: _ } => {}
+    }
+    if writer.channel.is_user() {
+        return None;
+    }
+    if writer.channel.is_outside() {
+        return Some(Why::NotYours(id));
+    }
+    if writer.author != head.author {
+        return Some(Why::NotYours(id));
+    }
+    None
+}
+
+/// Signs off records that were brought in from files: their author, or the
+/// user, says that what matters in them is recorded elsewhere. Until then no
+/// plan forgets them. All of them or none.
+pub fn sign(writer: Writer, heads: &[Head], ids: &[u64]) -> Result<Vec<Head>, Why>
+    ensures { specs.WhenOk result (specs.Matched specs.Lasting heads.now) }
+{
+    for &id in ids {
+        match cant_sign(writer, heads, id) {
+            Some(why) => return Err(why),
+            None => {}
+        }
+    }
+    Ok(with_change(heads, ids, Change::Signed))
 }

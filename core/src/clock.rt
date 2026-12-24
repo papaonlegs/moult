@@ -1,0 +1,41 @@
+//! Whether the time can be believed. Forgetting goes by dates, so it waits when
+//! the clock has jumped.
+
+/// A step back of more than an hour is a clock that was set.
+pub const SLACK: u64 = 3600;
+/// So is a step of more than 30 days from one write to the next, unless nobody
+/// wrote for that long.
+pub const LEAP: u64 = 2592000;
+/// After either, nothing is forgotten for a day.
+pub const WAIT: u64 = 86400;
+
+/// What a store remembers of the clock.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Clock {
+    /// The time of the last write, or 0 before the first.
+    pub last: u64,
+    /// The time right after the last jump, or 0 if there was none.
+    pub jumped: u64,
+}
+
+fn is_jump(last: u64, now: u64) -> bool {
+    if last == 0 {
+        return false;
+    }
+    now.saturating_add(SLACK) < last || now > last.saturating_add(LEAP)
+}
+
+impl Clock {
+    /// The clock after a write at this time.
+    pub fn at(self, now: u64) -> Clock {
+        Clock { last: now, jumped: if is_jump(self.last, now) { now } else { self.jumped } }
+    }
+
+    /// Whether dates can be compared with this time.
+    pub fn is_sound(self, now: u64) -> bool {
+        if now == 0 || is_jump(self.last, now) {
+            return false;
+        }
+        self.jumped == 0 || now >= self.jumped.saturating_add(WAIT)
+    }
+}

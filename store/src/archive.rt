@@ -1,0 +1,203 @@
+//! The texts of forgotten records, in one file for each month in which they were
+//! put away. A file is a log of records: an id of eight bytes, then the body.
+//!
+//! A text goes into its file before the store says that it is there, so a crash
+//! between the two leaves a copy that nothing points to. It does no harm: what
+//! counts is where the store says a record is, and purging looks into every file.
+
+use std::fs;
+use std::io;
+
+use moult_core::show::decimal;
+use rattle_journal::{Stopped, append_all, frame_all, read_log, scratch_name, sync_dir, truncate_to, write_atomically};
+use rattle_time::format_rfc3339;
+
+use crate::Error;
+
+/// One batch of records stays below what a journal takes.
+const BATCH_BYTES: usize = 4 * 1024 * 1024;
+
+fn joined(dir: &str, name: &str) -> String {
+    let mut out = String::from(dir);
+    out.push_str("/");
+    out.push_str(name);
+    out
+}
+
+fn folder(dir: &str) -> String {
+    joined(dir, "archive")
+}
+
+/// The month of a time, as 202612 for December 2026. A time that no calendar
+/// has counts as the first month there is.
+pub fn month_of(time: u64) -> u64 {
+    if time > 253402300799 {
+        return 197001;
+    }
+    let Some(bytes) = format_rfc3339(time as i64) else {
+        return 197001;
+    };
+    let mut out: u64 = 0;
+    for (at, &byte) in bytes.iter().enumerate() {
+        if at < 7 && byte >= 48 && byte <= 57 {
+            out = out.saturating_mul(10).saturating_add((byte - 48) as u64);
+        }
+    }
+    out
+}
+
+fn file(dir: &str, month: u64) -> String {
+    let mut name = decimal(month);
+    name.push_str(".log");
+    joined(folder(dir).as_str(), name.as_str())
+}
+
+fn io_error(why: io::Error) -> Error {
+    Error::Io(why.kind())
+}
+
+/// The months that have a file.
+#[unconfined]
+pub fn months(dir: &str) -> Result<Vec<u64>, Error> {
+    let mut out: Vec<u64> = Vec::new();
+    let entries = match fs::read_dir(folder(dir).as_str()) {
+        Ok(entries) => entries,
+        Err(why) => {
+            return if why.kind() == io::ErrorKind::NotFound { Ok(out) } else { Err(io_error(why)) };
+        }
+    };
+    for entry in entries {
+        let name = entry.map_err(io_error)?.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        match name.strip_suffix(".log") {
+            Some(digits) => match digits.parse::<u64>() {
+                Ok(month) => out.push(month),
+                Err(_) => {}
+            },
+            None => {}
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Every text in one month's file, in the order they came. A month with no file
+/// has none. A torn end is a crash while something was put away, and that
+/// something is still in the store.
+#[unconfined]
+pub fn read(dir: &str, month: u64) -> Result<Vec<(u64, Vec<u8>)>, Error> {
+    let log = read_log(file(dir, month).as_str()).map_err(io_error)?;
+    match log.stopped {
+        Stopped::Clean => {}
+        Stopped::TornTail => {}
+        Stopped::Corrupt => return Err(Error::DamagedArchive(month)),
+        Stopped::TooLong => return Err(Error::DamagedArchive(month)),
+    }
+    let mut out: Vec<(u64, Vec<u8>)> = Vec::new();
+    for record in log.records.iter() {
+        if record.len() < 8 {
+            return Err(Error::DamagedArchive(month));
+        }
+        let (id, body) = record.as_slice().split_at(8);
+        let mut n: u64 = 0;
+        for &byte in id.iter() {
+            n = (n << 8) | (byte as u64);
+        }
+        out.push((n, body.to_vec()));
+    }
+    Ok(out)
+}
+
+fn record(id: u64, body: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(id.to_be_bytes().as_slice());
+    out.extend_from_slice(body);
+    out
+}
+
+/// Adds texts to a month's file. They are on disk when this returns. Whoever
+/// calls it holds the store's lock.
+#[unconfined]
+pub fn add(dir: &str, month: u64, texts: &Vec<(u64, Vec<u8>)>) -> Result<(), Error> {
+    match fs::create_dir(folder(dir).as_str()) {
+        Ok(()) => sync_dir(dir).map_err(io_error)?,
+        Err(why) => {
+            if why.kind() != io::ErrorKind::AlreadyExists {
+                return Err(io_error(why));
+            }
+        }
+    }
+    let path = file(dir, month);
+    let log = read_log(path.as_str()).map_err(io_error)?;
+    match log.stopped {
+        Stopped::Clean => {}
+        Stopped::TornTail => truncate_to(path.as_str(), log.good_bytes).map_err(io_error)?,
+        Stopped::Corrupt => return Err(Error::DamagedArchive(month)),
+        Stopped::TooLong => return Err(Error::DamagedArchive(month)),
+    }
+    let mut batch: Vec<Vec<u8>> = Vec::new();
+    let mut size: usize = 0;
+    for (id, body) in texts.iter() {
+        size = size.saturating_add(body.len()).saturating_add(64);
+        batch.push(record(*id, body.as_slice()));
+        if size > BATCH_BYTES {
+            append_all(path.as_str(), &batch).map_err(io_error)?;
+            batch = Vec::new();
+            size = 0;
+        }
+    }
+    if !batch.is_empty() {
+        append_all(path.as_str(), &batch).map_err(io_error)?;
+    }
+    sync_dir(folder(dir).as_str()).map_err(io_error)
+}
+
+/// Writes every month's file anew that has a text of one of these records, and
+/// leaves those texts out. A file that a crash left half written goes too.
+#[unconfined]
+pub fn drop_all(dir: &str, ids: &Vec<u64>) -> Result<(), Error> {
+    let place = folder(dir);
+    for month in months(dir)? {
+        let path = file(dir, month);
+        let scratch = scratch_name(path.as_str());
+        match fs::remove_file(scratch.as_str()) {
+            Ok(()) => {}
+            Err(why) => {
+                if why.kind() != io::ErrorKind::NotFound {
+                    return Err(io_error(why));
+                }
+            }
+        }
+        let mut kept: Vec<Vec<u8>> = Vec::new();
+        let mut found = false;
+        for (id, body) in read(dir, month)?.iter() {
+            if ids.contains(id) {
+                found = true;
+            } else {
+                kept.push(record(*id, body.as_slice()));
+            }
+        }
+        if !found {
+            continue;
+        }
+        let Some(bytes) = frame_all(&kept) else {
+            return Err(Error::DamagedArchive(month));
+        };
+        write_atomically(path.as_str(), scratch.as_str(), place.as_str(), bytes.as_slice()).map_err(io_error)?;
+    }
+    Ok(())
+}
+
+/// Copies the months' files into another store's folder.
+#[unconfined]
+pub fn copy(from: &str, to: &str) -> Result<(), Error> {
+    for month in months(from)? {
+        let texts = read(from, month)?;
+        if !texts.is_empty() {
+            add(to, month, &texts)?;
+        }
+    }
+    Ok(())
+}

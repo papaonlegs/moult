@@ -15,13 +15,17 @@
 
 #![targets("x86_64-linux")]
 
+mod archive;
+
+use std::collections::BTreeMap;
 use std::io;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moult_core::show::decimal;
 use moult_core::{
-    Among, Answer, Body, Draft, FORMAT, Finder, Head, Kind, Names, Note, Refusal, Trust, Why, Writer, accept, channel_of, check,
-    close, decide, decode_body, decode_head, encode_body, encode_head, head_of, is_current, is_here, withdraw,
+    Among, Answer, Body, Clock, Draft, FORMAT, Finder, Head, Kind, Names, Note, Place, Refusal, Trust, Why, Writer, accept,
+    archive as put_away, channel_of, check, close, decide, decode_body, decode_head, encode_body, encode_head, forget, head_of,
+    is_current, is_here, plan, purge, restore, sign, withdraw, without,
 };
 use rattle_journal::crc32c;
 use rattle_store::{Batch, Column, Effect, Refreshed, State, Store, StoreError, TableDef, Value, column, encode_effects, key1};
@@ -32,10 +36,15 @@ const HEADS: usize = 1; // id INT key, head BYTES
 const BODIES: usize = 2; // id INT key, body BYTES
 const NAMES: usize = 3; // number INT key, name TEXT
 const DISPUTES: usize = 4; // disputed id INT and disputing id INT, both key
-const TABLES: [usize; 5] = [ABOUT, HEADS, BODIES, NAMES, DISPUTES];
+const ARCHIVED: usize = 5; // id INT key, month INT: which file has the text
+const PURGING: usize = 6; // id INT key, time INT: texts that are not yet out of every file
+const TABLES: [usize; 7] = [ABOUT, HEADS, BODIES, NAMES, DISPUTES, ARCHIVED, PURGING];
 
 /// The row of `ABOUT` that holds the format number.
 const FORMAT_ROW: i64 = 1;
+/// The time of the last write, and of the last jump of the clock.
+const LAST_ROW: i64 = 2;
+const JUMP_ROW: i64 = 3;
 
 const PATIENCE_SECONDS: u64 = 5;
 
@@ -65,6 +74,12 @@ pub enum Error {
     NoSuchNote(u64),
     /// What is stored under this id isn't a record.
     Damaged(u64),
+    /// The archive's file for this month can't be read.
+    DamagedArchive(u64),
+    /// The clock jumped, so nothing is forgotten by date for now.
+    Clock,
+    /// The text to take out of a record isn't in it.
+    NotInIt(u64),
     /// The name with this number is missing or stored wrongly.
     BadName(u64),
     /// Every id has been used.
@@ -87,6 +102,11 @@ impl Error {
             Error::Denied(why) => denial(*why),
             Error::NoSuchNote(id) => with_number("there is no note #", *id),
             Error::Damaged(id) => with_number("the store holds something that isn't a note at #", *id),
+            Error::DamagedArchive(month) => with_number("the archive's file is damaged for the month ", *month),
+            Error::Clock => {
+                String::from("the clock jumped since the last write, so nothing is forgotten until it has run on for a day")
+            }
+            Error::NotInIt(id) => with_number("that text isn't in #", *id),
             Error::BadName(n) => with_number("the store's list of names is damaged at ", *n),
             Error::Full => String::from("the store has used every id"),
             Error::IndexFull => String::from("there are more records than the search index holds"),
@@ -151,6 +171,8 @@ fn schema() -> Vec<TableDef> {
     tables.push(table(&[int, bytes], 1));
     tables.push(table(&[int, rattle_store::Kind::Text], 1));
     tables.push(table(&[int, int], 2));
+    tables.push(table(&[int, int], 1));
+    tables.push(table(&[int, int], 1));
     tables
 }
 
@@ -263,11 +285,61 @@ impl Rows {
     }
 }
 
-fn format_in(state: &State) -> Result<Option<u64>, Error> {
-    match state.get(ABOUT, key1(&Value::Int(FORMAT_ROW)).as_slice()).map_err(refusal)? {
+fn about(state: &State, row: i64) -> Result<Option<u64>, Error> {
+    match state.get(ABOUT, key1(&Value::Int(row)).as_slice()).map_err(refusal)? {
         Some(fields) => Ok(Some(int_in(&fields, 1))),
         None => Ok(None),
     }
+}
+
+fn clock_in(state: &State) -> Result<Clock, Error> {
+    Ok(Clock { last: about(state, LAST_ROW)?.unwrap_or(0), jumped: about(state, JUMP_ROW)?.unwrap_or(0) })
+}
+
+/// Notes the time of a write.
+fn put_clock(batch: &mut Batch, state: &State, now: u64) -> Result<(), Error> {
+    let clock = clock_in(state)?.at(now);
+    put(batch, ABOUT, LAST_ROW as u64, int(clock.last).unwrap_or(Value::Int(0)))?;
+    put(batch, ABOUT, JUMP_ROW as u64, int(clock.jumped).unwrap_or(Value::Int(0)))
+}
+
+/// Takes a row out, if it is there.
+fn drop_row(batch: &mut Batch, state: &State, table: usize, id: u64) -> Result<(), Error> {
+    let Some(key) = int(id) else {
+        return Ok(());
+    };
+    let key = key1(&key);
+    if state.contains(table, key.as_slice()).map_err(refusal)? {
+        batch.delete(table, key);
+    }
+    Ok(())
+}
+
+/// The month in whose file the store says a text is.
+fn month_in(state: &State, id: u64) -> Result<Option<u64>, Error> {
+    let Some(key) = int(id) else {
+        return Ok(None);
+    };
+    match state.get(ARCHIVED, key1(&key).as_slice()).map_err(refusal)? {
+        Some(fields) => Ok(Some(int_in(&fields, 1))),
+        None => Ok(None),
+    }
+}
+
+/// The ids in the first column of a table.
+fn ids_in(state: &State, table: usize) -> Result<Vec<u64>, Error> {
+    let mut out: Vec<u64> = Vec::new();
+    let mut rows = Rows::of(table);
+    for _ in 0..state.count(table).map_err(refusal)? {
+        let some = rows.next(state)?;
+        if some.is_empty() {
+            break;
+        }
+        for row in some.iter() {
+            out.push(int_in(&row.fields, 0));
+        }
+    }
+    Ok(out)
 }
 
 fn body_of(state: &State, id: u64) -> Result<Option<Body>, Error> {
@@ -298,6 +370,10 @@ fn head_at(heads: &[Head], id: u64) -> Option<Head> {
 /// Whether searches look at this record.
 fn is_searched(head: &Head) -> bool {
     is_here(head.place) && head.replaced_by == 0
+}
+
+fn is_wanted(head: &Head, archived: bool) -> bool {
+    if archived { head.place == Place::Archived } else { is_searched(head) }
 }
 
 /// What this process keeps in memory of the store it has open.
@@ -487,7 +563,7 @@ impl View {
         let author = self.names.number(ask.author.as_str());
         let mut out = Among::new();
         for head in self.heads.iter() {
-            let fits = is_searched(head)
+            let fits = is_wanted(head, ask.archived)
                 && (ask.scopes.is_empty() || scopes.contains(&head.scope))
                 && (ask.kinds.is_empty() || ask.kinds.contains(&head.kind))
                 && (ask.author.is_empty() || head.author == author);
@@ -507,11 +583,13 @@ pub struct Ask {
     pub scopes: Vec<String>,
     pub kinds: Vec<Kind>,
     pub author: String,
+    /// Look among the archived records instead.
+    pub archived: bool,
 }
 
 impl Ask {
     pub fn new(query: &str, limit: usize) -> Ask {
-        Ask { query: String::from(query), limit, scopes: Vec::new(), kinds: Vec::new(), author: String::new() }
+        Ask { query: String::from(query), limit, scopes: Vec::new(), kinds: Vec::new(), author: String::new(), archived: false }
     }
 }
 
@@ -530,6 +608,8 @@ pub enum Act {
     Close,
     /// The record was wrong, and nothing takes its place.
     Withdraw,
+    /// Back from the archive.
+    Restore,
 }
 
 /// What is in a store, in few enough words to compare it with a copy.
@@ -575,7 +655,13 @@ fn summary_of(state: &State) -> Result<Summary, Error> {
                     if is_current(&head) {
                         out.current = out.current.saturating_add(1);
                     }
-                    if is_here(head.place) && body_of(state, head.id)?.is_none() {
+                    let body = body_of(state, head.id)?.is_some();
+                    let has_text = match head.place {
+                        Place::Here => body,
+                        Place::Archived => body || month_in(state, head.id)?.is_some(),
+                        Place::Purged => !body,
+                    };
+                    if !has_text {
                         return Err(Error::Damaged(head.id));
                     }
                 }
@@ -605,9 +691,68 @@ pub fn now() -> u64 {
     }
 }
 
+/// The text of a record that the store says is in the archive.
+#[unconfined]
+fn archived_body(dir: &str, state: &State, id: u64) -> Result<Option<Body>, Error> {
+    let Some(month) = month_in(state, id)? else {
+        return Ok(None);
+    };
+    let mut out: Option<Body> = None;
+    for (other, bytes) in archive::read(dir, month)?.iter() {
+        if *other == id {
+            out = decode_body(bytes.as_slice());
+        }
+    }
+    match out {
+        Some(body) => Ok(Some(body)),
+        None => Err(Error::Damaged(id)),
+    }
+}
+
+/// Adds to a batch what putting records away means for the store: the heads
+/// that changed, and that the texts are in this month's file from now on. Gives
+/// those texts, which have to be in the file before the batch is committed.
+fn move_texts(
+    batch: &mut Batch,
+    state: &State,
+    before: &[Head],
+    after: &[Head],
+    now: u64,
+) -> Result<(Vec<(u64, Vec<u8>)>, Vec<u64>), Error> {
+    let changed = put_changed(batch, before, after)?;
+    let mut texts: Vec<(u64, Vec<u8>)> = Vec::new();
+    for &id in changed.iter() {
+        match body_of(state, id)? {
+            Some(body) => texts.push((id, encode_body(&body))),
+            None => return Err(Error::Damaged(id)),
+        }
+        drop_row(batch, state, BODIES, id)?;
+        put(batch, ARCHIVED, id, int(archive::month_of(now)).unwrap_or(Value::Int(0)))?;
+    }
+    Ok((texts, changed))
+}
+
+/// Takes the texts that were purged out of the archive's files, and out of the
+/// store's own log by a new snapshot. Only then is the purge crossed off.
+#[unconfined]
+fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>) -> Result<(), Error> {
+    let ids = ids_in(writer.state(), PURGING)?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    archive::drop_all(dir, &ids)?;
+    writer.checkpoint().map_err(refusal)?;
+    let mut batch = Batch::new();
+    for &id in ids.iter() {
+        drop_row(&mut batch, writer.state(), PURGING, id)?;
+    }
+    writer.commit(&batch).map_err(refusal)
+}
+
 /// A store of records, as this process last read it.
 #[derive(Drop)]
 pub struct Notes {
+    dir: String,
     store: Store,
     view: View,
 }
@@ -637,14 +782,14 @@ impl Notes {
             writer.commit(&batch).map_err(refusal)?;
         }
         let view = View::read(store.state())?;
-        Ok(Notes { store, view })
+        Ok(Notes { dir: String::from(dir), store, view })
     }
 
     /// Opens the store in `dir`. It never makes one.
     #[unconfined]
     pub fn open(dir: &str) -> Result<Notes, Error> {
         let (store, _) = Store::open(dir, &schema(), patience()).map_err(refusal)?;
-        match format_in(store.state())? {
+        match about(store.state(), FORMAT_ROW)? {
             Some(found) => {
                 if found != FORMAT {
                     return Err(Error::OtherFormat(found));
@@ -653,7 +798,7 @@ impl Notes {
             None => return Err(Error::NotRead),
         }
         let view = View::read(store.state())?;
-        Ok(Notes { store, view })
+        Ok(Notes { dir: String::from(dir), store, view })
     }
 
     /// Reads what other processes have written since the last look.
@@ -687,6 +832,7 @@ impl Notes {
             }
             None => return Err(Error::Full),
         };
+        finish_purge(self.dir.as_str(), &mut writer)?;
         let mut names = self.view.names.clone();
         let mut heads = self.view.heads.clone();
         let mut batch = Batch::new();
@@ -721,6 +867,7 @@ impl Notes {
             id = id.saturating_add(1);
         }
         let changed = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
+        put_clock(&mut batch, writer.state(), now)?;
         writer.commit(&batch).map_err(refusal)?;
         self.view.names = names;
         self.view.heads = heads;
@@ -742,26 +889,221 @@ impl Notes {
         let answer = match act {
             Act::Close => close(by, self.view.heads.as_slice(), id, now),
             Act::Withdraw => withdraw(by, self.view.heads.as_slice(), id, now),
+            Act::Restore => restore(by, self.view.heads.as_slice(), id),
         };
         let heads = answer.map_err(|why| Error::Denied(why))?;
+        finish_purge(self.dir.as_str(), &mut writer)?;
         let mut batch = Batch::new();
+        if act == Act::Restore && body_of(writer.state(), id)?.is_none() {
+            match archived_body(self.dir.as_str(), writer.state(), id)? {
+                Some(body) => put(&mut batch, BODIES, id, Value::Bytes(encode_body(&body)))?,
+                None => return Err(Error::Damaged(id)),
+            }
+            drop_row(&mut batch, writer.state(), ARCHIVED, id)?;
+        }
+        put_clock(&mut batch, writer.state(), now)?;
         let changed = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
         writer.commit(&batch).map_err(refusal)?;
         self.view.heads = heads;
         self.view.index_again(writer.state(), &changed)
     }
 
-    /// Reads everything once and says what is there.
+    /// What may be forgotten now, all of it or only what this author wrote.
+    /// Refused if the clock can't be believed.
+    #[unconfined]
+    pub fn may_go(&self, author: &str, now: u64) -> Result<Vec<u64>, Error> {
+        if !clock_in(self.store.state())?.is_sound(now) {
+            return Err(Error::Clock);
+        }
+        let whose = self.view.names.number(author);
+        let mut out: Vec<u64> = Vec::new();
+        for id in plan(self.view.heads.as_slice(), now) {
+            let own = match head_at(self.view.heads.as_slice(), id) {
+                Some(head) => head.author == whose,
+                None => false,
+            };
+            if author.is_empty() || own {
+                out.push(id);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Puts away what may be forgotten: its texts go to the archive's file for
+    /// this month, and it leaves the search. Gives the ids. An empty author is
+    /// everyone.
+    #[unconfined]
+    pub fn forget(&mut self, author: &str, now: u64) -> Result<Vec<u64>, Error> {
+        let mut writer = self.store.write(patience()).map_err(refusal)?;
+        let news = writer.take_news();
+        self.view.follow(writer.state(), &news)?;
+        finish_purge(self.dir.as_str(), &mut writer)?;
+        if !clock_in(writer.state())?.is_sound(now) {
+            return Err(Error::Clock);
+        }
+        let whose = self.view.names.number(author);
+        let mut ids: Vec<u64> = Vec::new();
+        for id in plan(self.view.heads.as_slice(), now) {
+            match head_at(self.view.heads.as_slice(), id) {
+                Some(head) => {
+                    if author.is_empty() || head.author == whose {
+                        ids.push(id);
+                    }
+                }
+                None => {}
+            }
+        }
+        if ids.is_empty() {
+            return Ok(ids);
+        }
+        let heads = forget(self.view.heads.as_slice(), ids.as_slice(), now);
+        let mut batch = Batch::new();
+        let (texts, changed) = move_texts(&mut batch, writer.state(), self.view.heads.as_slice(), heads.as_slice(), now)?;
+        archive::add(self.dir.as_str(), archive::month_of(now), &texts)?;
+        put_clock(&mut batch, writer.state(), now)?;
+        writer.commit(&batch).map_err(refusal)?;
+        self.view.heads = heads;
+        self.view.index_again(writer.state(), &changed)?;
+        Ok(changed)
+    }
+
+    /// Puts one record away. Without the user's authority that is refused for
+    /// anything that may not be forgotten yet.
+    #[unconfined]
+    pub fn archive(&mut self, channel: Trust, author: &str, id: u64, now: u64) -> Result<(), Error> {
+        let mut writer = self.store.write(patience()).map_err(refusal)?;
+        let news = writer.take_news();
+        self.view.follow(writer.state(), &news)?;
+        finish_purge(self.dir.as_str(), &mut writer)?;
+        let by = Writer { channel, author: self.view.names.number(author) };
+        let heads = put_away(by, self.view.heads.as_slice(), id, now).map_err(|why| Error::Denied(why))?;
+        let mut batch = Batch::new();
+        let (texts, changed) = move_texts(&mut batch, writer.state(), self.view.heads.as_slice(), heads.as_slice(), now)?;
+        archive::add(self.dir.as_str(), archive::month_of(now), &texts)?;
+        put_clock(&mut batch, writer.state(), now)?;
+        writer.commit(&batch).map_err(refusal)?;
+        self.view.heads = heads;
+        self.view.index_again(writer.state(), &changed)
+    }
+
+    /// Signs off records that were brought in from files.
+    #[unconfined]
+    pub fn sign(&mut self, channel: Trust, author: &str, ids: &Vec<u64>, now: u64) -> Result<(), Error> {
+        let mut writer = self.store.write(patience()).map_err(refusal)?;
+        let news = writer.take_news();
+        self.view.follow(writer.state(), &news)?;
+        let by = Writer { channel, author: self.view.names.number(author) };
+        let heads = sign(by, self.view.heads.as_slice(), ids.as_slice()).map_err(|why| Error::Denied(why))?;
+        let mut batch = Batch::new();
+        let _ = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
+        put_clock(&mut batch, writer.state(), now)?;
+        writer.commit(&batch).map_err(refusal)?;
+        self.view.heads = heads;
+        Ok(())
+    }
+
+    /// Destroys the text of a record: in the store, its log and its snapshot,
+    /// and in the archive. The record's head stays, without the text, so that
+    /// what it was linked to still makes sense. If this is cut short, the next
+    /// write finishes it.
+    #[unconfined]
+    pub fn purge(&mut self, channel: Trust, author: &str, id: u64, now: u64) -> Result<(), Error> {
+        let mut writer = self.store.write(patience()).map_err(refusal)?;
+        let news = writer.take_news();
+        self.view.follow(writer.state(), &news)?;
+        let by = Writer { channel, author: self.view.names.number(author) };
+        let heads = purge(by, self.view.heads.as_slice(), id).map_err(|why| Error::Denied(why))?;
+        let mut batch = Batch::new();
+        let changed = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
+        drop_row(&mut batch, writer.state(), BODIES, id)?;
+        drop_row(&mut batch, writer.state(), ARCHIVED, id)?;
+        put(&mut batch, PURGING, id, int(now).unwrap_or(Value::Int(0)))?;
+        put_clock(&mut batch, writer.state(), now)?;
+        writer.commit(&batch).map_err(refusal)?;
+        self.view.heads = heads;
+        self.view.index_again(writer.state(), &changed)?;
+        finish_purge(self.dir.as_str(), &mut writer)
+    }
+
+    /// Takes a piece of text, such as a password, out of a record and leaves the
+    /// rest. Its author may do that, or the user, also where the record itself is
+    /// protected.
+    #[unconfined]
+    pub fn blank(&mut self, channel: Trust, author: &str, id: u64, secret: &str, now: u64) -> Result<(), Error> {
+        let mut writer = self.store.write(patience()).map_err(refusal)?;
+        let news = writer.take_news();
+        self.view.follow(writer.state(), &news)?;
+        let Some(head) = head_at(self.view.heads.as_slice(), id) else {
+            return Err(Error::NoSuchNote(id));
+        };
+        if !channel.is_user() && head.author != self.view.names.number(author) {
+            return Err(Error::Denied(Why::NotYours(id)));
+        }
+        let body = match body_of(writer.state(), id)? {
+            Some(body) => Some(body),
+            None => archived_body(self.dir.as_str(), writer.state(), id)?,
+        };
+        let Some(body) = body else {
+            return Err(Error::Denied(Why::Gone(id)));
+        };
+        let Some(left) = without(&body, secret) else {
+            return Err(Error::NotInIt(id));
+        };
+        let mut batch = Batch::new();
+        put(&mut batch, BODIES, id, Value::Bytes(encode_body(&left)))?;
+        drop_row(&mut batch, writer.state(), ARCHIVED, id)?;
+        put(&mut batch, PURGING, id, int(now).unwrap_or(Value::Int(0)))?;
+        put_clock(&mut batch, writer.state(), now)?;
+        writer.commit(&batch).map_err(refusal)?;
+        // The index still has the words that were taken out.
+        self.view.finder = None;
+        finish_purge(self.dir.as_str(), &mut writer)
+    }
+
+    /// Whether something was purged and is not yet out of every file.
+    #[unconfined]
+    pub fn is_purging(&self) -> Result<bool, Error> {
+        Ok(self.store.state().count(PURGING).map_err(refusal)? > 0)
+    }
+
+    /// Reads everything once, the archive too, and says what is there.
     #[unconfined]
     pub fn summary(&self) -> Result<Summary, Error> {
-        summary_of(self.store.state())
+        let out = summary_of(self.store.state())?;
+        let texts = self.archived_texts()?;
+        for id in ids_in(self.store.state(), ARCHIVED)? {
+            if !texts.contains_key(&id) {
+                return Err(Error::Damaged(id));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The texts of the archive, each from the file that the store names.
+    #[unconfined]
+    fn archived_texts(&self) -> Result<BTreeMap<u64, Body>, Error> {
+        let mut out: BTreeMap<u64, Body> = BTreeMap::new();
+        for month in archive::months(self.dir.as_str())? {
+            for (id, bytes) in archive::read(self.dir.as_str(), month)?.iter() {
+                if month_in(self.store.state(), *id)? == Some(month) {
+                    match decode_body(bytes.as_slice()) {
+                        Some(body) => {
+                            out.insert(*id, body);
+                        }
+                        None => return Err(Error::Damaged(*id)),
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Writes what was last read into a folder that has no store: a whole store
     /// again, in one piece, whatever is written to this one meanwhile.
     #[unconfined]
     pub fn copy_to(&self, dir: &str) -> Result<(), Error> {
-        self.store.copy_to(dir, patience()).map_err(refusal)
+        self.store.copy_to(dir, patience()).map_err(refusal)?;
+        archive::copy(self.dir.as_str(), dir)
     }
 
     /// What decisions know of every record, in order of ids.
@@ -777,7 +1119,13 @@ impl Notes {
     #[unconfined]
     pub fn get(&self, id: u64) -> Result<Option<Note>, Error> {
         match head_at(self.view.heads.as_slice(), id) {
-            Some(head) => Ok(Some(self.view.note(self.store.state(), &head)?)),
+            Some(head) => {
+                let mut note = self.view.note(self.store.state(), &head)?;
+                if note.body.is_none() && head.place == Place::Archived {
+                    note.body = archived_body(self.dir.as_str(), self.store.state(), id)?;
+                }
+                Ok(Some(note))
+            }
             None => Ok(None),
         }
     }
@@ -786,6 +1134,9 @@ impl Notes {
     /// longer here, are not among them. The first search makes the index.
     #[unconfined]
     pub fn search(&mut self, ask: &Ask) -> Result<Vec<Note>, Error> {
+        if ask.archived {
+            return self.search_archive(ask);
+        }
         self.view.with_finder(self.store.state())?;
         let among = self.view.among(ask);
         let ids = match &self.view.finder {
@@ -794,6 +1145,38 @@ impl Notes {
         };
         let mut out: Vec<Note> = Vec::new();
         for id in ids {
+            match self.get(id)? {
+                Some(note) => out.push(note),
+                None => {}
+            }
+        }
+        Ok(out)
+    }
+
+    /// Reads the months' files and searches what is there.
+    #[unconfined]
+    fn search_archive(&self, ask: &Ask) -> Result<Vec<Note>, Error> {
+        let mut finder = Finder::new();
+        let texts = self.archived_texts()?;
+        for head in self.view.heads.iter() {
+            if head.place == Place::Archived {
+                let hot = body_of(self.store.state(), head.id)?;
+                let body = match &hot {
+                    Some(body) => Some(body),
+                    None => texts.get(&head.id),
+                };
+                match body {
+                    Some(body) => {
+                        if !finder.add(head.id, body, self.view.names.text(head.key), head.trust.is_outside()) {
+                            return Err(Error::IndexFull);
+                        }
+                    }
+                    None => return Err(Error::Damaged(head.id)),
+                }
+            }
+        }
+        let mut out: Vec<Note> = Vec::new();
+        for id in finder.search(ask.query.as_str(), ask.limit, &self.view.among(ask)) {
             match self.get(id)? {
                 Some(note) => out.push(note),
                 None => {}

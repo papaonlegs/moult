@@ -17,11 +17,13 @@ pub const VERSION: &str = "0.0.2";
 
 const REMEMBER: &str = r#"{"type":"object","properties":{"kind":{"type":"string","enum":["rule","permission","promise","question","correction","decision","fact","pointer","status","log","summary"],"description":"An instruction from the user is a rule, and a yes or no from the user a permission."},"text":{"type":"string","minLength":1,"maxLength":8192,"description":"One fact, rule or promise."},"gist":{"type":"string","minLength":1,"maxLength":120,"description":"One line for lists. Left out, the start of the text."},"quote":{"type":"string","maxLength":4096,"description":"The user's own words that this rests on, exactly."},"outside":{"type":"string","maxLength":512,"description":"Where text written by others is from, such as a URL. Give it for anything from the web, issues or repositories."},"source":{"type":"string","maxLength":512,"description":"File and lines, command, page."},"key":{"type":"string","maxLength":128,"description":"For a status, fact, pointer or decision: a short name of the thing, like build-box/holder. Replaces your current note with this key."},"replaces":{"type":"array","items":{"type":"integer","minimum":1},"maxItems":64,"description":"Ids of your own notes that this one takes the place of."},"disputes":{"type":"array","items":{"type":"integer","minimum":1},"maxItems":64,"description":"Ids of others' notes that are wrong."},"covers":{"type":"array","items":{"type":"integer","minimum":1},"maxItems":64,"description":"For a summary: ids of the logs in it."},"to":{"type":"string","maxLength":128,"description":"For a question or promise: a session, or user."},"until":{"type":"integer","minimum":1,"description":"Unix time after which it no longer holds."},"denied":{"type":"boolean","description":"For a permission: the user said no."},"open":{"type":"boolean","description":"Lets any session replace it."},"scope":{"type":"string","enum":["shared","project","session"],"default":"shared"},"also":{"type":"array","items":{"type":"string","maxLength":128},"maxItems":12,"description":"Other words to find it by."}},"required":["kind","text"],"additionalProperties":false}"#;
 
-const SEARCH: &str = r#"{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":1000,"description":"Notes with all words come first."},"limit":{"type":"integer","minimum":1,"maximum":50,"default":10},"kinds":{"type":"array","items":{"type":"string"},"maxItems":11},"author":{"type":"string","maxLength":128},"everywhere":{"type":"boolean","description":"Also other projects and sessions' own notes."}},"required":["query"],"additionalProperties":false}"#;
+const SEARCH: &str = r#"{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":1000,"description":"Notes with all words come first."},"limit":{"type":"integer","minimum":1,"maximum":50,"default":10},"kinds":{"type":"array","items":{"type":"string"},"maxItems":11},"author":{"type":"string","maxLength":128},"everywhere":{"type":"boolean","description":"Also other projects and sessions' own notes."},"archived":{"type":"boolean","description":"Search forgotten notes instead."}},"required":["query"],"additionalProperties":false}"#;
 
 const GET: &str = r#"{"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer","minimum":1},"minItems":1,"maxItems":20,"description":"Ids from moult_search, without the #."}},"required":["ids"],"additionalProperties":false}"#;
 
-const UPDATE: &str = r#"{"type":"object","properties":{"id":{"type":"integer","minimum":1},"action":{"type":"string","enum":["close","withdraw"],"description":"close: a promise is kept or a question answered. withdraw: your own note was wrong and nothing replaces it."}},"required":["id","action"],"additionalProperties":false}"#;
+const FORGET: &str = r#"{"type":"object","properties":{"apply":{"type":"boolean","description":"Left out, it only shows what would go."},"sign":{"type":"array","items":{"type":"integer","minimum":1},"maxItems":1000,"description":"Ids of notes imported from your files whose rules and facts are recorded, so that they may go in time."}},"additionalProperties":false}"#;
+
+const UPDATE: &str = r#"{"type":"object","properties":{"id":{"type":"integer","minimum":1},"action":{"type":"string","enum":["close","withdraw","restore"],"description":"close: a promise is kept or a question answered. withdraw: your own note was wrong and nothing replaces it. restore: back from the archive."}},"required":["id","action"],"additionalProperties":false}"#;
 
 /// The tools over the store in one folder.
 #[derive(Drop)]
@@ -154,7 +156,13 @@ impl Moult {
         let author = self.who()?;
         let id = number_of(arguments, "id");
         let action = text_of(arguments, "action");
-        let (act, done) = if action == "close" { (Act::Close, "Closed #") } else { (Act::Withdraw, "Withdrawn: #") };
+        let (act, done) = if action == "close" {
+            (Act::Close, "Closed #")
+        } else if action == "restore" {
+            (Act::Restore, "Restored #")
+        } else {
+            (Act::Withdraw, "Withdrawn: #")
+        };
         let mut notes = self.current()?;
         let answer = notes.change(act, Trust::Agent, author.as_str(), id, now());
         self.notes = Some(notes);
@@ -165,12 +173,23 @@ impl Moult {
     }
 
     #[unconfined]
+    fn forget(&mut self, arguments: &Json) -> Result<String, String> {
+        let author = self.who()?;
+        let time = now();
+        let mut notes = self.current()?;
+        let answer = forget_own(&mut notes, author.as_str(), arguments, time);
+        self.notes = Some(notes);
+        answer.map_err(|why| why.message())
+    }
+
+    #[unconfined]
     fn search(&mut self, arguments: &Json) -> Result<String, String> {
         let limit = number_of(arguments, "limit");
         let mut ask = Ask::new(text_of(arguments, "query"), if limit >= 1 && limit <= 50 { limit as usize } else { 10 });
         if !is_set(arguments, "everywhere") {
             ask.scopes = self.scopes();
         }
+        ask.archived = is_set(arguments, "archived");
         ask.author = String::from(text_of(arguments, "author"));
         for name in texts_of(arguments, "kinds").iter() {
             match Kind::from_name(name.as_str()) {
@@ -202,6 +221,46 @@ impl Moult {
         self.notes = Some(notes);
         Ok(out)
     }
+}
+
+/// Signs off, then shows or puts away what this session wrote and may go.
+#[unconfined]
+fn forget_own(notes: &mut Notes, author: &str, arguments: &Json, time: u64) -> Result<String, Error> {
+    let mut out = String::new();
+    let signed = ids_of(arguments, "sign");
+    if !signed.is_empty() {
+        notes.sign(Trust::Agent, author, &signed, time)?;
+        out.push_str("Signed off: ");
+        out.push_str(decimal(signed.len() as u64).as_str());
+        out.push_str("\n");
+    }
+    if is_set(arguments, "apply") {
+        let gone = notes.forget(author, time)?;
+        out.push_str("Archived: ");
+        out.push_str(decimal(gone.len() as u64).as_str());
+        out.push_str(". moult_search with archived finds them, and moult_update brings one back.");
+        return Ok(out);
+    }
+    let ids = notes.may_go(author, time)?;
+    out.push_str("Of your notes, these may be archived now: ");
+    out.push_str(decimal(ids.len() as u64).as_str());
+    let mut some: Vec<Note> = Vec::new();
+    for &id in ids.iter() {
+        if some.len() < 20 {
+            match notes.get(id)? {
+                Some(note) => some.push(note),
+                None => {}
+            }
+        }
+    }
+    if !some.is_empty() {
+        out.push_str("\n");
+        out.push_str(lines(&some, time).as_str());
+    }
+    if ids.len() > some.len() {
+        out.push_str("\n... and more");
+    }
+    Ok(out)
 }
 
 #[unconfined]
@@ -308,6 +367,8 @@ impl Tools for Moult {
             self.get(arguments)
         } else if name == "moult_update" {
             self.update(arguments)
+        } else if name == "moult_forget" {
+            self.forget(arguments)
         } else {
             return CallOutcome::Failed(String::from("no such tool"));
         };
@@ -333,7 +394,7 @@ fn add(server: &mut Server, made: Result<Tool, RegisterError>, reads: bool) -> b
     }
 }
 
-/// The server and its four tools. `None` only if a schema above is wrong, which
+/// The server and its five tools. `None` only if a schema above is wrong, which
 /// the tests would show.
 pub fn server() -> Option<Server> {
     let mut info = ServerInfo::new("moult", VERSION);
@@ -344,11 +405,13 @@ pub fn server() -> Option<Server> {
     let remember = Tool::from_schema_text("moult_remember", "Store one note for this and other sessions. It gives the note's id.", REMEMBER);
     let search = Tool::from_schema_text("moult_search", "Find notes by words. One line per note: id, kind, author, trust, age and gist.", SEARCH);
     let get = Tool::from_schema_text("moult_get", "Read whole notes by id.", GET);
-    let update = Tool::from_schema_text("moult_update", "Close a promise or question, or take back a note of your own.", UPDATE);
+    let update = Tool::from_schema_text("moult_update", "Close a promise or question, take back a note of your own, or restore one.", UPDATE);
+    let forget = Tool::from_schema_text("moult_forget", "Archive those of your own notes that are safe to forget.", FORGET);
     let ok = add(&mut server, remember, false)
         && add(&mut server, search, true)
         && add(&mut server, get, true)
-        && add(&mut server, update, false);
+        && add(&mut server, update, false)
+        && add(&mut server, forget, false);
     if ok { Some(server) } else { None }
 }
 

@@ -9,6 +9,7 @@ rattle_library(
         "@rattle//library/std",
         "@rattle_journal//:rattle_journal",
         "@rattle_store//:rattle_store",
+        "@rattle_time//:rattle_time",
         "@rattle_words//:rattle_words",
     ],
 )

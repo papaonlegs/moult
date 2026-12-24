@@ -8,7 +8,7 @@ mod slow;
 
 use moult_core::{
     Answer, CLOSED_STAYS, Head, KINDS, Kind, LOG_STAYS, LORE_STAYS, Origin, Place, STATUS_STAYS, Trust, Why, Writer,
-    accept, archive, close, current, decide, forget, knowledge, may_change, may_leave, obligations, plan, purge,
+    accept, archive, close, current, decide, forget, knowledge, may_change, may_leave, obligations, plan, purge, sign, Clock,
     restore, withdraw,
 };
 
@@ -483,15 +483,40 @@ fn moving(t: &mut Tally) {
     let rule_back = after(restore(user(), all, 3), &by_user);
     t.check(ids_of(&obligations(rule_back.as_slice())) == vec![3], "the user brings the rule back, and it is an obligation again");
 
-    t.check(failed(&purge(amber, hs, 1), Why::NotArchived(1)), "what is here can't be purged");
+    t.check(get(&after(purge(amber, hs, 1), &by_user), 1).place == Place::Purged, "an author can purge what is still here");
     t.check(failed(&purge(birch, all, 2), Why::NotYours(2)), "another session can't purge a record");
     t.check(failed(&purge(amber, all, 3), Why::NeedsUser(3)), "its author can't purge a rule");
     let purged = after(purge(amber, all, 2), &by_user);
     t.check(get(&purged, 2).place == Place::Purged && get(&purged, 2).replaced_by == 9, "an author purges its record, which stays replaced");
     t.check(failed(&restore(amber, purged.as_slice(), 2), Why::NotArchived(2)), "and then nothing brings it back");
-    t.check(failed(&archive(user(), purged.as_slice(), 2, NOW), Why::NotHere(2)) && failed(&purge(user(), purged.as_slice(), 2), Why::NotArchived(2)), "nor moves it again");
+    t.check(failed(&archive(user(), purged.as_slice(), 2, NOW), Why::NotHere(2)) && failed(&purge(user(), purged.as_slice(), 2), Why::Gone(2)), "nor moves it again");
     let rule_gone = after(purge(user(), all, 3), &by_user);
     t.check(get(&rule_gone, 3).place == Place::Purged, "the user may purge the rule");
+    let mut shared = head(6, Kind::Fact);
+    shared.open = true;
+    t.check(failed(&purge(birch, &[shared], 6), Why::NotYours(6)), "that anyone may replace a note doesn't let them purge it");
+
+    let mut paper = head(5, Kind::Log);
+    paper.origin = Origin::Imported { signed: false };
+    let papers = vec![head(1, Kind::Log), paper];
+    let ps = papers.as_slice();
+    t.check(failed(&sign(amber, ps, &[5, 1]), Why::NotImported(1)), "a note that was written here isn't signed off");
+    t.check(failed(&sign(birch, ps, &[5]), Why::NotYours(5)), "nor an import by another session");
+    t.check(failed(&sign(outside(AMBER), ps, &[5]), Why::NotYours(5)), "or for somebody else's text");
+    t.check(failed(&sign(amber, ps, &[9]), Why::NoSuchId(9)), "or one that isn't there");
+    t.check(plan(ps, NOW.saturating_mul(2)) == vec![1], "an import stays until it is signed off");
+    let signed = after(sign(amber, ps, &[5]), &papers);
+    t.check(plan(signed.as_slice(), NOW.saturating_mul(2)) == vec![1, 5], "and then goes as its kind does");
+    t.check(sign(user(), ps, &[5]).is_ok(), "the user may sign it off too");
+
+    let clock = Clock { last: NOW, jumped: 0 };
+    t.check(clock.is_sound(NOW) && clock.is_sound(NOW + 2592000) && clock.is_sound(NOW - 3600), "a clock that goes on is believed");
+    t.check(!clock.is_sound(NOW + 2592001) && !clock.is_sound(NOW - 3601) && !clock.is_sound(0), "one that jumped is not");
+    let ahead = clock.at(NOW + 3456000);
+    t.check(!ahead.is_sound(NOW + 3456001) && !ahead.is_sound(NOW), "nor right after a write 40 days ahead, or back again");
+    let back = ahead.at(NOW + 60);
+    t.check(!back.is_sound(NOW + 120) && back.is_sound(NOW + 86460), "a day after it was set right it is believed again");
+    t.check(Clock { last: 0, jumped: 0 }.at(NOW).is_sound(NOW), "a new store has nothing to compare with");
 
     // A record that comes back may not take a key that another now holds.
     let mut tide = head(1, Kind::Status);

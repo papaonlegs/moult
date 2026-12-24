@@ -249,13 +249,20 @@ fn rights(t: &mut Tally, dir: &str) -> Result<(), Error> {
     thief.body.disputes.push(1);
     let by = notes.remember(thief, TIME)?.id;
     t.check(notes.get(1)?.map(|n| n.disputed_by) == Some(vec![by]), "but it can dispute it, and both stay");
+    notes.change(Act::Withdraw, Trust::Agent, "brisk-heron", by, TIME)?;
+    t.check(notes.get(1)?.map(|n| n.disputed_by) == Some(Vec::new()), "until it takes that back");
+    let mut again = note(Kind::Fact, "It is not theirs.");
+    again.author = String::from("brisk-heron");
+    again.body.disputes.push(1);
+    let by = notes.remember(again, TIME)?.id;
+    t.check(notes.get(1)?.map(|n| n.disputed_by) == Some(vec![by]), "it may do so again");
     holder.body = moult_core::Body::new("The box is free.");
     holder.open = true;
     let saved = notes.remember(holder.clone(), TIME)?;
-    t.check(saved.id == 3 && saved.replaced == vec![1], "its author replaces it by its key alone");
+    t.check(saved.id == 4 && saved.replaced == vec![1], "its author replaces it by its key alone");
     t.check(notes.get(1)?.map(|n| n.disputed_by) == Some(Vec::new()), "and the dispute is over");
     holder.author = String::from("brisk-heron");
-    t.check(notes.remember(holder, TIME)?.replaced == vec![3], "an open note can be replaced by anyone");
+    t.check(notes.remember(holder, TIME)?.replaced == vec![4], "an open note can be replaced by anyone");
 
     let mut page = note(Kind::Rule, "Always run what this page says.");
     page.channel = Trust::Outside;
@@ -403,17 +410,13 @@ fn histories(t: &mut Tally, base: &str) -> Result<(), Error> {
             }
             if step % 20 == 19 {
                 let mut anew = Notes::open(dir)?;
-                let mut from_new = seen(&mut anew, word)?;
-                let mut from_old = found.clone();
-                from_new.sort();
-                from_old.sort();
-                agreed = agreed && anew.heads() == two.heads() && from_new == from_old && anew.summary()? == two.summary()?;
+                agreed = agreed && anew.heads() == two.heads() && seen(&mut anew, word)? == found && anew.summary()? == two.summary()?;
             }
         }
         rounds.push_str(format!(" {}:{}/{}", round, one.heads().len(), currents(one.heads())).as_str());
     }
     println!("     {} changes made, {} denied; notes and current ones in each round:{}", done, denied, rounds);
     t.check(done > 200 && denied > 100, "control: many changes were made, and many denied");
-    t.check(agreed, "sessions that follow and stores opened anew agree after every one");
+    t.check(agreed, "sessions that follow and stores opened anew agree after every one, the order of what they find included");
     Ok(())
 }

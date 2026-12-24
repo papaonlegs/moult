@@ -39,6 +39,10 @@ pub enum Why {
     NotArchived(u64),
     /// The record may not be forgotten yet.
     StillNeeded(u64),
+    /// The record was purged.
+    Gone(u64),
+    /// Only what was brought in from a file is signed off.
+    NotImported(u64),
 }
 
 impl Why {
@@ -62,6 +66,8 @@ impl Why {
             Why::NotHere(_) => "this record is put away",
             Why::NotArchived(_) => "this record is not in the archive",
             Why::StillNeeded(_) => "this record may not be forgotten yet",
+            Why::Gone(_) => "the text of this record was purged",
+            Why::NotImported(_) => "this record was written here, so there is nothing to sign off",
         }
     }
 
@@ -86,6 +92,8 @@ impl Why {
             Why::NotHere(id) => id,
             Why::NotArchived(id) => id,
             Why::StillNeeded(id) => id,
+            Why::Gone(id) => id,
+            Why::NotImported(id) => id,
         }
     }
 }

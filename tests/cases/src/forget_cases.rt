@@ -1,0 +1,273 @@
+//! Forgetting on disk: the archive's files, coming back, true delete, a clock
+//! that jumps, and crashes in the middle.
+
+use std::fs;
+
+use moult_core::{Kind, Origin, Place, Trust, Why};
+use moult_store::{Act, Ask, Error, Notes};
+
+use crate::{TIME, Tally, fresh, note};
+
+const DAY: u64 = 86400;
+
+fn path(dir: &str, name: &str) -> String {
+    let mut out = String::from(dir);
+    out.push_str(name);
+    out
+}
+
+#[unconfined]
+fn found(notes: &mut Notes, query: &str, archived: bool) -> Result<Vec<u64>, Error> {
+    let mut ask = Ask::new(query, 50);
+    ask.archived = archived;
+    let mut out: Vec<u64> = Vec::new();
+    for note in notes.search(&ask)? {
+        out.push(note.head.id);
+    }
+    Ok(out)
+}
+
+#[unconfined]
+fn error<T: Drop>(result: Result<T, Error>) -> Option<Error> {
+    match result {
+        Ok(_) => None,
+        Err(why) => Some(why),
+    }
+}
+
+/// Whether some file under this folder holds these bytes.
+#[unconfined]
+fn holds(dir: &str, part: &str) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return true;
+        };
+        let name = entry.path();
+        let Some(name) = name.to_str() else {
+            return true;
+        };
+        match fs::read(name) {
+            Ok(bytes) => {
+                if contains(bytes.as_slice(), part.as_bytes()) {
+                    return true;
+                }
+            }
+            // A folder.
+            Err(_) => {
+                if holds(name, part) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn contains(bytes: &[u8], part: &[u8]) -> bool {
+    for at in 0..bytes.len() {
+        match bytes.get(at..) {
+            Some(rest) => {
+                if rest.starts_with(part) {
+                    return true;
+                }
+            }
+            None => {}
+        }
+    }
+    false
+}
+
+fn text_of(notes: Option<moult_core::Note>) -> String {
+    match notes.and_then(|note| note.body) {
+        Some(body) => body.text,
+        None => String::from("nothing"),
+    }
+}
+
+/// Four notes: a log, a status that was replaced, the one that replaced it and
+/// a rule. Eight days later the first two may go.
+#[unconfined]
+fn filled(dir: &str) -> Result<Notes, Error> {
+    let mut notes = Notes::create(dir)?;
+    notes.remember(note(Kind::Log, "Painted the harbor gate cobalt."), TIME)?;
+    notes.remember(note(Kind::Status, "The harbor gate is wet."), TIME)?;
+    let mut dry = note(Kind::Status, "The harbor gate is dry.");
+    dry.body.replaces.push(2);
+    notes.remember(dry, TIME)?;
+    notes.remember(note(Kind::Rule, "Never paint the harbor gate olive."), TIME)?;
+    Ok(notes)
+}
+
+#[unconfined]
+fn going(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "forget");
+    let dir = dir.as_str();
+    let mut notes = filled(dir)?;
+    let mut other = Notes::open(dir)?;
+    t.check(found(&mut other, "harbor", false)?.len() == 3, "control: another session has the store open");
+    t.check(notes.may_go("", TIME + DAY)?.is_empty() && notes.forget("", TIME + DAY)?.is_empty(), "after a day nothing may go");
+    t.check(fs::metadata(path(dir, "/archive").as_str()).is_err(), "and there is no archive yet");
+    let later = TIME + 8 * DAY;
+    t.check(notes.may_go("brisk-heron", later)?.is_empty(), "nothing of a session that wrote nothing");
+    t.check(notes.may_go("", later)? == vec![1, 2] && notes.may_go("amber-otter", later)? == vec![1, 2], "after eight, the log and the replaced status");
+    t.check(found(&mut notes, "harbor", false)?.len() == 3, "control: asking moves nothing");
+    t.check(notes.forget("amber-otter", later)? == vec![1, 2], "then they go");
+    t.check(found(&mut notes, "harbor", false)? != vec![] && !found(&mut notes, "harbor", false)?.contains(&1), "a search no longer gives them");
+    let mut gone = found(&mut notes, "harbor", true)?;
+    gone.sort();
+    t.check(gone == vec![1, 2], "one of the archive does");
+    t.check(text_of(notes.get(1)?).as_str() == "Painted the harbor gate cobalt.", "and their texts can still be read");
+    t.check(notes.get(2)?.map(|n| (n.head.place, n.head.replaced_by)) == Some((Place::Archived, 3)), "with what replaced them");
+    other.refresh()?;
+    let mut seen = found(&mut other, "harbor", false)?;
+    seen.sort();
+    t.check(other.heads() == notes.heads() && seen == vec![3, 4], "the other session sees the same");
+    let summary = notes.summary()?;
+    t.check(Notes::open(dir)?.summary()? == summary && summary.notes == 4 && summary.current == 2, "so does one that opens the store now");
+    t.check(notes.forget("", later)?.is_empty(), "nothing goes twice");
+
+    let copy = path(dir, "/copy");
+    notes.copy_to(copy.as_str())?;
+    let mut copied = Notes::open(copy.as_str())?;
+    t.check(copied.summary()? == summary && found(&mut copied, "cobalt", true)? == vec![1], "a copy has the archive too");
+
+    t.check(error(notes.change(Act::Restore, Trust::Agent, "brisk-heron", 1, later)) == Some(Error::Denied(Why::NotYours(1))), "another session doesn't bring them back");
+    notes.change(Act::Restore, Trust::Agent, "amber-otter", 1, later)?;
+    t.check(found(&mut notes, "cobalt", false)? == vec![1] && found(&mut notes, "cobalt", true)?.is_empty(), "their author does");
+    notes.change(Act::Restore, Trust::Agent, "amber-otter", 2, later)?;
+    t.check(found(&mut notes, "wet", false)?.is_empty() && notes.get(2)?.map(|n| n.head.place) == Some(Place::Here), "a replaced one comes back still replaced");
+    t.check(Notes::open(dir)?.heads() == notes.heads() && Notes::open(dir)?.summary()? == notes.summary()?, "and that is on disk");
+    t.check(error(notes.archive(Trust::Agent, "amber-otter", 4, later)) == Some(Error::Denied(Why::StillNeeded(4))), "a rule isn't put away by a session");
+    notes.archive(Trust::User, "user", 4, later)?;
+    t.check(found(&mut notes, "olive", true)? == vec![4], "but by the user");
+    Ok(())
+}
+
+#[unconfined]
+fn deleting(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "purge");
+    let dir = dir.as_str();
+    let later = TIME + 8 * DAY;
+    let mut notes = filled(dir)?;
+    notes.forget("", later)?;
+    notes.change(Act::Restore, Trust::Agent, "amber-otter", 1, later)?;
+    t.check(holds(dir, "cobalt"), "control: a scan of the folder finds a text");
+    t.check(error(notes.purge(Trust::Agent, "brisk-heron", 1, later)) == Some(Error::Denied(Why::NotYours(1))), "another session can't purge a note");
+    notes.purge(Trust::Agent, "amber-otter", 1, later)?;
+    t.check(!holds(dir, "cobalt"), "its author can, and then no file has it, not the archive's old copy either");
+    t.check(notes.get(1)?.map(|n| (n.head.place, n.body.is_none())) == Some((Place::Purged, true)), "the note is known to have been there");
+    t.check(holds(dir, "is wet"), "control: the archive's other texts are left");
+    t.check(notes.get(2)?.is_some() && text_of(notes.get(2)?).as_str() == "The harbor gate is wet.", "and can be read");
+    notes.purge(Trust::Agent, "amber-otter", 2, later)?;
+    t.check(!holds(dir, "is wet"), "one in the archive is purged there");
+    t.check(error(notes.change(Act::Restore, Trust::User, "user", 2, later)) == Some(Error::Denied(Why::NotArchived(2))), "and doesn't come back");
+    t.check(error(notes.purge(Trust::Agent, "amber-otter", 4, later)) == Some(Error::Denied(Why::NeedsUser(4))), "a session can't purge its rule");
+    t.check(error(notes.blank(Trust::Agent, "amber-otter", 4, "velvet", later)) == Some(Error::NotInIt(4)), "nor take out what isn't in it");
+    t.check(error(notes.blank(Trust::Agent, "brisk-heron", 4, "olive", later)) == Some(Error::Denied(Why::NotYours(4))), "nor can another session take out anything");
+    t.check(found(&mut notes, "olive", false)? == vec![4], "control: the rule is found by the word");
+    notes.blank(Trust::Agent, "amber-otter", 4, "olive", later)?;
+    t.check(!holds(dir, "olive") && text_of(notes.get(4)?).as_str() == "Never paint the harbor gate [removed].", "but it can take a secret out of it");
+    t.check(found(&mut notes, "olive", false)?.is_empty() && found(&mut notes, "paint", false)? == vec![4], "which searches then don't know either");
+    notes.archive(Trust::User, "user", 4, later)?;
+    notes.blank(Trust::User, "user", 4, "harbor", later)?;
+    t.check(!holds(dir, "Never paint the harbor") && text_of(notes.get(4)?).as_str() == "Never paint the [removed] gate [removed].", "also in the archive");
+    t.check(!notes.is_purging()? && Notes::open(dir)?.summary()? == notes.summary()?, "and all is well after it");
+    Ok(())
+}
+
+#[unconfined]
+fn clocks(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "clock");
+    let mut notes = filled(dir.as_str())?;
+    t.check(error(notes.forget("", TIME + 40 * DAY)) == Some(Error::Clock), "forty days after the last write the clock isn't believed");
+    t.check(error(notes.may_go("", TIME - 2 * DAY)) == Some(Error::Clock), "nor two days before it");
+    t.check(found(&mut notes, "harbor", true)?.is_empty(), "and nothing went");
+    notes.remember(note(Kind::Fact, "Somebody wrote again."), TIME + 40 * DAY)?;
+    t.check(error(notes.forget("", TIME + 40 * DAY + 60)) == Some(Error::Clock), "a write doesn't change that at once");
+    t.check(notes.forget("", TIME + 41 * DAY)? == vec![1, 2], "a day later it does");
+    let mut paper = note(Kind::Log, "From a file.");
+    paper.origin = Origin::Imported { signed: false };
+    let paper = notes.remember(paper, TIME + 41 * DAY)?.id;
+    t.check(notes.may_go("", TIME + 60 * DAY)?.is_empty(), "what came from a file stays");
+    notes.sign(Trust::Agent, "amber-otter", &vec![paper], TIME + 60 * DAY)?;
+    t.check(notes.forget("", TIME + 61 * DAY)? == vec![paper], "until its author signs it off");
+    Ok(())
+}
+
+/// A crash is a folder with some of the files as they were before and some as
+/// they are after. The order in which they are written says which can be.
+#[unconfined]
+fn crashes(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let later = TIME + 8 * DAY;
+    let dir = fresh(base, "crash");
+    let dir = dir.as_str();
+    let month = "/archive/202601.log";
+    let mut notes = filled(dir)?;
+    let before = fs::read(path(dir, "/store.log").as_str()).unwrap_or(Vec::new());
+    notes.forget("", later)?;
+    let whole = fs::read(path(dir, month).as_str()).unwrap_or(Vec::new());
+    t.check(whole.len() > 60, "control: the month's file is where the test looks for it");
+    let mut good = true;
+    for cut in 0..whole.len() {
+        // Cut short while the texts were written: the store knows nothing of it.
+        let _ = fs::write(path(dir, "/store.log").as_str(), before.as_slice());
+        match whole.get(..cut) {
+            Some(part) => {
+                let _ = fs::write(path(dir, month).as_str(), part);
+            }
+            None => {}
+        }
+        let mut again = Notes::open(dir)?;
+        good = good && found(&mut again, "harbor", false)?.len() == 3 && again.summary().is_ok();
+        good = good && again.forget("", later)? == vec![1, 2] && text_of(again.get(1)?).as_str() == "Painted the harbor gate cobalt.";
+        good = good && Notes::open(dir)?.summary().is_ok();
+    }
+    t.check(good, "cut short at any byte of the texts, nothing is lost and the next try works");
+
+    // A purge that stops after its first write, because something is in the way
+    // of the archive's new file.
+    let dir = fresh(base, "crash-purge");
+    let dir = dir.as_str();
+    let mut notes = filled(dir)?;
+    notes.forget("", later)?;
+    let block = rattle_journal::scratch_name(path(dir, month).as_str());
+    let _ = fs::create_dir_all(path(block.as_str(), "/x").as_str());
+    t.check(notes.purge(Trust::Agent, "amber-otter", 1, later).is_err(), "a purge that can't be finished says so");
+    drop(notes);
+    let mut again = Notes::open(dir)?;
+    t.check(again.is_purging()? && holds(dir, "cobalt"), "control: the text is still in the archive's file, and that is known");
+    t.check(text_of(again.get(1)?).as_str() == "nothing", "but the store no longer gives it");
+    t.check(again.remember(note(Kind::Fact, "Moss."), later).is_err(), "nothing is written while the way is blocked");
+    let _ = fs::remove_dir_all(block.as_str());
+    again.remember(note(Kind::Fact, "Moss."), later)?;
+    t.check(!again.is_purging()? && !holds(dir, "cobalt"), "and the next write finishes it");
+    t.check(text_of(again.get(2)?).as_str() == "The harbor gate is wet." && again.summary().is_ok(), "with everything else as it was");
+    Ok(())
+}
+
+#[unconfined]
+fn told(t: &mut Tally, result: Result<(), Error>) {
+    match result {
+        Ok(()) => {}
+        Err(why) => t.check(false, why.message().as_str()),
+    }
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally, base: &str) {
+    println!("\nforgetting");
+    let done = going(t, base);
+    told(t, done);
+    println!("\ntrue delete");
+    let done = deleting(t, base);
+    told(t, done);
+    println!("\nclocks");
+    let done = clocks(t, base);
+    told(t, done);
+    println!("\ncrashes");
+    let done = crashes(t, base);
+    told(t, done);
+}
