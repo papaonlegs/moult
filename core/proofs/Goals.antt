@@ -4,11 +4,13 @@ from RattleGenerated.Prelude use ThisTarget
 mod Goals {𝓁} ⦃this_target : ThisTarget⦄ where
 use Rattle.moult_core.crate.needs as needs
 from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.moult_core.crate.proofs.Budget use in-left
 from Rattle.moult_core.crate.proofs.Leaving use
     covered-end, covered-here, covered-past, leaves-unseen, left-spared, left-unseen, plan-free,
     spared-same, spared-then
 from Rattle.moult_core.crate.proofs.Lists use
-    each-push, keep-each, keep-end, keep-step, matched-push, matched-same, matched-step,
+    each-push, each-weaken, in-last, keep-each, keep-end, keep-step, matched-push, matched-same, matched-step,
     matched-weaken, pick-end, pick-step, view-end, view-step
 from Rattle.moult_core.crate.proofs.Moves use
     kept-moved, kept-origin-same, kept-retired, kept-same, kept-shut, kept-signed, lasting-same, lasting-then,
@@ -16,12 +18,13 @@ from Rattle.moult_core.crate.proofs.Moves use
 from Rattle.moult_core.crate.proofs.Who use find-end, find-here, find-in, find-past
 from Rattle.moult_core.crate.proofs.Views use current-stands
 from Rattle.moult_core.specs use
-    Allowed, Each, Kept, KeptButOrigin, Lasting, Matched, One, Signable, Spared, Stands, Those,
-    Unprotected, current, is_current, is_knowledge, is_obligation, knowledge, leaves, made, moved,
+    Allowed, Each, In, KeyHolder, Kept, KeptButOrigin, Lasting, Matched, One, Signable, Spared, Stands, Those,
+    Unprotected, current, holds, is_current, is_knowledge, is_obligation, knowledge, leaves, made, moved,
     obligations, plan, retired, shut, signed
 from Rattle.moult_core.types use Archived, Here, Purged, head-Head as Head
+from std.Bool use true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- The views: a loop that keeps what passes a test
@@ -120,42 +123,152 @@ decide-objection-returns known =
        known.keeps_trust.ensures.value known.if-not-keeps_trust.is,
        known.keeps_kind.ensures.value known.if-not-keeps_kind.is)
 
+-- The head holds the new record's key, so its id is in the list.
+abbrev HeldIn : (new : Head) → List ℕ → Head → Type 0
+HeldIn new list head = (holds new.scope new.key head ≡ true) → In head.id list
+
+-- The id was asked for, or is that of a head which holds the new record's key.
+abbrev Called : (new : Head) → (asked : List ℕ) → List Head → ℕ → Type 0
+Called new asked heads id = In id asked ⊎ KeyHolder new heads id
+
 pub decide-decide-loop-id-preserved : needs.decide-decide-loop-id-preserved-goal {𝓁}
 decide-decide-loop-id-preserved known =
+    let asked = known.args.replaces.now in
+    let step = rw known.in-Some-next.is at known.next.ensures.value.lower in
+    let done = known.loop-id.invariant.0 in
+    let id = known.in-Some-next.field-0.now in
+    let out = known.loop-id.out in
+    let whole : (done ++ [ id ]) ++ known.borrow-next.new ≡ asked =
+      append_assoc done [ id ] known.borrow-next.new
+      ∙ ap (λ list. done ++ list) (sym step)
+      ∙ known.loop-id.invariant.1 in
+    let wanted : In id asked =
+      subst (λ list. In id list) whole (in-left id (done ++ [ id ]) known.borrow-next.new (in-last done id)) in
     elim known.if-not-has.branch [
       | inl way ↦
-          subst (λ list. Each (Allowed known.args.writer known.args.new.now known.args.heads.now) list)
-            (sym (way.out-is ∙ way.push.ensures.value))
-            (each-push (Allowed known.args.writer known.args.new.now known.args.heads.now) known.loop-id.out
-              known.in-Some-next.field-0.now known.loop-id.invariant
-              (known.objection.ensures.value known.in-None-objection.is))
+          let grew : known.if-not-has.out ≡ out ++ [ id ] = way.out-is ∙ way.push.ensures.value in
+          (done ++ [ id ],
+           whole,
+           subst (λ list. Each (λ (x : ℕ). In x list) (done ++ [ id ])) (sym grew)
+             (each-push (λ (x : ℕ). In x (out ++ [ id ])) done id
+               (each-weaken (λ (x : ℕ). In x out) (λ (x : ℕ). In x (out ++ [ id ]))
+                 (λ x here. in-left x out [ id ] here) done known.loop-id.invariant.2)
+               (in-last out id)),
+           subst (λ list. Each (λ (x : ℕ). In x asked) list) (sym grew)
+             (each-push (λ (x : ℕ). In x asked) out id known.loop-id.invariant.3 wanted),
+           subst (λ list. Each (Allowed known.args.writer known.args.new.now known.args.heads.now) list) (sym grew)
+             (each-push (Allowed known.args.writer known.args.new.now known.args.heads.now) out id
+               known.loop-id.invariant.4 (known.objection.ensures.value known.in-None-objection.is)))
       | inr way ↦
-          subst (λ list. Each (Allowed known.args.writer known.args.new.now known.args.heads.now) list) (sym way.out-is)
-            known.loop-id.invariant
+          (done ++ [ id ],
+           whole,
+           subst (λ list. Each (λ (x : ℕ). In x list) (done ++ [ id ])) (sym way.out-is)
+             (each-push (λ (x : ℕ). In x out) done id known.loop-id.invariant.2
+               (subst (λ list. In id list) known.as_slice.ensures.value
+                 (known.has.ensures.value way.if-not-has.is))),
+           subst (λ list. Each (λ (x : ℕ). In x asked) list) (sym way.out-is) known.loop-id.invariant.3,
+           subst (λ list. Each (Allowed known.args.writer known.args.new.now known.args.heads.now) list)
+             (sym way.out-is) known.loop-id.invariant.4)
     ]
+
+pub decide-decide-loop-head-init : needs.decide-decide-loop-head-init-goal {𝓁}
+decide-decide-loop-head-init known =
+    let asked = known.args.replaces.now in
+    let out = known.loop-id.out in
+    let done = known.loop-id.invariant.0 in
+    let all : done ≡ asked =
+      sym (append-nil done)
+      ∙ ap (λ list. done ++ list) (sym (rw known.in-None-next.is at known.next.ensures.value.lower).0)
+      ∙ known.loop-id.invariant.1 in
+    ([],
+     known.into_iter-2.ensures.value,
+     tt,
+     subst (λ list. Each (λ (x : ℕ). In x out) list) all known.loop-id.invariant.2,
+     each-weaken (λ (x : ℕ). In x asked) (Called known.args.new.now asked known.args.heads.now)
+       (λ x here. inl here) out known.loop-id.invariant.3,
+     known.loop-id.invariant.4)
 
 pub decide-decide-loop-head-preserved : needs.decide-decide-loop-head-preserved-goal {𝓁}
 decide-decide-loop-head-preserved known =
+    let asked = known.args.replaces.now in
+    let heads = known.args.heads.now in
+    let new = known.args.new.now in
+    let step = rw known.in-Some-next-2.is at known.next-2.ensures.value.lower in
+    let done = known.loop-head.invariant.0 in
+    let head = known.in-Some-next-2.field-0.now in
+    let out = known.loop-head.out in
+    let whole : (done ++ [ head ]) ++ known.borrow-next-2.new ≡ heads =
+      append_assoc done [ head ] known.borrow-next-2.new
+      ∙ ap (λ list. done ++ list) (sym step)
+      ∙ known.loop-head.invariant.1 in
+    let there : In head heads =
+      subst (λ list. In head list) whole
+        (in-left head (done ++ [ head ]) known.borrow-next-2.new (in-last done head)) in
     elim known.if-holds.branch [
       | inl held ↦
           elim held.if-not-has-then-holds.branch [
             | inl way ↦
-                subst (λ list. Each (Allowed known.args.writer known.args.new.now known.args.heads.now) list)
-                  (sym (held.out-is ∙ way.out-is ∙ way.push-then-not-has.ensures.value))
-                  (each-push (Allowed known.args.writer known.args.new.now known.args.heads.now) known.loop-head.out
-                    known.in-Some-next-2.field-0.now.id known.loop-head.invariant
-                    (held.objection-then-holds.ensures.value held.in-None-objection-2.is))
+                let grew : known.if-holds.out ≡ out ++ [ head.id ] =
+                  held.out-is ∙ way.out-is ∙ way.push-then-not-has.ensures.value in
+                (done ++ [ head ],
+                 whole,
+                 subst (λ list. Each (HeldIn new list) (done ++ [ head ])) (sym grew)
+                   (each-push (HeldIn new (out ++ [ head.id ])) done head
+                     (each-weaken (HeldIn new out) (HeldIn new (out ++ [ head.id ]))
+                       (λ it was yes. in-left it.id out [ head.id ] (was yes)) done known.loop-head.invariant.2)
+                     (λ _. in-last out head.id)),
+                 subst (λ list. Each (λ (x : ℕ). In x list) asked) (sym grew)
+                   (each-weaken (λ (x : ℕ). In x out) (λ (x : ℕ). In x (out ++ [ head.id ]))
+                     (λ x here. in-left x out [ head.id ] here) asked known.loop-head.invariant.3),
+                 subst (λ list. Each (Called new asked heads) list) (sym grew)
+                   (each-push (Called new asked heads) out head.id known.loop-head.invariant.4
+                     (inr (head, there, sym known.holds.ensures.value ∙ held.if-holds.is, refl))),
+                 subst (λ list. Each (Allowed known.args.writer new heads) list) (sym grew)
+                   (each-push (Allowed known.args.writer new heads) out head.id known.loop-head.invariant.5
+                     (held.objection-then-holds.ensures.value held.in-None-objection-2.is)))
             | inr way ↦
-                subst (λ list. Each (Allowed known.args.writer known.args.new.now known.args.heads.now) list)
-                  (sym (held.out-is ∙ way.out-is)) known.loop-head.invariant
+                let same : known.if-holds.out ≡ out = held.out-is ∙ way.out-is in
+                (done ++ [ head ],
+                 whole,
+                 subst (λ list. Each (HeldIn new list) (done ++ [ head ])) (sym same)
+                   (each-push (HeldIn new out) done head known.loop-head.invariant.2
+                     (λ _.
+                       subst (λ list. In head.id list) held.as_slice-then-holds.ensures.value
+                         (held.has-then-holds.ensures.value way.if-not-has-then-holds.is))),
+                 subst (λ list. Each (λ (x : ℕ). In x list) asked) (sym same) known.loop-head.invariant.3,
+                 subst (λ list. Each (Called new asked heads) list) (sym same) known.loop-head.invariant.4,
+                 subst (λ list. Each (Allowed known.args.writer new heads) list) (sym same)
+                   known.loop-head.invariant.5)
           ]
       | inr way ↦
-          subst (λ list. Each (Allowed known.args.writer known.args.new.now known.args.heads.now) list) (sym way.out-is)
-            known.loop-head.invariant
+          (done ++ [ head ],
+           whole,
+           subst (λ list. Each (HeldIn new list) (done ++ [ head ])) (sym way.out-is)
+             (each-push (HeldIn new out) done head known.loop-head.invariant.2
+               (λ yes. absurd (cc only (yes, sym known.holds.ensures.value ∙ way.if-holds.is)))),
+           subst (λ list. Each (λ (x : ℕ). In x list) asked) (sym way.out-is) known.loop-head.invariant.3,
+           subst (λ list. Each (Called new asked heads) list) (sym way.out-is) known.loop-head.invariant.4,
+           subst (λ list. Each (Allowed known.args.writer new heads) list) (sym way.out-is)
+             known.loop-head.invariant.5)
     ]
 
 pub decide-decide-returns-clause-allowed : needs.decide-decide-returns-clause-allowed-goal {𝓁}
-decide-decide-returns-clause-allowed known = known.loop-head.invariant
+decide-decide-returns-clause-allowed known = known.loop-head.invariant.5
+
+-- ---- What an accepted record replaces is what was asked for and what holds its key, all of it
+-- and no more; what it disputes is what was asked for
+
+pub decide-decide-returns-clause-answered : needs.decide-decide-returns-clause-answered-goal {𝓁}
+decide-decide-returns-clause-answered known =
+    let done = known.loop-head.invariant.0 in
+    let all : done ≡ known.args.heads.now =
+      sym (append-nil done)
+      ∙ ap (λ list. done ++ list) (sym (rw known.in-None-next-2.is at known.next-2.ensures.value.lower).0)
+      ∙ known.loop-head.invariant.1 in
+    (known.loop-head.invariant.3,
+     subst (λ list. Each (HeldIn known.args.new.now known.loop-head.out) list) all known.loop-head.invariant.2,
+     known.loop-head.invariant.4,
+     equal_clones known.args.disputes.now known.to_vec.result known.to_vec.ensures.value)
 
 -- ---- Row 4: no id in a plan names a protected head
 

@@ -572,6 +572,30 @@ AfterAccept heads new replaces now after =
     × Matched (Those replaces (retired new.id now)) heads before
     × Matched Kept heads before
 
+-- ---- What an accepted record replaces
+
+-- The head holds this key in this scope now: there is a key, the head has it, the head is of the
+-- scope, and the head is current.
+abbrev pub holds : (scope key : ℕ) → Head → Bool
+holds scope key head =
+    not (eqb key 0) && (eqb head.key key && (eqb head.scope scope && is_current head))
+
+-- The id is that of a head of the list which holds the new record's key in its scope.
+abbrev pub KeyHolder : (new : Head) → List Head → ℕ → Type 0
+KeyHolder new heads id =
+    (head : Head) × In head heads × (holds new.scope new.key head ≡ true) × (head.id ≡ id)
+
+-- What `decide` answers when it accepts. Every id that the writer asked to replace is replaced.
+-- So is every head that holds the new record's key in its scope. Nothing else is. (By `Allowed`,
+-- the writer may replace each of them: where it may not, the record is refused.) And the ids that
+-- it disputes are those that the writer asked to dispute, as they came.
+abbrev pub Answered : (new : Head) → (asked disputed : List ℕ) → List Head → (replaces disputes : List ℕ) → Type 0
+Answered new asked disputed heads replaces disputes =
+    Each (λ (id : ℕ). In id replaces) asked
+    × Each (λ (head : Head). (holds new.scope new.key head ≡ true) → In head.id replaces) heads
+    × Each (λ (id : ℕ). In id asked ⊎ KeyHolder new heads id) replaces
+    × (disputes ≡ disputed)
+
 -- ---- Search
 
 -- The id is in the set to search among.

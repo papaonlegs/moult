@@ -10,8 +10,10 @@ from Rattle.moult_core.crate.given {𝓁} use
 from Prim.Native.Nat use ℕ
 from Rattle.moult_core.specs use
     Allowed, Each, Lasting, Matched, Spared, covered, current, find, fits, knowledge, leaves, misses, obligations,
-    of_class, pick, plan, copies, runs, tick, In, LineOf, Paired, UsersOwn, words_of, Signable, Those, made
+    of_class, pick, plan, copies, runs, tick, In, LineOf, Paired, UsersOwn, words_of, KeyHolder, Signable, Those, holds, made
 from Rattle.moult_core.types use draft-Note as Note, head-Head as Head
+from std.Logic use ◌⊎◌
+from std.Bool use true
 
 -- What is kept so far, and then what the rest gives, is what the whole list gives.
 abbrev pub head-current : head-current-given
@@ -41,11 +43,25 @@ decide-has = record {
   loop-other = λ now. (x : ℕ) → In x now.other-iterator → In x now.args.ids.now;
 }
 
--- Each id that is taken so far may be replaced by this writer.
+-- First loop: each id that was asked for and is done is taken, each id that is taken was asked
+-- for, and each may be replaced by this writer. Second loop: each id that was asked for is taken,
+-- so is that of each head that is done and holds the key, each id that is taken was asked for or
+-- is that of a head which holds the key, and each may be replaced by this writer.
 abbrev pub decide-decide : decide-decide-given
 decide-decide = record {
-  loop-id = λ now. Each (Allowed now.args.writer now.args.new.now now.args.heads.now) now.out;
-  loop-head = λ now. Each (Allowed now.args.writer now.args.new.now now.args.heads.now) now.out;
+  loop-id = λ now.
+      (done : List ℕ)
+      × (done ++ now.id-iterator ≡ now.args.replaces.now)
+      × Each (λ (id : ℕ). In id now.out) done
+      × Each (λ (id : ℕ). In id now.args.replaces.now) now.out
+      × Each (Allowed now.args.writer now.args.new.now now.args.heads.now) now.out;
+  loop-head = λ now.
+      (done : List Head)
+      × (done ++ now.head-iterator ≡ now.args.heads.now)
+      × Each (λ (head : Head). (holds now.args.new.now.scope now.args.new.now.key head ≡ true) → In head.id now.out) done
+      × Each (λ (id : ℕ). In id now.out) now.args.replaces.now
+      × Each (λ (id : ℕ). In id now.args.replaces.now ⊎ KeyHolder now.args.new.now now.args.heads.now id) now.out
+      × Each (Allowed now.args.writer now.args.new.now now.args.heads.now) now.out;
 }
 
 -- The log is covered by a head that is left, if it is covered at all.

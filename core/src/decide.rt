@@ -346,7 +346,9 @@ fn missing(heads: &[Head], ids: &[u64]) -> Option<u64> {
 }
 
 /// Whether a head holds this key in this scope now.
-pub(crate) fn holds(head: &Head, scope: u64, key: u64) -> bool {
+pub(crate) fn holds(head: &Head, scope: u64, key: u64) -> bool
+    ensures { result ≡ specs.holds scope key head.now }
+{
     if key == 0 {
         return false;
     }
@@ -372,6 +374,9 @@ pub fn decide(writer: Writer, new: &Head, replaces: &[u64], disputes: &[u64], he
         specs.WhenAccepted result (λ replaced _. specs.Each (specs.Allowed writer new.now heads.now) replaced)
     }
     ensures admitted { specs.WhenAccepted result (λ _ _. specs.Admitted writer new.now) }
+    ensures answered {
+        specs.WhenAccepted result (specs.Answered new.now replaces.now disputes.now heads.now)
+    }
 {
     match unfit(writer, new, heads) {
         Some(why) => return Answer::Refused(why),
