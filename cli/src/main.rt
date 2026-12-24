@@ -734,7 +734,7 @@ fn search(given: Vec<String>) -> Result<(), Stop> {
     let time = now();
     let mut ask = Ask::new(query, limit);
     ask.archived = is_yes(&args, "--archived")?;
-    for note in open(&args)?.search(&ask).map_err(failed)? {
+    for note in open(&args)?.search_once(&ask).map_err(failed)? {
         let out = line(&Line::of(&note, time), time);
         say(out.as_str());
     }

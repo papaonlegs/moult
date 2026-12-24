@@ -536,17 +536,21 @@ impl View {
     }
 
     fn with_finder(&mut self, state: &State) -> Result<(), Error> {
-        if self.finder.is_some() {
-            return Ok(());
+        if self.finder.is_none() {
+            self.finder = Some(self.filled(Finder::new(), state)?);
         }
-        let mut finder = Finder::new();
+        Ok(())
+    }
+
+    /// Adds every record that a search may give.
+    fn filled(&self, empty: Finder, state: &State) -> Result<Finder, Error> {
+        let mut finder = empty;
         for head in self.heads.iter() {
             if is_searched(head) {
                 self.index_one(&mut finder, state, head)?;
             }
         }
-        self.finder = Some(finder);
-        Ok(())
+        Ok(finder)
     }
 
     /// The current records that dispute this one, as far as it is current itself.
@@ -1323,11 +1327,25 @@ impl Notes {
             return self.search_archive(ask);
         }
         self.view.with_finder(self.store.state())?;
-        let among = self.view.among(ask);
-        let ids = match &self.view.finder {
-            Some(finder) => finder.search(ask.query.as_str(), ask.limit, &among),
-            None => Vec::new(),
-        };
+        match &self.view.finder {
+            Some(finder) => self.found(finder, ask),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The same as `search`, for a process that asks only once: it makes no
+    /// index that would serve the next question too.
+    #[unconfined]
+    pub fn search_once(&self, ask: &Ask) -> Result<Vec<Note>, Error> {
+        if ask.archived {
+            return self.search_archive(ask);
+        }
+        self.found(&self.view.filled(Finder::once(ask.query.as_str()), self.store.state())?, ask)
+    }
+
+    #[unconfined]
+    fn found(&self, finder: &Finder, ask: &Ask) -> Result<Vec<Note>, Error> {
+        let ids = finder.search(ask.query.as_str(), ask.limit, &self.view.among(ask));
         let mut out: Vec<Note> = Vec::new();
         for id in ids {
             match self.get(id)? {
@@ -1341,7 +1359,7 @@ impl Notes {
     /// Reads the months' files and searches what is there.
     #[unconfined]
     fn search_archive(&self, ask: &Ask) -> Result<Vec<Note>, Error> {
-        let mut finder = Finder::new();
+        let mut finder = Finder::once(ask.query.as_str());
         let texts = self.archived_texts()?;
         for head in self.view.heads.iter() {
             if head.place == Place::Archived {

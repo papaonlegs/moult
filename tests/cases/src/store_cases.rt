@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use moult_core::{Head, Kind, KINDS, Note, Refusal, Trust, Why, is_current};
+use moult_core::{Draft, Head, Kind, KINDS, Note, Refusal, Trust, Why, is_current};
 use moult_store::{Act, Ask, Error, Notes};
 
 use crate::{TIME, Tally, fresh, note};
@@ -109,6 +109,8 @@ pub fn all(t: &mut Tally, base: &str) {
     let done = following(t, fresh(base, "following").as_str());
     told(t, done);
     let done = copies(t, base);
+    told(t, done);
+    let done = asked_once(t, base);
     told(t, done);
     println!("\nwho may do what");
     let done = rights(t, fresh(base, "rights").as_str());
@@ -322,6 +324,65 @@ fn scopes(t: &mut Tally, dir: &str) -> Result<(), Error> {
     t.check(notes.similar(near)?.len() == 3, "notes much like a new one are pointed out");
     let far = notes.remember(note(Kind::Fact, "Copper kettles need polish near the weir."), TIME)?.id;
     t.check(notes.similar(far)?.is_empty(), "others are not");
+    Ok(())
+}
+
+/// An index made for one query has to give what the whole index gives.
+#[unconfined]
+pub fn asked_once(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "once");
+    let mut notes = Notes::create(dir.as_str())?;
+    let words = [
+        "ferry", "ferries", "ferried", "FerryBoat", "tie", "ties", "tied", "dying", "dies", "die", "rattle_journal", "rattle-journal",
+        "v0.3.0", "0.3.0", "journal", "Journals", "the", "a", "it's", "x", "PR #85", "HTTPServer", "servers", "\u{c9}t\u{e9}", "\u{e9}t\u{e9}s",
+        "running", "run", "runs", "a/b.rt", "b.rt", "store.snap.new", "snap", "42", "4", "caf\u{e9}", "gate", "gates", "gated",
+    ];
+    let mut state: u64 = 11;
+    let mut next = |most: usize| {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((state >> 33) as usize).checked_rem(most).unwrap_or(0)
+    };
+    let mut drafts: Vec<Draft> = Vec::new();
+    for n in 0..300u32 {
+        let mut text = String::new();
+        for _ in 0..next(25).saturating_add(1) {
+            text.push_str(words.get(next(words.len())).copied().unwrap_or("x"));
+            text.push_str(" ");
+        }
+        let mut draft = note(Kind::Fact, text.as_str());
+        if next(3) == 0 {
+            draft.body.gist = String::from(words.get(next(words.len())).copied().unwrap_or("x"));
+        }
+        if next(3) == 0 {
+            draft.body.also.push(String::from(words.get(next(words.len())).copied().unwrap_or("x")));
+        }
+        if n < 40 {
+            draft.key = format!("{}/{}", words.get(next(15)).copied().unwrap_or("x"), n);
+        }
+        drafts.push(draft);
+    }
+    notes.remember_all(drafts, TIME)?;
+    let mut same: u32 = 0;
+    let mut some: u32 = 0;
+    for _ in 0..400u32 {
+        let mut query = String::new();
+        for _ in 0..next(4).saturating_add(1) {
+            query.push_str(words.get(next(words.len())).copied().unwrap_or("x"));
+            query.push_str(" ");
+        }
+        let ask = Ask::new(query.as_str(), next(40).saturating_add(1));
+        let whole = notes.search(&ask)?;
+        if !whole.is_empty() {
+            some = some.saturating_add(1);
+        }
+        if whole == notes.search_once(&ask)? {
+            same = same.saturating_add(1);
+        } else {
+            println!("     differs: {}", query);
+        }
+    }
+    t.check(same == 400, "an index made for one query gives what the whole one gives, 400 times");
+    t.check(some > 300, "control: most of those queries find something");
     Ok(())
 }
 

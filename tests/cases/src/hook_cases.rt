@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use moult_core::{Body, Draft, Kind, Trust, clean, cleaned};
+use moult_core::{Body, Draft, Kind, Trust, clean, cleaned, fires};
 use moult_mcp::Moult;
 use moult_store::{Error, Notes, hook_compact, hook_prompt, hook_start, hook_tool, last_look, mark_look, read_rules, seen};
 
@@ -79,6 +79,7 @@ fn hooks(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(has(start.as_str(), "#1 rule: Never paint the harbor gate olive.\n") && has(start.as_str(), "The gate may be opened."), "the user's rules come word for word");
     t.check(!has(start.as_str(), "close at noon") && has(start.as_str(), "not confirmed: #3\n"), "what a session reports comes as a number only");
     t.check(!has(start.as_str(), "hinges") && has(start.as_str(), "Open promises of yours: #4\n"), "and so does a promise");
+    t.check(read_rules(dir)?.notes.iter().all(|n| n.head.trust.is_user() == n.body.is_some()), "the hooks' file has no text but the user's");
     t.check(seen(dir, "amber-otter").is_some_and(|s| s.at == TIME + 5 && s.ids.len() == 2), "it is written down what the session was told");
 
     let late = notes.remember(users(Kind::Rule, "Whistle at the weir."), TIME + 10)?.id;
@@ -106,6 +107,21 @@ fn hooks(t: &mut Tally, base: &str) -> Result<(), Error> {
     let push = r#"{"session_id":"x","tool_name":"Bash","tool_input":{"command":"cd a && git push \"b\""}}"#;
     let answer = hook_tool(dir, "amber-otter", "", push, TIME + 21);
     t.check(answer.starts_with("{\"hookSpecificOutput\":{") && has(answer.as_str(), "Ask before a push.") && has(answer.as_str(), "additionalContext") && !has(answer.as_str(), "permissionDecision"), "a rule with a trigger comes right before a call that fits it, and decides nothing");
+    let mut theirs = Vec::new();
+    for note in read_rules(dir)?.notes {
+        if note.body.as_ref().is_some_and(|b| !b.trigger.is_empty()) {
+            theirs.push(note);
+        }
+    }
+    let mut fired = theirs.iter().all(|n| fires(n, "Bash git push")) && theirs.len() == 1;
+    for note in theirs.iter_mut() {
+        note.head.trust = Trust::Reported;
+        fired = fired && !fires(note, "Bash git push");
+        note.head.trust = Trust::User;
+        note.head.replaced_by = 99;
+        fired = fired && !fires(note, "Bash git push");
+    }
+    t.check(fired, "only the user's own rules do that, and only while they hold");
     let pull = r#"{"session_id":"git push","tool_name":"Bash","tool_input":{"command":"git pull"}}"#;
     t.check(hook_tool(dir, "amber-otter", "", pull, TIME + 21).is_empty(), "not before another, whatever the rest of the message says");
     t.check(hook_tool(dir, "amber-otter", "", "not json", TIME + 21).is_empty(), "nor for a message that it can't read");
