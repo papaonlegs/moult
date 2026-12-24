@@ -853,6 +853,7 @@ fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View) -
         return Ok(());
     }
     rules::publish(dir, writer.state(), view);
+    rules::sweep(dir)?;
     archive::drop_all(dir, &ids)?;
     writer.checkpoint().map_err(refusal)?;
     let mut batch = Batch::new();
