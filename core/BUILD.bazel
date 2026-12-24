@@ -4,5 +4,8 @@ package(default_visibility = ["//visibility:public"])
 
 rattle_library(
     name = "moult_core",
-    deps = ["@rattle//library/std"],
+    deps = [
+        "@rattle//library/std",
+        "@rattle_time//:rattle_time",
+    ],
 )

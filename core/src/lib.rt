@@ -1,8 +1,26 @@
-//! Moult's pure core.
+//! Moult's pure core: the record and its bytes, the words of a text, and the
+//! ranking of records against a query.
+//!
+//! No function here does IO, and every one is `#[total]`: for any input it
+//! returns, without a panic, an overflow, an index out of range or a cast that
+//! doesn't fit. That says nothing about whether the answer is the right one;
+//! `tests/cases` checks that.
+
 #![targets("x86_64-linux")]
 #![total]
 
-/// The on-disk format number.
-pub fn format_number() -> i64 {
-    1
-}
+pub mod record;
+pub mod search;
+pub mod show;
+pub mod words;
+
+pub use record::{
+    Kind, MAX_GIST_CHARS, MAX_NAME_BYTES, MAX_REPLACES, MAX_TEXT_BYTES, Record, Refusal, State, check, decode, encode,
+    gist_of,
+};
+pub use search::{Hit, Index};
+pub use show::{age, full, line};
+pub use words::{Word, words};
+
+/// The number a store carries to say how its records are laid out.
+pub const FORMAT: u64 = 1;

@@ -1,0 +1,325 @@
+//! One note, the limits it has to meet, and its bytes in the store.
+
+/// What a note is for. The names are the ones agents and people type.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Rule,
+    Permission,
+    Promise,
+    Question,
+    Correction,
+    Decision,
+    Fact,
+    Pointer,
+    Status,
+    Log,
+    Summary,
+}
+
+pub const KINDS: [Kind; 11] = [
+    Kind::Rule,
+    Kind::Permission,
+    Kind::Promise,
+    Kind::Question,
+    Kind::Correction,
+    Kind::Decision,
+    Kind::Fact,
+    Kind::Pointer,
+    Kind::Status,
+    Kind::Log,
+    Kind::Summary,
+];
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Rule => "rule",
+            Kind::Permission => "permission",
+            Kind::Promise => "promise",
+            Kind::Question => "question",
+            Kind::Correction => "correction",
+            Kind::Decision => "decision",
+            Kind::Fact => "fact",
+            Kind::Pointer => "pointer",
+            Kind::Status => "status",
+            Kind::Log => "log",
+            Kind::Summary => "summary",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Kind> {
+        for &kind in KINDS.iter() {
+            if kind.name() == name {
+                return Some(kind);
+            }
+        }
+        None
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            Kind::Rule => 1,
+            Kind::Permission => 2,
+            Kind::Promise => 3,
+            Kind::Question => 4,
+            Kind::Correction => 5,
+            Kind::Decision => 6,
+            Kind::Fact => 7,
+            Kind::Pointer => 8,
+            Kind::Status => 9,
+            Kind::Log => 10,
+            Kind::Summary => 11,
+        }
+    }
+
+    fn from_code(code: u8) -> Option<Kind> {
+        for &kind in KINDS.iter() {
+            if kind.code() == code {
+                return Some(kind);
+            }
+        }
+        None
+    }
+}
+
+/// Whether a later note has taken this one's place.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum State {
+    Live,
+    Superseded,
+}
+
+/// One note. The store gives the id; 0 means it has none yet.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Record {
+    pub id: u64,
+    pub kind: Kind,
+    pub state: State,
+    /// Seconds since 1970, UTC.
+    pub recorded: u64,
+    pub author: String,
+    pub scope: String,
+    /// One line for lists of results.
+    pub gist: String,
+    pub text: String,
+    /// Ids of the notes this one takes the place of.
+    pub replaces: Vec<u64>,
+}
+
+pub const MAX_TEXT_BYTES: usize = 8192;
+pub const MAX_GIST_CHARS: usize = 120;
+pub const MAX_NAME_BYTES: usize = 128;
+pub const MAX_REPLACES: usize = 64;
+
+/// Why a note can't be stored.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Refusal {
+    NoText,
+    TextTooLong,
+    BadGist,
+    BadAuthor,
+    BadScope,
+    TooManyReplaces,
+}
+
+impl Refusal {
+    pub fn message(self) -> &'static str {
+        match self {
+            Refusal::NoText => "the text is empty",
+            Refusal::TextTooLong => "the text is over 8192 bytes; split it into several notes",
+            Refusal::BadGist => "the gist has to be one line of 1 to 120 characters",
+            Refusal::BadAuthor => "the author has to be one line of 1 to 128 bytes",
+            Refusal::BadScope => "the scope has to be one line of 1 to 128 bytes",
+            Refusal::TooManyReplaces => "a note can replace at most 64 others",
+        }
+    }
+}
+
+/// A character that would break a line, or do something to a terminal.
+fn is_control(c: char) -> bool {
+    c < ' ' || (c >= '\u{7f}' && c <= '\u{9f}') || c == '\u{2028}' || c == '\u{2029}'
+}
+
+fn is_one_line(text: &str) -> bool {
+    for c in text.chars() {
+        if is_control(c) {
+            return false;
+        }
+    }
+    !text.is_empty()
+}
+
+fn is_blank(text: &str) -> bool {
+    for c in text.chars() {
+        if c != ' ' && !is_control(c) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether a note meets the limits.
+pub fn check(record: &Record) -> Result<(), Refusal> {
+    if is_blank(record.text.as_str()) {
+        return Err(Refusal::NoText);
+    }
+    if record.text.len() > MAX_TEXT_BYTES {
+        return Err(Refusal::TextTooLong);
+    }
+    if !is_one_line(record.gist.as_str()) || record.gist.as_str().chars().count() > MAX_GIST_CHARS {
+        return Err(Refusal::BadGist);
+    }
+    if !is_one_line(record.author.as_str()) || record.author.len() > MAX_NAME_BYTES {
+        return Err(Refusal::BadAuthor);
+    }
+    if !is_one_line(record.scope.as_str()) || record.scope.len() > MAX_NAME_BYTES {
+        return Err(Refusal::BadScope);
+    }
+    if record.replaces.len() > MAX_REPLACES {
+        return Err(Refusal::TooManyReplaces);
+    }
+    Ok(())
+}
+
+/// A gist for a note that came without one: its first line that isn't blank,
+/// cut to 120 characters.
+pub fn gist_of(text: &str) -> String {
+    let mut gist = String::new();
+    let mut kept: usize = 0;
+    for c in text.chars() {
+        if is_control(c) {
+            if kept > 0 {
+                return gist;
+            }
+        } else if kept > 0 || c != ' ' {
+            if kept >= MAX_GIST_CHARS {
+                return gist;
+            }
+            gist.push(c);
+            kept += 1;
+        }
+    }
+    gist
+}
+
+// The bytes: a version, the fixed fields, then each text with its length.
+// Numbers are big-endian. Lengths take four bytes.
+
+const VERSION: u8 = 1;
+
+fn push_u32(out: &mut Vec<u8>, n: u32) {
+    out.push(((n >> 24) & 0xff) as u8);
+    out.push(((n >> 16) & 0xff) as u8);
+    out.push(((n >> 8) & 0xff) as u8);
+    out.push((n & 0xff) as u8);
+}
+
+fn push_u64(out: &mut Vec<u8>, n: u64) {
+    push_u32(out, ((n >> 32) & 0xffff_ffff) as u32);
+    push_u32(out, (n & 0xffff_ffff) as u32);
+}
+
+/// `n`, or the largest `u32`. `check` keeps every length here far below that.
+pub(crate) fn small(n: usize) -> u32 {
+    if n > 0xffff_ffff { 0xffff_ffff } else { n as u32 }
+}
+
+fn push_text(out: &mut Vec<u8>, text: &str) {
+    push_u32(out, small(text.len()));
+    out.extend_from_slice(text.as_bytes());
+}
+
+pub fn encode(record: &Record) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    out.push(VERSION);
+    out.push(record.kind.code());
+    out.push(match record.state {
+        State::Live => 0,
+        State::Superseded => 1,
+    });
+    push_u64(&mut out, record.id);
+    push_u64(&mut out, record.recorded);
+    push_text(&mut out, record.author.as_str());
+    push_text(&mut out, record.scope.as_str());
+    push_text(&mut out, record.gist.as_str());
+    push_text(&mut out, record.text.as_str());
+    push_u32(&mut out, small(record.replaces.len()));
+    for &id in record.replaces.iter() {
+        push_u64(&mut out, id);
+    }
+    out
+}
+
+/// What is left of a record's bytes while it is read.
+#[derive(Drop)]
+struct Reader<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    fn bytes(&mut self, count: usize) -> Option<&'a [u8]> {
+        if count > self.rest.len() {
+            return None;
+        }
+        let (taken, rest) = self.rest.split_at(count);
+        self.rest = rest;
+        Some(taken)
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        let taken = self.bytes(1)?;
+        taken.first().copied()
+    }
+
+    fn u64_of(&mut self, count: usize) -> Option<u64> {
+        let taken = self.bytes(count)?;
+        let mut n: u64 = 0;
+        for &byte in taken.iter() {
+            n = (n << 8) | (byte as u64);
+        }
+        Some(n)
+    }
+
+    fn length(&mut self) -> Option<usize> {
+        Some(self.u64_of(4)? as usize)
+    }
+
+    fn text(&mut self) -> Option<String> {
+        let count = self.length()?;
+        let taken = self.bytes(count)?;
+        String::from_utf8(taken.to_vec()).ok()
+    }
+}
+
+/// The record these bytes hold, or `None` if they aren't exactly one record of
+/// this version. The bytes may be anything.
+pub fn decode(bytes: &[u8]) -> Option<Record> {
+    let mut from = Reader { rest: bytes };
+    if from.u8()? != VERSION {
+        return None;
+    }
+    let kind = Kind::from_code(from.u8()?)?;
+    let state = match from.u8()? {
+        0 => State::Live,
+        1 => State::Superseded,
+        _ => return None,
+    };
+    let id = from.u64_of(8)?;
+    let recorded = from.u64_of(8)?;
+    let author = from.text()?;
+    let scope = from.text()?;
+    let gist = from.text()?;
+    let text = from.text()?;
+    let count = from.length()?;
+    if count > MAX_REPLACES {
+        return None;
+    }
+    let mut replaces: Vec<u64> = Vec::new();
+    for _ in 0..count {
+        replaces.push(from.u64_of(8)?);
+    }
+    if !from.rest.is_empty() {
+        return None;
+    }
+    Some(Record { id, kind, state, recorded, author, scope, gist, text, replaces })
+}

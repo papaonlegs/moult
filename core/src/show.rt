@@ -1,0 +1,82 @@
+//! Records as text, for the terminal and for tools alike.
+
+use rattle_time::format_rfc3339;
+
+use crate::record::{Record, State};
+
+/// The decimal digits of `n`.
+pub fn decimal(n: u64) -> String {
+    n.to_string()
+}
+
+/// How long ago `then` was, in its largest whole unit.
+pub fn age(now: u64, then: u64) -> String {
+    let seconds = now.saturating_sub(then);
+    let (count, unit) = if seconds < 60 {
+        (seconds, "s")
+    } else if seconds < 3600 {
+        (seconds / 60, "min")
+    } else if seconds < 86400 {
+        (seconds / 3600, "h")
+    } else {
+        (seconds / 86400, "d")
+    };
+    let mut out = decimal(count);
+    out.push_str(unit);
+    out
+}
+
+/// One line for a list: id, kind, author, age and gist.
+pub fn line(record: &Record, now: u64) -> String {
+    let mut out = String::from("#");
+    out.push_str(decimal(record.id).as_str());
+    out.push_str(" ");
+    out.push_str(record.kind.name());
+    out.push_str(" ");
+    out.push_str(record.author.as_str());
+    out.push_str(" ");
+    out.push_str(age(now, record.recorded).as_str());
+    out.push_str(" ");
+    out.push_str(record.gist.as_str());
+    out
+}
+
+/// Seconds since 1970 as a UTC time, or as the bare number if it is past year 9999.
+fn time(seconds: u64) -> String {
+    if seconds <= 253402300799 {
+        match format_rfc3339(seconds as i64) {
+            Some(bytes) => match String::from_utf8(bytes.to_vec()) {
+                Ok(text) => return text,
+                Err(_) => {}
+            },
+            None => {}
+        }
+    }
+    decimal(seconds)
+}
+
+/// The whole record: a line of facts about it, then its text.
+pub fn full(record: &Record) -> String {
+    let mut out = String::from("#");
+    out.push_str(decimal(record.id).as_str());
+    out.push_str(" ");
+    out.push_str(record.kind.name());
+    out.push_str(match record.state {
+        State::Live => " live",
+        State::Superseded => " superseded",
+    });
+    out.push_str(" author=");
+    out.push_str(record.author.as_str());
+    out.push_str(" scope=");
+    out.push_str(record.scope.as_str());
+    out.push_str(" recorded=");
+    out.push_str(time(record.recorded).as_str());
+    for &id in record.replaces.iter() {
+        out.push_str(" replaces=#");
+        out.push_str(decimal(id).as_str());
+    }
+    out.push_str("\n");
+    out.push_str(record.text.as_str());
+    out.push_str("\n");
+    out
+}

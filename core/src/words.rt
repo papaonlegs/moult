@@ -1,0 +1,80 @@
+//! The words of a text, as search sees them.
+//!
+//! Letters are lower-cased, and anything that isn't a letter or a digit ends a
+//! word. A name with single hyphens or underscores inside, such as
+//! `rattle-journal` or `rattle_journal`, gives its parts and then the whole
+//! name with hyphens. So both spellings and "rattle journal" find each other
+//! by the parts, and the same name written whole counts for more.
+
+/// One word of a text.
+#[derive(Drop, Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Word {
+    pub term: String,
+    /// It is a whole hyphenated name, whose parts are in the list too.
+    pub whole: bool,
+}
+
+#[derive(Drop)]
+struct Scanner {
+    out: Vec<Word>,
+    part: String,
+    name: String,
+    parts: usize,
+}
+
+impl Scanner {
+    /// Ends the current part and adds it to the name.
+    fn end_part(&mut self) {
+        if self.part.is_empty() {
+            return;
+        }
+        let part = core::mem::replace(&mut self.part, String::new());
+        if self.parts > 0 {
+            self.name.push('-');
+        }
+        self.name.push_str(part.as_str());
+        self.parts = self.parts.saturating_add(1);
+        self.out.push(Word { term: part, whole: false });
+    }
+
+    /// Ends the current part and the name that it was in.
+    fn end_name(&mut self) {
+        self.end_part();
+        let name = core::mem::replace(&mut self.name, String::new());
+        if self.parts > 1 {
+            self.out.push(Word { term: name, whole: true });
+        }
+        self.parts = 0;
+    }
+}
+
+/// Adds `c` in lower case, which is at most three characters.
+fn push_lower(part: &mut String, c: char) {
+    if c.is_ascii() {
+        part.push(c.to_ascii_lowercase());
+        return;
+    }
+    let mut lower = c.to_lowercase();
+    for _ in 0..3 {
+        match lower.next() {
+            Some(next) => part.push(next),
+            None => {}
+        }
+    }
+}
+
+/// The words of `text`, in order, each name after its parts.
+pub fn words(text: &str) -> Vec<Word> {
+    let mut scan = Scanner { out: Vec::new(), part: String::new(), name: String::new(), parts: 0 };
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            push_lower(&mut scan.part, c);
+        } else if (c == '-' || c == '_') && !scan.part.is_empty() {
+            scan.end_part();
+        } else {
+            scan.end_name();
+        }
+    }
+    scan.end_name();
+    scan.out
+}

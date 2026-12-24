@@ -1,0 +1,241 @@
+//! Which records match a query best: BM25 over an index in memory.
+//!
+//! k1 is 1.2 and b is 0.75. There are no floats. A score is a whole number of
+//! 65536ths, so an index gives the same order on every machine. The weight of a
+//! rare word uses the base-2 logarithm, which scales every score alike and so
+//! changes no order.
+//!
+//! The `saturating_` operations keep each function total for any input. They
+//! are exact while an index has fewer than 2^20 records and 2^32 words, and no
+//! record has more than 2^13 words, which is far past what a store holds.
+
+use std::collections::BTreeMap;
+
+use crate::record::small;
+use crate::words::Word;
+
+const ONE: u64 = 65536;
+const TOP: u64 = 0x8000_0000;
+
+/// One record that has a word, and how often.
+#[derive(Drop, Clone, Copy)]
+struct Posting {
+    doc: u32,
+    count: u32,
+}
+
+#[derive(Drop, Clone, Copy)]
+struct Doc {
+    id: u64,
+    words: u32,
+}
+
+#[derive(Drop)]
+pub struct Index {
+    docs: Vec<Doc>,
+    terms: BTreeMap<String, Vec<Posting>>,
+    /// The words of all records together.
+    words: u64,
+}
+
+/// One result.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Hit {
+    pub id: u64,
+    pub score: u64,
+    /// The record has every word of the query.
+    pub all: bool,
+}
+
+impl Index {
+    pub fn new() -> Index {
+        Index { docs: Vec::new(), terms: BTreeMap::new(), words: 0 }
+    }
+
+    /// How many records it holds.
+    pub fn len(&self) -> usize {
+        self.docs.len()
+    }
+
+    /// Adds a record's words. Ids have to go up, so none is ever there twice;
+    /// an id that doesn't is refused, and the index stays as it was.
+    pub fn add(&mut self, id: u64, words: Vec<Word>) -> bool {
+        match self.docs.last() {
+            Some(last) => {
+                if id <= last.id {
+                    return false;
+                }
+            }
+            None => {}
+        }
+        let doc = small(self.docs.len());
+        let mut length: u32 = 0;
+        for word in words.iter() {
+            if !word.whole {
+                length = length.saturating_add(1);
+            }
+        }
+        for word in words {
+            let Word { term, whole: _ } = word;
+            match self.terms.get_mut(term.as_str()) {
+                Some(postings) => {
+                    count_in(postings, doc);
+                }
+                None => {
+                    let mut postings: Vec<Posting> = Vec::new();
+                    postings.push(Posting { doc, count: 1 });
+                    self.terms.insert(term, postings);
+                }
+            }
+        }
+        self.docs.push(Doc { id, words: length });
+        self.words = self.words.saturating_add(length as u64);
+        true
+    }
+
+    /// The best `k` records for these words, best first. A record with every
+    /// word of the query comes before one without. Then the higher score comes
+    /// first, and on equal scores the lower id.
+    pub fn search(&self, query: &Vec<Word>, k: usize) -> Vec<Hit> {
+        let wanted = distinct(query);
+        let count = self.docs.len();
+        let mut scores: Vec<u64> = vec![0; count];
+        let mut found: Vec<u32> = vec![0; count];
+        let mut needed: u32 = 0;
+        for word in wanted.iter() {
+            if !word.whole {
+                needed = needed.saturating_add(1);
+            }
+            match self.terms.get(word.term.as_str()) {
+                Some(postings) => {
+                    let weight = rarity(count as u64, postings.len() as u64);
+                    for posting in postings.iter() {
+                        let at = posting.doc as usize;
+                        if at < scores.len() && at < found.len() && at < self.docs.len() {
+                            let part = self.share(posting.count, self.docs[at].words);
+                            scores[at] = scores[at].saturating_add(weight.saturating_mul(part) / ONE);
+                            if !word.whole {
+                                found[at] = found[at].saturating_add(1);
+                            }
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        let mut best: Vec<Hit> = Vec::new();
+        for ((doc, &score), &matched) in self.docs.iter().zip(scores.iter()).zip(found.iter()) {
+            if matched > 0 {
+                keep(&mut best, Hit { id: doc.id, score, all: matched >= needed }, k);
+            }
+        }
+        best
+    }
+
+    /// What `count` uses of a word are worth in a record of `words` words:
+    /// `count * (k1 + 1) / (count + k1 * (1 - b + b * words / mean))`, in 65536ths.
+    /// With `mean = total / records`, `k1 * b * words / mean` is
+    /// `9 * words * records / (10 * total)`.
+    fn share(&self, count: u32, words: u32) -> u64 {
+        let total = if self.words == 0 { 1 } else { self.words };
+        let records = self.docs.len() as u64;
+        let long = (words as u64).saturating_mul(records).saturating_mul(9 * ONE) / total / 10;
+        let below = (count as u64).saturating_mul(ONE).saturating_add(long).saturating_add(3 * ONE / 10);
+        let above = (count as u64).saturating_mul(ONE).saturating_mul(22 * ONE) / 10;
+        if below == 0 { 0 } else { above / below }
+    }
+}
+
+/// Counts one more use of a word in the newest record.
+fn count_in(postings: &mut Vec<Posting>, doc: u32) {
+    match postings.last_mut() {
+        Some(last) => {
+            if last.doc == doc {
+                last.count = last.count.saturating_add(1);
+                return;
+            }
+        }
+        None => {}
+    }
+    postings.push(Posting { doc, count: 1 });
+}
+
+/// The words of a query without repeats.
+fn distinct(query: &Vec<Word>) -> Vec<Word> {
+    let mut sorted = query.clone();
+    sorted.sort();
+    let mut out: Vec<Word> = Vec::new();
+    for word in sorted {
+        let is_new = match out.last() {
+            Some(last) => *last != word,
+            None => true,
+        };
+        if is_new {
+            out.push(word);
+        }
+    }
+    out
+}
+
+fn is_better(one: &Hit, other: &Hit) -> bool {
+    if one.all != other.all {
+        return one.all;
+    }
+    if one.score != other.score {
+        return one.score > other.score;
+    }
+    one.id < other.id
+}
+
+/// Puts a hit in its place among the best `k`.
+fn keep(best: &mut Vec<Hit>, hit: Hit, k: usize) {
+    let mut at = best.len();
+    while at > 0 && is_better(&hit, &best[at - 1]) {
+        at -= 1;
+    }
+    if at < k {
+        best.insert(at, hit);
+        if best.len() > k {
+            best.pop();
+        }
+    }
+}
+
+/// How much a word that `having` of `records` records have should count:
+/// `log2(1 + (records - having + 0.5) / (having + 0.5))`, in 65536ths.
+pub fn rarity(records: u64, having: u64) -> u64 {
+    let above = records.saturating_mul(2).saturating_add(2);
+    let below = having.saturating_mul(2).saturating_add(1);
+    log2(above).saturating_sub(log2(below))
+}
+
+/// The base-2 logarithm of `n`, in 65536ths, rounded down. 0 counts as 1, and
+/// anything past 32 bits as the largest number of 32 bits.
+pub fn log2(n: u64) -> u64 {
+    let mut m = if n == 0 {
+        1
+    } else if n > 0xffff_ffff {
+        0xffff_ffff
+    } else {
+        n
+    };
+    // Shift the highest bit up to bit 31. The answer's whole part is 31 less the shifts.
+    let mut whole: u64 = 31;
+    for _ in 0..31 {
+        if m < TOP {
+            m = m * 2;
+            whole = whole.saturating_sub(1);
+        }
+    }
+    // Squaring a number in 1..2 doubles its logarithm, whose whole part is the next bit.
+    let mut out = whole;
+    for _ in 0..16 {
+        m = m.saturating_mul(m) / TOP;
+        out = out.saturating_mul(2);
+        if m >= 2 * TOP {
+            m = m / 2;
+            out = out.saturating_add(1);
+        }
+    }
+    out
+}
