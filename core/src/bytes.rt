@@ -1,0 +1,279 @@
+//! Heads and bodies as bytes.
+//!
+//! Numbers are big-endian. A head has a fixed length, and exactly one way to be
+//! written. A body is a version and a list of parts, each a tag, a length of four
+//! bytes and its content. A part with an unknown tag is skipped, so a later
+//! version may add parts; nothing writes a body twice, so none gets lost.
+
+use crate::decide::kind_code;
+use crate::head::{Head, Origin, Place, Trust};
+use crate::record::{Body, KINDS, Kind, MAX_ALSO, MAX_LINKS};
+
+const VERSION: u8 = 1;
+
+const OPEN: u8 = 1;
+const SPOKEN: u8 = 2;
+const IMPORTED: u8 = 4;
+const SIGNED: u8 = 8;
+
+const GIST: u8 = 1;
+const TEXT: u8 = 2;
+const SOURCE: u8 = 3;
+const QUOTE: u8 = 4;
+const ALSO: u8 = 5;
+const UNTIL: u8 = 6;
+const DENIES: u8 = 7;
+const TRIGGER: u8 = 8;
+const REPLACES: u8 = 9;
+const DISPUTES: u8 = 10;
+const COVERS: u8 = 11;
+
+fn kind_from(code: u8) -> Option<Kind> {
+    for &kind in KINDS.iter() {
+        if kind_code(kind) == code {
+            return Some(kind);
+        }
+    }
+    None
+}
+
+fn trust_from(code: u8) -> Option<Trust> {
+    match code {
+        0 => Some(Trust::Outside),
+        1 => Some(Trust::Agent),
+        2 => Some(Trust::Reported),
+        3 => Some(Trust::User),
+        _ => None,
+    }
+}
+
+fn push_u32(out: &mut Vec<u8>, n: u32) {
+    out.push(((n >> 24) & 0xff) as u8);
+    out.push(((n >> 16) & 0xff) as u8);
+    out.push(((n >> 8) & 0xff) as u8);
+    out.push((n & 0xff) as u8);
+}
+
+fn push_u64(out: &mut Vec<u8>, n: u64) {
+    push_u32(out, ((n >> 32) & 0xffff_ffff) as u32);
+    push_u32(out, (n & 0xffff_ffff) as u32);
+}
+
+pub fn encode_head(head: &Head) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    out.push(VERSION);
+    out.push(kind_code(head.kind));
+    out.push(head.trust.rank());
+    out.push(match head.place {
+        Place::Here => 0,
+        Place::Archived => 1,
+        Place::Purged => 2,
+    });
+    let open = if head.open { OPEN } else { 0 };
+    let spoken = if head.spoken { SPOKEN } else { 0 };
+    let origin = match head.origin {
+        Origin::Written => 0,
+        Origin::Imported { signed } => if signed { IMPORTED | SIGNED } else { IMPORTED },
+    };
+    out.push(open | spoken | origin);
+    push_u64(&mut out, head.id);
+    push_u64(&mut out, head.author);
+    push_u64(&mut out, head.scope);
+    push_u64(&mut out, head.key);
+    push_u64(&mut out, head.to);
+    push_u64(&mut out, head.recorded);
+    push_u64(&mut out, head.replaced_by);
+    push_u64(&mut out, head.replaced_at);
+    push_u64(&mut out, head.closed_at);
+    out
+}
+
+/// What is left of some bytes while they are read.
+#[derive(Drop)]
+struct Reader<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    fn bytes(&mut self, count: usize) -> Option<&'a [u8]> {
+        if count > self.rest.len() {
+            return None;
+        }
+        let (taken, rest) = self.rest.split_at(count);
+        self.rest = rest;
+        Some(taken)
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        let taken = self.bytes(1)?;
+        taken.first().copied()
+    }
+
+    fn number(&mut self, count: usize) -> Option<u64> {
+        let taken = self.bytes(count)?;
+        let mut n: u64 = 0;
+        for &byte in taken.iter() {
+            n = (n << 8) | (byte as u64);
+        }
+        Some(n)
+    }
+}
+
+/// The head these bytes hold, or `None` if they aren't exactly one. The bytes
+/// may be anything.
+pub fn decode_head(bytes: &[u8]) -> Option<Head> {
+    let mut from = Reader { rest: bytes };
+    if from.u8()? != VERSION {
+        return None;
+    }
+    let kind = kind_from(from.u8()?)?;
+    let trust = trust_from(from.u8()?)?;
+    let place = match from.u8()? {
+        0 => Place::Here,
+        1 => Place::Archived,
+        2 => Place::Purged,
+        _ => return None,
+    };
+    let marks = from.u8()?;
+    let origin = match marks & (IMPORTED | SIGNED) {
+        0 => Origin::Written,
+        4 => Origin::Imported { signed: false },
+        12 => Origin::Imported { signed: true },
+        _ => return None,
+    };
+    if marks > 15 {
+        return None;
+    }
+    let head = Head {
+        id: from.number(8)?,
+        kind,
+        trust,
+        author: from.number(8)?,
+        scope: from.number(8)?,
+        key: from.number(8)?,
+        to: from.number(8)?,
+        recorded: from.number(8)?,
+        replaced_by: from.number(8)?,
+        replaced_at: from.number(8)?,
+        closed_at: from.number(8)?,
+        place,
+        open: marks & OPEN != 0,
+        spoken: marks & SPOKEN != 0,
+        origin,
+    };
+    if from.rest.is_empty() { Some(head) } else { None }
+}
+
+/// One part. A length that doesn't fit in four bytes can't come from a body
+/// that was checked; such a part is left out.
+fn push_part(out: &mut Vec<u8>, tag: u8, content: &[u8]) {
+    if content.len() > 0xffff_ffff {
+        return;
+    }
+    out.push(tag);
+    push_u32(out, content.len() as u32);
+    out.extend_from_slice(content);
+}
+
+fn push_text(out: &mut Vec<u8>, tag: u8, text: &str) {
+    if !text.is_empty() {
+        push_part(out, tag, text.as_bytes());
+    }
+}
+
+fn push_number(out: &mut Vec<u8>, tag: u8, n: u64) {
+    let mut content: Vec<u8> = Vec::new();
+    push_u64(&mut content, n);
+    push_part(out, tag, content.as_slice());
+}
+
+pub fn encode_body(body: &Body) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    out.push(VERSION);
+    push_text(&mut out, GIST, body.gist.as_str());
+    push_text(&mut out, TEXT, body.text.as_str());
+    push_text(&mut out, SOURCE, body.source.as_str());
+    push_text(&mut out, QUOTE, body.quote.as_str());
+    for word in body.also.iter() {
+        push_text(&mut out, ALSO, word.as_str());
+    }
+    if body.until != 0 {
+        push_number(&mut out, UNTIL, body.until);
+    }
+    if body.denies {
+        push_part(&mut out, DENIES, &[]);
+    }
+    push_text(&mut out, TRIGGER, body.trigger.as_str());
+    for &id in body.replaces.iter() {
+        push_number(&mut out, REPLACES, id);
+    }
+    for &id in body.disputes.iter() {
+        push_number(&mut out, DISPUTES, id);
+    }
+    for &id in body.covers.iter() {
+        push_number(&mut out, COVERS, id);
+    }
+    out
+}
+
+fn text_in(content: &[u8]) -> Option<String> {
+    String::from_utf8(content.to_vec()).ok()
+}
+
+fn number_in(content: &[u8]) -> Option<u64> {
+    let mut from = Reader { rest: content };
+    let n = from.number(8)?;
+    if from.rest.is_empty() { Some(n) } else { None }
+}
+
+fn take_link(links: &mut Vec<u64>, content: &[u8]) -> Option<()> {
+    if links.len() >= MAX_LINKS {
+        return None;
+    }
+    links.push(number_in(content)?);
+    Some(())
+}
+
+/// Puts one part where it belongs. `None` if its content is wrong.
+fn take_part(body: &mut Body, tag: u8, content: &[u8]) -> Option<()> {
+    match tag {
+        1 => body.gist = text_in(content)?,
+        2 => body.text = text_in(content)?,
+        3 => body.source = text_in(content)?,
+        4 => body.quote = text_in(content)?,
+        5 => {
+            if body.also.len() >= MAX_ALSO {
+                return None;
+            }
+            body.also.push(text_in(content)?);
+        }
+        6 => body.until = number_in(content)?,
+        7 => body.denies = true,
+        8 => body.trigger = text_in(content)?,
+        9 => take_link(&mut body.replaces, content)?,
+        10 => take_link(&mut body.disputes, content)?,
+        11 => take_link(&mut body.covers, content)?,
+        _ => {}
+    }
+    Some(())
+}
+
+/// The body these bytes hold, or `None`. The bytes may be anything.
+pub fn decode_body(bytes: &[u8]) -> Option<Body> {
+    let mut from = Reader { rest: bytes };
+    if from.u8()? != VERSION {
+        return None;
+    }
+    let mut body = Body::new("");
+    // Every part takes at least five bytes, so there are fewer than bytes.
+    for _ in 0..bytes.len() {
+        if from.rest.is_empty() {
+            return if body.text.is_empty() { None } else { Some(body) };
+        }
+        let tag = from.u8()?;
+        let count = from.number(4)? as usize;
+        let content = from.bytes(count)?;
+        take_part(&mut body, tag, content)?;
+    }
+    None
+}

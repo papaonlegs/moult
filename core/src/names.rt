@@ -1,0 +1,52 @@
+//! The names of sessions, scopes and keys, each with its own number.
+
+use std::collections::BTreeMap;
+
+/// Numbers from 1 up, given in the order in which the names came. Two names
+/// that differ in any byte have different numbers.
+#[derive(Drop, Clone)]
+pub struct Names {
+    texts: Vec<String>,
+    numbers: BTreeMap<String, u64>,
+}
+
+impl Names {
+    pub fn new() -> Names {
+        Names { texts: Vec::new(), numbers: BTreeMap::new() }
+    }
+
+    pub fn len(&self) -> usize {
+        self.texts.len()
+    }
+
+    /// The number of a name, or 0 if it has none. The empty name never has one.
+    pub fn number(&self, name: &str) -> u64 {
+        match self.numbers.get(name) {
+            Some(&n) => n,
+            None => 0,
+        }
+    }
+
+    /// The name with this number, or an empty text.
+    pub fn text(&self, number: u64) -> &str {
+        if number == 0 || number > self.texts.len() as u64 {
+            return "";
+        }
+        match self.texts.get((number - 1) as usize) {
+            Some(text) => text.as_str(),
+            None => "",
+        }
+    }
+
+    /// Gives a name the next number, and says which. An empty name, or one that
+    /// has a number, is left alone and gives `None`.
+    pub fn learn(&mut self, name: &str) -> Option<u64> {
+        if name.is_empty() || self.numbers.contains_key(name) {
+            return None;
+        }
+        self.texts.push(String::from(name));
+        let number = self.texts.len() as u64;
+        self.numbers.insert(String::from(name), number);
+        Some(number)
+    }
+}

@@ -10,5 +10,7 @@ bazel_dep(name = "rattle")
 # From the Rattle community registry; see .bazelrc.
 bazel_dep(name = "rattle_journal", version = "0.3.0")
 bazel_dep(name = "rattle_mcp", version = "0.2.1")
+bazel_dep(name = "rattle_search", version = "0.1.0")
 bazel_dep(name = "rattle_store", version = "0.2.0")
 bazel_dep(name = "rattle_time", version = "0.1.1")
+bazel_dep(name = "rattle_words", version = "0.1.0")

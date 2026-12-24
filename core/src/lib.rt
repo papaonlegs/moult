@@ -1,5 +1,5 @@
-//! Moult's pure core: the record and its bytes, the words of a text, and the
-//! ranking of records against a query.
+//! Moult's pure core: records and their bytes, who may change what, what may be
+//! forgotten, and which records a query finds.
 //!
 //! No function here does IO, and every one is `#[total]`: for any input it
 //! returns, without a panic, an overflow, an index out of range or a cast that
@@ -9,29 +9,33 @@
 #![targets("x86_64-linux")]
 #![total]
 
+pub mod bytes;
 pub mod decide;
+pub mod draft;
 pub mod forget;
 pub mod head;
 pub mod moves;
+pub mod names;
 pub mod record;
-pub mod search;
+pub mod seek;
 pub mod show;
-pub mod words;
 
+pub use bytes::{decode_body, decode_head, encode_body, encode_head};
 pub use decide::{Answer, Why, decide, find, may_change};
+pub use draft::{Draft, Note, channel_of, check, head_of};
 pub use forget::{CLOSED_STAYS, LOG_STAYS, LORE_STAYS, STATUS_STAYS, forget, may_leave, old, plan, protected};
 pub use head::{
     Head, Name, Origin, Place, Trust, Writer, closes, current, is_current, is_here, is_knowledge, is_lore, is_obligation,
     is_restriction, knowledge, obligations,
 };
 pub use moves::{accept, archive, close, purge, restore, withdraw};
+pub use names::Names;
 pub use record::{
-    KINDS, Kind, MAX_GIST_CHARS, MAX_NAME_BYTES, MAX_REPLACES, MAX_TEXT_BYTES, Record, Refusal, State, check, decode, encode,
-    gist_of,
+    Body, KINDS, Kind, MAX_ALSO, MAX_GIST_CHARS, MAX_LINE_BYTES, MAX_LINKS, MAX_NAME_BYTES, MAX_QUOTE_BYTES, MAX_TEXT_BYTES,
+    Refusal, USER, gist_of,
 };
-pub use search::{Hit, Index};
+pub use seek::{Among, Finder};
 pub use show::{age, full, line};
-pub use words::{Word, words};
 
 /// The number a store carries to say how its records are laid out.
-pub const FORMAT: u64 = 1;
+pub const FORMAT: u64 = 2;

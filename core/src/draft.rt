@@ -1,0 +1,130 @@
+//! A record on its way into the store, and a whole record on its way out.
+
+use crate::decide::find;
+use crate::head::{Head, Origin, Place, Trust};
+use crate::names::Names;
+use crate::record::{Body, Kind, Refusal, USER, check_body, is_line, is_name, MAX_NAME_BYTES};
+
+/// What somebody wants to have stored. The store gives it an id.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Draft {
+    /// How it came. The caller vouches for this: see `Writer`.
+    pub channel: Trust,
+    pub kind: Kind,
+    pub author: String,
+    pub scope: String,
+    /// Empty, or the name under which only one current record may stand.
+    pub key: String,
+    /// Empty, or the session that a question or a promise is addressed to.
+    pub to: String,
+    /// Lets anyone in its scope replace it.
+    pub open: bool,
+    /// Seconds since 1970, UTC.
+    pub recorded: u64,
+    pub origin: Origin,
+    pub body: Body,
+}
+
+impl Draft {
+    /// A session's own note, for everyone.
+    pub fn new(kind: Kind, author: &str, recorded: u64, body: Body) -> Draft {
+        Draft {
+            channel: if body.quote.is_empty() { Trust::Agent } else { Trust::Reported },
+            kind,
+            author: String::from(author),
+            scope: String::from("shared"),
+            key: String::new(),
+            to: String::new(),
+            open: false,
+            recorded,
+            origin: Origin::Written,
+            body,
+        }
+    }
+}
+
+/// A stored record with its names spelled out.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Note {
+    pub head: Head,
+    pub author: String,
+    pub scope: String,
+    pub key: String,
+    pub to: String,
+    /// `None` if the text was purged, or is in the archive.
+    pub body: Option<Body>,
+    /// The current records that dispute it.
+    pub disputed_by: Vec<u64>,
+}
+
+fn takes_key(kind: Kind) -> bool {
+    kind == Kind::Status || kind == Kind::Fact || kind == Kind::Pointer || kind == Kind::Decision
+}
+
+/// Whether a draft meets the limits. Who may write it is for `decide` to say.
+pub fn check(draft: &Draft) -> Result<(), Refusal> {
+    check_body(&draft.body, draft.kind)?;
+    if !is_name(draft.author.as_str()) || (draft.author.as_str() == USER) != draft.channel.is_user() {
+        return Err(Refusal::BadAuthor);
+    }
+    if !is_name(draft.scope.as_str()) {
+        return Err(Refusal::BadScope);
+    }
+    if !is_line(draft.key.as_str(), MAX_NAME_BYTES) {
+        return Err(Refusal::BadKey);
+    }
+    if !draft.key.is_empty() && !takes_key(draft.kind) {
+        return Err(Refusal::NoKeyHere);
+    }
+    if !is_line(draft.to.as_str(), MAX_NAME_BYTES) {
+        return Err(Refusal::BadAddressee);
+    }
+    if !draft.to.is_empty() && draft.kind != Kind::Question && draft.kind != Kind::Promise {
+        return Err(Refusal::NoAddresseeHere);
+    }
+    if !draft.body.trigger.is_empty() && (draft.kind != Kind::Rule || !draft.channel.is_user()) {
+        return Err(Refusal::NoTriggerHere);
+    }
+    Ok(())
+}
+
+/// The channel a draft counts as: a summary is trusted no more than the least
+/// trusted record that it condenses.
+pub fn channel_of(draft: &Draft, heads: &[Head]) -> Trust {
+    if draft.channel.is_user() {
+        return Trust::User;
+    }
+    for &id in draft.body.covers.iter() {
+        match find(heads, id) {
+            Some(head) => {
+                if head.trust.is_outside() {
+                    return Trust::Outside;
+                }
+            }
+            None => {}
+        }
+    }
+    draft.channel
+}
+
+/// The head that a draft gets. Its names have to be known already: a name
+/// that isn't has the number 0.
+pub fn head_of(draft: &Draft, channel: Trust, id: u64, names: &Names) -> Head {
+    Head {
+        id,
+        kind: draft.kind,
+        trust: channel,
+        author: names.number(draft.author.as_str()),
+        scope: names.number(draft.scope.as_str()),
+        key: names.number(draft.key.as_str()),
+        to: names.number(draft.to.as_str()),
+        recorded: draft.recorded,
+        replaced_by: 0,
+        replaced_at: 0,
+        closed_at: 0,
+        place: Place::Here,
+        open: draft.open,
+        spoken: !channel.is_outside() && (channel.is_user() || !draft.body.quote.is_empty()),
+        origin: draft.origin,
+    }
+}

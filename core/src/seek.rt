@@ -1,0 +1,111 @@
+//! Finding records by words: the terms of a record, and of a query.
+
+use std::collections::BTreeMap;
+
+use rattle_search::{Field, Filter, Index, Term, Want};
+use rattle_words::{Kind, Options, terms};
+
+use crate::record::Body;
+
+const GIST: u8 = 0;
+const ALSO: u8 = 1;
+const TEXT: u8 = 2;
+/// Whole names and the pieces of joined words. They add to a score but not to
+/// a record's length, because their words are counted already.
+const EXTRA: u8 = 3;
+
+/// A set of ids to search among.
+#[derive(Drop)]
+pub struct Among {
+    ids: BTreeMap<u64, bool>,
+}
+
+impl Among {
+    pub fn new() -> Among {
+        Among { ids: BTreeMap::new() }
+    }
+
+    pub fn add(&mut self, id: u64) {
+        self.ids.insert(id, true);
+    }
+}
+
+impl Filter for Among {
+    ghost keeps = { λ self id. specs.among id self.ids };
+
+    fn keep(&self, id: u64) -> bool {
+        self.ids.contains_key(&id)
+    }
+}
+
+/// The search index over the records that are here and not replaced.
+#[derive(Drop)]
+pub struct Finder {
+    index: Index,
+}
+
+fn add_terms(out: &mut Vec<Term>, text: &str, field: u8) {
+    for term in terms(text, &Options::all()) {
+        if !term.common {
+            let field = if term.kind == Kind::Word { field } else { EXTRA };
+            out.push(Term { text: term.text, field });
+        }
+    }
+}
+
+impl Finder {
+    pub fn new() -> Finder {
+        let mut fields: Vec<Field> = Vec::new();
+        fields.push(Field { weight: 3, length: 1 });
+        fields.push(Field { weight: 2, length: 1 });
+        fields.push(Field { weight: 1, length: 1 });
+        fields.push(Field { weight: 1, length: 0 });
+        Finder { index: Index::new(fields) }
+    }
+
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    pub fn contains(&self, id: u64) -> bool {
+        self.index.contains(id)
+    }
+
+    /// Adds a record. False if its id is there already or the index is full.
+    /// The other words that an outside writer gives count for nothing.
+    pub fn add(&mut self, id: u64, body: &Body, key: &str, outside: bool) -> bool {
+        let mut found: Vec<Term> = Vec::new();
+        add_terms(&mut found, body.gist.as_str(), GIST);
+        add_terms(&mut found, key, ALSO);
+        if !outside {
+            for word in body.also.iter() {
+                add_terms(&mut found, word.as_str(), ALSO);
+            }
+        }
+        add_terms(&mut found, body.text.as_str(), TEXT);
+        add_terms(&mut found, body.quote.as_str(), TEXT);
+        add_terms(&mut found, body.source.as_str(), TEXT);
+        self.index.add(id, found).is_ok()
+    }
+
+    pub fn remove(&mut self, id: u64) {
+        let _ = self.index.remove(id);
+    }
+
+    /// The ids that match a query best, best first, at most `limit`. Those with
+    /// every word of it come first. A query of nothing but words like "the"
+    /// finds nothing.
+    pub fn search(&self, query: &str, limit: usize, among: &Among) -> Vec<u64> {
+        let mut wanted: Vec<Want> = Vec::new();
+        for term in terms(query, &Options::all()) {
+            if !term.common {
+                wanted.push(Want { text: term.text, required: term.kind == Kind::Word });
+            }
+        }
+        let mut out: Vec<u64> = Vec::new();
+        for hit in self.index.search(wanted.as_slice(), limit, among, true) {
+            out.push(hit.id);
+        }
+        out
+    }
+}

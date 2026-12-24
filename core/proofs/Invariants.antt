@@ -6,16 +6,10 @@ from std.List use ◌++◌
 from Rattle.moult_core.crate.given {𝓁} use
     decide-decide-given, decide-find-given, forget-covered-given, forget-forget-given,
     forget-plan-given, head-current-given, moves-with_change-given, head-knowledge-given,
-    head-obligations-given, search-keep-given
+    head-obligations-given
 from Rattle.moult_core.specs use
     Allowed, Each, Lasting, Matched, Spared, covered, current, find, knowledge, leaves, obligations, pick, plan
 from Rattle.moult_core.types use head-Head as Head
-
-abbrev pub search-keep : search-keep-given
-search-keep = record {
-  loop-at = λ now. now.at ≤ length now.best.old;
-  loop-at-measure = λ now. now.at;
-}
 
 -- What is kept so far, and then what the rest gives, is what the whole list gives.
 abbrev pub head-current : head-current-given

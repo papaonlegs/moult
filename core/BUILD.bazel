@@ -6,6 +6,8 @@ rattle_library(
     name = "moult_core",
     deps = [
         "@rattle//library/std",
+        "@rattle_search//:rattle_search",
         "@rattle_time//:rattle_time",
+        "@rattle_words//:rattle_words",
     ],
 )
