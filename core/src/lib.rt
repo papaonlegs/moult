@@ -41,7 +41,7 @@ pub use record::{
     Refusal, USER, gist_of,
 };
 pub use seek::{Among, Finder};
-pub use show::{Line, age, full, is_expired, is_past, line, safe};
+pub use show::{Line, age, full, is_expired, is_past, line, lines, safe};
 
 /// The number a store carries to say how its records are laid out.
 pub const FORMAT: u64 = 2;

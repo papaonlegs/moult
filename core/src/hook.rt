@@ -300,22 +300,29 @@ fn users_choice(notes: &[Note], me: &str, scopes: &[String], now: u64, budget: u
     choose(items.as_slice(), room.saturating_sub(LEFT_OUT_ROOM))
 }
 
-fn id_at(items: &[Item], at: usize) -> u64 {
+fn id_at(items: &[Item], at: usize) -> Option<u64> {
     match items.get(at) {
-        Some(item) => item.id,
-        None => 0,
+        Some(item) => Some(item.id),
+        None => None,
+    }
+}
+
+fn is_id(next: Option<u64>, id: u64) -> bool {
+    match next {
+        Some(found) => found == id,
+        None => false,
     }
 }
 
 /// Adds a record's number, marks and words, if it is one of the user's and
 /// the next one that is shown. Says whether it did.
-fn add_said(out: &mut Vec<Part>, note: &Note, scopes: &[String], now: u64, next: u64) -> bool
+fn add_said(out: &mut Vec<Part>, note: &Note, scopes: &[String], now: u64, next: Option<u64>) -> bool
     ensures { specs.Grown note.now (specs.words_of out.old) (specs.words_of out.new) }
 {
     if !is_users(note, scopes) {
         return false;
     }
-    if next != note.head.id {
+    if !is_id(next, note.head.id) {
         return false;
     }
     match Words::of(note) {

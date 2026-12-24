@@ -2,14 +2,14 @@ from RattleGenerated.Prelude use ThisTarget, ◌≡◌, ⊤
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌+◌, ◌≤◌
 from native.List use length
-from std.List use ◌++◌
+from std.List use List, ◌++◌
 from Rattle.moult_core.crate.given {𝓁} use
     decide-decide-given, decide-find-given, forget-covered-given, forget-forget-given,
-    forget-plan-given, head-current-given, brief-add_class-given, brief-fill-given, frame-longest-given, frame-push_fence-given, hook-add_ids-given, hook-said_parts-given, moves-with_change-given, head-knowledge-given,
+    forget-plan-given, head-current-given, brief-add_class-given, brief-fill-given, frame-longest-given, frame-push_fence-given, hook-add_ids-given, hook-said_parts-given, show-lines-given, moves-with_change-given, head-knowledge-given,
     head-obligations-given
 from Rattle.moult_core.specs use
     Allowed, Each, Lasting, Matched, Spared, covered, current, find, fits, knowledge, leaves, misses, obligations,
-    of_class, pick, plan, copies, runs, tick, In, UsersOwn, words_of
+    of_class, pick, plan, copies, runs, tick, In, LineOf, Paired, UsersOwn, words_of
 from Rattle.moult_core.types use draft-Note as Note, head-Head as Head
 
 -- What is kept so far, and then what the rest gives, is what the whole list gives.
@@ -119,4 +119,13 @@ hook-said_parts = record {
   loop-note = λ now.
       Each (UsersOwn now.notes.now) (words_of now.out)
       × ((x : Note) → In x now.note-iterator → In x now.notes.now);
+}
+
+-- The lines so far are those of the records that are done, each at its place.
+abbrev pub show-lines : show-lines-given
+show-lines = record {
+  loop-note = λ at.
+      (done : List Note)
+      × (done ++ at.note-iterator ≡ at.notes.now)
+      × Paired (λ note line. LineOf note at.now line) done at.out;
 }

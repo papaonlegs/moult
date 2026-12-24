@@ -1,5 +1,6 @@
 -- What the contracts of moult_core's decision part speak of. Read this file to know what they
 -- promise. A `Head` is what decisions know of one record, and the model is a list of heads.
+-- The last four parts are about what a session is shown: a text is the list of its bytes.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
 from RattleGenerated.Prelude use Err, Ok, Result
@@ -351,6 +352,12 @@ abbrev pub among : (id : ℕ) (ids : List (ℕ × Bool)) → Bool
 among id ids = is_some (lookup (λ (key : ℕ). nat_cmp id key) ids)
 
 -- ---- What fits into a briefing
+--
+-- `choose` is given items, each with a class and a size in bytes, and a budget. It promises:
+--   within:  total shown ≤ budget
+--   counted: each item of the list is among those shown or among those left out
+--   rules:   if total (of_class Confirmed items) ≤ budget, each of those items is among those shown
+-- and says exactly what it gives: shown = fits budget (by_class items), left = misses of the same.
 
 -- The place of a class in the order in which a budget is spent.
 abbrev pub class_rank : Class → ℕ
@@ -360,6 +367,7 @@ class_rank Owed = 2
 class_rank News = 3
 class_rank Found = 4
 
+-- The item is of this class.
 abbrev pub is_class : Class → Item → Bool
 is_class class item = eqb (class_rank item.class) (class_rank class)
 
@@ -391,6 +399,9 @@ misses room (item ∷ rest) =
     cond (leb item.size room) (misses (room - item.size) rest) (item ∷ misses room rest)
 
 -- ---- The frame around stored text
+--
+-- `push_framed` adds `framed text` to what is there, and promises `NoRun (fence text) tick text`:
+-- the text that is printed nowhere holds its own fence, so it can't close the frame.
 
 -- The fence character, a backtick.
 abbrev pub tick : ℕ
@@ -405,6 +416,7 @@ copies (suc count) byte = byte ∷ copies count byte
 abbrev pub NoRun : (count byte : ℕ) → List ℕ → Type 0
 NoRun count byte text = (before after : List ℕ) → ¬ (text ≡ before ++ (copies count byte ++ after))
 
+-- The larger of two numbers.
 abbrev pub larger : ℕ → ℕ → ℕ
 larger a b = cond (ltb a b) b a
 
@@ -415,6 +427,7 @@ runs byte run best [] = best
 runs byte run best (b ∷ rest) =
     cond (eqb b byte) (runs byte (run + 1) (larger best (run + 1)) rest) (runs byte 0 best rest)
 
+-- The longest run of a byte in a text.
 abbrev pub longest_run : (byte : ℕ) → List ℕ → ℕ
 longest_run byte text = runs byte 0 0 text
 
@@ -424,11 +437,23 @@ abbrev pub fence : List ℕ → ℕ
 fence text = larger 3 (longest_run tick text + 1)
 
 -- A text in its frame: a line that is the fence, the text, and a line that is the fence again.
+-- 10 is the end of a line.
 abbrev pub framed : List ℕ → List ℕ
 framed text =
     copies (fence text) tick ++ (10 ∷ (text ++ (10 ∷ (copies (fence text) tick ++ [ 10 ]))))
 
 -- ---- What a list shows of a record
+--
+-- A `Line` is made only by `Line::of`, which promises `LineOf note now line`. `lines` gives the
+-- lines of a list of records, and promises that each is the line of the record at its place.
+
+-- The two lists are equally long, and each element of the first stands in the relation to the one
+-- at its place in the second.
+abbrev pub Paired : {A B : Type 0} → (A → B → Type 0) → List A → List B → Type 0
+Paired R [] [] = Unit {0}
+Paired R [] (_ ∷ _) = ⊥
+Paired R (_ ∷ _) [] = ⊥
+Paired R (x ∷ xs) (y ∷ ys) = R x y × Paired R xs ys
 
 -- The gist of a record, or nothing if its text is gone.
 abbrev pub gist_in : Option Body → List ℕ
@@ -439,6 +464,7 @@ gist_in (some body) = body.gist
 abbrev pub is_past : (until now : ℕ) → Bool
 is_past until now = not (eqb until 0) && leb until now
 
+-- The record's time is over.
 abbrev pub is_expired : Option Body → (now : ℕ) → Bool
 is_expired none now = false
 is_expired (some body) now = is_past body.until now
@@ -454,12 +480,18 @@ LineOf note now line =
     × (line.expired ≡ is_expired note.body now)
 
 -- ---- What a hook prints
+--
+-- A hook's text is a list of parts: words of the hook's own, numbers, and the words of records.
+-- The words of a record are made only by `Words::of`, which promises `Says note words`.
+-- `hook_parts` promises `Each (UsersOwn notes) (words_of parts)`: every record's words in it are the
+-- text of a record of the list that has the user's trust and is current.
 
 -- What holds of the value, if there is one.
 abbrev pub WhenSome : {T : Type 0} → Option T → (T → Type 0) → Type 0
 WhenSome (some value) P = P value
 WhenSome none _ = Unit {0}
 
+-- The text of a record, if it still has one.
 abbrev pub text_in : Option Body → Option (List ℕ)
 text_in none = none
 text_in (some body) = some body.text
@@ -476,7 +508,7 @@ Says note words =
 abbrev pub UsersOwn : List Note → Words → Type 0
 UsersOwn notes words = (note : Note) × In note notes × Says note words
 
--- A part is words of the hook's own, a number, or the words of a record.
+-- The words of a record in one part: none in words of the hook's own, none in a number.
 abbrev pub word_of : Part → List Words
 word_of (Fixed _) = []
 word_of (Number _) = []

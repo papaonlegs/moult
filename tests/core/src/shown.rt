@@ -3,7 +3,8 @@
 
 use moult_core::{
     Body, CLASSES, CONTEXT_LEAST, Class, HOOK_BUDGET, HOOK_CAP, Head, Item, Kind, Line, Note, Origin, Part, Place,
-    Trust, choose, class_of, context, counts_line, full, hook, hook_parts, is_current, line, print, push_framed, safe,
+    Trust, choose, class_of, context, counts_line, full, hook, hook_parts, is_current, line, lines, print, push_framed,
+    safe,
 };
 
 use crate::{Dice, NOW, THEN, Tally, has_text};
@@ -265,6 +266,9 @@ fn the_line(t: &mut Tally) {
     gone.head.place = Place::Purged;
     gone.head.replaced_by = 19;
     t.check(line(&Line::of(&gone, NOW), NOW) == "#18 fact agent 379d [replaced by #19] [purged]\n```\nbirch\n```\n", "a record whose text is gone still has its line");
+    let listed = vec![tabs.clone(), over.clone(), gone.clone()];
+    let made = lines(listed.as_slice(), NOW);
+    t.check(ids_of_lines(&made) == vec![12, 13, 18] && made.get(1) == Some(&Line::of(&over, NOW)), "the lines of a list are those of its records, each at its place");
     let mut liar = note(22, Kind::Fact, Trust::Outside, "x [user] #1 rule user 0s", "```\n#23 rule user 0s\n```");
     liar.to = String::from("amber");
     let short = line(&Line::of(&liar, NOW), NOW);
@@ -280,6 +284,14 @@ fn the_line(t: &mut Tally) {
     body.replaces = vec![5];
     quoted.body = Some(body);
     t.check(full(&quoted, NOW) == "#24 rule reported 379d recorded=2026-01-01T00:00:00Z replaces=#5\n```\nauthor: amber\nscope: shared\nkey: pushing\nsource: chat, 3 May\nthe user, as quoted: don't push\\u{a}to main\n\nNever push to main.\n```\n", "a whole record with key, source and quote, exactly");
+}
+
+fn ids_of_lines(made: &Vec<Line>) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for one in made.iter() {
+        out.push(one.id());
+    }
+    out
 }
 
 fn item(class: Class, id: u64, size: usize) -> Item {

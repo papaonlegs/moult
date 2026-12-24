@@ -70,8 +70,8 @@ pub fn safe(text: &str, lines: bool) -> String {
     out
 }
 
-fn push_ids(out: &mut String, label: &str, ids: &Vec<u64>) {
-    for &id in ids.iter() {
+fn push_ids(out: &mut String, label: &str, ids: &[u64]) {
+    for &id in ids {
         out.push_str(label);
         out.push_str(decimal(id).as_str());
     }
@@ -165,10 +165,21 @@ impl Line {
     }
 }
 
+/// The lines of some records, in their order: each is the line of the record
+/// at its place.
+pub fn lines(notes: &[Note], now: u64) -> Vec<Line>
+    ensures { specs.Paired (λ note line. specs.LineOf note now line) notes.now result }
+{
+    let mut out: Vec<Line> = Vec::new();
+    for note in notes {
+        out.push(Line::of(note, now));
+    }
+    out
+}
+
 /// What to know about a record before its text is read: that it no longer
-/// holds, or that somebody disagrees. The store wrote all of it.
-fn push_marks(out: &mut String, line: &Line) {
-    let head = &line.head;
+/// holds, or that somebody disagrees. It is given numbers and no text.
+fn push_marks(out: &mut String, head: &Head, expired: bool, denied: bool, disputed_by: &[u64]) {
     if head.replaced_by == head.id {
         out.push_str(" [withdrawn]");
     } else if head.replaced_by != 0 {
@@ -188,37 +199,39 @@ fn push_marks(out: &mut String, line: &Line) {
         Origin::Written => {}
         Origin::Imported { signed } => out.push_str(if signed { " [imported]" } else { " [imported, not signed]" }),
     }
-    if line.expired {
+    if expired {
         out.push_str(" [expired]");
     }
-    if line.denied {
+    if denied {
         out.push_str(" [denied]");
     }
-    if !line.disputed_by.is_empty() {
+    if !disputed_by.is_empty() {
         out.push_str(" [disputed by");
-        push_ids(out, " #", &line.disputed_by);
+        push_ids(out, " #", disputed_by);
         out.push_str("]");
     }
 }
 
 /// The line that stands outside the frame: id, kind, trust, age and marks.
-fn push_facts(out: &mut String, line: &Line, now: u64) {
+/// It is given a head, two flags and ids, so nothing that was stored as text
+/// can come to stand on it.
+fn push_facts(out: &mut String, head: &Head, expired: bool, denied: bool, disputed_by: &[u64], now: u64) {
     out.push_str("#");
-    out.push_str(decimal(line.head.id).as_str());
+    out.push_str(decimal(head.id).as_str());
     out.push_str(" ");
-    out.push_str(line.head.kind.name());
+    out.push_str(head.kind.name());
     out.push_str(" ");
-    out.push_str(line.head.trust.name());
+    out.push_str(head.trust.name());
     out.push_str(" ");
-    out.push_str(age(now, line.head.recorded).as_str());
-    push_marks(out, line);
+    out.push_str(age(now, head.recorded).as_str());
+    push_marks(out, head, expired, denied, disputed_by);
 }
 
 /// A record for a list: a line with its id, kind, trust, age and marks, and
 /// below it, in a frame, its author and its gist.
 pub fn line(line: &Line, now: u64) -> String {
     let mut out = String::new();
-    push_facts(&mut out, line, now);
+    push_facts(&mut out, &line.head, line.expired, line.denied, line.disputed_by.as_slice(), now);
     out.push_str("\n");
     let mut inside = String::new();
     push_safe(&mut inside, line.author.as_str(), false);
@@ -258,7 +271,7 @@ pub fn full(note: &Note, now: u64) -> String {
     let line = Line::of(note, now);
     let head = &line.head;
     let mut out = String::new();
-    push_facts(&mut out, &line, now);
+    push_facts(&mut out, head, line.expired, line.denied, line.disputed_by.as_slice(), now);
     out.push_str(" recorded=");
     out.push_str(time(head.recorded).as_str());
     if head.open {
@@ -275,9 +288,9 @@ pub fn full(note: &Note, now: u64) -> String {
                 out.push_str(" until=");
                 out.push_str(time(body.until).as_str());
             }
-            push_ids(&mut out, " replaces=#", &body.replaces);
-            push_ids(&mut out, " disputes=#", &body.disputes);
-            push_ids(&mut out, " covers=#", &body.covers);
+            push_ids(&mut out, " replaces=#", body.replaces.as_slice());
+            push_ids(&mut out, " disputes=#", body.disputes.as_slice());
+            push_ids(&mut out, " covers=#", body.covers.as_slice());
             push_named(&mut inside, "source: ", body.source.as_str());
             push_named(
                 &mut inside,

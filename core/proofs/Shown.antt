@@ -8,13 +8,15 @@ from Rattle.moult_core.crate.proofs.Budget use
 from Rattle.moult_core.crate.proofs.Fence use
     copies-end, copies-step, fence-large, fence-small, framed-built, framed-closed
 from Rattle.moult_core.crate.proofs.Lists use each-push, keep-end, keep-step
-from Rattle.moult_core.crate.proofs.Parts use words-append
+from Rattle.moult_core.crate.proofs.Parts use paired-push, words-append
 from Rattle.moult_core.specs use
-    Each, In, UsersOwn, by_class, copies, fence, fits, is_class, larger, longest_run, misses, of_class, tick,
+    Each, In, LineOf, Paired, UsersOwn, by_class, copies, fence, fits, is_class, larger, longest_run, misses, of_class, tick,
     total, words_of
-from Rattle.moult_core.types use Confirmed, Fixed, Found, News, Number, Owed, Said, Told, brief-Item as Item
+from Rattle.moult_core.types use
+    Confirmed, Fixed, Found, News, Number, Owed, Said, Told, brief-Item as Item, draft-Note as Note,
+    show-Line as Line
 from Prim.Native.Nat use ◌+◌, ◌≤◌
-from std.List use [], append-nil, ◌++◌, ◌∷◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -200,3 +202,39 @@ hook-said_parts-loop-note-preserved known =
 
 pub hook-said_parts-returns : needs.hook-said_parts-returns-goal {𝓁}
 hook-said_parts-returns known = known.loop-note.invariant.0
+
+-- ---- The lines of a list: each is the line of the record at its place
+
+pub show-lines-loop-note-init : needs.show-lines-loop-note-init-goal {𝓁}
+show-lines-loop-note-init known =
+    ([],
+     known.into_iter.ensures.value,
+     subst (λ (out : List Line). Paired (λ (note : Note) (line : Line). LineOf note known.args.now line) [] out)
+       (sym known.new-out.ensures.value) tt)
+
+pub show-lines-loop-note-preserved : needs.show-lines-loop-note-preserved-goal {𝓁}
+show-lines-loop-note-preserved known =
+    let step = rw known.in-Some.is at known.next.ensures.value.lower in
+    let done = known.loop-note.invariant.0 in
+    let note = known.in-Some.field-0.now in
+    (done ++ [ note ],
+     append_assoc done [ note ] known.borrow-next.new
+     ∙ ap (λ list. done ++ list) (sym step)
+     ∙ known.loop-note.invariant.1,
+     subst
+       (λ (out : List Line).
+         Paired (λ (note : Note) (line : Line). LineOf note known.args.now line) (done ++ [ note ]) out)
+       (sym known.push.ensures.value)
+       (paired-push (λ (note : Note) (line : Line). LineOf note known.args.now line) done known.loop-note.out
+         note known.of.result known.loop-note.invariant.2 known.of.ensures.value))
+
+pub show-lines-returns : needs.show-lines-returns-goal {𝓁}
+show-lines-returns known =
+    let done = known.loop-note.invariant.0 in
+    subst
+      (λ (list : List Note).
+        Paired (λ (note : Note) (line : Line). LineOf note known.args.now line) list known.loop-note.out)
+      (sym (append-nil done)
+       ∙ ap (λ list. done ++ list) (sym (rw known.in-None.is at known.next.ensures.value.lower).0)
+       ∙ known.loop-note.invariant.1)
+      known.loop-note.invariant.2
