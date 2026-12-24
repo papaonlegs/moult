@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use rattle_search::{Field, Filter, Index, Term, Want};
 use rattle_words::{Kind, Options, terms};
 
-use crate::record::Body;
+use crate::record::{Body, gist_of};
 
 const GIST: u8 = 0;
 const ALSO: u8 = 1;
@@ -75,7 +75,10 @@ impl Finder {
     /// The other words that an outside writer gives count for nothing.
     pub fn add(&mut self, id: u64, body: &Body, key: &str, outside: bool) -> bool {
         let mut found: Vec<Term> = Vec::new();
-        add_terms(&mut found, body.gist.as_str(), GIST);
+        // One that was only cut from the text says nothing more than the text.
+        if body.gist != gist_of(body.text.as_str()) {
+            add_terms(&mut found, body.gist.as_str(), GIST);
+        }
         add_terms(&mut found, key, ALSO);
         if !outside {
             for word in body.also.iter() {
@@ -92,9 +95,11 @@ impl Finder {
         let _ = self.index.remove(id);
     }
 
-    /// The ids that match a query best, best first, at most `limit`. Those with
-    /// every word of it come first. A query of nothing but words like "the"
-    /// finds nothing.
+    /// The ids that match a query best, best first, at most `limit`. Any of its
+    /// words may match, and rare ones count most. To put those with every word
+    /// first found fewer answers in the notes that this was tuned on, because one
+    /// word too many in the query then outweighs all the others. A query of
+    /// nothing but words like "the" finds nothing.
     pub fn search(&self, query: &str, limit: usize, among: &Among) -> Vec<u64> {
         let mut wanted: Vec<Want> = Vec::new();
         for term in terms(query, &Options::all()) {
@@ -103,7 +108,7 @@ impl Finder {
             }
         }
         let mut out: Vec<u64> = Vec::new();
-        for hit in self.index.search(wanted.as_slice(), limit, among, true) {
+        for hit in self.index.search(wanted.as_slice(), limit, among, false) {
             out.push(hit.id);
         }
         out
