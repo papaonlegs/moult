@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 
 use args::{Args, number};
 use moult_core::show::{date, decimal, safe};
-use moult_core::{Body, Draft, Kind, Line, Trust, USER, age, full, line, users_ids};
+use moult_core::{Body, Draft, Kind, Line, Trust, USER, age, full, gist_of, line, users_ids};
 use moult_store::{
     Act, Ask, Brought, Error, Notes, all_seen, hook_compact, hook_prompt, hook_start, hook_tool, now, read_rules, scopes_of,
 };
@@ -298,6 +298,11 @@ fn confirm(given: Vec<String>) -> Result<(), Stop> {
     }
     body.replaces = vec![id];
     body.disputes = Vec::new();
+    // What was shown above the code is the text. The one line for lists and the
+    // other words to find it by were the session's and were not shown, so they
+    // don't become the user's: the line is made of the text.
+    body.gist = gist_of(body.text.as_str());
+    body.also = Vec::new();
     let mut draft = Draft::new(note.head.kind, USER, now(), body);
     draft.channel = Trust::User;
     draft.scope = note.scope.clone();
