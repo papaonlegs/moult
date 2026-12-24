@@ -1,0 +1,299 @@
+//! A second, slow version of the rules, written from the text of PLAN-core.md
+//! and not from the code in `core/`. It names everything that stands against
+//! a new record, where `decide` stops at the first thing it finds.
+//!
+//! Where the plan leaves a choice open, this follows the reading that
+//! `core/` documents: a new record carries its writer's name and channel; only
+//! `Reported` and `User` records are the user's own words; a writer who relies
+//! on `open` stays in the head's scope; an author goes down from `Reported`
+//! to `Agent` only where the head is neither the user's own words nor a
+//! rule, permission or correction; and a summary covers a log only if it was
+//! stored after it, in the same scope, and is not from the future.
+
+use moult_core::{Head, Kind, Origin, Place, Trust, Why, Writer};
+
+pub fn first(heads: &[Head], id: u64) -> Option<Head> {
+    for head in heads {
+        if head.id == id {
+            return Some(*head);
+        }
+    }
+    None
+}
+
+fn level(trust: Trust) -> u8 {
+    if trust == Trust::Outside {
+        0
+    } else if trust == Trust::Agent {
+        1
+    } else if trust == Trust::Reported {
+        2
+    } else {
+        3
+    }
+}
+
+fn restricts(kind: Kind) -> bool {
+    kind == Kind::Rule || kind == Kind::Permission || kind == Kind::Correction
+}
+
+fn is_open_ended(kind: Kind) -> bool {
+    kind == Kind::Promise || kind == Kind::Question
+}
+
+/// `Here`, `replaced_by` = 0, and for promises and questions `closed_at` = 0.
+pub fn counts(head: &Head) -> bool {
+    if head.place != Place::Here || head.replaced_by != 0 {
+        return false;
+    }
+    !(is_open_ended(head.kind) && head.closed_at != 0)
+}
+
+pub fn holds(list: &[Why], why: Why) -> bool {
+    for &other in list {
+        if other == why {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn holds_id(ids: &[u64], id: u64) -> bool {
+    listed(ids, id)
+}
+
+/// The heads that count.
+pub fn current(heads: &[Head]) -> Vec<Head> {
+    let mut out: Vec<Head> = Vec::new();
+    for head in heads {
+        if counts(head) {
+            out.push(*head);
+        }
+    }
+    out
+}
+
+fn listed(ids: &[u64], id: u64) -> bool {
+    for &other in ids {
+        if other == id {
+            return true;
+        }
+    }
+    false
+}
+
+/// What stands against this writer's new record taking the place of one head.
+fn against(writer: Writer, new: &Head, heads: &[Head], id: u64) -> Vec<Why> {
+    let mut out: Vec<Why> = Vec::new();
+    let head = match first(heads, id) {
+        Some(head) => head,
+        None => {
+            out.push(Why::NoSuchId(id));
+            return out;
+        }
+    };
+    if head.replaced_by != 0 {
+        out.push(Why::Replaced { id: id, by: head.replaced_by });
+    }
+    let is_user = writer.channel == Trust::User;
+    let is_author = writer.author == head.author;
+    let outside_ok = writer.channel != Trust::Outside || head.trust == Trust::Outside;
+    if !(is_user || ((is_author || head.open) && outside_ok)) {
+        out.push(Why::NotYours(id));
+    }
+    if !is_user && !is_author && new.scope != head.scope {
+        out.push(Why::NotYours(id));
+    }
+    let may_go_down = is_author
+        && head.trust == Trust::Reported
+        && new.trust == Trust::Agent
+        && !head.spoken
+        && !restricts(head.kind);
+    if level(new.trust) < level(head.trust) && !may_go_down {
+        out.push(Why::TrustLower(id));
+    }
+    if !is_user && (head.kind == Kind::Rule || head.kind == Kind::Permission) && new.kind != head.kind {
+        out.push(Why::KindDiffers(id));
+    }
+    out
+}
+
+/// The current heads that hold the new record's key in its scope.
+fn holders(new: &Head, heads: &[Head]) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for head in heads {
+        if new.key != 0 && head.key == new.key && head.scope == new.scope && counts(head) {
+            out.push(head.id);
+        }
+    }
+    out
+}
+
+/// Everything that stands against the new record. Nothing means that it is accepted.
+pub fn objections(writer: Writer, new: &Head, replaces: &[u64], disputes: &[u64], heads: &[Head]) -> Vec<Why> {
+    let mut out: Vec<Why> = Vec::new();
+    if new.id == 0 || new.replaced_by != 0 || new.replaced_at != 0 || new.closed_at != 0 || new.place != Place::Here {
+        out.push(Why::NotNew);
+    }
+    if first(heads, new.id).is_some() {
+        out.push(Why::IdTaken);
+    }
+    if new.author != writer.author {
+        out.push(Why::NotYourName);
+    }
+    if new.trust != writer.channel {
+        out.push(Why::TrustNotChannel);
+    }
+    if new.trust == Trust::Outside && restricts(new.kind) {
+        out.push(Why::OutsideRestriction);
+    }
+    if writer.channel == Trust::Outside && restricts(new.kind) {
+        out.push(Why::OutsideRestriction);
+    }
+    if new.spoken && level(new.trust) < 2 {
+        out.push(Why::NotTheUsersWords);
+    }
+    for &id in disputes {
+        if first(heads, id).is_none() {
+            out.push(Why::NoSuchId(id));
+        }
+    }
+    for &id in replaces {
+        for &why in against(writer, new, heads, id).iter() {
+            out.push(why);
+        }
+    }
+    for &id in holders(new, heads).iter() {
+        if !against(writer, new, heads, id).is_empty() {
+            out.push(Why::KeyHeld(id));
+        }
+    }
+    out
+}
+
+/// What an accepted record replaces: the ids that were asked for, each once,
+/// and then the holders of its key.
+pub fn replaced(new: &Head, replaces: &[u64], heads: &[Head]) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for &id in replaces {
+        if !listed(out.as_slice(), id) {
+            out.push(id);
+        }
+    }
+    for &id in holders(new, heads).iter() {
+        if !listed(out.as_slice(), id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// At least `limit` seconds have gone by since `then`. A time in the future is never old.
+fn aged(then: u64, limit: u64, now: u64) -> bool {
+    match now.checked_sub(then) {
+        Some(age) => age >= limit,
+        None => false,
+    }
+}
+
+const DAY: u64 = 86400;
+
+fn summed_up(log: &Head, heads: &[Head], now: u64) -> bool {
+    for other in heads {
+        if other.kind == Kind::Summary
+            && counts(other)
+            && other.author == log.author
+            && other.scope == log.scope
+            && other.id > log.id
+            && other.recorded >= log.recorded
+            && other.recorded <= now
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The table "What may leave", row by row.
+pub fn may_go(head: &Head, heads: &[Head], now: u64) -> bool {
+    if head.place != Place::Here {
+        return false;
+    }
+    // Rule, permission, correction, open promise or question, anything spoken: never.
+    if head.spoken || restricts(head.kind) {
+        return false;
+    }
+    if is_open_ended(head.kind) && head.closed_at == 0 {
+        return false;
+    }
+    // Anything imported: only if signed, and then as its kind says.
+    if head.origin == (Origin::Imported { signed: false }) {
+        return false;
+    }
+    if head.kind == Kind::Log {
+        return aged(head.recorded, DAY.saturating_mul(7), now) || summed_up(head, heads, now);
+    }
+    if head.kind == Kind::Status {
+        return head.replaced_by != 0 && aged(head.replaced_at, DAY.saturating_mul(2), now);
+    }
+    if head.kind == Kind::Decision || head.kind == Kind::Fact || head.kind == Kind::Pointer {
+        return head.replaced_by != 0 && aged(head.replaced_at, DAY.saturating_mul(30), now);
+    }
+    if is_open_ended(head.kind) {
+        return aged(head.closed_at, DAY.saturating_mul(14), now);
+    }
+    if head.kind == Kind::Summary {
+        return head.replaced_by != 0;
+    }
+    false
+}
+
+pub fn going(heads: &[Head], now: u64) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for head in heads {
+        if may_go(head, heads, now) {
+            out.push(head.id);
+        }
+    }
+    out
+}
+
+/// The list after the heads named in `ids` have gone to the archive, if they may go.
+pub fn gone(heads: &[Head], ids: &[u64], now: u64) -> Vec<Head> {
+    let mut out: Vec<Head> = Vec::new();
+    for head in heads {
+        let mut next = *head;
+        if listed(ids, head.id) && may_go(head, heads, now) {
+            next.place = Place::Archived;
+        }
+        out.push(next);
+    }
+    out
+}
+
+/// Obligations: current rules, permissions, corrections, promises, questions,
+/// and every current head that is spoken.
+pub fn held(heads: &[Head]) -> Vec<Head> {
+    let mut out: Vec<Head> = Vec::new();
+    for head in heads {
+        if counts(head) && (restricts(head.kind) || is_open_ended(head.kind) || head.spoken) {
+            out.push(*head);
+        }
+    }
+    out
+}
+
+/// Current knowledge: current decisions, facts, pointers, statuses.
+pub fn known(heads: &[Head]) -> Vec<Head> {
+    let mut out: Vec<Head> = Vec::new();
+    for head in heads {
+        let lore = head.kind == Kind::Decision
+            || head.kind == Kind::Fact
+            || head.kind == Kind::Pointer
+            || head.kind == Kind::Status;
+        if counts(head) && lore {
+            out.push(*head);
+        }
+    }
+    out
+}

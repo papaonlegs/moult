@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("//tests/cases:program_test.bzl", "program_test")
+
+rattle_binary(
+    name = "core_cases",
+    deps = [
+        "//core:moult_core",
+        "@rattle//library/std",
+    ],
+)
+
+program_test(
+    name = "core_cases_test",
+    program = ":core_cases",
+)

@@ -1,0 +1,987 @@
+//! Self-checking tests for the decision part of moult_core: what the contracts
+//! in `core/specs` don't say. Prints a line per case and exits non-zero if
+//! any fails. Every head in here is made up, and nothing is read or written.
+
+#![targets("x86_64-linux")]
+
+mod slow;
+
+use moult_core::{
+    Answer, CLOSED_STAYS, Head, KINDS, Kind, LOG_STAYS, LORE_STAYS, Origin, Place, STATUS_STAYS, Trust, Why, Writer,
+    archive, close, current, decide, forget, knowledge, may_change, may_leave, obligations, plan, purge, record,
+    restore, withdraw,
+};
+
+#[derive(Drop)]
+struct Tally {
+    failed: Vec<String>,
+    passes: u32,
+}
+
+impl Tally {
+    #[unconfined]
+    fn check(&mut self, ok: bool, label: &str) {
+        if ok {
+            println!("ok   {}", label);
+            self.passes = self.passes.saturating_add(1);
+        } else {
+            println!("FAIL {}", label);
+            self.failed.push(String::from(label));
+        }
+    }
+}
+
+// Sessions, scopes and a key, as the numbers that the shell would give them.
+const AMBER: u64 = 1;
+const BIRCH: u64 = 2;
+const CEDAR: u64 = 3;
+const THE_USER: u64 = 9;
+const SHARED: u64 = 1;
+const DOCKS: u64 = 2;
+const TIDE: u64 = 7;
+
+/// 2026-01-01, and a later time that the cases call now.
+const THEN: u64 = 1767225600;
+const NOW: u64 = 1800000000;
+
+/// Amber's own plain head, written here at `THEN`.
+fn head(id: u64, kind: Kind) -> Head {
+    Head {
+        id: id,
+        kind: kind,
+        trust: Trust::Agent,
+        author: AMBER,
+        scope: SHARED,
+        key: 0,
+        to: 0,
+        recorded: THEN,
+        replaced_by: 0,
+        replaced_at: 0,
+        closed_at: 0,
+        place: Place::Here,
+        open: false,
+        spoken: false,
+        origin: Origin::Written,
+    }
+}
+
+fn by(id: u64, kind: Kind, author: u64) -> Head {
+    let mut made = head(id, kind);
+    made.author = author;
+    made
+}
+
+fn agent(author: u64) -> Writer {
+    Writer { channel: Trust::Agent, author: author }
+}
+
+fn outside(author: u64) -> Writer {
+    Writer { channel: Trust::Outside, author: author }
+}
+
+fn reported(author: u64) -> Writer {
+    Writer { channel: Trust::Reported, author: author }
+}
+
+fn user() -> Writer {
+    Writer { channel: Trust::User, author: THE_USER }
+}
+
+/// A new record as this writer would send it.
+fn draft(id: u64, kind: Kind, writer: Writer) -> Head {
+    let mut made = head(id, kind);
+    made.author = writer.author;
+    made.trust = writer.channel;
+    made.recorded = NOW;
+    made
+}
+
+fn refused(answer: &Answer, why: Why) -> bool {
+    *answer == Answer::Refused(why)
+}
+
+fn accepted(answer: &Answer, replaces: &[u64], disputes: &[u64]) -> bool {
+    match answer {
+        Answer::Refused(_) => false,
+        Answer::Accepted { replaces: got, disputes: also } => {
+            got.as_slice() == replaces && also.as_slice() == disputes
+        }
+    }
+}
+
+fn failed(result: &Result<Vec<Head>, Why>, why: Why) -> bool {
+    match result {
+        Ok(_) => false,
+        Err(got) => *got == why,
+    }
+}
+
+/// The list that a move gave, or the old one if it was refused.
+fn after(result: Result<Vec<Head>, Why>, heads: &Vec<Head>) -> Vec<Head> {
+    match result {
+        Ok(next) => next,
+        Err(_) => heads.clone(),
+    }
+}
+
+fn get(heads: &Vec<Head>, id: u64) -> Head {
+    match slow::first(heads.as_slice(), id) {
+        Some(found) => found,
+        None => head(0, Kind::Log),
+    }
+}
+
+fn ids_of(heads: &Vec<Head>) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for one in heads.iter() {
+        out.push(one.id);
+    }
+    out
+}
+
+fn has_text(text: &str, part: &str) -> bool {
+    text.contains(part)
+}
+
+#[unconfined]
+fn new_records(t: &mut Tally) {
+    println!("\na new record and its writer");
+    let amber = agent(AMBER);
+    let heads = vec![head(1, Kind::Fact), by(2, Kind::Rule, BIRCH)];
+    let hs = heads.as_slice();
+    let new = draft(10, Kind::Fact, amber);
+    t.check(accepted(&decide(amber, &new, &[1], &[], hs), &[1], &[]), "control: a session replaces its own fact");
+    t.check(accepted(&decide(amber, &new, &[], &[], hs), &[], &[]), "control: a record that replaces nothing is accepted");
+
+    let mut bad = new;
+    bad.id = 0;
+    t.check(refused(&decide(amber, &bad, &[], &[], hs), Why::NotNew), "a new record with no id is refused");
+    bad = new;
+    bad.replaced_by = 1;
+    t.check(refused(&decide(amber, &bad, &[], &[], hs), Why::NotNew), "one that is replaced already is refused");
+    bad = new;
+    bad.replaced_at = 5;
+    t.check(refused(&decide(amber, &bad, &[], &[], hs), Why::NotNew), "one with a time of replacing is refused");
+    bad = draft(10, Kind::Promise, amber);
+    bad.closed_at = 5;
+    t.check(refused(&decide(amber, &bad, &[], &[], hs), Why::NotNew), "one that is closed already is refused");
+    bad = new;
+    bad.place = Place::Archived;
+    t.check(refused(&decide(amber, &bad, &[], &[], hs), Why::NotNew), "one in the archive is refused");
+    bad.place = Place::Purged;
+    t.check(refused(&decide(amber, &bad, &[], &[], hs), Why::NotNew), "one that is purged is refused");
+    bad = new;
+    bad.id = 2;
+    t.check(refused(&decide(amber, &bad, &[], &[], hs), Why::IdTaken), "an id that is in use is refused");
+    bad = new;
+    bad.author = BIRCH;
+    t.check(refused(&decide(amber, &bad, &[], &[], hs), Why::NotYourName), "a record under another session's name is refused");
+
+    bad = new;
+    bad.trust = Trust::User;
+    t.check(refused(&decide(amber, &bad, &[], &[], hs), Why::TrustNotChannel), "an agent can't give its record the user's trust");
+    bad.trust = Trust::Reported;
+    t.check(refused(&decide(amber, &bad, &[], &[], hs), Why::TrustNotChannel), "nor say that it reports the user, on the agent's channel");
+    bad.trust = Trust::Outside;
+    t.check(refused(&decide(amber, &bad, &[], &[], hs), Why::TrustNotChannel), "nor trust it less than its channel");
+    let typed = draft(10, Kind::Rule, user());
+    t.check(accepted(&decide(user(), &typed, &[], &[], hs), &[], &[]), "the user's channel gives the user's trust");
+
+    let pasted = outside(AMBER);
+    t.check(refused(&decide(pasted, &draft(10, Kind::Rule, pasted), &[], &[], hs), Why::OutsideRestriction), "somebody else's text can't be a rule");
+    t.check(refused(&decide(pasted, &draft(10, Kind::Permission, pasted), &[], &[], hs), Why::OutsideRestriction), "nor a permission");
+    t.check(refused(&decide(pasted, &draft(10, Kind::Correction, pasted), &[], &[], hs), Why::OutsideRestriction), "nor a correction");
+    let mut every = true;
+    for &kind in KINDS.iter() {
+        let fine = kind != Kind::Rule && kind != Kind::Permission && kind != Kind::Correction;
+        let answer = decide(pasted, &draft(10, kind, pasted), &[], &[], hs);
+        every = every && (accepted(&answer, &[], &[]) == fine);
+    }
+    t.check(every, "it can be each of the other eight kinds");
+
+    let mut said = new;
+    said.spoken = true;
+    t.check(refused(&decide(amber, &said, &[], &[], hs), Why::NotTheUsersWords), "an agent's own record is not the user's words");
+    let mut found = draft(10, Kind::Fact, pasted);
+    found.spoken = true;
+    t.check(refused(&decide(pasted, &found, &[], &[], hs), Why::NotTheUsersWords), "nor is somebody else's text");
+    let quoting = reported(AMBER);
+    let mut quoted = draft(10, Kind::Fact, quoting);
+    quoted.spoken = true;
+    t.check(accepted(&decide(quoting, &quoted, &[], &[], hs), &[], &[]), "what a session quotes of the user is");
+    let mut typed_words = draft(10, Kind::Fact, user());
+    typed_words.spoken = true;
+    t.check(accepted(&decide(user(), &typed_words, &[], &[], hs), &[], &[]), "and so is what the user types");
+}
+
+#[unconfined]
+fn replacing(t: &mut Tally) {
+    println!("\nwho may replace what");
+    let amber = agent(AMBER);
+    let birch = agent(BIRCH);
+    let mut gone = head(3, Kind::Fact);
+    gone.replaced_by = 5;
+    let mut open = by(4, Kind::Fact, BIRCH);
+    open.open = true;
+    let heads = vec![head(1, Kind::Fact), by(2, Kind::Rule, BIRCH), gone, open];
+    let hs = heads.as_slice();
+    let new = draft(10, Kind::Fact, amber);
+
+    t.check(refused(&decide(amber, &new, &[7], &[], hs), Why::NoSuchId(7)), "replacing an id that isn't there is refused");
+    t.check(refused(&decide(amber, &new, &[1, 7], &[], hs), Why::NoSuchId(7)), "also after one that is");
+    t.check(refused(&decide(amber, &new, &[], &[7], hs), Why::NoSuchId(7)), "disputing an id that isn't there is refused");
+    t.check(refused(&decide(amber, &new, &[3], &[], hs), Why::Replaced { id: 3, by: 5 }), "a replaced record is refused, and the answer names the newer one");
+    t.check(refused(&decide(user(), &draft(10, Kind::Fact, user()), &[3], &[], hs), Why::Replaced { id: 3, by: 5 }), "for the user too");
+
+    let theirs = draft(10, Kind::Fact, birch);
+    t.check(refused(&decide(birch, &theirs, &[1], &[], hs), Why::NotYours(1)), "another session's record is not replaced");
+    t.check(has_text(Why::NotYours(1).message(), "dispute"), "and the refusal says to file a dispute");
+    t.check(accepted(&decide(birch, &theirs, &[], &[1], hs), &[], &[1]), "the dispute is accepted and replaces nothing");
+    t.check(accepted(&decide(amber, &new, &[4], &[], hs), &[4], &[]), "an open record is replaced by another session of its scope");
+    let mut elsewhere = new;
+    elsewhere.scope = DOCKS;
+    t.check(refused(&decide(amber, &elsewhere, &[4], &[], hs), Why::NotYours(4)), "but not from another scope");
+    let mut moved = draft(10, Kind::Fact, birch);
+    moved.scope = DOCKS;
+    t.check(accepted(&decide(birch, &moved, &[4], &[], hs), &[4], &[]), "its author may move it to another scope");
+    let typed = draft(10, Kind::Fact, user());
+    t.check(accepted(&decide(user(), &typed, &[1, 4], &[], hs), &[1, 4], &[]), "the user replaces anyone's records");
+    t.check(accepted(&decide(amber, &new, &[1, 1, 4, 1], &[], hs), &[1, 4], &[]), "an id that is asked for twice is replaced once");
+
+    // Somebody else's text.
+    let pasted = outside(AMBER);
+    let mut web = by(5, Kind::Fact, AMBER);
+    web.trust = Trust::Outside;
+    let mut their_web = by(6, Kind::Fact, BIRCH);
+    their_web.trust = Trust::Outside;
+    their_web.open = true;
+    let mut own_open = head(7, Kind::Fact);
+    own_open.open = true;
+    let more = vec![head(1, Kind::Fact), web, their_web, own_open];
+    let ms = more.as_slice();
+    let page = draft(10, Kind::Fact, pasted);
+    t.check(refused(&decide(pasted, &page, &[1], &[], ms), Why::NotYours(1)), "somebody else's text doesn't replace a session's own record, even that session's");
+    t.check(refused(&decide(pasted, &page, &[7], &[], ms), Why::NotYours(7)), "nor an open one");
+    t.check(accepted(&decide(pasted, &page, &[5, 6], &[], ms), &[5, 6], &[]), "it replaces somebody else's text, its own or open");
+
+    // Trust never goes down.
+    let mut quoted = head(1, Kind::Fact);
+    quoted.trust = Trust::Reported;
+    let mut said = head(2, Kind::Fact);
+    said.trust = Trust::Reported;
+    said.spoken = true;
+    let mut told = head(3, Kind::Rule);
+    told.trust = Trust::Reported;
+    let mut typed_fact = head(4, Kind::Fact);
+    typed_fact.trust = Trust::User;
+    let mut open_quote = by(5, Kind::Fact, BIRCH);
+    open_quote.trust = Trust::Reported;
+    open_quote.open = true;
+    let mut corrected = head(6, Kind::Correction);
+    corrected.trust = Trust::Reported;
+    let trusted = vec![quoted, said, told, typed_fact, open_quote, corrected];
+    let ts = trusted.as_slice();
+    t.check(accepted(&decide(amber, &new, &[1], &[], ts), &[1], &[]), "an author replaces what it reported of the user by what it says itself");
+    t.check(refused(&decide(amber, &new, &[2], &[], ts), Why::TrustLower(2)), "but not the user's own words");
+    t.check(refused(&decide(amber, &draft(10, Kind::Rule, amber), &[3], &[], ts), Why::TrustLower(3)), "nor a rule that it reported");
+    t.check(refused(&decide(amber, &draft(10, Kind::Correction, amber), &[6], &[], ts), Why::TrustLower(6)), "nor a correction that it reported");
+    t.check(refused(&decide(amber, &new, &[4], &[], ts), Why::TrustLower(4)), "nor what the user typed, though it carries the session's name");
+    t.check(refused(&decide(amber, &new, &[5], &[], ts), Why::TrustLower(5)), "an open reported record is not replaced by another agent's own");
+    let quoting = reported(AMBER);
+    let mut again = draft(10, Kind::Fact, quoting);
+    again.spoken = true;
+    t.check(accepted(&decide(quoting, &again, &[1, 2, 5], &[], ts), &[1, 2, 5], &[]), "a reported record replaces reported ones");
+    t.check(accepted(&decide(quoting, &draft(10, Kind::Rule, quoting), &[3], &[], ts), &[3], &[]), "and a reported rule a reported rule");
+    t.check(refused(&decide(quoting, &again, &[4], &[], ts), Why::TrustLower(4)), "but not what the user typed");
+    t.check(accepted(&decide(user(), &draft(10, Kind::Fact, user()), &[1, 2, 4, 5], &[], ts), &[1, 2, 4, 5], &[]), "the user replaces them all");
+
+    // Rules and permissions.
+    let rules = vec![head(1, Kind::Rule), head(2, Kind::Permission), head(3, Kind::Correction)];
+    let rs = rules.as_slice();
+    t.check(refused(&decide(amber, &new, &[1], &[], rs), Why::KindDiffers(1)), "a rule is not replaced by a fact");
+    t.check(refused(&decide(amber, &draft(10, Kind::Permission, amber), &[1], &[], rs), Why::KindDiffers(1)), "nor by a permission");
+    t.check(refused(&decide(amber, &draft(10, Kind::Rule, amber), &[2], &[], rs), Why::KindDiffers(2)), "a permission is not replaced by a rule");
+    t.check(accepted(&decide(amber, &draft(10, Kind::Rule, amber), &[1], &[], rs), &[1], &[]), "a rule is replaced by a rule");
+    t.check(accepted(&decide(amber, &draft(10, Kind::Permission, amber), &[2], &[], rs), &[2], &[]), "and a permission by a permission");
+    t.check(accepted(&decide(user(), &draft(10, Kind::Fact, user()), &[1, 2], &[], rs), &[1, 2], &[]), "the user replaces either by anything");
+    t.check(accepted(&decide(amber, &new, &[3], &[], rs), &[3], &[]), "an author's own correction is replaced by its fact");
+
+    t.check(may_change(user(), &by(1, Kind::Fact, BIRCH)), "may_change: the user");
+    t.check(may_change(amber, &head(1, Kind::Fact)), "may_change: the author");
+    t.check(!may_change(amber, &by(1, Kind::Fact, BIRCH)), "may_change: not another session");
+    t.check(may_change(amber, &open), "may_change: anyone, if it is open");
+    t.check(!may_change(pasted, &head(1, Kind::Fact)) && may_change(pasted, &web), "may_change: somebody else's text only changes such text");
+}
+
+#[unconfined]
+fn keys_and_disputes(t: &mut Tally) {
+    println!("\nkeys and disputes");
+    let amber = agent(AMBER);
+    let birch = agent(BIRCH);
+    let mut tide = head(1, Kind::Status);
+    tide.key = TIDE;
+    let heads = vec![tide, head(2, Kind::Fact)];
+    let hs = heads.as_slice();
+    let mut new = draft(10, Kind::Status, amber);
+    new.key = TIDE;
+    t.check(accepted(&decide(amber, &new, &[], &[], hs), &[1], &[]), "a new record with a key replaces the one that holds it");
+    t.check(accepted(&decide(amber, &new, &[1], &[], hs), &[1], &[]), "once, if it was asked for as well");
+    t.check(accepted(&decide(amber, &new, &[2], &[], hs), &[2, 1], &[]), "after what was asked for");
+    let mut theirs = draft(10, Kind::Status, birch);
+    theirs.key = TIDE;
+    t.check(refused(&decide(birch, &theirs, &[], &[], hs), Why::KeyHeld(1)), "another session's key is refused, with the holder's id");
+    t.check(has_text(Why::KeyHeld(1).message(), "dispute"), "and the refusal says to file a dispute");
+    let mut elsewhere = theirs;
+    elsewhere.scope = DOCKS;
+    t.check(accepted(&decide(birch, &elsewhere, &[], &[], hs), &[], &[]), "the same key in another scope is free");
+    let mut plain = new;
+    plain.key = 0;
+    t.check(accepted(&decide(amber, &plain, &[], &[], hs), &[], &[]), "no key holds nothing");
+
+    let mut was = tide;
+    was.replaced_by = 5;
+    t.check(accepted(&decide(birch, &theirs, &[], &[], vec![was].as_slice()), &[], &[]), "a replaced holder holds nothing");
+    let mut away = tide;
+    away.place = Place::Archived;
+    t.check(accepted(&decide(birch, &theirs, &[], &[], vec![away].as_slice()), &[], &[]), "nor one in the archive");
+    let mut kept = head(1, Kind::Promise);
+    kept.key = TIDE;
+    kept.closed_at = THEN;
+    t.check(accepted(&decide(birch, &theirs, &[], &[], vec![kept].as_slice()), &[], &[]), "nor a closed promise");
+    let mut rule = head(1, Kind::Rule);
+    rule.key = TIDE;
+    t.check(refused(&decide(amber, &new, &[], &[], vec![rule].as_slice()), Why::KeyHeld(1)), "a rule that holds the key is not replaced by a status");
+    let mut two = tide;
+    two.id = 3;
+    t.check(accepted(&decide(amber, &new, &[], &[], vec![tide, two].as_slice()), &[1, 3], &[]), "two holders are both replaced");
+
+    // A dispute changes nothing of what it disputes.
+    let fact = head(1, Kind::Fact);
+    let start = vec![fact];
+    let doubt = draft(2, Kind::Fact, birch);
+    let answer = decide(birch, &doubt, &[], &[1], start.as_slice());
+    t.check(accepted(&answer, &[], &[1]), "a dispute of another session's fact is accepted");
+    let next = record(start.as_slice(), &doubt, &[], NOW);
+    t.check(get(&next, 1) == fact && ids_of(&knowledge(next.as_slice())) == vec![1, 2], "and both are current afterwards");
+    t.check(accepted(&decide(outside(CEDAR), &draft(3, Kind::Fact, outside(CEDAR)), &[], &[1, 2], next.as_slice()), &[], &[1, 2]), "somebody else's text may dispute too");
+}
+
+#[unconfined]
+fn storing_and_withdrawing(t: &mut Tally) {
+    println!("\nstoring and withdrawing");
+    let amber = agent(AMBER);
+    let birch = agent(BIRCH);
+    let old = head(1, Kind::Fact);
+    let start = vec![old, by(2, Kind::Fact, BIRCH)];
+    let new = draft(3, Kind::Fact, amber);
+    t.check(accepted(&decide(amber, &new, &[1], &[], start.as_slice()), &[1], &[]), "control: the replacement is accepted");
+    let stored = record(start.as_slice(), &new, &[1], NOW);
+    let first = get(&stored, 1);
+    t.check(first.replaced_by == 3 && first.replaced_at == NOW, "the replaced record names the new one and the time");
+    t.check(ids_of(&stored) == vec![1, 2, 3] && get(&stored, 3) == new && get(&stored, 2) == by(2, Kind::Fact, BIRCH), "the new one comes last and the rest is as it was");
+    t.check(ids_of(&current(stored.as_slice())) == vec![2, 3], "the old one is no longer current");
+    t.check(refused(&decide(amber, &draft(4, Kind::Fact, amber), &[1], &[], stored.as_slice()), Why::Replaced { id: 1, by: 3 }), "replacing it again is refused, and names the newer one");
+
+    t.check(failed(&withdraw(birch, stored.as_slice(), 3, NOW), Why::NotYours(3)), "another session can't withdraw the replacement");
+    let back = after(withdraw(amber, stored.as_slice(), 3, NOW.saturating_add(5)), &stored);
+    let newer = get(&back, 3);
+    t.check(newer.replaced_by == 3 && newer.replaced_at == NOW.saturating_add(5), "withdrawing it marks it as replaced by itself");
+    t.check(get(&back, 1) == first, "and the older record stays replaced by it");
+    t.check(ids_of(&current(back.as_slice())) == vec![2], "neither is current");
+    t.check(failed(&withdraw(amber, back.as_slice(), 3, NOW), Why::Replaced { id: 3, by: 3 }), "it can't be withdrawn twice");
+    t.check(failed(&withdraw(amber, back.as_slice(), 1, NOW), Why::Replaced { id: 1, by: 3 }), "nor can what it replaced");
+    t.check(refused(&decide(amber, &draft(4, Kind::Fact, amber), &[3], &[], back.as_slice()), Why::Replaced { id: 3, by: 3 }), "a withdrawn record can't be replaced");
+    t.check(failed(&withdraw(amber, back.as_slice(), 7, NOW), Why::NoSuchId(7)), "withdrawing an id that isn't there is refused");
+    t.check(failed(&withdraw(amber, back.as_slice(), 0, NOW), Why::NoSuchId(0)), "and so is id 0");
+
+    let mut open = by(1, Kind::Fact, BIRCH);
+    open.open = true;
+    let mut said = head(4, Kind::Fact);
+    said.trust = Trust::Reported;
+    said.spoken = true;
+    let mut typed = head(5, Kind::Fact);
+    typed.trust = Trust::User;
+    let mut quoted = head(6, Kind::Fact);
+    quoted.trust = Trust::Reported;
+    let heads = vec![open, head(2, Kind::Rule), head(3, Kind::Permission), said, typed, quoted, head(7, Kind::Correction)];
+    let hs = heads.as_slice();
+    t.check(failed(&withdraw(amber, hs, 1, NOW), Why::NotYours(1)), "an open record lets others replace it, not withdraw it");
+    t.check(failed(&withdraw(amber, hs, 2, NOW), Why::NeedsUser(2)), "an author can't retire its rule without a successor");
+    t.check(failed(&withdraw(amber, hs, 3, NOW), Why::NeedsUser(3)), "nor its permission");
+    t.check(failed(&withdraw(reported(AMBER), hs, 4, NOW), Why::NeedsUser(4)), "nor the user's own words that it recorded");
+    t.check(failed(&withdraw(amber, hs, 5, NOW), Why::TrustLower(5)), "nor what the user typed under its name");
+    t.check(withdraw(amber, hs, 6, NOW).is_ok(), "it withdraws what it reported, if that is not the user's own words");
+    t.check(withdraw(amber, hs, 7, NOW).is_ok(), "and its own correction");
+    t.check(failed(&withdraw(outside(AMBER), hs, 7, NOW), Why::NotYours(7)), "but not on the channel of somebody else's text");
+    let mut all = true;
+    for id in 1u64..8 {
+        let done = after(withdraw(user(), hs, id, NOW), &heads);
+        all = all && get(&done, id).replaced_by == id && obligations(done.as_slice()).len() < obligations(hs).len().saturating_add(1);
+    }
+    t.check(all, "the user withdraws any of them");
+}
+
+#[unconfined]
+fn closing(t: &mut Tally) {
+    println!("\nclosing");
+    let amber = agent(AMBER);
+    let birch = agent(BIRCH);
+    let mut asked = head(2, Kind::Question);
+    asked.to = BIRCH;
+    let mut gone = head(4, Kind::Promise);
+    gone.replaced_by = 9;
+    let heads = vec![head(1, Kind::Promise), asked, head(3, Kind::Fact), gone, head(5, Kind::Question)];
+    let hs = heads.as_slice();
+    t.check(ids_of(&obligations(hs)) == vec![1, 2, 5], "control: the open promise and questions are obligations");
+    let kept = after(close(amber, hs, 1, NOW), &heads);
+    t.check(get(&kept, 1).closed_at == NOW && ids_of(&obligations(kept.as_slice())) == vec![2, 5], "a promise that its author closes is no longer one");
+    t.check(failed(&close(amber, kept.as_slice(), 1, NOW), Why::AlreadyClosed(1)), "it can't be closed twice");
+    t.check(failed(&close(amber, hs, 3, NOW), Why::NotClosable(3)), "a fact can't be closed");
+    t.check(failed(&close(amber, hs, 7, NOW), Why::NoSuchId(7)), "nor an id that isn't there");
+    t.check(failed(&close(amber, hs, 4, NOW), Why::Replaced { id: 4, by: 9 }), "nor a promise that was replaced");
+    t.check(failed(&close(birch, hs, 1, NOW), Why::NotYours(1)), "another session can't close the promise");
+    t.check(close(birch, hs, 2, NOW).is_ok(), "the session that a question is put to may close it");
+    t.check(failed(&close(agent(CEDAR), hs, 2, NOW), Why::NotYours(2)), "a third session may not");
+    t.check(failed(&close(birch, hs, 5, NOW), Why::NotYours(5)), "a question put to nobody is closed by its author only");
+    t.check(failed(&close(outside(BIRCH), hs, 2, NOW), Why::NotYours(2)), "somebody else's text closes nothing");
+    t.check(close(user(), hs, 1, NOW).is_ok() && close(user(), hs, 5, NOW).is_ok(), "the user closes any");
+    let at_zero = after(close(amber, hs, 1, 0), &heads);
+    t.check(get(&at_zero, 1).closed_at == 1 && ids_of(&obligations(at_zero.as_slice())) == vec![2, 5], "a clock at 0 still closes it");
+}
+
+#[unconfined]
+fn moving(t: &mut Tally) {
+    println!("\nthe archive");
+    let amber = agent(AMBER);
+    let birch = agent(BIRCH);
+    let long_ago = NOW.saturating_sub(LORE_STAYS).saturating_sub(1);
+    let mut stale = head(2, Kind::Fact);
+    stale.replaced_by = 9;
+    stale.replaced_at = long_ago;
+    let mut lost = head(4, Kind::Log);
+    lost.place = Place::Purged;
+    lost.replaced_by = 9;
+    let heads = vec![head(1, Kind::Fact), stale, head(3, Kind::Rule), lost];
+    let hs = heads.as_slice();
+    t.check(failed(&archive(amber, hs, 1, NOW), Why::StillNeeded(1)), "a current fact can't be put away by its author");
+    t.check(failed(&archive(amber, hs, 3, NOW), Why::StillNeeded(3)), "nor a rule");
+    t.check(failed(&archive(amber, hs, 7, NOW), Why::NoSuchId(7)), "nor an id that isn't there");
+    t.check(failed(&archive(amber, hs, 4, NOW), Why::NotHere(4)), "nor what is purged");
+    let put = after(archive(birch, hs, 2, NOW), &heads);
+    t.check(get(&put, 2).place == Place::Archived && get(&put, 2).replaced_by == 9, "anyone may put away what may leave, and it stays replaced");
+    t.check(failed(&archive(amber, put.as_slice(), 2, NOW), Why::NotHere(2)), "it can't be put away twice");
+    let by_user = after(archive(user(), put.as_slice(), 3, NOW), &put);
+    t.check(get(&by_user, 3).place == Place::Archived && obligations(by_user.as_slice()).is_empty(), "the user may put a rule away");
+
+    let all = by_user.as_slice();
+    t.check(failed(&restore(amber, all, 1), Why::NotArchived(1)), "what is here can't be brought back");
+    t.check(failed(&restore(user(), all, 4), Why::NotArchived(4)), "nothing brings a purged record back, not even the user");
+    t.check(failed(&restore(birch, all, 2), Why::NotYours(2)), "another session can't bring a record back");
+    t.check(failed(&restore(amber, all, 3), Why::NeedsUser(3)), "its author can't bring back a rule that the user put away");
+    let back = after(restore(amber, all, 2), &by_user);
+    t.check(get(&back, 2).place == Place::Here && get(&back, 2).replaced_by == 9, "an author brings its record back, still replaced");
+    let rule_back = after(restore(user(), all, 3), &by_user);
+    t.check(ids_of(&obligations(rule_back.as_slice())) == vec![3], "the user brings the rule back, and it is an obligation again");
+
+    t.check(failed(&purge(amber, hs, 1), Why::NotArchived(1)), "what is here can't be purged");
+    t.check(failed(&purge(birch, all, 2), Why::NotYours(2)), "another session can't purge a record");
+    t.check(failed(&purge(amber, all, 3), Why::NeedsUser(3)), "its author can't purge a rule");
+    let purged = after(purge(amber, all, 2), &by_user);
+    t.check(get(&purged, 2).place == Place::Purged && get(&purged, 2).replaced_by == 9, "an author purges its record, which stays replaced");
+    t.check(failed(&restore(amber, purged.as_slice(), 2), Why::NotArchived(2)), "and then nothing brings it back");
+    t.check(failed(&archive(user(), purged.as_slice(), 2, NOW), Why::NotHere(2)) && failed(&purge(user(), purged.as_slice(), 2), Why::NotArchived(2)), "nor moves it again");
+    let rule_gone = after(purge(user(), all, 3), &by_user);
+    t.check(get(&rule_gone, 3).place == Place::Purged, "the user may purge the rule");
+
+    // A record that comes back may not take a key that another now holds.
+    let mut tide = head(1, Kind::Status);
+    tide.key = TIDE;
+    tide.place = Place::Archived;
+    let mut newer = head(2, Kind::Status);
+    newer.key = TIDE;
+    let keyed = vec![tide, newer];
+    t.check(failed(&restore(user(), keyed.as_slice(), 1), Why::KeyHeld(2)), "a record isn't brought back while another holds its key");
+    let mut replaced = tide;
+    replaced.replaced_by = 2;
+    t.check(restore(user(), vec![replaced, newer].as_slice(), 1).is_ok(), "unless it was replaced, and so holds nothing");
+}
+
+/// Not one second before `limit` has gone by since `then`, and from then on.
+fn edge(one: &Head, then: u64, limit: u64) -> bool {
+    let heads = vec![*one];
+    let at = then.saturating_add(limit);
+    !may_leave(one, heads.as_slice(), at.saturating_sub(1))
+        && may_leave(one, heads.as_slice(), at)
+        && may_leave(one, heads.as_slice(), at.saturating_add(1))
+        && may_leave(one, heads.as_slice(), u64::MAX)
+        && !may_leave(one, heads.as_slice(), then)
+        && !may_leave(one, heads.as_slice(), 0)
+}
+
+/// At no time, however far ahead.
+fn never(one: &Head) -> bool {
+    let heads = vec![*one];
+    !may_leave(one, heads.as_slice(), 0)
+        && !may_leave(one, heads.as_slice(), NOW)
+        && !may_leave(one, heads.as_slice(), u64::MAX)
+        && plan(heads.as_slice(), u64::MAX).is_empty()
+}
+
+#[unconfined]
+fn the_table(t: &mut Tally) {
+    println!("\nwhat may leave, and when");
+    t.check(LOG_STAYS == 604800 && STATUS_STAYS == 172800 && LORE_STAYS == 2592000 && CLOSED_STAYS == 1209600, "the limits are 7, 2, 30 and 14 days");
+    let log = head(1, Kind::Log);
+    t.check(edge(&log, THEN, LOG_STAYS), "a log: 7 days after it was recorded, to the second");
+    let mut signed = log;
+    signed.origin = Origin::Imported { signed: true };
+    t.check(edge(&signed, THEN, LOG_STAYS), "a signed import: as its kind says");
+    let mut unsigned = log;
+    unsigned.origin = Origin::Imported { signed: false };
+    t.check(never(&unsigned), "an import that isn't signed: never");
+
+    let mut status = head(1, Kind::Status);
+    t.check(never(&status), "a current status: never");
+    status.replaced_by = 9;
+    status.replaced_at = THEN;
+    t.check(edge(&status, THEN, STATUS_STAYS), "a replaced status: 2 days after it was replaced, to the second");
+    let mut every = true;
+    for &kind in [Kind::Decision, Kind::Fact, Kind::Pointer].iter() {
+        let mut lore = head(1, kind);
+        every = every && never(&lore);
+        lore.replaced_by = 9;
+        lore.replaced_at = THEN;
+        every = every && edge(&lore, THEN, LORE_STAYS);
+        lore.origin = Origin::Imported { signed: false };
+        every = every && never(&lore);
+    }
+    t.check(every, "a replaced decision, fact or pointer: 30 days after, to the second; a current one never");
+    every = true;
+    for &kind in [Kind::Promise, Kind::Question].iter() {
+        let mut open = head(1, kind);
+        every = every && never(&open);
+        open.replaced_by = 9;
+        open.replaced_at = THEN;
+        every = every && never(&open);
+        open.closed_at = THEN;
+        every = every && edge(&open, THEN, CLOSED_STAYS);
+    }
+    t.check(every, "a closed promise or question: 14 days after, to the second; an open one never, replaced or not");
+    let mut summary = head(1, Kind::Summary);
+    t.check(never(&summary), "a current summary: never");
+    summary.replaced_by = 9;
+    t.check(may_leave(&summary, vec![summary].as_slice(), 0), "a replaced summary: at once");
+    every = true;
+    for &kind in [Kind::Rule, Kind::Permission, Kind::Correction].iter() {
+        let mut held = head(1, kind);
+        every = every && never(&held);
+        held.replaced_by = 9;
+        held.replaced_at = 1;
+        held.closed_at = 1;
+        held.recorded = 1;
+        every = every && never(&held);
+    }
+    t.check(every, "a rule, a permission or a correction: never, replaced or not");
+    every = true;
+    for &kind in KINDS.iter() {
+        let mut said = head(1, kind);
+        said.trust = Trust::Reported;
+        said.spoken = true;
+        said.replaced_by = 9;
+        said.replaced_at = 1;
+        said.closed_at = 1;
+        said.recorded = 1;
+        every = every && never(&said);
+    }
+    t.check(every, "the user's own words, of any kind and however old: never");
+    let mut away = log;
+    away.place = Place::Archived;
+    t.check(never(&away), "what is in the archive already doesn't leave again");
+
+    println!("\nclocks");
+    let mut ahead = head(1, Kind::Log);
+    ahead.recorded = NOW.saturating_add(1);
+    t.check(!may_leave(&ahead, vec![ahead].as_slice(), NOW), "a log recorded one second in the future is not old");
+    ahead.recorded = u64::MAX;
+    t.check(!may_leave(&ahead, vec![ahead].as_slice(), NOW) && !may_leave(&ahead, vec![ahead].as_slice(), u64::MAX), "nor one recorded at the end of time");
+    ahead.recorded = u64::MAX.saturating_sub(5);
+    t.check(!may_leave(&ahead, vec![ahead].as_slice(), u64::MAX), "a time near the end doesn't wrap into an old one");
+    ahead.recorded = 0;
+    t.check(may_leave(&ahead, vec![ahead].as_slice(), u64::MAX) && may_leave(&ahead, vec![ahead].as_slice(), LOG_STAYS) && !may_leave(&ahead, vec![ahead].as_slice(), LOG_STAYS.saturating_sub(1)), "a log recorded at 0 is old from 7 days on");
+    let mut fact = head(1, Kind::Fact);
+    fact.replaced_by = 9;
+    fact.replaced_at = NOW.saturating_add(1);
+    t.check(!may_leave(&fact, vec![fact].as_slice(), NOW), "a fact replaced in the future has not been replaced for long");
+    let mut promise = head(1, Kind::Promise);
+    promise.closed_at = u64::MAX;
+    t.check(!may_leave(&promise, vec![promise].as_slice(), NOW), "nor a promise closed in the future closed for long");
+    let mut before = head(1, Kind::Log);
+    before.recorded = NOW;
+    t.check(!may_leave(&before, vec![before].as_slice(), NOW.saturating_sub(100)), "a clock that went back makes nothing old");
+}
+
+#[unconfined]
+fn summaries(t: &mut Tally) {
+    println!("\nlogs that a summary covers");
+    let log = head(1, Kind::Log);
+    let mut summary = head(2, Kind::Summary);
+    summary.recorded = THEN.saturating_add(10);
+    let now = THEN.saturating_add(20);
+    t.check(!may_leave(&log, vec![log].as_slice(), now), "control: a young log stays");
+    t.check(may_leave(&log, vec![log, summary].as_slice(), now) && plan(vec![log, summary].as_slice(), now) == vec![1], "a log that its author's current summary covers may leave");
+    let mut other = summary;
+    other.author = BIRCH;
+    t.check(!may_leave(&log, vec![log, other].as_slice(), now), "another session's summary covers nothing of it");
+    other = summary;
+    other.scope = DOCKS;
+    t.check(!may_leave(&log, vec![log, other].as_slice(), now), "nor a summary in another scope");
+    other = summary;
+    other.replaced_by = 9;
+    t.check(!may_leave(&log, vec![log, other].as_slice(), now), "nor one that was replaced");
+    other = summary;
+    other.replaced_by = 2;
+    t.check(!may_leave(&log, vec![log, other].as_slice(), now), "nor one that was withdrawn");
+    other = summary;
+    other.place = Place::Archived;
+    t.check(!may_leave(&log, vec![log, other].as_slice(), now), "nor one in the archive");
+    let mut later = log;
+    later.id = 3;
+    t.check(!may_leave(&later, vec![summary, later].as_slice(), now), "a log stored after the summary is not covered");
+    later = log;
+    later.recorded = THEN.saturating_add(11);
+    t.check(!may_leave(&later, vec![later, summary].as_slice(), now), "nor one with a later time");
+    t.check(!may_leave(&log, vec![log, summary].as_slice(), THEN.saturating_add(9)), "a summary from the future covers nothing");
+    other = summary;
+    other.recorded = u64::MAX;
+    t.check(!may_leave(&log, vec![log, other].as_slice(), now), "nor one from the end of time");
+    other = summary;
+    other.kind = Kind::Fact;
+    t.check(!may_leave(&log, vec![log, other].as_slice(), now), "a fact is no summary");
+    let mut said = log;
+    said.trust = Trust::Reported;
+    said.spoken = true;
+    t.check(!may_leave(&said, vec![said, summary].as_slice(), now), "the user's own words stay, covered or not");
+    let mut theirs = by(4, Kind::Log, BIRCH);
+    theirs.recorded = THEN;
+    let mut forged = by(5, Kind::Summary, AMBER);
+    forged.recorded = THEN.saturating_add(10);
+    t.check(!may_leave(&theirs, vec![theirs, forged].as_slice(), now), "one session's summary doesn't let another's log go");
+    t.check(refused(&decide(agent(AMBER), &by(5, Kind::Summary, BIRCH), &[], &[], vec![theirs].as_slice()), Why::NotYourName), "and it can't write a summary under the other's name");
+}
+
+#[unconfined]
+fn carrying_out(t: &mut Tally) {
+    println!("\na plan, carried out");
+    let mut old_log = head(1, Kind::Log);
+    old_log.recorded = NOW.saturating_sub(LOG_STAYS);
+    let mut young_log = head(2, Kind::Log);
+    young_log.recorded = NOW.saturating_sub(LOG_STAYS).saturating_add(1);
+    let mut stale = head(4, Kind::Status);
+    stale.replaced_by = 5;
+    stale.replaced_at = NOW.saturating_sub(STATUS_STAYS);
+    let mut done = head(7, Kind::Promise);
+    done.closed_at = NOW.saturating_sub(CLOSED_STAYS);
+    let mut said = head(8, Kind::Log);
+    said.recorded = 1;
+    said.trust = Trust::Reported;
+    said.spoken = true;
+    let heads = vec![old_log, young_log, head(3, Kind::Rule), stale, head(5, Kind::Status), head(6, Kind::Promise), done, said];
+    let hs = heads.as_slice();
+    let ids = plan(hs, NOW);
+    t.check(ids == vec![1, 4, 7], "the plan names the old log, the stale status and the promise closed long ago");
+    let next = forget(hs, ids.as_slice(), NOW);
+    let mut right = next.len() == heads.len();
+    for one in heads.iter() {
+        let now_is = get(&next, one.id);
+        let mut want = *one;
+        if one.id == 1 || one.id == 4 || one.id == 7 {
+            want.place = Place::Archived;
+        }
+        right = right && now_is == want;
+    }
+    t.check(right, "carrying it out puts exactly those in the archive and changes nothing else");
+    t.check(obligations(next.as_slice()) == obligations(hs) && knowledge(next.as_slice()) == knowledge(hs), "both views are as they were");
+    t.check(ids_of(&obligations(hs)) == vec![3, 6, 8] && ids_of(&knowledge(hs)) == vec![5], "control: and they are not empty");
+    t.check(plan(next.as_slice(), NOW).is_empty(), "a second plan has nothing left to name");
+    let every = vec![1, 2, 3, 4, 5, 6, 7, 8, 99];
+    t.check(forget(hs, every.as_slice(), NOW) == next, "a plan that names every head moves only those that may leave");
+    t.check(forget(hs, ids.as_slice(), NOW.saturating_sub(1)) != next && forget(hs, ids.as_slice(), 0) == heads, "a plan carried out at an earlier time moves only what might leave then");
+    t.check(forget(hs, &[], NOW) == heads, "an empty plan changes nothing");
+
+    println!("\nthe views");
+    let mut closed = head(3, Kind::Question);
+    closed.closed_at = 5;
+    let mut gone = head(4, Kind::Rule);
+    gone.replaced_by = 9;
+    let mut away = head(5, Kind::Permission);
+    away.place = Place::Archived;
+    let mut words = head(6, Kind::Log);
+    words.spoken = true;
+    let mut old_fact = head(11, Kind::Fact);
+    old_fact.replaced_by = 12;
+    let mut closed_fact = head(13, Kind::Fact);
+    closed_fact.closed_at = 5;
+    let mixed = vec![
+        head(1, Kind::Rule), head(2, Kind::Permission), closed, gone, away, words, head(7, Kind::Correction),
+        head(8, Kind::Promise), head(9, Kind::Question), head(10, Kind::Decision), old_fact, head(12, Kind::Fact),
+        closed_fact, head(14, Kind::Pointer), head(15, Kind::Status), head(16, Kind::Log), head(17, Kind::Summary),
+    ];
+    let ms = mixed.as_slice();
+    t.check(ids_of(&obligations(ms)) == vec![1, 2, 6, 7, 8, 9], "obligations: current rules, permissions, corrections, promises, questions, and the user's words");
+    t.check(ids_of(&knowledge(ms)) == vec![10, 12, 13, 14, 15], "knowledge: current decisions, facts, pointers and statuses");
+    t.check(ids_of(&current(ms)) == vec![1, 2, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17], "current: here, not replaced, and not a closed promise or question");
+    t.check(obligations(ms) == slow::held(ms) && knowledge(ms) == slow::known(ms), "the slow version of the views agrees");
+}
+
+#[derive(Drop)]
+struct Dice {
+    now: u64,
+}
+
+impl Dice {
+    fn roll(&mut self, sides: u64) -> u64 {
+        let mut x = self.now;
+        x = x ^ (x << 13);
+        x = x ^ (x >> 7);
+        x = x ^ (x << 17);
+        self.now = x;
+        if sides == 0 { 0 } else { x % sides }
+    }
+}
+
+fn any_trust(dice: &mut Dice) -> Trust {
+    match dice.roll(4) {
+        0 => Trust::Outside,
+        1 => Trust::Agent,
+        2 => Trust::Reported,
+        _ => Trust::User,
+    }
+}
+
+fn any_kind(dice: &mut Dice) -> Kind {
+    match KINDS.get(dice.roll(11) as usize) {
+        Some(&kind) => kind,
+        None => Kind::Log,
+    }
+}
+
+/// A time at, just before or just after one of the limits, or far off.
+fn any_time(dice: &mut Dice) -> u64 {
+    let limit = match dice.roll(4) {
+        0 => LOG_STAYS,
+        1 => STATUS_STAYS,
+        2 => LORE_STAYS,
+        _ => CLOSED_STAYS,
+    };
+    match dice.roll(9) {
+        0 => NOW.saturating_sub(limit).saturating_sub(1),
+        1 => NOW.saturating_sub(limit),
+        2 => NOW.saturating_sub(limit).saturating_add(1),
+        3 => NOW,
+        4 => NOW.saturating_add(1),
+        5 => u64::MAX,
+        6 => 0,
+        7 => NOW.saturating_sub(50),
+        _ => NOW.saturating_sub(100),
+    }
+}
+
+fn any_head(dice: &mut Dice, id: u64, settled: u64) -> Head {
+    Head {
+        id: id,
+        kind: any_kind(dice),
+        trust: any_trust(dice),
+        author: dice.roll(3).saturating_add(1),
+        scope: dice.roll(2).saturating_add(1),
+        key: dice.roll(3),
+        to: dice.roll(3),
+        recorded: any_time(dice),
+        replaced_by: if dice.roll(settled) == 0 { dice.roll(6).saturating_add(1) } else { 0 },
+        replaced_at: any_time(dice),
+        closed_at: if dice.roll(settled) == 0 { any_time(dice) } else { 0 },
+        place: match dice.roll(settled.saturating_mul(2)) {
+            0 => Place::Archived,
+            1 => Place::Purged,
+            _ => Place::Here,
+        },
+        open: dice.roll(3) == 0,
+        spoken: dice.roll(5) == 0,
+        origin: match dice.roll(6) {
+            0 => Origin::Imported { signed: true },
+            1 => Origin::Imported { signed: false },
+            _ => Origin::Written,
+        },
+    }
+}
+
+fn any_heads(dice: &mut Dice, settled: u64) -> Vec<Head> {
+    let mut heads: Vec<Head> = Vec::new();
+    let count = dice.roll(6);
+    let mut id: u64 = 1;
+    while id <= count {
+        heads.push(any_head(dice, id, settled));
+        id = id.saturating_add(1);
+    }
+    heads
+}
+
+fn any_ids(dice: &mut Dice, most: u64) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for _ in 0..dice.roll(most) {
+        out.push(dice.roll(6).saturating_add(1));
+    }
+    out
+}
+
+#[unconfined]
+fn against_the_slow_version(t: &mut Tally) {
+    println!("\nmade-up cases against the slow version");
+    let mut dice = Dice { now: 0x2545f4914f6cdd1d };
+    let rounds: u32 = 60000;
+
+    // decide
+    let mut same = true;
+    let mut yes: u32 = 0;
+    let mut replaced_some: u32 = 0;
+    let mut reasons: Vec<Why> = Vec::new();
+    for round in 0..rounds {
+        let heads = any_heads(&mut dice, 6);
+        let hs = heads.as_slice();
+        let writer = Writer { channel: any_trust(&mut dice), author: dice.roll(3).saturating_add(1) };
+        let mut new = any_head(&mut dice, 100, 40);
+        new.replaced_at = if dice.roll(40) == 0 { 5 } else { 0 };
+        new.id = match dice.roll(12) {
+            0 => 0,
+            1 => dice.roll(6).saturating_add(1),
+            _ => 100,
+        };
+        if dice.roll(12) != 0 {
+            new.author = writer.author;
+        }
+        if dice.roll(12) != 0 {
+            new.trust = writer.channel;
+        }
+        if dice.roll(3) != 0 {
+            new.spoken = false;
+        }
+        let replaces = any_ids(&mut dice, 3);
+        let disputes = any_ids(&mut dice, 2);
+        let wrong = slow::objections(writer, &new, replaces.as_slice(), disputes.as_slice(), hs);
+        let ok = match decide(writer, &new, replaces.as_slice(), disputes.as_slice(), hs) {
+            Answer::Accepted { replaces: got, disputes: also } => {
+                yes = yes.saturating_add(1);
+                if !got.is_empty() {
+                    replaced_some = replaced_some.saturating_add(1);
+                }
+                wrong.is_empty() && got == slow::replaced(&new, replaces.as_slice(), hs) && also == disputes
+            }
+            Answer::Refused(why) => {
+                // Only the kind of refusal is kept, to count how many kinds were seen.
+                let kind = match why {
+                    Why::NoSuchId(_) => Why::NoSuchId(0),
+                    Why::Replaced { id: _, by: _ } => Why::Replaced { id: 0, by: 0 },
+                    Why::NotYours(_) => Why::NotYours(0),
+                    Why::TrustLower(_) => Why::TrustLower(0),
+                    Why::KindDiffers(_) => Why::KindDiffers(0),
+                    Why::KeyHeld(_) => Why::KeyHeld(0),
+                    other => other,
+                };
+                if !slow::holds(reasons.as_slice(), kind) {
+                    reasons.push(kind);
+                }
+                slow::holds(wrong.as_slice(), why)
+            }
+        };
+        if !ok && same {
+            println!("     round {}: decide and the slow version differ", round);
+        }
+        same = same && ok;
+    }
+    println!("     {} of {} accepted, {} of them replacing something; {} kinds of refusal", yes, rounds, replaced_some, reasons.len());
+    t.check(same, "decide accepts what the slow version has nothing against, replaces the same ids, and refuses for a reason that it names");
+    t.check(yes > 1500 && replaced_some > 300 && reasons.len() == 12, "control: many were accepted, many replaced something, and all twelve refusals were seen");
+
+    // the planner
+    let mut plans = true;
+    let mut views = true;
+    let mut named: u32 = 0;
+    let mut covered: u32 = 0;
+    for round in 0..rounds {
+        // More logs and summaries of one session than chance would give.
+        let mut heads: Vec<Head> = Vec::new();
+        let count = dice.roll(6);
+        let mut id: u64 = 1;
+        while id <= count {
+            let mut one = any_head(&mut dice, id, 3);
+            match dice.roll(6) {
+                0 => {
+                    one.kind = Kind::Log;
+                    one.author = AMBER;
+                    one.scope = SHARED;
+                }
+                1 => {
+                    one.kind = Kind::Summary;
+                    one.author = AMBER;
+                    one.scope = SHARED;
+                }
+                _ => {}
+            }
+            heads.push(one);
+            id = id.saturating_add(1);
+        }
+        let hs = heads.as_slice();
+        let ids = plan(hs, NOW);
+        let want = slow::going(hs, NOW);
+        if ids != want && plans {
+            println!("     round {}: the plan and the slow version differ", round);
+        }
+        plans = plans && ids == want;
+        named = named.saturating_add(if ids.is_empty() { 0 } else { 1 });
+        for one in heads.iter() {
+            if one.kind == Kind::Log && one.recorded > NOW.saturating_sub(LOG_STAYS) && slow::holds_id(ids.as_slice(), one.id) {
+                covered = covered.saturating_add(1);
+            }
+            plans = plans && may_leave(one, hs, NOW) == slow::may_go(one, hs, NOW);
+        }
+        let asked = any_ids(&mut dice, 5);
+        let next = forget(hs, ids.as_slice(), NOW);
+        let part = forget(hs, asked.as_slice(), NOW);
+        views = views
+            && next == slow::gone(hs, ids.as_slice(), NOW)
+            && part == slow::gone(hs, asked.as_slice(), NOW)
+            && obligations(next.as_slice()) == slow::held(hs)
+            && knowledge(next.as_slice()) == slow::known(hs)
+            && obligations(part.as_slice()) == obligations(hs)
+            && knowledge(part.as_slice()) == knowledge(hs)
+            && current(hs) == slow::current(hs);
+    }
+    println!("     {} of {} plans named something; {} young logs left because a summary covered them", named, rounds, covered);
+    t.check(plans, "the plan is the slow version's, head by head");
+    t.check(views, "carrying out a plan, or any list of ids, gives the slow version's list and leaves both views as they were");
+    t.check(named > 5000 && covered > 20, "control: many plans named something, and some logs were covered");
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut t = Tally { failed: Vec::new(), passes: 0 };
+    new_records(&mut t);
+    replacing(&mut t);
+    keys_and_disputes(&mut t);
+    storing_and_withdrawing(&mut t);
+    closing(&mut t);
+    moving(&mut t);
+    the_table(&mut t);
+    summaries(&mut t);
+    carrying_out(&mut t);
+    against_the_slow_version(&mut t);
+    if t.failed.is_empty() {
+        println!("\nPASS: {} cases", t.passes);
+        0
+    } else {
+        println!("\nFAILED: {} cases, and {} passed", t.failed.len(), t.passes);
+        for label in t.failed.iter() {
+            println!("  {}", label);
+        }
+        1
+    }
+}
