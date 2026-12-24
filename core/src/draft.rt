@@ -94,8 +94,8 @@ pub fn check(draft: &Draft) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The channel a draft counts as: a summary is trusted no more than the least
-/// trusted record that it condenses.
+/// The channel a draft counts as: a summary that condenses somebody else's
+/// text counts as somebody else's too, unless the user signs it.
 pub fn channel_of(draft: &Draft, heads: &[Head]) -> Trust {
     if draft.channel.is_user() {
         return Trust::User;
