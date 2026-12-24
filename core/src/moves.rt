@@ -3,7 +3,7 @@
 //! it is afterwards, or says why not. None of them clears `replaced_by`, and
 //! none brings a purged record back.
 
-use crate::decide::{Why, find, holds, keeps_trust, kind_code, may_change};
+use crate::decide::{Why, find, has, holds, keeps_trust, kind_code, may_change};
 use crate::forget::{at_place, may_leave, protected};
 use crate::head::{Head, Origin, Place, Writer, closes, is_here};
 
@@ -21,6 +21,7 @@ enum Change {
 /// what replaced it.
 fn changed(head: &Head, change: Change) -> Head
     ensures { specs.Lasting head.now result }
+    ensures made { result ≡ specs.made change head.now }
 {
     match change {
         Change::Moved(place) => match head.place {
@@ -53,19 +54,11 @@ fn changed(head: &Head, change: Change) -> Head
     }
 }
 
-fn among(ids: &[u64], id: u64) -> bool {
-    for &other in ids {
-        if other == id {
-            return true;
-        }
-    }
-    false
-}
-
 fn one_changed(head: &Head, ids: &[u64], change: Change) -> Head
     ensures { specs.Lasting head.now result }
+    ensures only { specs.Those ids.now (specs.made change) head.now result }
 {
-    if among(ids, head.id) {
+    if has(ids, head.id) {
         return changed(head, change);
     }
     *head
@@ -74,6 +67,7 @@ fn one_changed(head: &Head, ids: &[u64], change: Change) -> Head
 /// The list with one change made to each head that has one of these ids.
 fn with_change(heads: &[Head], ids: &[u64], change: Change) -> Vec<Head>
     ensures { specs.Matched specs.Lasting heads.now result }
+    ensures only { specs.Matched (specs.Those ids.now (specs.made change)) heads.now result }
 {
     let mut out: Vec<Head> = Vec::new();
     for head in heads {
@@ -84,6 +78,7 @@ fn with_change(heads: &[Head], ids: &[u64], change: Change) -> Vec<Head>
 
 fn with_one(heads: &[Head], id: u64, change: Change) -> Vec<Head>
     ensures { specs.Matched specs.Lasting heads.now result }
+    ensures only { specs.Matched (specs.One id (specs.made change)) heads.now result }
 {
     let mut one: Vec<u64> = Vec::new();
     one.push(id);
@@ -92,9 +87,10 @@ fn with_one(heads: &[Head], id: u64, change: Change) -> Vec<Head>
 
 /// The list after an accepted record is stored: the heads that it replaces
 /// name it from `now` on, and it comes last. `replaces` is what `decide`
-/// answered.
+/// answered. No other head changes, and nothing else in those.
 pub fn accept(heads: &[Head], new: &Head, replaces: &[u64], now: u64) -> Vec<Head>
     ensures { specs.Stored heads.now new.now result }
+    ensures replaced { specs.AfterAccept heads.now new.now replaces.now now result }
 {
     let mut out = with_change(heads, replaces, Change::Retired { by: new.id, at: now });
     out.push(*new);
@@ -103,7 +99,9 @@ pub fn accept(heads: &[Head], new: &Head, replaces: &[u64], now: u64) -> Vec<Hea
 
 /// Whoever may change a promise or a question may close it, and so may the
 /// session that a question is put to.
-fn may_close(writer: Writer, head: &Head) -> bool {
+fn may_close(writer: Writer, head: &Head) -> bool
+    ensures { (result ≡ true) → specs.MayClose writer head.now }
+{
     if may_change(writer, head) {
         return true;
     }
@@ -122,6 +120,8 @@ fn may_close(writer: Writer, head: &Head) -> bool {
 /// Closes an open promise or question.
 pub fn close(writer: Writer, heads: &[Head], id: u64, now: u64) -> Result<Vec<Head>, Why>
     ensures { specs.WhenOk result (specs.Matched specs.Lasting heads.now) }
+    ensures kept { specs.WhenOk result (specs.Matched specs.Kept heads.now) }
+    ensures closed { specs.WhenOk result (specs.AfterClose writer heads.now id now) }
 {
     let head = match find(heads, id) {
         Some(head) => head,
@@ -147,7 +147,10 @@ pub fn close(writer: Writer, heads: &[Head], id: u64, now: u64) -> Result<Vec<He
 /// Whether this writer may take a record back with nothing in its place: the
 /// user may; its author may, unless it is a rule, a permission, the user's
 /// own words or trusted more than the author's channel.
-fn may_withdraw(writer: Writer, head: &Head) -> Option<Why> {
+fn may_withdraw(writer: Writer, head: &Head) -> Option<Why>
+    ensures { (result ≡ None) → specs.MayWithdraw writer head.now }
+    ensures users { (result ≡ None) → specs.NotTheUsers writer head.now }
+{
     if writer.channel.is_user() {
         return None;
     }
@@ -177,6 +180,8 @@ fn may_withdraw(writer: Writer, head: &Head) -> Option<Why> {
 /// longer current. What it had replaced stays replaced.
 pub fn withdraw(writer: Writer, heads: &[Head], id: u64, now: u64) -> Result<Vec<Head>, Why>
     ensures { specs.WhenOk result (specs.Matched specs.Lasting heads.now) }
+    ensures kept { specs.WhenOk result (specs.Matched specs.Kept heads.now) }
+    ensures withdrawn { specs.WhenOk result (specs.AfterWithdraw writer heads.now id now) }
 {
     if id == 0 {
         return Err(Why::NoSuchId(id));
@@ -199,6 +204,8 @@ pub fn withdraw(writer: Writer, heads: &[Head], id: u64, now: u64) -> Result<Vec
 /// table; only the user may do it to any other.
 pub fn archive(writer: Writer, heads: &[Head], id: u64, now: u64) -> Result<Vec<Head>, Why>
     ensures { specs.WhenOk result (specs.Matched specs.Lasting heads.now) }
+    ensures kept { specs.WhenOk result (specs.Matched specs.Kept heads.now) }
+    ensures archived { specs.WhenOk result (specs.AfterArchive writer heads.now id now) }
 {
     let head = match find(heads, id) {
         Some(head) => head,
@@ -212,10 +219,13 @@ pub fn archive(writer: Writer, heads: &[Head], id: u64, now: u64) -> Result<Vec<
             return Err(Why::StillNeeded(id));
         }
     }
+    prove! { specs.MayArchive writer heads.now now head };
     Ok(with_one(heads, id, Change::Moved(Place::Archived)))
 }
 
-fn is_archived(place: Place) -> bool {
+fn is_archived(place: Place) -> bool
+    ensures { (result ≡ true) → (place ≡ types.Archived) }
+{
     match place {
         Place::Here => false,
         Place::Archived => true,
@@ -252,6 +262,8 @@ fn key_holder(heads: &[Head], head: &Head) -> Option<u64> {
 /// while another current record holds its key.
 pub fn restore(writer: Writer, heads: &[Head], id: u64) -> Result<Vec<Head>, Why>
     ensures { specs.WhenOk result (specs.Matched specs.Lasting heads.now) }
+    ensures kept { specs.WhenOk result (specs.Matched specs.Kept heads.now) }
+    ensures restored { specs.WhenOk result (specs.AfterRestore writer heads.now id) }
 {
     let head = match find(heads, id) {
         Some(head) => head,
@@ -268,6 +280,7 @@ pub fn restore(writer: Writer, heads: &[Head], id: u64) -> Result<Vec<Head>, Why
             return Err(Why::NotYours(id));
         }
     }
+    prove! { specs.MayRestore writer head };
     if would_count(&head) {
         match key_holder(heads, &head) {
             Some(holder) => return Err(Why::KeyHeld(holder)),
@@ -277,7 +290,9 @@ pub fn restore(writer: Writer, heads: &[Head], id: u64) -> Result<Vec<Head>, Why
     Ok(with_one(heads, id, Change::Moved(Place::Here)))
 }
 
-fn is_purged(place: Place) -> bool {
+fn is_purged(place: Place) -> bool
+    ensures { result ≡ specs.is_purged place }
+{
     match place {
         Place::Here => false,
         Place::Archived => false,
@@ -289,6 +304,8 @@ fn is_purged(place: Place) -> bool {
 /// do that; so may its author, unless it is protected or has the user's trust.
 pub fn purge(writer: Writer, heads: &[Head], id: u64) -> Result<Vec<Head>, Why>
     ensures { specs.WhenOk result (specs.Matched specs.Lasting heads.now) }
+    ensures kept { specs.WhenOk result (specs.Matched specs.Kept heads.now) }
+    ensures purged { specs.WhenOk result (specs.AfterPurge writer heads.now id) }
 {
     let head = match find(heads, id) {
         Some(head) => head,
@@ -311,11 +328,14 @@ pub fn purge(writer: Writer, heads: &[Head], id: u64) -> Result<Vec<Head>, Why>
             return Err(Why::NotYours(id));
         }
     }
+    prove! { specs.MayPurge writer head };
     Ok(with_one(heads, id, Change::Moved(Place::Purged)))
 }
 
 /// Why this writer can't sign off the record with this id, or `None`.
-fn cant_sign(writer: Writer, heads: &[Head], id: u64) -> Option<Why> {
+fn cant_sign(writer: Writer, heads: &[Head], id: u64) -> Option<Why>
+    ensures { (result ≡ None) → specs.Signable writer heads.now id }
+{
     let head = match find(heads, id) {
         Some(head) => head,
         None => return Some(Why::NoSuchId(id)),
@@ -341,6 +361,8 @@ fn cant_sign(writer: Writer, heads: &[Head], id: u64) -> Option<Why> {
 /// plan forgets them. All of them or none.
 pub fn sign(writer: Writer, heads: &[Head], ids: &[u64]) -> Result<Vec<Head>, Why>
     ensures { specs.WhenOk result (specs.Matched specs.Lasting heads.now) }
+    ensures kept { specs.WhenOk result (specs.Matched specs.KeptButOrigin heads.now) }
+    ensures signed { specs.WhenOk result (specs.AfterSign writer heads.now ids.now) }
 {
     for &id in ids {
         match cant_sign(writer, heads, id) {

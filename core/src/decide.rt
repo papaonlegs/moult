@@ -118,7 +118,10 @@ pub fn find(heads: &[Head], id: u64) -> Option<Head>
     None
 }
 
-fn has(ids: &[u64], id: u64) -> bool {
+/// Whether the list has this id.
+pub(crate) fn has(ids: &[u64], id: u64) -> bool
+    ensures { (result ≡ true) → specs.In id ids.now }
+{
     for &other in ids {
         if other == id {
             return true;
@@ -182,7 +185,11 @@ pub(crate) fn keeps_trust(writer: Writer, trust: Trust, head: &Head) -> bool
     head.trust.rank() == 2 && trust.rank() == 1
 }
 
-pub(crate) fn kind_code(kind: Kind) -> u8 {
+pub(crate) fn kind_code(kind: Kind) -> u8
+    ensures rule { (kind ≡ types.Rule) → (result ≡ 1) }
+    ensures permission { (kind ≡ types.Permission) → (result ≡ 2) }
+    ensures question { (result ≡ 4) → (kind ≡ types.Question) }
+{
     match kind {
         Kind::Rule => 1,
         Kind::Permission => 2,

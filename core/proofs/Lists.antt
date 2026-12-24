@@ -35,6 +35,15 @@ mod _ {A : Type 0} where
   each-push P [] x _ here = (here, tt)
   each-push P (first ∷ rest) x (head, others) here = (head, each-push P rest x others here)
 
+  -- What follows from a property of every element holds of every element.
+  pub each-weaken : (P Q : A → Type 0) → ((x : A) → P x → Q x) → (list : List A) → Each P list → Each Q list
+  each-weaken P Q step [] _ = tt
+  each-weaken P Q step (x ∷ rest) (here, there) = (step x here, each-weaken P Q step rest there)
+
+  pub in-last : (list : List A) (x : A) → In x (list ++ [ x ])
+  in-last [] x = inl refl
+  in-last (first ∷ rest) x = inr (in-last rest x)
+
   -- One more turn of a loop that keeps what passes a test: the next element is kept or left out.
   pub keep-step : (test : A → Bool) (out next_out left rest whole : List A) (x : A) (flag : Bool)
       → left ≡ x ∷ rest
@@ -127,6 +136,21 @@ mod _ {A : Type 0} (R : A → A → Type 0) where
   matched-step pass [] (o ∷ done) rest x next never _ = absurd never
   matched-step pass (a ∷ others) (o ∷ done) rest x next (here, there) step =
       (here, matched-step pass others done rest x next there step)
+
+  -- One more pair at the end.
+  pub matched-push : (xs ys : List A) (x y : A) → Matched R xs ys → R x y → Matched R (xs ++ [ x ]) (ys ++ [ y ])
+  matched-push [] [] x y _ last = (last, tt)
+  matched-push [] (b ∷ ys) x y never _ = absurd never
+  matched-push (a ∷ xs) [] x y never _ = absurd never
+  matched-push (a ∷ xs) (b ∷ ys) x y (here, there) last = (here, matched-push xs ys x y there last)
+
+mod _ {A : Type 0} (R S : A → A → Type 0) where
+  -- What follows from a relation holds wherever the relation does.
+  pub matched-weaken : ((x y : A) → R x y → S x y) → (xs ys : List A) → Matched R xs ys → Matched S xs ys
+  matched-weaken step [] [] _ = tt
+  matched-weaken step [] (b ∷ ys) never = absurd never
+  matched-weaken step (a ∷ xs) [] never = absurd never
+  matched-weaken step (a ∷ xs) (b ∷ ys) (here, there) = (step a b here, matched-weaken step xs ys there)
 
 mod _ {A B : Type 0} where
   pub pick-step : (test : A → Bool) (f : A → B) (out next_out whole : List B) (left rest : List A)
