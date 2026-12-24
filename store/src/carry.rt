@@ -13,7 +13,7 @@ use rattle_store::{Batch, State, Store, Value, key1};
 use crate::archive;
 use crate::{
     ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, clock_in, head_at,
-    imports, int, int_in, month_in, patience, put, put_import, refusal, schema,
+    imports, int, int_in, month_in, patience, put, put_import, private_folder, refusal, schema,
 };
 use moult_core::{encode_body, encode_head};
 
@@ -337,7 +337,7 @@ impl Notes {
         if !is_free(unfinished.as_str())? {
             return Err(Error::NotEmpty);
         }
-        fs::create_dir_all(unfinished.as_str()).map_err(io_error)?;
+        private_folder(unfinished.as_str())?;
         let notes = match self.write_pages(unfinished.as_str()) {
             Ok(notes) => notes,
             Err(why) => {
@@ -558,6 +558,18 @@ impl Notes {
         let free = is_free(dir)?;
         if !free {
             given = next_there(dir);
+            // An earlier restore may have been cut short, so that the store that
+            // was here last is one of those that were put aside.
+            for entry in fs::read_dir(dir).map_err(io_error)? {
+                match entry.map_err(io_error)?.file_name().to_str() {
+                    Some(name) => {
+                        if name.starts_with("replaced-") {
+                            given = given.max(next_there(joined(dir, name).as_str()));
+                        }
+                    }
+                    None => {}
+                }
+            }
         }
         // Everything is made ready in a folder of its own, so that a crash until
         // then changes nothing.
@@ -582,8 +594,13 @@ impl Notes {
         if free {
             swap(ready.as_str(), dir, &["store.lock", "store.gate", "archive", "store.snap", "store.log"])?;
         } else {
-            // Nobody writes while this is held.
-            let _held = rattle_store::lock_shared(dir, patience()).map_err(refusal)?;
+            // Nobody writes while this is held. Where a restore was cut short
+            // there may be no store, and nothing to hold.
+            let _held = match rattle_store::lock_shared(dir, patience()) {
+                Ok(held) => Some(held),
+                Err(rattle_store::StoreError::NoStore) => None,
+                Err(why) => return Err(refusal(why)),
+            };
             let mut name = String::from("replaced-");
             name.push_str(decimal(now).as_str());
             let aside = joined(dir, name.as_str());
@@ -596,6 +613,25 @@ impl Notes {
         let mut notes = Notes::open(dir)?;
         notes.republish()?;
         Ok(notes)
+    }
+}
+
+impl Notes {
+    /// Puts an export in the place of the store in `dir`, as `put_back` does with
+    /// a backup.
+    #[unconfined]
+    pub fn put_export_back(from: &str, dir: &str, now: u64) -> Result<Notes, Error> {
+        if is_free(dir)? {
+            return Notes::read_export(from, dir);
+        }
+        let mut name = String::from("restoring-export-");
+        name.push_str(decimal(now).as_str());
+        let made = joined(dir, name.as_str());
+        let made = made.as_str();
+        let _ = Notes::read_export(from, made)?;
+        let out = Notes::put_back(made, dir, now);
+        let _ = fs::remove_dir_all(made);
+        out
     }
 }
 

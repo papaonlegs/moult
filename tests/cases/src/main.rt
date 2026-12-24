@@ -14,6 +14,7 @@ mod hook_cases;
 mod hostile_cases;
 mod mcp_cases;
 mod red_cases;
+mod review_cases;
 mod store_cases;
 
 use std::fs;
@@ -86,6 +87,7 @@ fn main() -> u8 {
     mcp_cases::all(&mut t, base.as_str());
     hostile_cases::all(&mut t, base.as_str());
     red_cases::all(&mut t, base.as_str());
+    review_cases::all(&mut t, base.as_str());
     if t.failed.is_empty() {
         println!("\nPASS: {} cases", t.passes);
         0

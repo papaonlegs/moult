@@ -1,0 +1,299 @@
+//! Cases from a review of all the code. Each of them failed before the change
+//! that came with it, but for the controls.
+
+use std::fs;
+
+use moult_core::{Draft, Kind, Trust};
+use moult_mcp::Moult;
+use moult_store::{Error, Notes, hook_start};
+
+use crate::mcp_cases::Peer;
+use crate::red_cases::{anywhere, error, path, text_of, users};
+use crate::{TIME, Tally, fresh, has, note};
+
+const DAY: u64 = 86400;
+const SECRET: &str = "ghp_0a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R";
+
+/// The files in a folder whose name ends like this.
+#[unconfined]
+fn files(dir: &str, end: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries {
+        if let Ok(entry) = entry {
+            if let Some(name) = entry.file_name().to_str() {
+                if name.ends_with(end) {
+                    let mut full = path(dir, "/");
+                    full.push_str(name);
+                    out.push(full);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn session(text: &str) -> Draft {
+    let mut out = note(Kind::Fact, text);
+    out.author = String::from("quiet-heron");
+    out
+}
+
+/// The queue for a damaged store: a write that was cut short, a file that can't
+/// be read, and a password.
+#[unconfined]
+fn waiting(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "review-queue");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let place = path(dir, "/queue");
+    Notes::queue(dir, &session("The first buoy is adrift."))?;
+    let name = files(place.as_str(), ".log").pop().unwrap_or(String::new());
+    let whole = fs::read(name.as_str()).unwrap_or(Vec::new());
+    let mut torn = whole.clone();
+    torn.extend_from_slice(whole.as_slice().get(..30).unwrap_or(&[]));
+    let _ = fs::write(name.as_str(), torn.as_slice());
+    Notes::queue(dir, &session("The second buoy is adrift."))?;
+    let done = notes.replay(TIME + 1)?;
+    t.check(done.stored == 2 && text_of(&notes, 2).as_str() == "The second buoy is adrift.", "a note that waits behind a write that was cut short is stored too");
+
+    // A flipped byte in the first of two: what comes next must not go behind it.
+    Notes::queue(dir, &session("The third buoy is adrift."))?;
+    let mut bytes = fs::read(name.as_str()).unwrap_or(Vec::new());
+    match bytes.get_mut(20) {
+        Some(byte) => *byte ^= 4,
+        None => {}
+    }
+    let _ = fs::write(name.as_str(), bytes.as_slice());
+    Notes::queue(dir, &session("The fourth buoy is adrift."))?;
+    let done = notes.replay(TIME + 2)?;
+    t.check(done.stored == 1 && text_of(&notes, 3).as_str() == "The fourth buoy is adrift.", "nor is one lost behind a record that is damaged");
+    t.check(!files(place.as_str(), ".refused").is_empty(), "control: what can't be read is kept");
+
+    let mut text = String::from("The mill's token is ");
+    text.push_str(SECRET);
+    Notes::queue(dir, &session(text.as_str()))?;
+    t.check(!anywhere(dir, SECRET), "a key is left out of a note that waits, before it is on disk");
+
+    // A queue that can't be read doesn't keep a session from reading the store.
+    let _ = fs::create_dir_all(path(place.as_str(), "/0.log/x").as_str());
+    let Some(mut peer) = Peer::open(Moult::new(dir, Some(String::from("quiet-heron")), None)) else {
+        t.check(false, "the server can be made");
+        return Ok(());
+    };
+    let found = peer.call("moult_search", "{\"query\":\"second\"}");
+    t.check(has(found.as_str(), "second buoy") && has(found.as_str(), "Tell the user"), "a queue that can't be stored is told, and searches go on");
+    Ok(())
+}
+
+/// Two logs of which the first is in the archive.
+#[unconfined]
+fn archived(dir: &str) -> Result<(Notes, String), Error> {
+    let mut notes = Notes::create(dir)?;
+    notes.remember(note(Kind::Log, "Painted the harbor gate cobalt this morning."), TIME)?;
+    notes.remember(note(Kind::Fact, "The winch is oiled."), TIME)?;
+    notes.archive(Trust::User, "user", 1, TIME + 8 * DAY)?;
+    let month = files(path(dir, "/archive").as_str(), ".log").pop().unwrap_or(String::new());
+    Ok((notes, month))
+}
+
+/// What a crash can leave in the archive's folder, and then a purge.
+#[unconfined]
+fn purging(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "review-torn");
+    let dir = dir.as_str();
+    let (mut notes, month) = archived(dir)?;
+    // As if the crash came while the text was added: the end of it is missing,
+    // and the store still has the note.
+    notes.change(moult_store::Act::Restore, Trust::User, "user", 1, TIME + 9 * DAY)?;
+    let bytes = fs::read(month.as_str()).unwrap_or(Vec::new());
+    let _ = fs::write(month.as_str(), bytes.as_slice().get(..bytes.len().saturating_sub(6)).unwrap_or(&[]));
+    t.check(anywhere(path(dir, "/archive").as_str(), "Painted the harbor"), "control: most of the text is in the torn end");
+    notes.purge(Trust::User, "user", 1, TIME + 10 * DAY)?;
+    t.check(!anywhere(dir, "Painted the harbor"), "a purged text isn't left in the torn end of an archive's file");
+
+    let dir = fresh(base, "review-scratch");
+    let dir = dir.as_str();
+    let (mut notes, month) = archived(dir)?;
+    let _ = fs::copy(month.as_str(), rattle_journal::scratch_name(month.as_str()).as_str());
+    notes.purge(Trust::User, "user", 1, TIME + 9 * DAY)?;
+    t.check(!anywhere(dir, "Painted the harbor"), "control: nor in what a crash left of writing that file anew");
+
+    // The text is out of the store, but the archive's file can't be read.
+    let dir = fresh(base, "review-half");
+    let dir = dir.as_str();
+    let (mut notes, month) = archived(dir)?;
+    let mut bytes = fs::read(month.as_str()).unwrap_or(Vec::new());
+    match bytes.get_mut(20) {
+        Some(byte) => *byte ^= 4,
+        None => {}
+    }
+    let _ = fs::write(month.as_str(), bytes.as_slice());
+    let why = error(notes.purge(Trust::User, "user", 2, TIME + 9 * DAY)).map(|why| why.message()).unwrap_or(String::new());
+    t.check(text_of(&notes, 2).is_empty() && has(why.as_str(), "not yet out of every file"), "a purge that was cut short says what is done and what isn't");
+
+    // Everything but the text that is damaged can be saved.
+    let to = path(dir, "-saved");
+    let _ = fs::remove_dir_all(to.as_str());
+    let notes = Notes::open_anyway(dir)?;
+    let saved = notes.salvage(to.as_str()).is_ok();
+    let whole = match Notes::open(to.as_str()) {
+        Ok(mut notes) => notes.heads().len() == 2 && notes.summary().is_ok() && notes.remember(note(Kind::Fact, "Moss."), TIME + 9 * DAY).is_ok(),
+        Err(_) => false,
+    };
+    t.check(saved && whole, "a store whose archive is damaged can be saved without the texts that are lost");
+    Ok(())
+}
+
+/// A purge that a crash cut short is finished by any write. Here the archive's
+/// file is put back as it was before the purge, with the store as it was between
+/// the two steps.
+#[unconfined]
+fn finishing(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "review-sign");
+    let dir = dir.as_str();
+    let (mut notes, month) = archived(dir)?;
+    notes.bring("barn.md", "# Barn\n\nThe owl is back.\n", "amber-otter", TIME, TIME + 9 * DAY)?;
+    let block = rattle_journal::scratch_name(month.as_str());
+    let _ = fs::create_dir_all(path(block.as_str(), "/x").as_str());
+    t.check(notes.purge(Trust::User, "user", 1, TIME + 9 * DAY).is_err(), "control: this purge is cut short");
+    let _ = fs::remove_dir_all(block.as_str());
+    notes.sign_file(Trust::Agent, "amber-otter", "barn.md", TIME + 9 * DAY)?;
+    t.check(!notes.is_purging()? && !anywhere(dir, "Painted the harbor"), "signing off finishes a purge that was cut short, as every write does");
+    Ok(())
+}
+
+/// A restore that a crash cut short between taking the old store away and
+/// putting the new one in.
+#[unconfined]
+fn restoring(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "review-restore");
+    let store = path(dir.as_str(), "/store");
+    let store = store.as_str();
+    let backup = path(dir.as_str(), "/backup");
+    let given = {
+        let mut notes = Notes::create(store)?;
+        notes.remember(note(Kind::Fact, "The kettle is copper."), TIME)?;
+        notes.copy_to(backup.as_str())?;
+        let mut notes = Notes::put_back(backup.as_str(), store, TIME + 5)?;
+        notes.remember(note(Kind::Fact, "The kettle is dented."), TIME + 6)?.id
+    };
+    let aside = path(store, "/replaced-9");
+    let _ = fs::create_dir_all(aside.as_str());
+    for part in ["/store.log", "/store.snap", "/archive"] {
+        let _ = fs::rename(path(store, part).as_str(), path(aside.as_str(), part).as_str());
+    }
+    let said = error(Notes::open(store)).map(|why| why.message()).unwrap_or(String::new());
+    t.check(has(said.as_str(), "If there was one"), "where a store is gone, nobody is told just to make a new one");
+    match Notes::put_back(backup.as_str(), store, TIME + 10) {
+        Ok(mut notes) => {
+            t.check(text_of(&notes, 1).as_str() == "The kettle is copper.", "a restore that was cut short can be done again");
+            let next = notes.remember(note(Kind::Fact, "The kettle is gone."), TIME + 11)?.id;
+            t.check(next > given, "and gives no id that was given in the store that is aside");
+        }
+        Err(why) => t.check(false, why.message().as_str()),
+    }
+    Ok(())
+}
+
+/// When the hooks' file can't be written.
+#[unconfined]
+fn publishing(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "review-rules");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let id = notes.remember(users(Kind::Rule, "Never move the kettle."), TIME)?.id;
+    t.check(has(hook_start(dir, "quiet-heron", "", TIME).as_str(), "move the kettle"), "control: a session is given the rule");
+    let _ = fs::create_dir_all(path(dir, "/rules.new/x").as_str());
+    notes.change(moult_store::Act::Withdraw, Trust::User, "user", id, TIME + 1)?;
+    let start = hook_start(dir, "quiet-heron", "", TIME + 1);
+    t.check(!has(start.as_str(), "move the kettle") && has(start.as_str(), "MOULT"), "control: a rule that no longer holds isn't shown if the hooks' file can't be written, and they say so");
+    Ok(())
+}
+
+/// Refusals say what is so.
+#[unconfined]
+fn saying(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "review-said");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let id = notes.remember(note(Kind::Fact, "The kettle is copper."), TIME)?.id;
+    notes.change(moult_store::Act::Withdraw, Trust::Agent, "amber-otter", id, TIME)?;
+    let why = error(notes.change(moult_store::Act::Withdraw, Trust::Agent, "amber-otter", id, TIME)).map(|why| why.message()).unwrap_or(String::new());
+    t.check(has(why.as_str(), "was withdrawn") && !has(why.as_str(), "newer"), "a note that was withdrawn has no newer one to look at");
+    let mut open = note(Kind::Fact, "The barn door sticks.");
+    open.open = true;
+    open.scope = String::from("project:mill");
+    let id = notes.remember(open, TIME)?.id;
+    let mut other = session("The barn door is mended.");
+    other.body.replaces.push(id);
+    let why = error(notes.remember(other, TIME)).map(|why| why.message()).unwrap_or(String::new());
+    t.check(has(why.as_str(), "scope") && !has(why.as_str(), "not open"), "nor is one that is open to its own scope said not to be open");
+    let mut keyed = note(Kind::Fact, "The token's place.");
+    keyed.key = String::from(SECRET);
+    t.check(notes.remember(keyed, TIME).is_err() && !anywhere(dir, SECRET), "a key of a service can't be the name of anything, where it couldn't be taken out");
+
+    let Some(mut peer) = Peer::open(Moult::new(dir, Some(String::from("quiet-heron")), None)) else {
+        t.check(false, "the server can be made");
+        return Ok(());
+    };
+    t.check(has(peer.call("moult_forget", "{\"sign\":\"nowhere.md\"}").as_str(), "No imported notes of yours"), "signing off a file that nobody knows says so");
+    // With today's date, because the tools ask the clock, and a store that was
+    // last written to long ago forgets nothing.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(TIME);
+    let dir = fresh(base, "review-own");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let mut log = session("Swept the barn.");
+    log.kind = Kind::Log;
+    log.recorded = now.saturating_sub(9 * DAY);
+    let old = notes.remember(log.clone(), now.saturating_sub(9 * DAY))?.id;
+    log.author = String::from("amber-otter");
+    let theirs = notes.remember(log, now.saturating_sub(9 * DAY))?.id;
+    let Some(mut peer) = Peer::open(Moult::new(dir, Some(String::from("quiet-heron")), None)) else {
+        t.check(false, "the server can be made");
+        return Ok(());
+    };
+    let gone = peer.call("moult_forget", "{\"apply\":true}");
+    notes.refresh()?;
+    let first = notes.get(old)?.map(|n| n.head.place);
+    let second = notes.get(theirs)?.map(|n| n.head.place);
+    t.check(
+        has(gone.as_str(), "Archived: 1.") && first == Some(moult_core::Place::Archived) && second == Some(moult_core::Place::Here),
+        "control: the tool puts away only the session's own",
+    );
+    let mut ask = String::from("{\"action\":\"restore\",\"id\":");
+    ask.push_str(moult_core::show::decimal(old).as_str());
+    ask.push_str("}");
+    let _ = peer.call("moult_update", ask.as_str());
+    notes.refresh()?;
+    t.check(notes.get(old)?.map(|n| n.head.place) == Some(moult_core::Place::Here), "control: and brings one back");
+    Ok(())
+}
+
+#[unconfined]
+fn told(t: &mut Tally, result: Result<(), Error>) {
+    match result {
+        Ok(()) => {}
+        Err(why) => t.check(false, why.message().as_str()),
+    }
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally, base: &str) {
+    println!("\nreview");
+    let done = waiting(t, base);
+    told(t, done);
+    let done = purging(t, base);
+    told(t, done);
+    let done = finishing(t, base);
+    told(t, done);
+    let done = restoring(t, base);
+    told(t, done);
+    let done = publishing(t, base);
+    told(t, done);
+    let done = saying(t, base);
+    told(t, done);
+}

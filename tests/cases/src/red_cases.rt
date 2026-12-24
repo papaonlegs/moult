@@ -8,14 +8,14 @@ use moult_store::{Act, Error, Notes, hook_prompt, hook_start};
 
 use crate::{TIME, Tally, fresh, has, note};
 
-fn path(dir: &str, name: &str) -> String {
+pub fn path(dir: &str, name: &str) -> String {
     let mut out = String::from(dir);
     out.push_str(name);
     out
 }
 
 #[unconfined]
-fn error<T: Drop>(result: Result<T, Error>) -> Option<Error> {
+pub fn error<T: Drop>(result: Result<T, Error>) -> Option<Error> {
     match result {
         Ok(_) => None,
         Err(why) => Some(why),
@@ -23,7 +23,7 @@ fn error<T: Drop>(result: Result<T, Error>) -> Option<Error> {
 }
 
 /// A note of the user's own.
-fn users(kind: Kind, text: &str) -> Draft {
+pub fn users(kind: Kind, text: &str) -> Draft {
     let mut out = note(kind, text);
     out.author = String::from("user");
     out.channel = Trust::User;
@@ -31,7 +31,7 @@ fn users(kind: Kind, text: &str) -> Draft {
 }
 
 #[unconfined]
-fn text_of(notes: &Notes, id: u64) -> String {
+pub fn text_of(notes: &Notes, id: u64) -> String {
     match notes.get(id) {
         Ok(Some(found)) => match found.body {
             Some(body) => body.text,
@@ -43,7 +43,7 @@ fn text_of(notes: &Notes, id: u64) -> String {
 
 /// Whether any file in the folder, or in a folder inside it, holds these bytes.
 #[unconfined]
-fn anywhere(dir: &str, what: &str) -> bool {
+pub fn anywhere(dir: &str, what: &str) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
     };

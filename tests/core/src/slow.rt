@@ -102,7 +102,7 @@ fn against(writer: Writer, new: &Head, heads: &[Head], id: u64) -> Vec<Why> {
         out.push(Why::NotYours(id));
     }
     if !is_user && !is_author && new.scope != head.scope {
-        out.push(Why::NotYours(id));
+        out.push(Why::OtherScope(id));
     }
     let may_go_down = is_author
         && head.trust == Trust::Reported

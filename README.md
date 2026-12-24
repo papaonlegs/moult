@@ -36,8 +36,9 @@ For Claude Code, the tools and the hooks are configuration:
     "PreToolUse":       [{ "hooks": [{ "type": "command", "command": "moult hook tool" }] }] } }
 ```
 
-The hooks take the same three variables from their environment. The last one is
-only of use if one of your rules has a `--trigger`.
+The hooks need the same three variables, for example from `"env": { ... }` in the
+same settings. The last one is only of use if one of your rules has a `--trigger`.
+`MOULT_SESSION` is a session's name: two that share it count as one author.
 
 ## How it works
 
@@ -75,8 +76,9 @@ writes everything as Markdown that `moult restore` reads back.
 
 **Damage.** A store that is missing or can't be read is an error, never an empty
 one. Sessions can go on reading what stands before the damage, with a warning on
-top; what they write waits on disk for the repair. `moult doctor` saves what can
-be read into a new folder, and changes nothing in place.
+top. New notes from their tools wait on disk for the repair; every other change
+is refused until then. `moult doctor` saves what can be read into a new folder,
+and changes nothing in place.
 
 ## What is proved, tested and assumed
 
@@ -101,8 +103,8 @@ are in [`core/specs/Lib.antt`](core/specs/Lib.antt).
 - What an import makes is a session's unsigned log, whatever the file says.
 - A text that is printed in a frame doesn't hold the fence around it.
 - Each line of a list is made of the record at its place.
-- A briefing keeps to its budget. If your rules fit in it, all are shown;
-  whatever isn't shown is among those counted as left out.
+- A briefing keeps to its budget. If your rules fit in it beside the headings and
+  600 bytes for the rest, all are shown; whatever isn't is counted as left out.
 - The only words of records that a session-start hook prints are the exact texts
   of current records with your trust.
 
@@ -128,6 +130,8 @@ Nor does anything make a model treat a note as data; the frame only helps.
   that a search takes a few milliseconds. Imports stop at 4 MB in reach.
 - Every note ever written keeps a small entry in the store, also when it is
   forgotten or purged. That costs each process about 1 KB of memory a note.
+- A session can cut a piece out of what it wrote itself (`moult purge ID --text`),
+  also where that is protected, so that a password never has to stay.
 - Of passwords and keys it knows some common shapes and leaves those out. Others
   pass.
 - Purging can't reach backups, exports, or old blocks of the disk.

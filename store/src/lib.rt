@@ -22,13 +22,14 @@ mod hooks;
 mod rules;
 
 pub use carry::{Brought, LIVE_BYTES, Source};
-pub use damage::Replayed;
+pub use damage::{Replayed, Salvaged};
 pub use hooks::{hook_compact, hook_prompt, hook_start, hook_tool, scopes_of};
 pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, read_rules, seen};
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moult_core::show::decimal;
@@ -94,6 +95,9 @@ pub enum Error {
     NotInIt(u64),
     /// The store is damaged, so nothing is written to it.
     Damage,
+    /// A text was purged in the store, but not yet from every file. The month is
+    /// that of an archive's file that is damaged, or 0.
+    Unfinished { kind: io::ErrorKind, month: u64 },
     /// The file's name is longer than 256 bytes, or holds control characters.
     BadFile,
     /// The export isn't as Moult wrote it. The number is the id last read.
@@ -115,7 +119,9 @@ pub enum Error {
 impl Error {
     pub fn message(&self) -> String {
         match self {
-            Error::NoStore => String::from("there is no store here; `moult init` makes one"),
+            Error::NoStore => String::from(
+                "there is no store here. If there was one, its notes and rules are missing, not gone: tell the user, who can look for a backup or a folder `replaced-...`. `moult init` makes a first one",
+            ),
             Error::Exists => String::from("there is a store here already"),
             Error::Busy => String::from("busy: another process has had the store open for 5 seconds"),
             Error::NotRead => String::from("the store has no format number; Moult didn't make it"),
@@ -130,6 +136,16 @@ impl Error {
             }
             Error::NotInIt(id) => with_number("that text isn't in #", *id),
             Error::Damage => String::from("the store is damaged, so nothing is written; run `moult doctor`"),
+            Error::Unfinished { kind, month } => {
+                let mut out = String::from("the text is out of the store, but not yet out of every file: ");
+                if *month > 0 {
+                    out.push_str(Error::DamagedArchive(*month).message().as_str());
+                } else {
+                    out.push_str(format!("{:?}", kind).as_str());
+                }
+                out.push_str(". The next write tries again, and until then nothing else is written");
+                out
+            }
             Error::BadFile => String::from("the file's name has to be one line of 1 to 256 bytes"),
             Error::BadExport(id) => with_number("the export isn't as Moult wrote it, somewhere after #", *id),
             Error::TooMuch => String::from(
@@ -160,6 +176,16 @@ impl Error {
 /// Why not, and which record stands in the way.
 fn denial(why: Why) -> String {
     let mut out = String::new();
+    match why {
+        Why::Replaced { id, by } => {
+            if by == id {
+                out.push_str(with_number("#", id).as_str());
+                out.push_str(": this record was withdrawn");
+                return out;
+            }
+        }
+        _ => {}
+    }
     if why.id() != 0 {
         out.push_str(with_number("#", why.id()).as_str());
         out.push_str(": ");
@@ -906,6 +932,26 @@ fn move_texts(
 /// Takes the texts that were purged out of the archive's files, and out of the
 /// store's own log by a new snapshot. Only then is the purge crossed off.
 #[unconfined]
+fn finish_own_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View) -> Result<(), Error> {
+    finish_purge(dir, writer, view).map_err(|why| match why {
+        Error::DamagedArchive(month) => Error::Unfinished { kind: io::ErrorKind::InvalidData, month },
+        Error::Io(kind) => Error::Unfinished { kind, month: 0 },
+        _ => Error::Unfinished { kind: io::ErrorKind::Other, month: 0 },
+    })
+}
+
+/// Makes a folder that only this account can read, unless it is there.
+#[unconfined]
+fn private_folder(dir: &str) -> Result<(), Error> {
+    let known = fs::metadata(dir).is_ok();
+    fs::create_dir_all(dir).map_err(|why| Error::Io(why.kind()))?;
+    if known {
+        return Ok(());
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|why| Error::Io(why.kind()))
+}
+
+#[unconfined]
 fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View) -> Result<(), Error> {
     let ids = ids_in(writer.state(), PURGING)?;
     if ids.is_empty() {
@@ -936,6 +982,7 @@ impl Notes {
     /// Makes a store in `dir`, and the folder too if need be.
     #[unconfined]
     pub fn create(dir: &str) -> Result<Notes, Error> {
+        private_folder(dir)?;
         let mut store = match Store::create(dir, &schema(), patience()) {
             Ok(store) => store,
             Err(StoreError::Exists) => {
@@ -1249,6 +1296,7 @@ impl Notes {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
+        finish_purge(self.dir.as_str(), &mut writer, &self.view)?;
         let by = asker(&self.view.names, channel, author);
         let heads = sign(by, self.view.heads.as_slice(), ids.as_slice()).map_err(|why| Error::Denied(why))?;
         let mut batch = Batch::new();
@@ -1281,7 +1329,7 @@ impl Notes {
         self.view.heads = heads;
         rules::publish(self.dir.as_str(), writer.state(), &self.view);
         self.view.index_again(writer.state(), &changed)?;
-        finish_purge(self.dir.as_str(), &mut writer, &self.view)
+        finish_own_purge(self.dir.as_str(), &mut writer, &self.view)
     }
 
     /// Takes a piece of text, such as a password, out of a record and leaves the
@@ -1316,7 +1364,7 @@ impl Notes {
         writer.commit(&batch).map_err(refusal)?;
         // The index still has the words that were taken out.
         self.view.finder = None;
-        finish_purge(self.dir.as_str(), &mut writer, &self.view)
+        finish_own_purge(self.dir.as_str(), &mut writer, &self.view)
     }
 
     /// Whether something was purged and is not yet out of every file.
@@ -1361,6 +1409,7 @@ impl Notes {
     /// again, in one piece, whatever is written to this one meanwhile.
     #[unconfined]
     pub fn copy_to(&self, dir: &str) -> Result<(), Error> {
+        private_folder(dir)?;
         self.store.copy_to(dir, patience()).map_err(refusal)?;
         archive::copy(self.dir.as_str(), dir)
     }
@@ -1423,10 +1472,12 @@ impl Notes {
             return Ok((ids, files));
         }
         for head in self.view.heads.iter() {
-            if let Some(body) = self.get(head.id)?.and_then(|note| note.body) {
-                if without(&body, what).is_some() {
-                    ids.push(head.id);
-                }
+            let Some(note) = self.get(head.id)? else {
+                continue;
+            };
+            let named = [&note.author, &note.scope, &note.key, &note.to].iter().any(|name| name.contains(what));
+            if named || note.body.is_some_and(|body| without(&body, what).is_some()) {
+                ids.push(head.id);
             }
         }
         for name in files_in(self.dir.as_str())? {

@@ -23,9 +23,11 @@ const CONTEXT: &str = r#"{"type":"object","properties":{"task":{"type":"string",
 
 const GET: &str = r#"{"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer"}}},"required":["ids"],"additionalProperties":false}"#;
 
-const FORGET: &str = r#"{"type":"object","properties":{"apply":{"type":"boolean","description":"Without it, only shows what would go."},"sign":{"type":"string","description":"An imported file of yours whose rules, facts and open promises you have recorded: its notes may then go."}},"additionalProperties":false}"#;
+const FORGET: &str = r#"{"type":"object","properties":{"apply":{"type":"boolean","description":"Without it, only shows what would go."},"sign":{"type":"string","description":"An imported file of yours whose rules, facts and open promises you have recorded: its notes may then go. Done at once, also without apply, and for good."}},"additionalProperties":false}"#;
 
-const UPDATE: &str = r#"{"type":"object","properties":{"id":{"type":"integer"},"action":{"type":"string","enum":["close","withdraw","restore"],"description":"close: promise kept or question answered. withdraw: your note was wrong. restore: back from the archive."}},"required":["id","action"],"additionalProperties":false}"#;
+const UPDATE: &str = r#"{"type":"object","properties":{"id":{"type":"integer"},"action":{"type":"string","enum":["close","withdraw","restore"],"description":"close: promise kept or question answered. withdraw: your note was wrong; this can't be undone. restore: back from the archive."}},"required":["id","action"],"additionalProperties":false}"#;
+
+const LEFT_OUT: &str = "\nSomething in it looked like a password or a key and was left out. Say where it is kept, never what it is.";
 
 /// The tools over the store in one folder.
 #[derive(Drop)]
@@ -74,11 +76,25 @@ impl Moult {
             None => {
                 let mut notes = Notes::open(self.dir.as_str()).map_err(|why| why.message())?;
                 // What sessions wrote while the store was damaged.
-                let waited = notes.replay(now()).map_err(|why| why.message())?;
-                if waited.refused > 0 {
-                    self.notice = String::from("Notes that waited for the store's repair were refused and are in its folder `queue`: ");
-                    self.notice.push_str(decimal(waited.refused).as_str());
-                    self.notice.push_str(". Tell the user.\n");
+                match notes.replay(now()) {
+                    Ok(waited) => {
+                        if waited.refused > 0 {
+                            self.notice.push_str("Notes that waited for the store's repair were refused and are in its folder `queue`: ");
+                            self.notice.push_str(decimal(waited.refused).as_str());
+                            self.notice.push_str(". Tell the user.\n");
+                        }
+                        if waited.unreadable > 0 {
+                            self.notice.push_str("Files in the store's folder `queue` can't be read, or not to their end: ");
+                            self.notice.push_str(decimal(waited.unreadable).as_str());
+                            self.notice.push_str(". Notes that sessions wrote are in them. Tell the user.\n");
+                        }
+                    }
+                    // They wait on, and the store can be read all the same.
+                    Err(why) => {
+                        self.notice.push_str("Notes that wait in the store's folder `queue` can't be stored: ");
+                        self.notice.push_str(why.message().as_str());
+                        self.notice.push_str(". Tell the user.\n");
+                    }
                 }
                 // A crash may have left the hooks' file behind. The next write tries again.
                 let _ = notes.republish();
@@ -172,10 +188,14 @@ impl Moult {
                 if !self.is_damaged() {
                     return Err(why);
                 }
-                Notes::queue(self.dir.as_str(), &draft).map_err(|why| why.message())?;
-                return Ok(String::from(
-                    "THE STORE IS DAMAGED. This note waits on disk without an id and is stored once the store is repaired. Tell the user to run `moult doctor`.",
-                ));
+                let blanked = Notes::queue(self.dir.as_str(), &draft).map_err(|why| why.message())?;
+                let mut out = String::from(
+                    "THE STORE IS DAMAGED. This note waits on disk without an id. Once the store is repaired it is stored, unless it is refused then. Tell the user to run `moult doctor`.",
+                );
+                if blanked {
+                    out.push_str(LEFT_OUT);
+                }
+                return Ok(out);
             }
         };
         let saved = match notes.remember(draft, time) {
@@ -193,7 +213,7 @@ impl Moult {
             out.push_str(decimal(id).as_str());
         }
         if saved.blanked {
-            out.push_str("\nSomething in it looked like a password or a key and was left out. Say where it is kept, never what it is.");
+            out.push_str(LEFT_OUT);
         }
         // The note is stored, so nothing that fails from here on is an error.
         let near = notes.similar(saved.id).unwrap_or(Vec::new());
@@ -330,10 +350,29 @@ fn forget_own(notes: &mut Notes, author: &str, arguments: &Json, time: u64) -> R
     let file = text_of(arguments, "sign");
     if !file.is_empty() {
         let signed = notes.sign_file(Trust::Agent, author, file, time)?;
+        if signed == 0 {
+            out.push_str("No imported notes of yours wait for a sign-off under this name. ");
+        }
         out.push_str("Signed off: ");
         out.push_str(decimal(signed).as_str());
         out.push_str("\n");
+        // That is done, whatever comes of the rest.
+        match put_away(notes, author, arguments, time) {
+            Ok(rest) => out.push_str(rest.as_str()),
+            Err(why) => {
+                out.push_str("Nothing was archived: ");
+                out.push_str(why.message().as_str());
+            }
+        }
+        return Ok(out);
     }
+    put_away(notes, author, arguments, time)
+}
+
+/// Shows or puts away what this session wrote and may go.
+#[unconfined]
+fn put_away(notes: &mut Notes, author: &str, arguments: &Json, time: u64) -> Result<String, Error> {
+    let mut out = String::new();
     if is_set(arguments, "apply") {
         let gone = notes.forget(author, time)?;
         out.push_str("Archived: ");
@@ -482,12 +521,12 @@ impl Tools for Moult {
     }
 }
 
-fn add(server: &mut Server, made: Result<Tool, RegisterError>, reads: bool) -> bool {
+fn add(server: &mut Server, made: Result<Tool, RegisterError>, reads: bool, destroys: bool) -> bool {
     match made {
         Ok(tool) => {
             let hints = Annotations {
                 read_only: Some(reads),
-                destructive: Some(false),
+                destructive: Some(destroys),
                 idempotent: Some(reads),
                 open_world: Some(false),
             };
@@ -511,12 +550,12 @@ pub fn server() -> Option<Server> {
     let get = Tool::from_schema_text("moult_get", "Read whole notes by id.", GET);
     let update = Tool::from_schema_text("moult_update", "Close a promise or question, take back a note of your own, or restore one.", UPDATE);
     let forget = Tool::from_schema_text("moult_forget", "Archive those of your own notes that are safe to forget.", FORGET);
-    let ok = add(&mut server, remember, false)
-        && add(&mut server, search, true)
-        && add(&mut server, context, true)
-        && add(&mut server, get, true)
-        && add(&mut server, update, false)
-        && add(&mut server, forget, false);
+    let ok = add(&mut server, remember, false, false)
+        && add(&mut server, search, true, false)
+        && add(&mut server, context, true, false)
+        && add(&mut server, get, true, false)
+        && add(&mut server, update, false, true)
+        && add(&mut server, forget, false, false);
     if ok { Some(server) } else { None }
 }
 

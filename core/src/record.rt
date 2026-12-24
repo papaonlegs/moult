@@ -169,6 +169,8 @@ pub enum Refusal {
     NoDenialHere,
     NoCoversHere,
     TooManyLinks,
+    /// A name looks like a password or a key, and names can't be purged.
+    SecretName,
 }
 
 impl Refusal {
@@ -191,6 +193,7 @@ impl Refusal {
             Refusal::NoDenialHere => "only a permission can be denied",
             Refusal::NoCoversHere => "only a summary covers other records",
             Refusal::TooManyLinks => "a record names at most 64 others that it replaces, disputes or covers",
+            Refusal::SecretName => "the author, the scope, the key or the addressee looks like a password or a key of a service",
         }
     }
 }

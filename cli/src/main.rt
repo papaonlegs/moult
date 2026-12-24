@@ -271,6 +271,35 @@ fn remember(given: Vec<String>) -> Result<(), Stop> {
     store(&args, draft)
 }
 
+/// All that the user agrees to with a new note: its text, every option that was
+/// given, and the notes that it takes the place of.
+#[unconfined]
+fn proposed(args: &Args, text: &str) -> Result<String, Stop> {
+    let mut out = String::from(text);
+    for &name in NOTE.iter() {
+        match args.option(name) {
+            Some(value) => {
+                if name != "--dir" {
+                    out.push_str("\n");
+                    out.push_str(name);
+                    out.push_str(" ");
+                    out.push_str(value);
+                }
+            }
+            None => {}
+        }
+    }
+    let replaced = ids(args, "--replaces")?;
+    if !replaced.is_empty() {
+        let notes = open(args)?;
+        for &id in replaced.iter() {
+            out.push_str("\n\nIt takes the place of ");
+            out.push_str(shown(&notes, id)?.as_str());
+        }
+    }
+    Ok(out)
+}
+
 /// A rule, or a permission given or denied: the user's own if the user types a
 /// code, and what a session says that the user said if there is no terminal.
 #[unconfined]
@@ -281,7 +310,7 @@ fn decree(given: Vec<String>, kind: Kind, denies: bool, question: &str) -> Resul
     };
     let mut body = body(&args, text)?;
     body.denies = denies;
-    match ask(question, text) {
+    match ask(question, proposed(&args, text)?.as_str()) {
         Consent::Given => {
             let mut draft = draft(&args, kind, USER, body);
             draft.channel = Trust::User;
@@ -447,7 +476,10 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
     let text = shown(&notes, id)?;
     let gone = match args.option("--text") {
         Some(secret) => {
-            let (channel, author) = who("A piece of this note is destroyed for good:", text.as_str())?;
+            let mut question = text.clone();
+            question.push_str("\nThis piece of it goes:\n");
+            question.push_str(secret);
+            let (channel, author) = who("A piece of this note is destroyed for good:", question.as_str())?;
             notes.blank(channel, author.as_str(), id, secret, now()).map_err(failed)?;
             String::from(secret)
         }
@@ -461,7 +493,7 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
     say("It is out of this note, in the store and its archive. Backups, exports and transcripts made before still have it.\n");
     let (ids, files) = notes.traces(gone.as_str()).map_err(failed)?;
     if !ids.is_empty() {
-        let mut out = String::from("STILL THERE, in other notes:");
+        let mut out = String::from("STILL THERE, in notes or in the names they carry:");
         for &id in ids.iter() {
             out.push_str(" #");
             out.push_str(decimal(id).as_str());
@@ -594,6 +626,26 @@ fn files(given: Vec<String>) -> Result<(), Stop> {
     Ok(())
 }
 
+/// A line that names some notes, if there are any.
+fn push_ids(out: &mut String, what: &str, ids: &Vec<u64>) {
+    if ids.is_empty() {
+        return;
+    }
+    out.push_str(what);
+    for &id in ids.iter() {
+        out.push_str(" #");
+        out.push_str(decimal(id).as_str());
+    }
+    out.push_str("\n");
+}
+
+fn error_of<T: Drop>(result: Result<T, Error>) -> Option<String> {
+    match result {
+        Ok(_) => None,
+        Err(why) => Some(why.message()),
+    }
+}
+
 #[unconfined]
 fn doctor(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir", "--into"]).map_err(Stop::Usage)?;
@@ -602,7 +654,11 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
     }
     let dir = folder(&args)?;
     let notes = Notes::open_anyway(dir.as_str()).map_err(failed)?;
-    if !notes.is_damaged() {
+    let lacking = if notes.is_damaged() { None } else { error_of(notes.summary()) };
+    if !notes.is_damaged() && lacking.is_none() {
+        if args.option("--into").is_some() {
+            return Err(Stop::Failed(String::from("the store is whole, so there is nothing to save; `moult backup` makes a copy")));
+        }
         let mut notes = open(&args)?;
         let done = notes.replay(now()).map_err(failed)?;
         notes.republish().map_err(failed)?;
@@ -616,25 +672,43 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
             out.push_str(decimal(done.refused).as_str());
             out.push_str(" refused and kept in the folder `queue`.\n");
         }
+        if done.unreadable > 0 {
+            out.push_str("Files in the folder `queue` that can't be read, or not to their end: ");
+            out.push_str(decimal(done.unreadable).as_str());
+            out.push_str(".\n");
+        }
         say(out.as_str());
         return Ok(());
     }
-    let mut out = String::from("The store is damaged. It can be read up to its last whole write, of ");
-    out.push_str(date(notes.last_write().map_err(failed)?).as_str());
-    out.push_str(": ");
+    let mut out = match lacking {
+        Some(why) => {
+            let mut out = String::from("The archive of forgotten notes is damaged: ");
+            out.push_str(why.as_str());
+            out.push_str(". Everything else is whole: ");
+            out
+        }
+        None => {
+            let mut out = String::from("The store is damaged. It can be read up to its last whole write, of ");
+            out.push_str(date(notes.last_write().map_err(failed)?).as_str());
+            out.push_str(": ");
+            out
+        }
+    };
     out.push_str(decimal(notes.heads().len() as u64).as_str());
     out.push_str(" notes.\n");
     match args.option("--into") {
         Some(to) => {
-            let later = notes.salvage(to).map_err(failed)?;
+            let saved = notes.salvage(to).map_err(failed)?;
             out.push_str("They are a whole store now in ");
             out.push_str(safe(to, false).as_str());
             out.push_str(".\n");
-            if later > 0 {
+            if saved.later > 0 {
                 out.push_str("Notes found after the damage, in after-damage.md there: ");
-                out.push_str(decimal(later).as_str());
+                out.push_str(decimal(saved.later).as_str());
                 out.push_str(". They are not in that store.\n");
             }
+            push_ids(&mut out, "Earlier notes that were changed after the damage, which that store doesn't know:", &saved.changed);
+            push_ids(&mut out, "Forgotten notes whose text is lost, and which count as purged there:", &saved.lost);
             out.push_str("Compare it with the last backup, then run `moult restore` on the better one at a terminal.\n");
         }
         None => out.push_str("`moult doctor --into FOLDER` saves them; nothing is changed in place.\n"),
@@ -656,11 +730,18 @@ fn export(given: Vec<String>) -> Result<(), Stop> {
 }
 
 /// The hooks of Claude Code. It gives the call on standard input, which only
-/// `tool` needs. None of them fails, because then nobody would see its text.
+/// `tool` needs. None of them fails, because then nobody would see its text, and
+/// with exit code 2 Claude Code would even stop the prompt or the call.
 #[unconfined]
 fn hook(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
-    let dir = folder(&args)?;
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Failed)?;
+    let Ok(dir) = folder(&args) else {
+        // What is printed before a tool call isn't text for the session.
+        if args.only() != Some("tool") {
+            say("MOULT: THIS HOOK ISN'T TOLD WHICH STORE TO READ, so you have not been given the user's rules. Its settings lack MOULT_DIR. Tell the user.\n");
+        }
+        return Ok(());
+    };
     let session = variable("MOULT_SESSION").unwrap_or(String::new());
     let project = variable("MOULT_PROJECT").unwrap_or(String::new());
     let (dir, session, project) = (dir.as_str(), session.as_str(), project.as_str());
@@ -675,7 +756,7 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
                 Err(_) => String::new(),
             }
         }
-        _ => return Err(usage("hook takes one of start, compact, prompt and tool")),
+        _ => return Err(Stop::Failed(String::from("hook takes one of start, compact, prompt and tool"))),
     };
     say(out.as_str());
     Ok(())
@@ -712,7 +793,9 @@ fn status(given: Vec<String>) -> Result<(), Stop> {
     }
     out.push_str(decimal(all as u64).as_str());
     out.push_str(" in all\n\nSessions, and whether they were told the latest of it:\n");
-    let rules = read_rules(dir.as_str()).map_err(failed)?;
+    let Ok(rules) = read_rules(dir.as_str()) else {
+        return Err(Stop::Failed(String::from("the store is there, but its file `rules`, which the hooks read, can't be written or read")));
+    };
     for seen in all_seen(dir.as_str()).map_err(failed)? {
         let scopes = scopes_of(seen.session.as_str(), seen.project.as_str());
         let told = users_ids(rules.notes.as_slice(), scopes.as_slice()) == seen.ids;
@@ -756,7 +839,7 @@ fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
     let mut about = String::from(from);
     about.push_str("/about.md");
     let notes = if std::fs::metadata(about.as_str()).is_ok() {
-        Notes::read_export(from, dir.as_str()).map_err(failed)?
+        Notes::put_export_back(from, dir.as_str(), now()).map_err(failed)?
     } else {
         Notes::put_back(from, dir.as_str(), now()).map_err(failed)?
     };

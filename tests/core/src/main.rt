@@ -242,7 +242,7 @@ fn replacing(t: &mut Tally) {
     t.check(accepted(&decide(amber, &new, &[4], &[], hs), &[4], &[]), "an open record is replaced by another session of its scope");
     let mut elsewhere = new;
     elsewhere.scope = DOCKS;
-    t.check(refused(&decide(amber, &elsewhere, &[4], &[], hs), Why::NotYours(4)), "but not from another scope");
+    t.check(refused(&decide(amber, &elsewhere, &[4], &[], hs), Why::OtherScope(4)), "but not from another scope");
     let mut moved = draft(10, Kind::Fact, birch);
     moved.scope = DOCKS;
     t.check(accepted(&decide(birch, &moved, &[4], &[], hs), &[4], &[]), "its author may move it to another scope");
@@ -912,6 +912,7 @@ fn against_the_slow_version(t: &mut Tally) {
                     Why::NoSuchId(_) => Why::NoSuchId(0),
                     Why::Replaced { id: _, by: _ } => Why::Replaced { id: 0, by: 0 },
                     Why::NotYours(_) => Why::NotYours(0),
+                    Why::OtherScope(_) => Why::OtherScope(0),
                     Why::TrustLower(_) => Why::TrustLower(0),
                     Why::KindDiffers(_) => Why::KindDiffers(0),
                     Why::KeyHeld(_) => Why::KeyHeld(0),
@@ -930,7 +931,7 @@ fn against_the_slow_version(t: &mut Tally) {
     }
     println!("     {} of {} accepted, {} of them replacing something; {} kinds of refusal", yes, rounds, replaced_some, reasons.len());
     t.check(same, "decide accepts what the slow version has nothing against, replaces the same ids, and refuses for a reason that it names");
-    t.check(yes > 1500 && replaced_some > 300 && reasons.len() == 12, "control: many were accepted, many replaced something, and all twelve refusals were seen");
+    t.check(yes > 1500 && replaced_some > 300 && reasons.len() == 13, "control: many were accepted, many replaced something, and all thirteen refusals were seen");
 
     // the planner
     let mut plans = true;

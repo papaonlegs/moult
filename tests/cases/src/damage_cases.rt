@@ -82,7 +82,7 @@ fn cases(t: &mut Tally, base: &str) -> Result<(), Error> {
 
     let to = path(dir, "-saved");
     let _ = fs::remove_dir_all(to.as_str());
-    t.check(notes.salvage(to.as_str())? == 2, "two notes are found after the damage");
+    t.check(notes.salvage(to.as_str())?.later == 2, "two notes are found after the damage");
     let mut saved = Notes::open(to.as_str())?;
     t.check(saved.heads().len() == 3 && saved.get(2)?.and_then(|n| n.body).is_some_and(|b| b.text == "The gate may be opened."), "what was saved is a whole store");
     let after = fs::read_to_string(path(to.as_str(), "/after-damage.md").as_str()).unwrap_or(String::new());
@@ -96,15 +96,15 @@ fn cases(t: &mut Tally, base: &str) -> Result<(), Error> {
     // Repaired, here by putting the true bytes back.
     let _ = fs::write(path(dir, "/store.log").as_str(), whole.as_slice());
     let mut notes = Notes::open(dir)?;
-    t.check(notes.replay(TIME + 400)? == Replayed { stored: 1, refused: 1 }, "after a repair, what waited is stored, and what can't be is kept");
+    t.check(notes.replay(TIME + 400)? == Replayed { stored: 1, refused: 1, unreadable: 0 }, "after a repair, what waited is stored, and what can't be is kept");
     let last = notes.get(7)?;
     t.check(last.is_some_and(|n| n.head.trust == Trust::Reported && n.author == "quiet-heron" && n.head.kind == Kind::Rule), "as the note that it would have been");
-    t.check(notes.replay(TIME + 400)? == Replayed { stored: 0, refused: 0 } && notes.heads().len() == 7, "once");
+    t.check(notes.replay(TIME + 400)? == Replayed { stored: 0, refused: 0, unreadable: 0 } && notes.heads().len() == 7, "once");
     let mut late = note(Kind::Fact, "The buoy is adrift.");
     late.author = String::from("quiet-heron");
     Notes::queue(dir, &late)?;
     let _ = notes.replay(TIME + 401)?;
-    t.check(notes.replay(TIME + 402)? == Replayed { stored: 0, refused: 0 } && notes.heads().len() == 8, "once too if none was refused");
+    t.check(notes.replay(TIME + 402)? == Replayed { stored: 0, refused: 0, unreadable: 0 } && notes.heads().len() == 8, "once too if none was refused");
     let mut lost = note(Kind::Fact, "The pilot is ill.");
     lost.body.disputes.push(77);
     Notes::queue(dir, &lost)?;

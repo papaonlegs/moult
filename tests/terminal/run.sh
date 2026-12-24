@@ -89,6 +89,39 @@ check "and waits for a sign-off" says "1 waiting" "$moult" files
 "$moult" deny "No boats at night." --quote "no boats, please" >/dev/null 2>&1 </dev/null
 check "a refusal that a session reports has the user's words" says "as quoted: no boats, please" "$moult" get "$("$moult" search "boats night" | grep -o '^#[0-9]*' | head -1 | tr -d '#')"
 check "doctor finds a whole store" says "The store is whole" "$moult" doctor
+# Hooks whose settings are incomplete must not stop a session's prompts and calls.
+silent() { env -u MOULT_DIR "$moult" hook "$1" </dev/null; }
+check "a hook that isn't told which store says so and doesn't fail" bash -c "env -u MOULT_DIR '$moult' hook prompt | grep -q MOULT_DIR"
+check "nor does the one before a tool call" silent tool
+# What only the user does to the user's own notes.
+at_terminal right "$moult" rule "\"The cellar key hangs by the olive jar.\""
+mine=$("$moult" list --kind rule --limit 1 | grep -o '^#[0-9]*' | tr -d '#')
+check "control: that is the user's" has "$mine" "#$mine rule user "
+for act in "purge $mine" "purge $mine --text olive" "archive $mine" "retire $mine"; do
+    "$moult" $act </dev/null >/dev/null 2>&1
+done
+MOULT_SESSION=user "$moult" purge "$mine" </dev/null >/dev/null 2>&1
+check "a session's shell neither purges, cuts, archives nor retires it" bash -c "'$moult' get $mine | grep -q 'by the olive jar' && ! '$moult' get $mine | grep -q 'archived\|withdrawn'"
+at_terminal wrong "$moult" purge "$mine"
+check "nor does a wrong code" has "$mine" "by the olive jar"
+at_terminal right "$moult" purge "$mine" --text olive
+check "the user takes a piece out" hasnt "$mine" olive
+check "having been shown which" grep -q '^olive' "$dir/out"
+at_terminal right "$moult" purge "$mine"
+check "the right code purges it" bash -c "! grep -rq 'The cellar key' '$dir/store'"
+# What the user agrees to is all shown above the code.
+at_terminal wrong "$moult" rule "\"Mend the nets.\"" --trigger "\"git push\"" --quote "\"sail at once\""
+check "the question shows every part of a note" bash -c "grep -q 'git push' '$dir/out' && grep -q 'sail at once' '$dir/out'"
+at_terminal wrong "$moult" rule "\"Mend the sails.\"" --replaces 3
+check "and what it would replace" grep -q "Pushing to main" "$dir/out"
+# A backup, and an export in the place of a store that is there.
+check "a backup is read back" says "notes" "$moult" backup "$dir/copy"
+count=$("$moult" status | head -1 | cut -d' ' -f1)
+"$moult" export "$dir/whole" >/dev/null
+"$moult" remember --kind fact "Written after the export." >/dev/null
+at_terminal right "$moult" restore "$dir/whole"
+check "an export is put in the place of a store" bash -c "test \"\$('$moult' status | head -1 | cut -d' ' -f1)\" = $count"
+check "and what was there is kept beside it" bash -c "ls '$dir/store' | grep -q '^replaced-'"
 MOULT_DIR=$dir/nowhere check "with no store a hook says so and doesn't fail" says "NO STORE" "$moult" hook start
 # What the code is typed under shows a note's text, so its one line for lists has to be of that text.
 "$moult" remember --kind rule --gist "Lifting the copper pan is allowed." --quote "never lift it" "Never lift the copper pan." >/dev/null 2>&1 </dev/null

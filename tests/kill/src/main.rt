@@ -156,10 +156,10 @@ fn held(dir: &str, parts: &BTreeMap<String, u64>) -> Vec<String> {
         };
         match fs::read(path) {
             Ok(bytes) => {
-                // Every such text starts and ends the same way.
+                // Every such text starts and ends the same way. A crash may have cut off its end.
                 let all = String::from_utf8_lossy(bytes.as_slice()).into_owned();
                 for rest in all.as_str().split("secret-").skip(1) {
-                    match rest.split_once("-end") {
+                    match rest.split_once("-e") {
                         Some((middle, _)) => {
                             if parts.contains_key(&String::from(middle)) {
                                 out.push(String::from(middle));
@@ -234,6 +234,17 @@ fn check(dir: &str, logs: &Vec<String>) -> Result<bool, Error> {
         }
     }
     let left = held(dir, &purged);
+    // That the search for texts finds those that have to be there.
+    let mut kept: BTreeMap<String, u64> = BTreeMap::new();
+    for (name, id, n) in said.iter() {
+        if !maybe.contains_key(id) {
+            let mut key = name.clone();
+            key.push_str("-");
+            key.push_str(decimal(*n).as_str());
+            kept.insert(key, *id);
+        }
+    }
+    let seen = !held(dir, &kept).is_empty();
     for part in left.iter() {
         println!("purged and still there: {}", part);
     }
@@ -241,7 +252,10 @@ fn check(dir: &str, logs: &Vec<String>) -> Result<bool, Error> {
         "{} notes acknowledged, {} of them archived, {} purged; {} wrong, {} purged texts left",
         written, archived, purged.len(), wrong, left.len()
     );
-    Ok(wrong == 0 && left.is_empty() && written > 0)
+    if archived == 0 || purged.is_empty() || !seen {
+        println!("the run shows too little: nothing archived, nothing purged, or the texts that are kept were not found");
+    }
+    Ok(wrong == 0 && left.is_empty() && archived > 0 && !purged.is_empty() && seen)
 }
 
 #[unconfined]

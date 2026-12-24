@@ -108,12 +108,11 @@ fn is_length_wrong(tail: &[u8]) -> bool {
     false
 }
 
-/// One month's file. Its end may be torn, as a crash leaves it; anything else
-/// that is wrong with it is damage, and an error.
+/// Whether nothing is wrong with a file that was read, but that its end may be
+/// torn, as a crash leaves it.
 #[unconfined]
-fn whole(path: &str, month: u64) -> Result<Recovered, Error> {
-    let log = read_log(path).map_err(io_error)?;
-    let sound = match log.stopped {
+pub fn is_sound(path: &str, log: &Recovered) -> Result<bool, Error> {
+    Ok(match log.stopped {
         Stopped::Clean => true,
         Stopped::TornTail => {
             let bytes = fs::read(path).map_err(io_error)?;
@@ -124,8 +123,14 @@ fn whole(path: &str, month: u64) -> Result<Recovered, Error> {
         }
         Stopped::Corrupt => false,
         Stopped::TooLong => false,
-    };
-    if sound { Ok(log) } else { Err(Error::DamagedArchive(month)) }
+    })
+}
+
+/// One month's file, or an error if it is damaged.
+#[unconfined]
+fn whole(path: &str, month: u64) -> Result<Recovered, Error> {
+    let log = read_log(path).map_err(io_error)?;
+    if is_sound(path, &log)? { Ok(log) } else { Err(Error::DamagedArchive(month)) }
 }
 
 /// Every text in one month's file, in the order they came. A month with no file
@@ -133,20 +138,21 @@ fn whole(path: &str, month: u64) -> Result<Recovered, Error> {
 /// something is still in the store.
 #[unconfined]
 pub fn read(dir: &str, month: u64) -> Result<Vec<(u64, Vec<u8>)>, Error> {
-    let log = whole(file(dir, month).as_str(), month)?;
+    texts_in(&whole(file(dir, month).as_str(), month)?).ok_or(Error::DamagedArchive(month))
+}
+
+/// The texts of the records that could be read, or `None` if one has no id.
+fn texts_in(log: &Recovered) -> Option<Vec<(u64, Vec<u8>)>> {
     let mut out: Vec<(u64, Vec<u8>)> = Vec::new();
     for record in log.records.iter() {
-        if record.len() < 8 {
-            return Err(Error::DamagedArchive(month));
-        }
-        let (id, body) = record.as_slice().split_at(8);
+        let (id, body) = record.as_slice().split_at_checked(8)?;
         let mut n: u64 = 0;
         for &byte in id.iter() {
             n = (n << 8) | (byte as u64);
         }
         out.push((n, body.to_vec()));
     }
-    Ok(out)
+    Some(out)
 }
 
 fn record(id: u64, body: &[u8]) -> Vec<u8> {
@@ -191,7 +197,8 @@ pub fn add(dir: &str, month: u64, texts: &Vec<(u64, Vec<u8>)>) -> Result<(), Err
 }
 
 /// Writes every month's file anew that has a text of one of these records, and
-/// leaves those texts out. A file that a crash left half written goes too.
+/// leaves those texts out. So it does with one whose end is torn, because what
+/// stands there may be one of them. A file that a crash left half written goes too.
 #[unconfined]
 pub fn drop_all(dir: &str, ids: &Vec<u64>) -> Result<(), Error> {
     let place = folder(dir);
@@ -207,8 +214,9 @@ pub fn drop_all(dir: &str, ids: &Vec<u64>) -> Result<(), Error> {
             }
         }
         let mut kept: Vec<Vec<u8>> = Vec::new();
-        let mut found = false;
-        for (id, body) in read(dir, month)?.iter() {
+        let log = whole(path.as_str(), month)?;
+        let mut found = log.stopped != Stopped::Clean;
+        for (id, body) in texts_in(&log).ok_or(Error::DamagedArchive(month))?.iter() {
             if ids.contains(id) {
                 found = true;
             } else {
@@ -231,6 +239,21 @@ pub fn drop_all(dir: &str, ids: &Vec<u64>) -> Result<(), Error> {
 pub fn copy(from: &str, to: &str) -> Result<(), Error> {
     for month in months(from)? {
         let texts = read(from, month)?;
+        if !texts.is_empty() {
+            add(to, month, &texts)?;
+        }
+    }
+    Ok(())
+}
+
+/// The same for an archive that may be damaged: what can be read of each file.
+#[unconfined]
+pub fn copy_readable(from: &str, to: &str) -> Result<(), Error> {
+    for month in months(from)? {
+        let Ok(log) = read_log(file(from, month).as_str()) else {
+            continue;
+        };
+        let texts = texts_in(&log).unwrap_or(Vec::new());
         if !texts.is_empty() {
             add(to, month, &texts)?;
         }

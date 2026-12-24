@@ -3,6 +3,7 @@
 use crate::decide::find;
 use crate::head::{Head, Origin, Place, Trust};
 use crate::names::Names;
+use crate::secret::cleaned;
 use crate::record::{Body, Kind, Refusal, USER, check_body, is_line, is_name, MAX_NAME_BYTES};
 
 /// What somebody wants to have stored. The store gives it an id.
@@ -84,6 +85,11 @@ pub fn check(draft: &Draft) -> Result<(), Refusal> {
     }
     if !draft.body.trigger.is_empty() && (draft.kind != Kind::Rule || !draft.channel.is_user()) {
         return Err(Refusal::NoTriggerHere);
+    }
+    for name in [&draft.author, &draft.scope, &draft.key, &draft.to].iter() {
+        if cleaned(name.as_str()) != **name {
+            return Err(Refusal::SecretName);
+        }
     }
     Ok(())
 }

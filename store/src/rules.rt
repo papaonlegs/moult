@@ -18,7 +18,7 @@ use rattle_store::State;
 use crate::{Error, Notes, View, body_of, patience, refusal};
 
 const RULES: &str = "rules";
-const FORM: &str = "moult rules 1";
+const FORM: &str = "moult rules 2";
 const DAMAGED: &str = "damaged";
 const SEEN: &str = "seen";
 
@@ -77,11 +77,20 @@ fn read_note(bytes: &[u8]) -> Option<Note> {
     Some(Note { head, author, scope, key: String::new(), to, body, disputed_by: Vec::new() })
 }
 
+/// How the file begins: its form and how many records follow, so that one that
+/// was cut between two records isn't read as whole.
+fn beginning(count: usize) -> Vec<u8> {
+    let mut out = String::from(FORM);
+    out.push_str(" ");
+    out.push_str(decimal(count as u64).as_str());
+    out.into_bytes()
+}
+
 /// The bytes of the file for this state, newest record first. Only what has
 /// the user's trust is given with its text.
 fn bytes_for(state: &State, view: &View) -> Result<Vec<u8>, Error> {
     let mut records: Vec<Vec<u8>> = Vec::new();
-    records.push(FORM.as_bytes().to_vec());
+    records.push(beginning(view.heads.iter().filter(|head| is_told(head)).count()));
     for head in view.heads.iter().rev() {
         if !is_told(head) {
             continue;
@@ -175,7 +184,7 @@ pub fn read_rules(dir: &str) -> Result<Rules, Error> {
     let mut first = true;
     for bytes in log.records.iter() {
         if first {
-            if bytes.as_slice() != FORM.as_bytes() {
+            if *bytes != beginning(log.records.len().saturating_sub(1)) {
                 return Err(Error::NotRead);
             }
             first = false;

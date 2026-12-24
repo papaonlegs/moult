@@ -24,6 +24,8 @@ pub enum Why {
     Replaced { id: u64, by: u64 },
     /// The writer may not change the record. A dispute says so without changing it.
     NotYours(u64),
+    /// The record is open, but only to writers who stay in its scope.
+    OtherScope(u64),
     /// The record is trusted more than the writer's channel.
     TrustLower(u64),
     /// A rule or a permission gives way only to one of its own kind.
@@ -57,6 +59,7 @@ impl Why {
             Why::NoSuchId(_) => "no record has this id",
             Why::Replaced { id: _, by: _ } => "this record was replaced already; look at the newer one",
             Why::NotYours(_) => "this record is another session's and is not open; file a dispute instead",
+            Why::OtherScope(_) => "this record is open only to notes of its own scope; give yours the same scope",
             Why::TrustLower(_) => "this record is trusted more than what would replace it",
             Why::KindDiffers(_) => "a rule or a permission is replaced only by one of its own kind, unless the user does it",
             Why::KeyHeld(_) => "a current record holds this key, and it can't be replaced by this writer; file a dispute instead",
@@ -83,6 +86,7 @@ impl Why {
             Why::NoSuchId(id) => id,
             Why::Replaced { id, by: _ } => id,
             Why::NotYours(id) => id,
+            Why::OtherScope(id) => id,
             Why::TrustLower(id) => id,
             Why::KindDiffers(id) => id,
             Why::KeyHeld(id) => id,
@@ -323,7 +327,7 @@ fn objection(writer: Writer, new: &Head, heads: &[Head], id: u64) -> Option<Why>
         return Some(Why::NotYours(id));
     }
     if !in_reach(writer, new, &head) {
-        return Some(Why::NotYours(id));
+        return Some(Why::OtherScope(id));
     }
     if !keeps_trust(writer, new.trust, &head) {
         return Some(Why::TrustLower(id));
