@@ -1,9 +1,258 @@
 //! The `moult` program.
+
 #![targets("x86_64-linux")]
 
+mod args;
+mod sample;
+mod selftest;
+
+use std::io::{self, Write};
+
+use args::{Args, number};
+use moult_core::show::decimal;
+use moult_core::{Kind, Record, State, full, gist_of, line};
+use moult_store::{Error, Notes, now};
+use sample::Dice;
+
+const USAGE: &str = "moult: notes that agents share
+
+  moult init                       make a store
+  moult remember --kind K TEXT     store a note; --gist G gives its one line
+  moult search QUERY               list the best matches; --limit N, 10 if left out
+  moult get ID                     print a whole note
+  moult mcp                        serve the tools on standard input and output
+  moult selftest                   check this program in a temporary folder
+  moult gen --bytes N              add about N bytes of made-up notes
+
+The store is the folder in --dir, or else in MOULT_DIR. The author of a note is
+MOULT_SESSION, or \"terminal\" if that isn't set. The kinds: rule, permission,
+promise, question, correction, decision, fact, pointer, status, log, summary.
+";
+
+/// Why a command stopped.
+#[derive(Drop)]
+enum Stop {
+    /// It was asked for in a way that makes no sense.
+    Usage(String),
+    /// It was tried, and failed.
+    Failed(String),
+}
+
+#[total]
+fn usage(text: &str) -> Stop {
+    Stop::Usage(String::from(text))
+}
+
+fn failed(why: Error) -> Stop {
+    Stop::Failed(why.message())
+}
+
+/// Prints without a panic when nobody reads, as in `moult search .. | head -1`.
 #[unconfined]
-#[partial]
+pub fn say(text: &str) {
+    let _ = io::stdout().write_all(text.as_bytes());
+}
+
+#[unconfined]
+fn complain(text: &str) {
+    let mut out = String::from("moult: ");
+    out.push_str(text);
+    out.push_str("\n");
+    let _ = io::stderr().write_all(out.as_bytes());
+}
+
+fn variable(name: &str) -> Option<String> {
+    match std::env::var(name) {
+        Ok(value) => {
+            if value.is_empty() { None } else { Some(value) }
+        }
+        Err(_) => None,
+    }
+}
+
+fn folder(args: &Args) -> Result<String, Stop> {
+    match args.option("--dir") {
+        Some(dir) => Ok(String::from(dir)),
+        None => variable("MOULT_DIR").ok_or(usage("say which store: --dir FOLDER, or set MOULT_DIR")),
+    }
+}
+
+#[unconfined]
+fn open(args: &Args) -> Result<Notes, Stop> {
+    Notes::open(folder(args)?.as_str()).map_err(failed)
+}
+
+#[unconfined]
+fn say_id(id: u64) {
+    let mut out = String::from("#");
+    out.push_str(decimal(id).as_str());
+    out.push_str("\n");
+    say(out.as_str());
+}
+
+#[unconfined]
+fn init(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    if !args.rest.is_empty() {
+        return Err(usage("init takes only --dir"));
+    }
+    Notes::create(folder(&args)?.as_str()).map_err(failed)?;
+    Ok(())
+}
+
+#[unconfined]
+fn remember(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir", "--kind", "--gist"]).map_err(Stop::Usage)?;
+    let Some(text) = args.only() else {
+        return Err(usage("remember takes one text; put it in quotes"));
+    };
+    let Some(kind) = Kind::from_name(args.option("--kind").unwrap_or("")) else {
+        return Err(usage("say what kind of note it is with --kind"));
+    };
+    let gist = match args.option("--gist") {
+        Some(gist) => String::from(gist),
+        None => gist_of(text),
+    };
+    let record = Record {
+        id: 0,
+        kind,
+        state: State::Live,
+        recorded: now(),
+        author: variable("MOULT_SESSION").unwrap_or(String::from("terminal")),
+        scope: String::from("shared"),
+        gist,
+        text: String::from(text),
+        replaces: Vec::new(),
+    };
+    say_id(open(&args)?.remember(record).map_err(failed)?);
+    Ok(())
+}
+
+#[unconfined]
+fn search(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir", "--limit"]).map_err(Stop::Usage)?;
+    let Some(query) = args.only() else {
+        return Err(usage("search takes one query; put it in quotes"));
+    };
+    let limit = match args.option("--limit") {
+        Some(text) => match number(text) {
+            Some(n) => {
+                if n < 1 || n > 1000 {
+                    return Err(usage("--limit is 1 to 1000"));
+                }
+                n as usize
+            }
+            None => return Err(usage("--limit takes a number")),
+        },
+        None => 10,
+    };
+    let time = now();
+    for record in open(&args)?.search(query, limit).map_err(failed)? {
+        let mut out = line(&record, time);
+        out.push_str("\n");
+        say(out.as_str());
+    }
+    Ok(())
+}
+
+#[unconfined]
+fn get(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let Some(id) = args.only().and_then(|text| number(text.strip_prefix("#").unwrap_or(text))) else {
+        return Err(usage("get takes one id"));
+    };
+    match open(&args)?.get(id).map_err(failed)? {
+        Some(record) => {
+            say(full(&record).as_str());
+            Ok(())
+        }
+        None => Err(failed(Error::NoSuchNote(id))),
+    }
+}
+
+#[unconfined]
+fn mcp(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    if moult_mcp::serve(folder(&args)?.as_str(), variable("MOULT_SESSION")) {
+        Ok(())
+    } else {
+        Err(Stop::Failed(String::from("the other end stopped listening")))
+    }
+}
+
+#[unconfined]
+fn generate(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir", "--bytes"]).map_err(Stop::Usage)?;
+    let Some(wanted) = args.option("--bytes").and_then(number) else {
+        return Err(usage("gen takes --bytes N"));
+    };
+    let mut notes = open(&args)?;
+    let mut dice = Dice::new();
+    let mut time: u64 = 1767225600;
+    let mut made: u64 = 0;
+    let mut last: u64 = 0;
+    while made < wanted {
+        let mut records: Vec<Record> = Vec::new();
+        for _ in 0..256 {
+            if made < wanted {
+                let record = dice.note(time);
+                made = made.saturating_add(record.text.len() as u64);
+                time = time.saturating_add(60);
+                records.push(record);
+            }
+        }
+        last = notes.remember_all(records).map_err(failed)?;
+    }
+    let mut out = String::from("last id #");
+    out.push_str(decimal(last).as_str());
+    out.push_str(", bytes of text ");
+    out.push_str(decimal(made).as_str());
+    out.push_str("\n");
+    say(out.as_str());
+    Ok(())
+}
+
+#[unconfined]
+fn run() -> Result<(), Stop> {
+    let mut given = match std::env::try_args() {
+        Ok(given) => given,
+        Err(_) => return Err(usage("the arguments have to be UTF-8")),
+    };
+    let _program = given.next();
+    let Some(command) = given.next() else {
+        return Err(usage("no command"));
+    };
+    let rest: Vec<String> = given.collect();
+    match command.as_str() {
+        "init" => init(rest),
+        "remember" => remember(rest),
+        "search" => search(rest),
+        "get" => get(rest),
+        "mcp" => mcp(rest),
+        "gen" => generate(rest),
+        "selftest" => {
+            if selftest::run() { Ok(()) } else { Err(Stop::Failed(String::from("selftest failed"))) }
+        }
+        "help" | "--help" => {
+            say(USAGE);
+            Ok(())
+        }
+        _ => Err(usage("no such command")),
+    }
+}
+
+#[unconfined]
 fn main() -> u8 {
-    println!("moult {}", moult_core::format_number());
-    0
+    match run() {
+        Ok(()) => 0,
+        Err(Stop::Failed(why)) => {
+            complain(why.as_str());
+            1
+        }
+        Err(Stop::Usage(why)) => {
+            complain(why.as_str());
+            complain("`moult help` lists the commands");
+            2
+        }
+    }
 }

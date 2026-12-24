@@ -1,0 +1,93 @@
+//! `moult selftest`: whether this program works on this machine.
+
+use std::fs;
+
+use moult_core::show::decimal;
+use moult_core::{Kind, Record, State, gist_of};
+use moult_store::{Error, Notes};
+
+use crate::say;
+
+#[derive(Drop)]
+struct Checks {
+    passed: bool,
+}
+
+impl Checks {
+    #[unconfined]
+    fn check(&mut self, ok: bool, what: &str) {
+        say(if ok { "ok   " } else { "FAIL " });
+        say(what);
+        say("\n");
+        self.passed = self.passed && ok;
+    }
+}
+
+fn note(kind: Kind, text: &str) -> Record {
+    Record {
+        id: 0,
+        kind,
+        state: State::Live,
+        recorded: 1767225600,
+        author: String::from("selftest"),
+        scope: String::from("shared"),
+        gist: gist_of(text),
+        text: String::from(text),
+        replaces: Vec::new(),
+    }
+}
+
+const TEXTS: [&str; 3] = [
+    "The copper kettle is in the cedar cellar.",
+    "Water the lemon-tree every third morning.",
+    "The lantern by the bridge needs a new candle.",
+];
+
+#[unconfined]
+fn checks(all: &mut Checks, dir: &str) -> Result<(), Error> {
+    all.check(Notes::open(dir).err() == Some(Error::NoStore), "opening a folder with no store is refused");
+    {
+        let mut notes = Notes::create(dir)?;
+        all.check(notes.remember(note(Kind::Fact, TEXTS[0]))? == 1, "the first note is #1");
+        all.check(notes.remember(note(Kind::Rule, TEXTS[1]))? == 2, "the second is #2");
+        all.check(notes.remember(note(Kind::Promise, TEXTS[2]))? == 3, "the third is #3");
+    }
+    all.check(Notes::create(dir).err() == Some(Error::Exists), "making a second store there is refused");
+    let notes = Notes::open(dir)?;
+    all.check(notes.all_live()?.len() == 3, "all three are there after a reopen");
+    let same = match notes.get(2)? {
+        Some(found) => found.text.as_str() == TEXTS[1] && found.kind == Kind::Rule && found.author.as_str() == "selftest",
+        None => false,
+    };
+    all.check(same, "a note reads back as it was written");
+    all.check(notes.get(4)?.is_none(), "an id nobody has finds nothing");
+    let found = notes.search("lemon tree", 10)?;
+    all.check(found.len() == 1 && found.first().map(|hit| hit.id) == Some(2), "search finds the right note");
+    all.check(notes.search("zeppelin", 10)?.is_empty(), "search for a word nobody used finds nothing");
+    Ok(())
+}
+
+#[unconfined]
+pub fn run() -> bool {
+    let mut dir = match std::env::var("TMPDIR") {
+        Ok(set) => {
+            if set.is_empty() { String::from("/tmp") } else { set }
+        }
+        Err(_) => String::from("/tmp"),
+    };
+    dir.push_str("/moult-selftest-");
+    dir.push_str(decimal(std::process::id() as u64).as_str());
+    let mut all = Checks { passed: true };
+    // `create_dir` refuses a folder that is there, so what gets deleted below is ours.
+    if fs::create_dir(dir.as_str()).is_err() {
+        all.check(false, "a temporary folder could be made");
+        return false;
+    }
+    match checks(&mut all, dir.as_str()) {
+        Ok(()) => {}
+        Err(why) => all.check(false, why.message().as_str()),
+    }
+    all.check(fs::remove_dir_all(dir.as_str()).is_ok(), "the temporary folder is gone");
+    say(if all.passed { "PASS\n" } else { "FAILED\n" });
+    all.passed
+}

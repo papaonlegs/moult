@@ -1,8 +1,199 @@
-//! Moult's MCP server.
+//! Moult's tools for agents: a Model Context Protocol server over `rattle_mcp`.
+//!
+//! Each call opens the store, does its work and closes it, so servers for
+//! several sessions can share one folder. The author of a note is fixed when
+//! the server starts. No tool takes it as an argument.
+
 #![targets("x86_64-linux")]
 
-use mcp_core::{Server, ServerInfo};
+use mcp_core::{Annotations, CallOutcome, Json, RegisterError, Server, ServerInfo, Tool, ToolResult};
+use mcp_io::{CallContext, Tools, serve_stdio};
+use moult_core::show::decimal;
+use moult_core::{Kind, Record, State, full, gist_of, line};
+use moult_store::{Error, Notes, now};
 
-pub fn server() -> Server {
-    Server::new(ServerInfo::new("moult", "0.0.1"))
+pub const VERSION: &str = "0.0.1";
+
+const REMEMBER: &str = r#"{"type":"object","properties":{"kind":{"type":"string","enum":["rule","permission","promise","question","correction","decision","fact","pointer","status","log","summary"],"description":"What the note is. Record an instruction from the user as a rule when you hear it."},"text":{"type":"string","minLength":1,"maxLength":8192,"description":"The note: one fact, rule or promise, at most 8 KB."},"gist":{"type":"string","minLength":1,"maxLength":120,"description":"One line for lists of results. Left out, it is the start of the text."}},"required":["kind","text"],"additionalProperties":false}"#;
+
+const SEARCH: &str = r#"{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":1000,"description":"Words to look for. Notes with all of them come first."},"limit":{"type":"integer","minimum":1,"maximum":50,"default":10}},"required":["query"],"additionalProperties":false}"#;
+
+const GET: &str = r#"{"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer","minimum":1},"minItems":1,"maxItems":20,"description":"Ids from moult_search, without the #."}},"required":["ids"],"additionalProperties":false}"#;
+
+/// The tools over the store in one folder.
+#[derive(Drop)]
+pub struct Moult {
+    dir: String,
+    /// `None` if nobody said whose session this is; then it only reads.
+    author: Option<String>,
+}
+
+impl Moult {
+    pub fn new(dir: &str, author: Option<String>) -> Moult {
+        Moult { dir: String::from(dir), author }
+    }
+
+    #[unconfined]
+    fn remember(&self, arguments: &Json) -> Result<String, String> {
+        let Some(author) = &self.author else {
+            return Err(String::from("this server was started without MOULT_SESSION, so it can't say who wrote a note"));
+        };
+        let Some(kind) = Kind::from_name(text_of(arguments, "kind")) else {
+            return Err(String::from("there is no such kind"));
+        };
+        let text = text_of(arguments, "text");
+        let gist = match arguments.get("gist") {
+            Some(Json::String(given)) => given.clone(),
+            _ => gist_of(text),
+        };
+        let record = Record {
+            id: 0,
+            kind,
+            state: State::Live,
+            recorded: now(),
+            author: author.clone(),
+            scope: String::from("shared"),
+            gist,
+            text: String::from(text),
+            replaces: Vec::new(),
+        };
+        let mut notes = open(self.dir.as_str())?;
+        let id = notes.remember(record).map_err(|why| why.message())?;
+        let mut out = String::from("Remembered as #");
+        out.push_str(decimal(id).as_str());
+        Ok(out)
+    }
+
+    #[unconfined]
+    fn search(&self, arguments: &Json) -> Result<String, String> {
+        let limit = match arguments.get("limit") {
+            Some(Json::Number(n)) => match n.as_i64() {
+                Some(n) => {
+                    if n >= 1 && n <= 50 { n as usize } else { 10 }
+                }
+                None => 10,
+            },
+            _ => 10,
+        };
+        let notes = open(self.dir.as_str())?;
+        let found = notes.search(text_of(arguments, "query"), limit).map_err(|why| why.message())?;
+        if found.is_empty() {
+            return Ok(String::from("No note matches."));
+        }
+        let time = now();
+        let mut out = String::new();
+        for record in found.iter() {
+            if !out.is_empty() {
+                out.push_str("\n");
+            }
+            out.push_str(line(record, time).as_str());
+        }
+        Ok(out)
+    }
+
+    #[unconfined]
+    fn get(&self, arguments: &Json) -> Result<String, String> {
+        let notes = open(self.dir.as_str())?;
+        let mut out = String::new();
+        match arguments.get("ids") {
+            Some(Json::Array(ids)) => {
+                for id in ids.iter() {
+                    out.push_str(one_note(&notes, id)?.as_str());
+                }
+            }
+            _ => {}
+        }
+        Ok(out)
+    }
+}
+
+#[unconfined]
+fn one_note(notes: &Notes, id: &Json) -> Result<String, String> {
+    let id = match id {
+        Json::Number(n) => match n.as_i64() {
+            Some(n) => {
+                if n >= 0 { n as u64 } else { 0 }
+            }
+            None => 0,
+        },
+        _ => 0,
+    };
+    match notes.get(id).map_err(|why| why.message())? {
+        Some(record) => Ok(full(&record)),
+        None => {
+            let mut out = Error::NoSuchNote(id).message();
+            out.push_str("\n");
+            Ok(out)
+        }
+    }
+}
+
+#[unconfined]
+fn open(dir: &str) -> Result<Notes, String> {
+    Notes::open(dir).map_err(|why| why.message())
+}
+
+fn text_of<'a>(arguments: &'a Json, name: &str) -> &'a str {
+    match arguments.get(name) {
+        Some(Json::String(value)) => value.as_str(),
+        _ => "",
+    }
+}
+
+impl Tools for Moult {
+    #[unconfined]
+    fn call(&mut self, name: &str, arguments: &Json, _context: &CallContext) -> CallOutcome {
+        let answer = if name == "moult_remember" {
+            self.remember(arguments)
+        } else if name == "moult_search" {
+            self.search(arguments)
+        } else if name == "moult_get" {
+            self.get(arguments)
+        } else {
+            return CallOutcome::Failed(String::from("no such tool"));
+        };
+        match answer {
+            Ok(text) => CallOutcome::Done(ToolResult::text(text.as_str())),
+            Err(why) => CallOutcome::Done(ToolResult::error(why.as_str())),
+        }
+    }
+}
+
+fn add(server: &mut Server, made: Result<Tool, RegisterError>, reads: bool) -> bool {
+    match made {
+        Ok(tool) => {
+            let hints = Annotations {
+                read_only: Some(reads),
+                destructive: Some(false),
+                idempotent: Some(reads),
+                open_world: Some(false),
+            };
+            server.add_tool(tool.with_annotations(hints)).is_ok()
+        }
+        Err(_) => false,
+    }
+}
+
+/// The server and its three tools. `None` only if a schema above is wrong, which
+/// the tests would show.
+pub fn server() -> Option<Server> {
+    let mut info = ServerInfo::new("moult", VERSION);
+    info.instructions = Some(String::from(
+        "Notes shared by the sessions working here. Search before asking or guessing; remember what others will need.",
+    ));
+    let mut server = Server::new(info);
+    let remember = Tool::from_schema_text("moult_remember", "Store one note for this and other sessions. It gives the note's id.", REMEMBER);
+    let search = Tool::from_schema_text("moult_search", "Find notes by words. One line per note: id, kind, author, age and gist.", SEARCH);
+    let get = Tool::from_schema_text("moult_get", "Read whole notes by id.", GET);
+    let ok = add(&mut server, remember, false) && add(&mut server, search, true) && add(&mut server, get, true);
+    if ok { Some(server) } else { None }
+}
+
+/// Serves one session on standard input and output until the input ends.
+#[unconfined]
+pub fn serve(dir: &str, author: Option<String>) -> bool {
+    match server() {
+        Some(server) => serve_stdio(&server, &mut Moult::new(dir, author)),
+        None => false,
+    }
 }

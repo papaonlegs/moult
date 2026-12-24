@@ -7,6 +7,5 @@ rattle_binary(
         "//mcp:moult_mcp",
         "//store:moult_store",
         "@rattle//library/std",
-        "@rattle_time//:rattle_time",
     ],
 )

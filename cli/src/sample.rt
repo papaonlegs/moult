@@ -1,0 +1,94 @@
+//! Made-up notes, the same ones every time, for measurements.
+
+use moult_core::{KINDS, Record, State, gist_of};
+
+pub const WORDS: [&str; 177] = [
+    "amber", "anchor", "apple", "arrow", "autumn", "badge", "bamboo", "barrel", "basil", "beacon", "birch", "blanket",
+    "bottle", "branch", "bread", "bridge", "bright", "bronze", "brush", "bucket", "butter", "button", "cabin",
+    "cactus", "candle", "canvas", "carpet", "castle", "cedar", "cellar", "cheese", "cherry", "chimney", "cinder",
+    "circle", "clover", "cobalt", "coffee", "comet", "copper", "coral", "cotton", "cradle", "crane", "crayon",
+    "cricket", "crystal", "curtain", "daisy", "dancer", "desert", "dragon", "drawer", "driftwood", "ember", "engine",
+    "falcon", "feather", "fern", "fiddle", "flannel", "flint", "forest", "fossil", "fountain", "fox", "garden",
+    "garlic", "ginger", "glacier", "glass", "globe", "granite", "gravel", "hammer", "harbor", "harvest", "hazel",
+    "hedge", "helmet", "heron", "hollow", "honey", "horizon", "hornet", "island", "ivory", "jacket", "jasmine",
+    "jungle", "juniper", "kettle", "kitten", "ladder", "lagoon", "lantern", "lemon", "lettuce", "lilac", "linen",
+    "lizard", "lobster", "lumber", "magnet", "mango", "maple", "marble", "meadow", "mirror", "mitten", "morning",
+    "moss", "mountain", "mustard", "napkin", "needle", "nickel", "nutmeg", "oak", "ocean", "olive", "onion",
+    "orchard", "otter", "paddle", "paper", "parrot", "pebble", "pepper", "pigeon", "pillow", "pine", "planet",
+    "pocket", "pollen", "poplar", "potato", "pumpkin", "quarry", "quartz", "quilt", "rabbit", "raven", "ribbon",
+    "river", "robin", "rocket", "saddle", "saffron", "salmon", "sand", "scarf", "shadow", "shell", "silver",
+    "sparrow", "spruce", "stone", "summer", "teapot", "thistle", "thunder", "timber", "tulip", "tunnel", "turnip",
+    "umbrella", "valley", "velvet", "violet", "walnut", "water", "willow", "window", "winter", "yarrow", "zephyr",
+];
+
+/// A linear congruential generator with a fixed start: not random, and not meant to be.
+#[derive(Drop)]
+pub struct Dice {
+    state: u64,
+}
+
+impl Dice {
+    #[total]
+    pub fn new() -> Dice {
+        Dice { state: 20261224 }
+    }
+
+    /// A number below 2^32.
+    #[total]
+    fn roll(&mut self) -> u64 {
+        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.state >> 32
+    }
+
+    /// A word of the list. The first ones come up more often, as words do.
+    #[total]
+    fn word(&mut self) -> &'static str {
+        let one = self.roll() % WORDS.len() as u64;
+        let other = self.roll() % WORDS.len() as u64;
+        let at = if one < other { one as usize } else { other as usize };
+        match WORDS.get(at) {
+            Some(word) => *word,
+            None => "",
+        }
+    }
+
+    /// A made-up note: 20 to 60 words, some of them hyphenated names or numbers.
+    #[total]
+    pub fn note(&mut self, recorded: u64) -> Record {
+        let count = 20 + self.roll() % 41;
+        let mut text = String::new();
+        for _ in 0..count {
+            if !text.is_empty() {
+                text.push_str(" ");
+            }
+            text.push_str(self.word());
+            match self.roll() % 10 {
+                0 => {
+                    text.push_str("-");
+                    text.push_str(self.word());
+                }
+                1 => {
+                    text.push_str(" ");
+                    text.push_str((self.roll() % 100000).to_string().as_str());
+                }
+                2 => text.push_str("."),
+                _ => {}
+            }
+        }
+        let kind = match KINDS.get((self.roll() % KINDS.len() as u64) as usize) {
+            Some(kind) => *kind,
+            None => moult_core::Kind::Log,
+        };
+        Record {
+            id: 0,
+            kind,
+            state: State::Live,
+            recorded,
+            author: String::from("sample"),
+            scope: String::from("shared"),
+            gist: gist_of(text.as_str()),
+            text,
+            replaces: Vec::new(),
+        }
+    }
+}
