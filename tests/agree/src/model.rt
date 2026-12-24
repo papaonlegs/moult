@@ -361,7 +361,7 @@ impl Model {
         }
         // Who relies on its being open stays in its scope.
         if !user && !author && scope != rec.scope.as_str() {
-            out.push(Why::NotYours(id));
+            out.push(Why::OtherScope(id));
         }
         if !self.keeps_trust(who, trust, rec) {
             out.push(Why::TrustLower(id));
