@@ -8,12 +8,12 @@ use moult_core::{Cover, Draft, Entry, Head, Origin, Place, Trust, brought, check
 use moult_core::show::decimal;
 use rattle_crypto::hmac_sha256;
 use rattle_journal::sync_dir;
-use rattle_store::{Batch, State, Value, key1};
+use rattle_store::{Batch, State, Store, Value, key1};
 
 use crate::archive;
 use crate::{
     ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, clock_in, head_at,
-    imports, int, int_in, month_in, patience, put, put_import, refusal,
+    imports, int, int_in, month_in, patience, put, put_import, refusal, schema,
 };
 use moult_core::{encode_body, encode_head};
 
@@ -504,12 +504,16 @@ impl Notes {
     /// Puts a backup in the place of the store in `dir`, or where there is none.
     /// What was there is kept in a folder beside the new files. Processes that
     /// have the old store open notice and don't write to it. The next id is far
-    /// ahead, so that no id that was given since the backup is given again.
+    /// ahead of the backup's and of the store's that it takes the place of, so
+    /// that no id that was given since the backup is given again, also when the
+    /// same backup is put back a second time.
     #[unconfined]
     pub fn put_back(from: &str, dir: &str, now: u64) -> Result<Notes, Error> {
         let backup = Notes::open(from)?;
         let _ = backup.summary()?;
+        let mut given: u64 = 0;
         if !is_free(dir)? {
+            given = next_there(dir);
             // Nobody writes while this is held.
             let _held = rattle_store::lock_shared(dir, patience()).map_err(refusal)?;
             let mut name = String::from("replaced-");
@@ -536,7 +540,7 @@ impl Notes {
         let next = notes.summary()?.next;
         {
             let mut writer = notes.store.write(patience()).map_err(refusal)?;
-            let to = next.saturating_add(SKIPPED);
+            let to = next.max(given).saturating_add(SKIPPED);
             if to < 0x7fff_ffff_ffff_ffff {
                 writer.raise_ids(HEADS, to as i64).map_err(refusal)?;
             }
@@ -544,6 +548,19 @@ impl Notes {
         let mut notes = Notes::open(dir)?;
         notes.republish()?;
         Ok(notes)
+    }
+}
+
+/// The id that the next record of the store in `dir` would get, as far as that
+/// store can still be read, and 0 if it can't be read at all.
+#[unconfined]
+fn next_there(dir: &str) -> u64 {
+    match Store::open_damaged(dir, &schema(), patience()) {
+        Ok((store, _)) => match store.state().next_id(HEADS) {
+            Ok(Some(next)) => if next > 0 { next as u64 } else { 0 },
+            _ => 0,
+        },
+        Err(_) => 0,
     }
 }
 

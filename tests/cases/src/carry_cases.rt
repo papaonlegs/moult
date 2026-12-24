@@ -372,6 +372,11 @@ fn putting_back(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(Notes::put_back(backup, fresh_place.as_str(), TIME)?.heads().len() as u64 == kept, "a backup can go where no store is");
     t.check(error(Notes::put_back(path(dir.as_str(), "/nothing").as_str(), store, TIME)) == Some(Error::NoStore) && Notes::open(store)?.heads().len() == back.heads().len(), "a folder that is no backup changes nothing");
     t.check(back.get(1)?.map(|n| n.head.place) == Some(Place::Here), "control: the store still answers");
+    // The same backup a second time, over a store that has given ids since the first.
+    let given = Notes::open(store)?.remember(note(Kind::Fact, "Written after the backup was put back."), TIME + 10 * DAY)?.id;
+    let mut twice = Notes::put_back(backup, store, TIME + 11 * DAY)?;
+    t.check(twice.heads().len() as u64 == kept && twice.get(given)?.is_none(), "a backup can be put back a second time");
+    t.check(twice.remember(note(Kind::Fact, "Moss."), TIME + 11 * DAY)?.id > given, "and no id that was given after the first time is given again");
     Ok(())
 }
 
