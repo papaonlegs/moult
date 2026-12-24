@@ -6,11 +6,14 @@ from std.List use List, ◌++◌
 from Rattle.moult_core.crate.given {𝓁} use
     decide-decide-given, decide-find-given, forget-covered-given, forget-forget-given,
     forget-plan-given, head-current-given, brief-add_class-given, brief-fill-given, frame-longest-given, frame-push_fence-given, hook-add_ids-given, hook-said_parts-given, show-lines-given, moves-with_change-given, head-knowledge-given,
-    head-obligations-given
+    head-obligations-given, decide-has-given, moves-sign-given
+from Prim.Native.Nat use ℕ
 from Rattle.moult_core.specs use
     Allowed, Each, Lasting, Matched, Spared, covered, current, find, fits, knowledge, leaves, misses, obligations,
-    of_class, pick, plan, copies, runs, tick, In, LineOf, Paired, UsersOwn, words_of
+    of_class, pick, plan, copies, runs, tick, In, LineOf, Paired, UsersOwn, words_of, KeyHolder, Signable, Those, holds, made
 from Rattle.moult_core.types use draft-Note as Note, head-Head as Head
+from std.Logic use ◌⊎◌
+from std.Bool use true
 
 -- What is kept so far, and then what the rest gives, is what the whole list gives.
 abbrev pub head-current : head-current-given
@@ -34,11 +37,31 @@ decide-find = record {
   loop-head = λ now. find now.args.id now.head-iterator ≡ find now.args.id now.args.heads.now;
 }
 
--- Each id that is taken so far may be replaced by this writer.
+-- An id of the rest is an id of the whole list.
+abbrev pub decide-has : decide-has-given
+decide-has = record {
+  loop-other = λ now. (x : ℕ) → In x now.other-iterator → In x now.args.ids.now;
+}
+
+-- First loop: each id that was asked for and is done is taken, each id that is taken was asked
+-- for, and each may be replaced by this writer. Second loop: each id that was asked for is taken,
+-- so is that of each head that is done and holds the key, each id that is taken was asked for or
+-- is that of a head which holds the key, and each may be replaced by this writer.
 abbrev pub decide-decide : decide-decide-given
 decide-decide = record {
-  loop-id = λ now. Each (Allowed now.args.writer now.args.new.now now.args.heads.now) now.out;
-  loop-head = λ now. Each (Allowed now.args.writer now.args.new.now now.args.heads.now) now.out;
+  loop-id = λ now.
+      (done : List ℕ)
+      × (done ++ now.id-iterator ≡ now.args.replaces.now)
+      × Each (λ (id : ℕ). In id now.out) done
+      × Each (λ (id : ℕ). In id now.args.replaces.now) now.out
+      × Each (Allowed now.args.writer now.args.new.now now.args.heads.now) now.out;
+  loop-head = λ now.
+      (done : List Head)
+      × (done ++ now.head-iterator ≡ now.args.heads.now)
+      × Each (λ (head : Head). (holds now.args.new.now.scope now.args.new.now.key head ≡ true) → In head.id now.out) done
+      × Each (λ (id : ℕ). In id now.out) now.args.replaces.now
+      × Each (λ (id : ℕ). In id now.args.replaces.now ⊎ KeyHolder now.args.new.now now.args.heads.now id) now.out
+      × Each (Allowed now.args.writer now.args.new.now now.args.heads.now) now.out;
 }
 
 -- The log is covered by a head that is left, if it is covered at all.
@@ -69,9 +92,23 @@ forget-forget = record {
 }
 
 -- The heads that are done and those that are left are still the same records as at the start.
+-- And each that is done is as it was, or has one of the ids and is what the change makes of it.
 abbrev pub moves-with_change : moves-with_change-given
 moves-with_change = record {
-  loop-head = λ now. Matched Lasting now.args.heads.now (now.out ++ now.head-iterator);
+  loop-head = λ now.
+      (done : List Head)
+      × (done ++ now.head-iterator ≡ now.args.heads.now)
+      × Matched (Those now.args.ids.now (made now.args.change)) done now.out
+      × Matched Lasting now.args.heads.now (now.out ++ now.head-iterator);
+}
+
+-- Each id that is done names a head that this writer may sign off.
+abbrev pub moves-sign : moves-sign-given
+moves-sign = record {
+  loop-id = λ now.
+      (done : List ℕ)
+      × (done ++ now.id-iterator ≡ now.args.ids.now)
+      × Each (Signable now.args.writer now.args.heads.now) done;
 }
 
 -- The items of the class so far, and then those of the rest.

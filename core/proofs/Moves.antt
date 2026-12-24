@@ -1,8 +1,14 @@
--- What is done to a stored record: it lasts.
+-- What is done to a stored record: it lasts, and what never changes in it hasn't.
 
-from Rattle.moult_core.specs use Lasting
-from Rattle.moult_core.types use head-Head as Head
-from std.Path use refl, sym, ◌∙◌, ◌≡◌
+from Prim.Native.Nat use ℕ
+from Rattle.moult_core.crate.proofs.Lists use cond-cases, matched-weaken
+from Rattle.moult_core.specs use
+    In, Kept, KeptButOrigin, Lasting, Matched, One, Those, at_place, is_purged, moved, retired, shut, signed
+from Rattle.moult_core.types use head-Head as Head, head-Place as Place
+from native.Bool use eqb
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub lasting-same : (head : Head) → Lasting head head
 lasting-same head = (refl, (λ _. refl), (λ purged. purged))
@@ -13,3 +19,78 @@ lasting-then a b c first second =
     (second.0 ∙ first.0,
      (λ was. second.1 (λ gone. was (sym (first.1 was) ∙ gone)) ∙ first.1 was),
      (λ purged. second.2 (first.2 purged)))
+
+-- ---- What never changes: none of the four changes touches it
+
+pub kept-same : (head : Head) → Kept head head
+kept-same head = ((refl, refl, refl, refl, refl, refl, refl, refl, refl, refl), refl)
+
+pub kept-origin-same : (head : Head) → KeptButOrigin head head
+kept-origin-same head = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub kept-shut : (at : ℕ) (head : Head) → Kept head (shut at head)
+kept-shut at head = ((refl, refl, refl, refl, refl, refl, refl, refl, refl, refl), refl)
+
+pub kept-retired : (by at : ℕ) (head : Head) → Kept head (retired by at head)
+kept-retired by at head =
+    cond-cases (λ (it : Head). Kept head it) (eqb head.replaced_by 0)
+      (record (record head { replaced_by = by }) { replaced_at = at }) head
+      (λ _. ((refl, refl, refl, refl, refl, refl, refl, refl, refl, refl), refl))
+      (λ _. kept-same head)
+
+pub kept-moved : (place : Place) (head : Head) → Kept head (moved place head)
+kept-moved place head =
+    cond-cases (λ (it : Head). Kept head it) (is_purged head.place) head (at_place place head)
+      (λ _. kept-same head)
+      (λ _. ((refl, refl, refl, refl, refl, refl, refl, refl, refl, refl), refl))
+
+pub kept-signed : (head : Head) → KeptButOrigin head (signed head)
+kept-signed head = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- ---- A change to the heads with one id, or with one of several
+
+-- A list of one id.
+pub those-one : (id : ℕ) (make : Head → Head) (before after : Head)
+    → Those [ id ] make before after
+    → One id make before after
+those-one id make before after way =
+    elim way [
+      | inl still ↦ inl still
+      | inr hit ↦
+          inr (elim hit.0 [
+                 | inl here ↦ sym here
+                 | inr never ↦ absurd never
+               ],
+               hit.1)
+    ]
+
+-- What holds of a head and itself, and of a head and what a change makes of it, holds of every
+-- head before and after the change.
+mod _ (P : Head → Head → Type 0) (same : (head : Head) → P head head) where
+  pub one-all : (id : ℕ) (make : Head → Head)
+      → ((head : Head) → P head (make head))
+      → (heads after : List Head)
+      → Matched (One id make) heads after
+      → Matched P heads after
+  one-all id make makes heads after =
+      matched-weaken (One id make) P
+        (λ before now way.
+          elim way [
+            | inl still ↦ subst (λ (it : Head). P before it) (sym still) (same before)
+            | inr hit ↦ subst (λ (it : Head). P before it) (sym hit.1) (makes before)
+          ])
+        heads after
+
+  pub those-all : (ids : List ℕ) (make : Head → Head)
+      → ((head : Head) → P head (make head))
+      → (heads after : List Head)
+      → Matched (Those ids make) heads after
+      → Matched P heads after
+  those-all ids make makes heads after =
+      matched-weaken (Those ids make) P
+        (λ before now way.
+          elim way [
+            | inl still ↦ subst (λ (it : Head). P before it) (sym still) (same before)
+            | inr hit ↦ subst (λ (it : Head). P before it) (sym hit.1) (makes before)
+          ])
+        heads after

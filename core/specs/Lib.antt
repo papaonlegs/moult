@@ -12,7 +12,7 @@ from Rattle.moult_core.types use
     Agent, Archived, Correction, Decision, Fact, Here, Imported, Log, Outside, Permission, Pointer,
     Promise, Purged, Question, Reported, Rule, Status, Summary, User, Written, head-Head as Head,
     head-Origin as Origin, head-Place as Place, head-Trust as Trust, head-Writer as Writer,
-    record-Kind as Kind
+    Moved, Retired, Shut, Signed, moves-Change as Change, record-Kind as Kind
 from Rattle.core.specs.Traits.Cmp use nat_cmp
 from Rattle.std.specs.Collections.BTree use is_some, lookup
 from native.Bool use eqb, leb, ltb
@@ -344,6 +344,264 @@ Stored heads new after =
 -- A protected head is exactly as it was.
 abbrev pub Spared : (before after : Head) → Type 0
 Spared before after = Protected before → after ≡ before
+
+-- ---- Who may do what to a stored record
+--
+-- `close`, `withdraw`, `archive`, `restore` and `purge` are asked for one id, and `sign` for a list
+-- of ids. When one of them succeeds it promises `Lasting` of every head, as before, and two things
+-- more. One is `Kept` of every head (for `sign`, `KeptButOrigin`). The other is its own
+-- (`AfterClose`, `AfterWithdraw`, `AfterArchive`, `AfterRestore`, `AfterPurge`, `AfterSign`): which
+-- head was tested and what held of it, and that every head which differs afterwards has an id that
+-- was asked for and differs in the one way written there.
+--
+-- The head that is tested is the first with its id, the one that `find` gives. The store gives no
+-- id twice, and in a list that is `Distinct` the head that `find` gives is the only one with its
+-- id (`find-only` in proofs/Who.antt): there, a head that differs afterwards is a head that was
+-- tested. Of a list that has an id twice, these contracts say that the first head with it was
+-- tested and that the others with it may have changed as well, and no more.
+--
+-- The six don't ask the same of a session:
+--   the user's trust: `withdraw` and `purge` never let a session change a head that has it
+--     (`NotTheUsers`). The other four have no such rule: a session closes, puts away, brings back
+--     or signs off a head with the user's trust wherever the rest of their rule is met.
+--   what is protected: `archive`, `restore` and `purge` refuse a session whatever is `Protected`,
+--     and so the user's own words. `withdraw` refuses it rules, permissions and the user's own
+--     words, but lets an author take back its own correction, its own open promise or question,
+--     and what it brought in from a file. `close` and `sign` refuse it none of these.
+--   the author: `withdraw`, `purge` and `sign` ask that the session is the head's author. `close`
+--     and `restore` ask what `may_change` asks, so a head that was left open is closed or brought
+--     back by any session, and `close` lets in the session that a question is put to as well.
+--     `archive` doesn't ask who the session is at all.
+
+-- No two heads of the list have the same id.
+abbrev pub Distinct : List Head → Type 0
+Distinct [] = Unit {0}
+Distinct (head ∷ rest) = Each (λ (other : Head). ¬ (other.id ≡ head.id)) rest × Distinct rest
+
+-- What nothing changes in a stored head but its being signed off: its id, kind, trust and author,
+-- its scope and key, the session it is put to, the time it was recorded, whether its author left
+-- it open, and whether it is the user's own words.
+abbrev pub KeptButOrigin : (before after : Head) → Type 0
+KeptButOrigin before after =
+    (after.id ≡ before.id)
+    × (after.kind ≡ before.kind)
+    × (after.trust ≡ before.trust)
+    × (after.author ≡ before.author)
+    × (after.scope ≡ before.scope)
+    × (after.key ≡ before.key)
+    × (after.to ≡ before.to)
+    × (after.recorded ≡ before.recorded)
+    × (after.open ≡ before.open)
+    × (after.spoken ≡ before.spoken)
+
+-- What nothing else changes in a stored head: all of that, and where it came from.
+abbrev pub Kept : (before after : Head) → Type 0
+Kept before after = KeptButOrigin before after × (after.origin ≡ before.origin)
+
+-- A promise or a question, closed at a time.
+abbrev pub shut : (at : ℕ) → Head → Head
+shut at head = record head { closed_at = at }
+
+-- The time that closing writes: `now`, or 1 if the clock says 0, since 0 says that it is open.
+abbrev pub closing_time : (now : ℕ) → ℕ
+closing_time now = cond (eqb now 0) 1 now
+
+-- A head that a record has replaced at a time. One that was replaced before is as it was.
+abbrev pub retired : (by at : ℕ) → Head → Head
+retired by at head =
+    cond (eqb head.replaced_by 0) (record (record head { replaced_by = by }) { replaced_at = at }) head
+
+abbrev pub is_purged : Place → Bool
+is_purged Here = false
+is_purged Archived = false
+is_purged Purged = true
+
+-- A head at another place. A purged one stays where it is.
+abbrev pub moved : Place → Head → Head
+moved place head = cond (is_purged head.place) head (at_place place head)
+
+-- Where a record came from, once it is signed off. One that was written here is as it was.
+abbrev pub signed_off : Origin → Origin
+signed_off Written = Written
+signed_off (Imported _) = Imported true
+
+-- A head that is signed off.
+abbrev pub signed : Head → Head
+signed head = record head { origin = signed_off head.origin }
+
+-- What each of the four changes makes of a head.
+abbrev pub made : Change → Head → Head
+made (Moved place) head = moved place head
+made (Retired by at) head = retired by at head
+made (Shut at) head = shut at head
+made Signed head = signed head
+
+-- One head after a change that was asked for one id: it is as it was, or it has that id and is
+-- now what the change makes of it.
+abbrev pub One : (id : ℕ) → (make : Head → Head) → (before after : Head) → Type 0
+One id make before after = (after ≡ before) ⊎ ((before.id ≡ id) × (after ≡ make before))
+
+-- The same for a list of ids: it is as it was, or it has one of them and is now what the change
+-- makes of it.
+abbrev pub Those : (ids : List ℕ) → (make : Head → Head) → (before after : Head) → Type 0
+Those ids make before after = (after ≡ before) ⊎ (In before.id ids × (after ≡ make before))
+
+-- The head doesn't have the user's trust, unless the writer's channel is the user's.
+abbrev pub NotTheUsers : Writer → Head → Type 0
+NotTheUsers writer head = (head.trust ≡ User) → (writer.channel ≡ User)
+
+-- Who may close a head: whoever may change it by the code's test (`may_change`: the user; its
+-- author; anyone if it was left open; but on the channel of somebody else's text only where the
+-- head is somebody else's text too); and the session that a question is put to, unless its channel
+-- is that of somebody else's text.
+abbrev pub MayClose : Writer → Head → Type 0
+MayClose writer head =
+    (may_change writer head ≡ true)
+    ⊎ (¬ (writer.channel ≡ Outside) × (head.kind ≡ Question) × ¬ (head.to ≡ 0) × (head.to ≡ writer.author))
+
+-- What `close` has done: the head with the id was a promise or a question that nothing had
+-- replaced and that was open, and this writer may close it. Every head that differs now has that
+-- id, and differs in being closed at the time given.
+abbrev pub AfterClose : Writer → List Head → (id now : ℕ) → (after : List Head) → Type 0
+AfterClose writer heads id now after =
+    (head : Head)
+    × (find id heads ≡ some head)
+    × (closes head.kind ≡ true)
+    × (head.replaced_by ≡ 0)
+    × (head.closed_at ≡ 0)
+    × MayClose writer head
+    × Matched (One id (shut (closing_time now))) heads after
+
+-- Who may withdraw a head: the user; or its author, if the code's test lets it change the head,
+-- the head is no rule, no permission and not the user's own words, and the head is trusted no
+-- more than the author's channel, with the one exception that `TrustKept` names.
+abbrev pub MayWithdraw : Writer → Head → Type 0
+MayWithdraw writer head =
+    (writer.channel ≡ User)
+    ⊎ ((writer.author ≡ head.author)
+      × (may_change writer head ≡ true)
+      × ¬ (head.kind ≡ Rule)
+      × ¬ (head.kind ≡ Permission)
+      × (head.spoken ≡ false)
+      × TrustKept writer writer.channel head)
+
+-- What `withdraw` has done: the head with the id, which is not 0, was not replaced, this writer
+-- may withdraw it, and it has the user's trust only if the channel is the user's. Every head that
+-- differs now has that id, and differs in being replaced by itself at the time given.
+abbrev pub AfterWithdraw : Writer → List Head → (id now : ℕ) → (after : List Head) → Type 0
+AfterWithdraw writer heads id now after =
+    (head : Head)
+    × (find id heads ≡ some head)
+    × ¬ (id ≡ 0)
+    × (head.replaced_by ≡ 0)
+    × MayWithdraw writer head
+    × NotTheUsers writer head
+    × Matched (One id (retired id now)) heads after
+
+-- Who may put a head away: the user; or anyone, on any channel, if it may leave by the table, and
+-- then nothing protects it. It is what `forget` does to a head that a plan names.
+abbrev pub MayArchive : Writer → List Head → (now : ℕ) → Head → Type 0
+MayArchive writer heads now head =
+    (writer.channel ≡ User) ⊎ ((leaves heads now head ≡ true) × ¬ Protected head)
+
+-- What `archive` has done: the head with the id was here, and this writer may put it away. Every
+-- head that differs now has that id, and differs in being in the archive.
+abbrev pub AfterArchive : Writer → List Head → (id now : ℕ) → (after : List Head) → Type 0
+AfterArchive writer heads id now after =
+    (head : Head)
+    × (find id heads ≡ some head)
+    × (head.place ≡ Here)
+    × MayArchive writer heads now head
+    × Matched (One id (moved Archived)) heads after
+
+-- Who may bring a head back: the user; or whoever may change it by the code's test, if nothing
+-- protects it.
+abbrev pub MayRestore : Writer → Head → Type 0
+MayRestore writer head =
+    (writer.channel ≡ User) ⊎ (¬ Protected head × (may_change writer head ≡ true))
+
+-- What `restore` has done: the head with the id was in the archive, and this writer may bring it
+-- back. Every head that differs now has that id, and differs in being here.
+abbrev pub AfterRestore : Writer → List Head → (id : ℕ) → (after : List Head) → Type 0
+AfterRestore writer heads id after =
+    (head : Head)
+    × (find id heads ≡ some head)
+    × (head.place ≡ Archived)
+    × MayRestore writer head
+    × Matched (One id (moved Here)) heads after
+
+-- Who may purge a head: the user; or its author, if the code's test lets it change the head,
+-- nothing protects the head, and the head has not the user's trust.
+abbrev pub MayPurge : Writer → Head → Type 0
+MayPurge writer head =
+    (writer.channel ≡ User)
+    ⊎ ((writer.author ≡ head.author)
+      × (may_change writer head ≡ true)
+      × ¬ Protected head
+      × ¬ (head.trust ≡ User))
+
+-- What `purge` has done: the head with the id was not purged yet, this writer may purge it, and
+-- it has the user's trust only if the channel is the user's. Every head that differs now has that
+-- id, and differs in being purged.
+abbrev pub AfterPurge : Writer → List Head → (id : ℕ) → (after : List Head) → Type 0
+AfterPurge writer heads id after =
+    (head : Head)
+    × (find id heads ≡ some head)
+    × ¬ (head.place ≡ Purged)
+    × MayPurge writer head
+    × NotTheUsers writer head
+    × Matched (One id (moved Purged)) heads after
+
+-- Who may sign a head off: it was brought in from a file; and the writer is the user, or is its
+-- author and doesn't write on the channel of somebody else's text.
+abbrev pub MaySign : Writer → Head → Type 0
+MaySign writer head =
+    ((was : Bool) × (head.origin ≡ Imported was))
+    × ((writer.channel ≡ User) ⊎ (¬ (writer.channel ≡ Outside) × (writer.author ≡ head.author)))
+
+-- The id is that of a head of the list which this writer may sign off.
+abbrev pub Signable : Writer → List Head → ℕ → Type 0
+Signable writer heads id = (head : Head) × (find id heads ≡ some head) × MaySign writer head
+
+-- What `sign` has done: each id names a head that this writer may sign off. Every head that
+-- differs now has one of the ids, and differs in being signed.
+abbrev pub AfterSign : Writer → List Head → (ids : List ℕ) → (after : List Head) → Type 0
+AfterSign writer heads ids after =
+    Each (Signable writer heads) ids × Matched (Those ids signed) heads after
+
+-- What `accept` has done to the heads that were there: every one that differs now has one of the
+-- ids that the new record replaces, was not replaced before, and differs in being replaced by the
+-- new record at the time given. And `Kept` holds of each.
+abbrev pub AfterAccept : List Head → (new : Head) → (replaces : List ℕ) → (now : ℕ) → (after : List Head) → Type 0
+AfterAccept heads new replaces now after =
+    (before : List Head)
+    × (after ≡ before ++ [ new ])
+    × Matched (Those replaces (retired new.id now)) heads before
+    × Matched Kept heads before
+
+-- ---- What an accepted record replaces
+
+-- The head holds this key in this scope now: there is a key, the head has it, the head is of the
+-- scope, and the head is current.
+abbrev pub holds : (scope key : ℕ) → Head → Bool
+holds scope key head =
+    not (eqb key 0) && (eqb head.key key && (eqb head.scope scope && is_current head))
+
+-- The id is that of a head of the list which holds the new record's key in its scope.
+abbrev pub KeyHolder : (new : Head) → List Head → ℕ → Type 0
+KeyHolder new heads id =
+    (head : Head) × In head heads × (holds new.scope new.key head ≡ true) × (head.id ≡ id)
+
+-- What `decide` answers when it accepts. Every id that the writer asked to replace is replaced.
+-- So is every head that holds the new record's key in its scope. Nothing else is. (By `Allowed`,
+-- the writer may replace each of them: where it may not, the record is refused.) And the ids that
+-- it disputes are those that the writer asked to dispute, as they came.
+abbrev pub Answered : (new : Head) → (asked disputed : List ℕ) → List Head → (replaces disputes : List ℕ) → Type 0
+Answered new asked disputed heads replaces disputes =
+    Each (λ (id : ℕ). In id replaces) asked
+    × Each (λ (head : Head). (holds new.scope new.key head ≡ true) → In head.id replaces) heads
+    × Each (λ (id : ℕ). In id asked ⊎ KeyHolder new heads id) replaces
+    × (disputes ≡ disputed)
 
 -- ---- Search
 

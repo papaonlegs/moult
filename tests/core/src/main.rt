@@ -497,6 +497,10 @@ fn moving(t: &mut Tally) {
     let mut shared = head(6, Kind::Fact);
     shared.open = true;
     t.check(failed(&purge(birch, &[shared], 6), Why::NotYours(6)), "that anyone may replace a note doesn't let them purge it");
+    let mut typed = head(8, Kind::Fact);
+    typed.trust = Trust::User;
+    t.check(failed(&purge(amber, &[typed], 8), Why::NeedsUser(8)) && failed(&purge(reported(AMBER), &[typed], 8), Why::NeedsUser(8)), "nor does a session purge what the user typed under its name");
+    t.check(purge(user(), &[typed], 8).is_ok(), "control: the user does");
 
     let mut paper = head(5, Kind::Log);
     paper.origin = Origin::Imported { signed: false };

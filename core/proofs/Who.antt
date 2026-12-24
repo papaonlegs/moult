@@ -3,7 +3,7 @@
 from Prim.Native.Nat use ℕ
 from Rattle.moult_core.crate.proofs.Lists use cond-cases
 from Rattle.moult_core.crate.proofs.Views use eqb-is
-from Rattle.moult_core.specs use In, find
+from Rattle.moult_core.specs use Distinct, Each, In, find
 from Rattle.moult_core.types use head-Head as Head
 from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
 from std.Bool use Bool, cond, false, true
@@ -62,4 +62,47 @@ find-in id (first ∷ rest) head is =
       (λ _ found.
         let later = find-in id rest head found in
         (inr later.0, later.1))
+      is
+
+-- ---- A list that has no id twice
+
+each-in : (P : Head → Type 0) (list : List Head) (x : Head) → Each P list → In x list → P x
+each-in P [] x _ never = absurd never
+each-in P (first ∷ rest) x (here, there) is =
+    elim is [
+      | inl same ↦ subst P same here
+      | inr later ↦ each-in P rest x there later
+    ]
+
+pub eqb-differs : (a b : ℕ) → eqb a b ≡ false → ¬ (a ≡ b)
+eqb-differs a b = grind (eqb-eq-true_iff, eqb-eq-false_iff)
+
+-- In a list that has no id twice, the head that is found is the only one with its id. So where
+-- a change was asked for that id, a head that differs afterwards is the head that was tested.
+pub find-only : (id : ℕ) (heads : List Head) (found : Head)
+    → Distinct heads
+    → find id heads ≡ some found
+    → (head : Head)
+    → In head heads
+    → head.id ≡ id
+    → head ≡ found
+find-only id [] found _ never = absurd (cc only never)
+find-only id (first ∷ rest) found apart is =
+    cond-cases
+      (λ got. got ≡ some found → (head : Head) → In head (first ∷ rest) → head.id ≡ id → head ≡ found)
+      (eqb first.id id) (some first) (find id rest)
+      (λ same got head here has.
+        let it : first ≡ found = cc only got in
+        elim here [
+          | inl this ↦ sym this ∙ it
+          | inr later ↦
+              absurd
+                (each-in (λ (other : Head). ¬ (other.id ≡ first.id)) rest head apart.0 later
+                  (has ∙ sym (eqb-is first.id id same)))
+        ])
+      (λ differs got head here has.
+        elim here [
+          | inl this ↦ absurd (eqb-differs first.id id differs (ap (λ (h : Head). h.id) this ∙ has))
+          | inr later ↦ find-only id rest found apart.1 got head later has
+        ])
       is
