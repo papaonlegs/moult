@@ -212,10 +212,12 @@ fn after_plan(head: &Head, heads: &[Head], ids: &[u64], now: u64) -> Head
 
 /// The list after a plan is carried out: each head that the plan names goes
 /// to the archive, if it still may leave at `now`. Every other head stays as
-/// it is, whatever the plan says.
+/// it is, whatever the plan says: so both views are as they were, and a
+/// protected head is exactly as it was.
 pub fn forget(heads: &[Head], ids: &[u64], now: u64) -> Vec<Head>
     ensures held { specs.obligations result ≡ specs.obligations heads.now }
     ensures known { specs.knowledge result ≡ specs.knowledge heads.now }
+    ensures spared { specs.Matched specs.Spared heads.now result }
 {
     let mut out: Vec<Head> = Vec::new();
     for head in heads {

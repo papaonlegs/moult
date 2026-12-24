@@ -84,7 +84,7 @@ fn with_one(heads: &[Head], id: u64, change: Change) -> Vec<Head>
 /// The list after an accepted record is stored: the heads that it replaces
 /// name it from `now` on, and it comes last. `replaces` is what `decide`
 /// answered.
-pub fn record(heads: &[Head], new: &Head, replaces: &[u64], now: u64) -> Vec<Head>
+pub fn accept(heads: &[Head], new: &Head, replaces: &[u64], now: u64) -> Vec<Head>
     ensures { specs.Stored heads.now new.now result }
 {
     let mut out = with_change(heads, replaces, Change::Retired { by: new.id, at: now });

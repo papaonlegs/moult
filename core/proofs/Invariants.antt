@@ -8,7 +8,7 @@ from Rattle.moult_core.crate.given {𝓁} use
     forget-plan-given, head-current-given, moves-with_change-given, head-knowledge-given,
     head-obligations-given, search-keep-given
 from Rattle.moult_core.specs use
-    Allowed, Each, Lasting, Matched, covered, current, find, knowledge, leaves, obligations, pick, plan
+    Allowed, Each, Lasting, Matched, Spared, covered, current, find, knowledge, leaves, obligations, pick, plan
 from Rattle.moult_core.types use head-Head as Head
 
 abbrev pub search-keep : search-keep-given
@@ -42,8 +42,8 @@ decide-find = record {
 -- Each id that is taken so far may be replaced by this writer.
 abbrev pub decide-decide : decide-decide-given
 decide-decide = record {
-  loop-id = λ now. Each (Allowed now.args.writer now.args.heads.now) now.out;
-  loop-head = λ now. Each (Allowed now.args.writer now.args.heads.now) now.out;
+  loop-id = λ now. Each (Allowed now.args.writer now.args.new.now now.args.heads.now) now.out;
+  loop-head = λ now. Each (Allowed now.args.writer now.args.new.now now.args.heads.now) now.out;
 }
 
 -- The log is covered by a head that is left, if it is covered at all.
@@ -64,11 +64,13 @@ forget-plan = record {
 }
 
 -- Each view of the heads that are done, and then of those that are left, is that view of them all.
+-- And no protected head has changed.
 abbrev pub forget-forget : forget-forget-given
 forget-forget = record {
   loop-head = λ now.
       (obligations now.out ++ obligations now.head-iterator ≡ obligations now.args.heads.now)
-      × (knowledge now.out ++ knowledge now.head-iterator ≡ knowledge now.args.heads.now);
+      × (knowledge now.out ++ knowledge now.head-iterator ≡ knowledge now.args.heads.now)
+      × Matched Spared now.args.heads.now (now.out ++ now.head-iterator);
 }
 
 -- The heads that are done and those that are left are still the same records as at the start.

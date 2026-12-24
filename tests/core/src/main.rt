@@ -8,7 +8,7 @@ mod slow;
 
 use moult_core::{
     Answer, CLOSED_STAYS, Head, KINDS, Kind, LOG_STAYS, LORE_STAYS, Origin, Place, STATUS_STAYS, Trust, Why, Writer,
-    archive, close, current, decide, forget, knowledge, may_change, may_leave, obligations, plan, purge, record,
+    accept, archive, close, current, decide, forget, knowledge, may_change, may_leave, obligations, plan, purge,
     restore, withdraw,
 };
 
@@ -361,7 +361,7 @@ fn keys_and_disputes(t: &mut Tally) {
     let doubt = draft(2, Kind::Fact, birch);
     let answer = decide(birch, &doubt, &[], &[1], start.as_slice());
     t.check(accepted(&answer, &[], &[1]), "a dispute of another session's fact is accepted");
-    let next = record(start.as_slice(), &doubt, &[], NOW);
+    let next = accept(start.as_slice(), &doubt, &[], NOW);
     t.check(get(&next, 1) == fact && ids_of(&knowledge(next.as_slice())) == vec![1, 2], "and both are current afterwards");
     t.check(accepted(&decide(outside(CEDAR), &draft(3, Kind::Fact, outside(CEDAR)), &[], &[1, 2], next.as_slice()), &[], &[1, 2]), "somebody else's text may dispute too");
 }
@@ -375,7 +375,7 @@ fn storing_and_withdrawing(t: &mut Tally) {
     let start = vec![old, by(2, Kind::Fact, BIRCH)];
     let new = draft(3, Kind::Fact, amber);
     t.check(accepted(&decide(amber, &new, &[1], &[], start.as_slice()), &[1], &[]), "control: the replacement is accepted");
-    let stored = record(start.as_slice(), &new, &[1], NOW);
+    let stored = accept(start.as_slice(), &new, &[1], NOW);
     let first = get(&stored, 1);
     t.check(first.replaced_by == 3 && first.replaced_at == NOW, "the replaced record names the new one and the time");
     t.check(ids_of(&stored) == vec![1, 2, 3] && get(&stored, 3) == new && get(&stored, 2) == by(2, Kind::Fact, BIRCH), "the new one comes last and the rest is as it was");

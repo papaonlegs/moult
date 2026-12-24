@@ -156,7 +156,9 @@ fn in_reach(writer: Writer, new: &Head, head: &Head) -> bool {
 /// one exception is an author who replaces what it reported of the user by
 /// what it says itself, and not where the head is the user's own words or a
 /// rule, a permission or a correction.
-pub(crate) fn keeps_trust(writer: Writer, trust: Trust, head: &Head) -> bool {
+pub(crate) fn keeps_trust(writer: Writer, trust: Trust, head: &Head) -> bool
+    ensures { (result ≡ true) → specs.TrustKept writer trust head.now }
+{
     if trust.rank() >= head.trust.rank() {
         return true;
     }
@@ -188,17 +190,63 @@ pub(crate) fn kind_code(kind: Kind) -> u8 {
     }
 }
 
+fn is_rule(kind: Kind) -> bool
+    ensures { (result ≡ true) → (kind ≡ types.Rule) }
+{
+    match kind {
+        Kind::Rule => true,
+        Kind::Permission => false,
+        Kind::Promise => false,
+        Kind::Question => false,
+        Kind::Correction => false,
+        Kind::Decision => false,
+        Kind::Fact => false,
+        Kind::Pointer => false,
+        Kind::Status => false,
+        Kind::Log => false,
+        Kind::Summary => false,
+    }
+}
+
+fn is_permission(kind: Kind) -> bool
+    ensures { (result ≡ true) → (kind ≡ types.Permission) }
+{
+    match kind {
+        Kind::Rule => false,
+        Kind::Permission => true,
+        Kind::Promise => false,
+        Kind::Question => false,
+        Kind::Correction => false,
+        Kind::Decision => false,
+        Kind::Fact => false,
+        Kind::Pointer => false,
+        Kind::Status => false,
+        Kind::Log => false,
+        Kind::Summary => false,
+    }
+}
+
 /// A rule or a permission is replaced only by one of its own kind, unless the
 /// user does it.
-fn keeps_kind(writer: Writer, new: &Head, head: &Head) -> bool {
+fn keeps_kind(writer: Writer, new: Kind, head: &Head) -> bool
+    ensures { (result ≡ true) → specs.KindKept writer new head.now }
+{
     if writer.channel.is_user() {
         return true;
     }
-    let old = kind_code(head.kind);
-    if old != 1 && old != 2 {
-        return true;
+    match head.kind {
+        Kind::Rule => is_rule(new),
+        Kind::Permission => is_permission(new),
+        Kind::Promise => true,
+        Kind::Question => true,
+        Kind::Correction => true,
+        Kind::Decision => true,
+        Kind::Fact => true,
+        Kind::Pointer => true,
+        Kind::Status => true,
+        Kind::Log => true,
+        Kind::Summary => true,
     }
-    kind_code(new.kind) == old
 }
 
 /// What is wrong with a new record as it comes, before the heads it names are
@@ -247,7 +295,7 @@ fn unfit(writer: Writer, new: &Head, heads: &[Head]) -> Option<Why>
 /// Why this writer's new record can't take the place of the head with this
 /// id, or `None` if it can.
 fn objection(writer: Writer, new: &Head, heads: &[Head], id: u64) -> Option<Why>
-    ensures { (result ≡ None) → specs.Allowed writer heads.now id }
+    ensures { (result ≡ None) → specs.Allowed writer new.now heads.now id }
 {
     let head = match find(heads, id) {
         Some(head) => head,
@@ -265,7 +313,7 @@ fn objection(writer: Writer, new: &Head, heads: &[Head], id: u64) -> Option<Why>
     if !keeps_trust(writer, new.trust, &head) {
         return Some(Why::TrustLower(id));
     }
-    if !keeps_kind(writer, new, &head) {
+    if !keeps_kind(writer, new.kind, &head) {
         return Some(Why::KindDiffers(id));
     }
     None
@@ -306,7 +354,7 @@ pub(crate) fn holds(head: &Head, scope: u64, key: u64) -> bool {
 /// too, and if that isn't allowed the new record is refused with its id.
 pub fn decide(writer: Writer, new: &Head, replaces: &[u64], disputes: &[u64], heads: &[Head]) -> Answer
     ensures allowed {
-        specs.WhenAccepted result (λ replaced _. specs.Each (specs.Allowed writer heads.now) replaced)
+        specs.WhenAccepted result (λ replaced _. specs.Each (specs.Allowed writer new.now heads.now) replaced)
     }
     ensures admitted { specs.WhenAccepted result (λ _ _. specs.Admitted writer new.now) }
 {

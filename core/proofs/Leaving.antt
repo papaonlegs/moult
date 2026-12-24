@@ -3,7 +3,7 @@
 from Prim.Native.Nat use ℕ, ◌+◌
 from Rattle.moult_core.crate.proofs.Lists use and-true, pick-each
 from Rattle.moult_core.specs use
-    Each, In, Left, Protected, Unprotected, at_place, closes, covered, covers, is_current, is_here,
+    Each, In, Left, Protected, Spared, Unprotected, at_place, closes, covered, covers, is_current, is_here,
     is_knowledge, is_lore, is_obligation, is_restriction, is_unsigned, leaves, old, pick, plan,
     protected, table
 from Rattle.moult_core.types use
@@ -82,3 +82,24 @@ left-unseen test heads now before after gone away way =
       | inl same ↦ inl same
       | inr went ↦ inr (gone before went.0, ap test went.1 ∙ away)
     ]
+
+-- ---- What a plan does to a protected head: nothing
+
+pub spared-same : (head : Head) → Spared head head
+spared-same head = λ _. refl
+
+pub spared-then : (a b c : Head) → Spared a b → Spared b c → Spared a c
+spared-then a b c first second =
+    λ held.
+      let same = first held in
+      second (subst (λ (it : Head). Protected it) (sym same) held) ∙ same
+
+pub left-spared : (heads : List Head) (now : ℕ) (before after : Head)
+    → Left heads now before after
+    → Spared before after
+left-spared heads now before after way =
+    λ held.
+      elim way [
+        | inl same ↦ same
+        | inr went ↦ absurd (leaves-free heads now before went.0 held)
+      ]

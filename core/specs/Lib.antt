@@ -1,7 +1,7 @@
 -- What the contracts of moult_core's decision part speak of. Read this file to know what they
 -- promise. A `Head` is what decisions know of one record, and the model is a list of heads.
 
-from Prim.Native.Nat use ℕ, ◌+◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
 from RattleGenerated.Prelude use Err, Ok, Result
 from Rattle.moult_core.types use
     Accepted, Refused, decide-Answer as Answer,
@@ -170,10 +170,34 @@ may_change writer head =
       (cond (is_outside writer.channel && not (is_outside head.trust)) false
         (cond (eqb writer.author head.author) true head.open))
 
--- The id is that of a head of the list which nothing has replaced and which the writer may change.
-abbrev pub Allowed : Writer → List Head → ℕ → Type 0
-Allowed writer heads id =
-    (head : Head) × In head heads × (head.id ≡ id) × (head.replaced_by ≡ 0) × MayChange writer head
+-- Trust doesn't go down: the head is trusted no more than what takes its place. The one exception
+-- is its author, who may take back what it reported of the user and say something itself, where
+-- the head is neither the user's own words nor a rule, a permission or a correction.
+abbrev pub TrustKept : Writer → Trust → Head → Type 0
+TrustKept writer trust head =
+    (rank head.trust ≤ rank trust)
+    ⊎ ((writer.author ≡ head.author)
+      × (head.trust ≡ Reported)
+      × (trust ≡ Agent)
+      × (head.spoken ≡ false)
+      × (is_restriction head.kind ≡ false))
+
+-- A rule or a permission gives way only to one of its own kind, unless the user does it.
+abbrev pub KindKept : Writer → (new : Kind) → Head → Type 0
+KindKept writer new head =
+    ((head.kind ≡ Rule) ⊎ (head.kind ≡ Permission)) → (writer.channel ≡ User) ⊎ (new ≡ head.kind)
+
+-- The id is that of a head of the list which nothing has replaced, which the writer may change,
+-- which is trusted no more than the new record, and which is no rule or permission of another kind.
+abbrev pub Allowed : Writer → (new : Head) → List Head → ℕ → Type 0
+Allowed writer new heads id =
+    (head : Head)
+    × In head heads
+    × (head.id ≡ id)
+    × (head.replaced_by ≡ 0)
+    × MayChange writer head
+    × TrustKept writer new.trust head
+    × KindKept writer new.kind head
 
 -- A rule, a permission or a correction.
 abbrev pub Restriction : Kind → Type 0
@@ -310,3 +334,7 @@ Lasting before after =
 abbrev pub Stored : List Head → (new : Head) → List Head → Type 0
 Stored heads new after =
     (before : List Head) × (after ≡ before ++ [ new ]) × Matched Lasting heads before
+
+-- A protected head is exactly as it was.
+abbrev pub Spared : (before after : Head) → Type 0
+Spared before after = Protected before → after ≡ before
