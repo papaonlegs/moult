@@ -16,7 +16,8 @@ use moult_core::{Kind, Record, State, gist_of};
 
 #[derive(Drop)]
 pub struct Tally {
-    fails: u32,
+    /// The labels of the cases that failed, shown again at the end.
+    failed: Vec<String>,
     passes: u32,
 }
 
@@ -28,7 +29,7 @@ impl Tally {
             self.passes = self.passes.saturating_add(1);
         } else {
             println!("FAIL {}", label);
-            self.fails = self.fails.saturating_add(1);
+            self.failed.push(String::from(label));
         }
     }
 }
@@ -74,18 +75,21 @@ fn main() -> u8 {
             Err(_) => String::from("/tmp"),
         },
     };
-    let mut t = Tally { fails: 0, passes: 0 };
+    let mut t = Tally { failed: Vec::new(), passes: 0 };
     core_cases::records(&mut t);
     core_cases::words_of_texts(&mut t);
     core_cases::ranking(&mut t);
     core_cases::display(&mut t);
     store_cases::all(&mut t, base.as_str());
     mcp_cases::all(&mut t, base.as_str());
-    if t.fails == 0 {
+    if t.failed.is_empty() {
         println!("\nPASS: {} cases", t.passes);
         0
     } else {
-        println!("\nFAILED: {} of {} cases", t.fails, t.fails.saturating_add(t.passes));
+        println!("\nFAILED: {} cases, and {} passed", t.failed.len(), t.passes);
+        for label in t.failed.iter() {
+            println!("  {}", label);
+        }
         1
     }
 }
