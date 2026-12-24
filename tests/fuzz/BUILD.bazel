@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "fuzz",
+    deps = [
+        "//core:moult_core",
+        "//mcp:moult_mcp",
+        "//store:moult_store",
+        "@rattle//library/std",
+        "@rattle_journal//:rattle_journal",
+        "@rattle_mcp//core:mcp_core",
+        "@rattle_mcp//io:mcp_io",
+    ],
+)

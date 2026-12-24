@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use moult_core::{Body, Draft, Head, KINDS, Kind, Origin, Trust};
+use moult_core::{Body, Draft, Head, KINDS, Kind, Origin, Place, Trust};
 use moult_store::{Act, Ask, Error, Notes, read_rules};
 
 use model::{Arrived, DAY, Model, No, Rec, TOKEN, Who, first_line};
@@ -141,6 +141,26 @@ fn any_id(dice: &mut Dice, model: &Model) -> u64 {
     } else {
         0
     }
+}
+
+/// More often than not a record that the act could be done to: one that is
+/// open for closing, one that is archived for bringing back.
+fn id_for(dice: &mut Dice, model: &Model, act: Act) -> u64 {
+    let mut fit: Vec<u64> = Vec::new();
+    for rec in model.recs.iter() {
+        let fits = match act {
+            Act::Close => model::stays_open(rec.kind) && rec.closed_at == 0 && rec.replaced_by == 0,
+            Act::Restore => rec.place == Place::Archived,
+            Act::Withdraw => false,
+        };
+        if fits {
+            fit.push(rec.id);
+        }
+    }
+    if !fit.is_empty() && dice.chance(65) {
+        return fit.get(dice.below(fit.len() as u64) as usize).copied().unwrap_or(0);
+    }
+    any_id(dice, model)
 }
 
 fn any_who(dice: &mut Dice) -> Who {
@@ -451,12 +471,12 @@ fn any_step(dice: &mut Dice, model: &Model, now: u64, serial: &mut u64, kept: bo
         }
         Step::Notes(drafts)
     } else if roll < 52 {
-        let id = any_id(dice, model);
         let act = match dice.below(3) {
             0 => Act::Close,
             1 => Act::Withdraw,
             _ => Act::Restore,
         };
+        let id = id_for(dice, model, act);
         Step::Change(act, who_for(dice, model, id), id)
     } else if roll < 60 {
         Step::Forget(if dice.chance(60) { String::new() } else { session(dice) })

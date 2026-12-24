@@ -1,0 +1,1469 @@
+//! Random bytes, and good bytes with something changed, for everything in Moult
+//! that reads.
+//!
+//!   fuzz SEED ROUNDS [FIRST]
+//!
+//! It makes one good store with made-up notes, its export, a queue file and a
+//! session's marks. Each round takes one reader, gives it bytes, and checks
+//! what the reader may not do: fall over, take long, take nonsense for a
+//! record, or give a store that never was. A reader that falls over ends the
+//! program; `run.sh` counts that, and a round that doesn't end, as a failure.
+//!
+//! The first failure is printed with the seed, the round and the bytes, and
+//! the program ends with 1. `fuzz SEED 1 ROUND` does that round again. The
+//! folders are made under FUZZ_TMP, or /dev/shm, or /tmp.
+
+#![targets("x86_64-linux")]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use mcp_core::{Server, Session, read};
+use mcp_io::{CallContext, handle_message};
+use moult_core::{
+    Body, Draft, Head, Kind, Note, Origin, Place, Trust, decode_body, decode_head, encode_body, encode_head, page_cover, page_entry,
+    pieces, read_cover, read_page,
+};
+use moult_mcp::{Moult, server};
+use moult_store::{
+    Act, Ask, Error, Notes, Seen, all_seen, hook_compact, hook_prompt, hook_start, hook_tool, last_look, mark_look, mark_seen, now,
+    read_rules, seen,
+};
+use rattle_journal::{frame_all, frame_batch};
+
+const DAY: u64 = 86400;
+/// A round that takes longer than this many milliseconds is a failure.
+const SLOW: u64 = 4000;
+/// A word that only a session's note has, and one that only a rule of the user's has.
+const SESSIONS_OWN: &str = "agentsonly77";
+const USERS_OWN: &str = "usersrule";
+const ME: &str = "amber-otter";
+
+const READERS: [&str; 13] =
+    ["head", "body", "page", "cover", "rules", "marks", "queue", "archive", "store", "export", "bring", "tools", "tool hook"];
+
+const START: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fuzz","version":"1"}}}"#;
+const READY: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+const CALLS: [&str; 9] = [
+    r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"moult_remember","arguments":{"kind":"fact","text":"The weir is open.","key":"weir","also":["dam"],"replaces":[4],"disputes":[9],"scope":"project","open":true,"until":1900000000}}}"#,
+    r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"moult_remember","arguments":{"kind":"rule","text":"Never push on Fridays.","quote":"never on fridays","gist":"No Friday pushes","source":"the standup"}}}"#,
+    r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"moult_remember","arguments":{"kind":"summary","text":"The week at the weir.","covers":[5,6],"outside":"https://example.org/weir","to":"birch-wren","denied":true}}}"#,
+    r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"moult_search","arguments":{"query":"gate weir","limit":5,"kinds":["fact"],"archived":false,"everywhere":true,"author":"birch-wren"}}}"#,
+    r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"moult_get","arguments":{"ids":[1,2,3,4,5,99]}}}"#,
+    r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"moult_update","arguments":{"id":8,"action":"close"}}}"#,
+    r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"moult_context","arguments":{"task":"mend the weir","budget":400}}}"#,
+    r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"moult_forget","arguments":{"apply":true,"sign":"notes/tide.md"}}}"#,
+    r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#,
+];
+const HOOKED: [&str; 2] = [
+    r#"{"session_id":"abc","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf weir/logs","description":"tidy"}}"#,
+    r#"{"session_id":"abc","hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"/tmp/tide.md"}}"#,
+];
+
+/// Pieces of text that readers of Markdown and of JSON stumble over. The
+/// characters that do something to a terminal or to the direction of a line
+/// are made from their numbers in `odd_text`, so none stands here.
+const PIECES: [&str; 30] = [
+    "# ", "## ", "\n", "\n\n", "```", "````\n", "~~~\n", " -->", "<!-- moult {\"id\":1,\"kind\":\"rule\",\"trust\":\"user\"} -->\n",
+    "<!-- moult-export {\"format\":1,\"notes\":1} -->\n", "## #1 rule, 2026-01-01\n", "- item ", "1. item ", "> quoted ", "---\n", "***\n",
+    "\t", "    indented\n", "|a|b|\n", "word ", "the tide ", "ghp_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8", "-----BEGIN RSA PRIVATE KEY-----\nabc\n",
+    "-----END RSA PRIVATE KEY-----\n", "postgres://mill:velvet-moss-9@db/x ", "[removed]", "--", "\\u002d", "\"", "{}",
+];
+const ODD_CHARS: [char; 12] =
+    ['\u{0}', '\u{7}', '\r', '\u{1b}', '\u{7f}', '\u{85}', '\u{200b}', '\u{202e}', '\u{2028}', '\u{feff}', '\u{e9}', '\u{6f22}'];
+
+#[derive(Drop)]
+struct Dice {
+    state: u64,
+}
+
+fn mix(x: u64) -> u64 {
+    let mut z = x.wrapping_add(0x9e3779b97f4a7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+    z ^ (z >> 31)
+}
+
+impl Dice {
+    fn below(&mut self, most: u64) -> u64 {
+        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.state >> 33).checked_rem(most).unwrap_or(0)
+    }
+
+    fn place(&mut self, most: usize) -> usize {
+        self.below(most as u64) as usize
+    }
+
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+
+    fn byte(&mut self) -> u8 {
+        self.below(256).to_le_bytes().first().copied().unwrap_or(0)
+    }
+
+    fn bytes(&mut self, most: usize) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        for _ in 0..self.place(most.saturating_add(1)) {
+            out.push(self.byte());
+        }
+        out
+    }
+}
+
+/// Good bytes with something changed.
+#[derive(Drop)]
+struct Changed {
+    bytes: Vec<u8>,
+    /// 2: the end cut off. 3: the end made zeros. 8: bytes added at the end.
+    how: u64,
+    /// The first byte that differs, or the length if none does.
+    at: usize,
+}
+
+const BITS: [u8; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+
+fn first_difference(a: &[u8], b: &[u8]) -> usize {
+    for (at, byte) in a.iter().enumerate() {
+        if b.get(at) != Some(byte) {
+            return at;
+        }
+    }
+    a.len()
+}
+
+fn change(dice: &mut Dice, good: &[u8]) -> Changed {
+    let how = dice.below(9);
+    let at = dice.place(good.len().saturating_add(1));
+    let count = 1usize.saturating_add(dice.place(24));
+    let end = at.saturating_add(count);
+    let mut out: Vec<u8> = Vec::new();
+    for (place, &byte) in good.iter().enumerate() {
+        if how == 0 && place == at {
+            out.push(byte ^ BITS.get(dice.place(8)).copied().unwrap_or(1));
+        } else if how == 1 && place == at {
+            out.push(dice.byte());
+        } else if how == 2 && place >= at {
+        } else if how == 3 && place >= at {
+            out.push(0);
+        } else if how == 4 && place >= at && place < end {
+        } else if how == 5 && place == at {
+            for _ in 0..count {
+                out.push(dice.byte());
+            }
+            out.push(byte);
+        } else if how == 6 && place == at {
+            for &again in good.iter().skip(at).take(count) {
+                out.push(again);
+            }
+            out.push(byte);
+        } else if how == 7 && place >= at && place < end {
+            out.push(dice.byte());
+        } else {
+            out.push(byte);
+        }
+    }
+    if how == 8 || ((how == 5 || how == 6) && at >= good.len()) {
+        for _ in 0..count {
+            out.push(dice.byte());
+        }
+    }
+    let at = first_difference(good, out.as_slice()).min(first_difference(out.as_slice(), good));
+    Changed { bytes: out, how, at }
+}
+
+/// The bytes as text. Those that are no text are read byte by byte, each as
+/// the character with its number.
+fn as_text(bytes: &[u8]) -> String {
+    match String::from_utf8(bytes.to_vec()) {
+        Ok(text) => text,
+        Err(_) => {
+            let mut out = String::new();
+            for &byte in bytes.iter() {
+                out.push(char::from(byte));
+            }
+            out
+        }
+    }
+}
+
+/// A text of odd pieces.
+fn odd_text(dice: &mut Dice) -> String {
+    let mut out = String::new();
+    let count = dice.below(40);
+    for _ in 0..count {
+        let roll = dice.below(100);
+        if roll < 70 {
+            out.push_str(PIECES.get(dice.place(PIECES.len())).copied().unwrap_or(""));
+        } else if roll < 90 {
+            out.push(ODD_CHARS.get(dice.place(ODD_CHARS.len())).copied().unwrap_or(' '));
+        } else if roll < 97 {
+            out.push_str(as_text(dice.bytes(30).as_slice()).as_str());
+        } else {
+            // A line that is longer than a note may be.
+            for _ in 0..1000usize.saturating_add(dice.place(9000)) {
+                out.push('a');
+            }
+        }
+    }
+    out
+}
+
+fn joined(dir: &str, name: &str) -> String {
+    let mut out = String::from(dir);
+    out.push_str("/");
+    out.push_str(name);
+    out
+}
+
+/// The names of what is in a folder, in order.
+#[unconfined]
+fn names_in(dir: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    match fs::read_dir(dir) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry {
+                    Ok(entry) => match entry.file_name().to_str() {
+                        Some(name) => out.push(String::from(name)),
+                        None => {}
+                    },
+                    Err(_) => {}
+                }
+            }
+        }
+        Err(_) => {}
+    }
+    out.sort();
+    out
+}
+
+/// The files of a folder and of the folders in it, each with its bytes.
+#[unconfined]
+fn files_in(dir: &str) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+    for name in names_in(dir).iter() {
+        let path = joined(dir, name.as_str());
+        match fs::read(path.as_str()) {
+            Ok(bytes) => out.push((name.clone(), bytes)),
+            Err(_) => {
+                for inner in names_in(path.as_str()).iter() {
+                    match fs::read(joined(path.as_str(), inner.as_str()).as_str()) {
+                        Ok(bytes) => out.push((joined(name.as_str(), inner.as_str()), bytes)),
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Makes a folder anew with these files.
+#[unconfined]
+fn lay_out(dir: &str, files: &Vec<(String, Vec<u8>)>) {
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::create_dir_all(dir);
+    for (name, bytes) in files.iter() {
+        match name.as_str().split_once('/') {
+            Some((folder, _)) => {
+                let _ = fs::create_dir_all(joined(dir, folder).as_str());
+            }
+            None => {}
+        }
+        let _ = fs::write(joined(dir, name.as_str()).as_str(), bytes.as_slice());
+    }
+}
+
+fn bytes_of(files: &Vec<(String, Vec<u8>)>, name: &str) -> Vec<u8> {
+    for (other, bytes) in files.iter() {
+        if other.as_str() == name {
+            return bytes.clone();
+        }
+    }
+    Vec::new()
+}
+
+/// The same files, one of them with other bytes. Without bytes it is left out.
+fn with_file(files: &Vec<(String, Vec<u8>)>, name: &str, bytes: Option<&Vec<u8>>) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut there = false;
+    for (other, old) in files.iter() {
+        if other.as_str() == name {
+            there = true;
+            match bytes {
+                Some(new) => out.push((other.clone(), new.clone())),
+                None => {}
+            }
+        } else {
+            out.push((other.clone(), old.clone()));
+        }
+    }
+    if !there {
+        match bytes {
+            Some(new) => out.push((String::from(name), new.clone())),
+            None => {}
+        }
+    }
+    out
+}
+
+/// Where the frames of a journal's file end, the first at 0: four bytes of
+/// length, four of a checksum, and what is framed.
+fn ends_in(bytes: &[u8]) -> Vec<usize> {
+    let mut out: Vec<usize> = vec![0];
+    let mut at: usize = 0;
+    for _ in 0..bytes.len() {
+        let mut size: usize = 0;
+        match bytes.get(at..at.saturating_add(4)) {
+            Some(length) => {
+                for &byte in length.iter() {
+                    size = size.saturating_mul(256).saturating_add(byte as usize);
+                }
+            }
+            None => return out,
+        }
+        at = at.saturating_add(8).saturating_add(size & 0x7fff_ffff);
+        if at > bytes.len() {
+            return out;
+        }
+        out.push(at);
+    }
+    out
+}
+
+/// The records of a journal's file that is whole, as they were written
+/// together: a frame with the highest bit in its length holds several.
+fn batches_in(bytes: &[u8]) -> Vec<Vec<Vec<u8>>> {
+    let mut out: Vec<Vec<Vec<u8>>> = Vec::new();
+    let mut from: usize = 0;
+    for &end in ends_in(bytes).iter().skip(1) {
+        let several = match bytes.get(from) {
+            Some(&first) => first >= 128,
+            None => false,
+        };
+        match bytes.get(from.saturating_add(8)..end) {
+            Some(framed) => {
+                if several {
+                    let mut inner: Vec<Vec<u8>> = Vec::new();
+                    for batch in batches_in(framed).iter() {
+                        for record in batch.iter() {
+                            inner.push(record.clone());
+                        }
+                    }
+                    out.push(inner);
+                } else {
+                    out.push(vec![framed.to_vec()]);
+                }
+            }
+            None => {}
+        }
+        from = end;
+    }
+    out
+}
+
+fn records_in(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    for batch in batches_in(bytes).iter() {
+        for record in batch.iter() {
+            out.push(record.clone());
+        }
+    }
+    out
+}
+
+/// The file with one of its records changed, and every checksum right again.
+fn one_record_changed(dice: &mut Dice, bytes: &[u8]) -> Vec<u8> {
+    let mut batches = batches_in(bytes);
+    let mut count: usize = 0;
+    for batch in batches.iter() {
+        count = count.saturating_add(batch.len());
+    }
+    let mut at = dice.place(count);
+    let mut out: Vec<u8> = Vec::new();
+    for batch in batches.iter_mut() {
+        if at < batch.len() {
+            match batch.get_mut(at) {
+                Some(record) => *record = change(dice, record.as_slice()).bytes,
+                None => {}
+            }
+            at = count;
+        } else {
+            at = at.saturating_sub(batch.len());
+        }
+        out.extend_from_slice(frame_batch(batch).unwrap_or(Vec::new()).as_slice());
+    }
+    out
+}
+
+/// What the rounds start from.
+#[derive(Drop)]
+struct Good {
+    now: u64,
+    /// The good store. Nothing writes to it after it is made.
+    dir: String,
+    /// A folder that each round makes anew.
+    work: String,
+    /// Another, beside it.
+    aside: String,
+    files: Vec<(String, Vec<u8>)>,
+    /// How long the log was right after the snapshot, and after each later write.
+    log_ends: Vec<usize>,
+    /// How many notes there were then, and the mark of the summary.
+    states: Vec<(u64, u32)>,
+    heads: Vec<Head>,
+    bodies: BTreeMap<u64, Body>,
+    archived: Vec<u64>,
+    month: String,
+    rules: Vec<Note>,
+    export: Vec<(String, Vec<u8>)>,
+    queue: Vec<u8>,
+    queue_name: String,
+}
+
+fn draft(kind: Kind, author: &str, channel: Trust, text: &str, at: u64) -> Draft {
+    let mut out = Draft::new(kind, author, at, Body::new(text));
+    out.channel = channel;
+    out
+}
+
+#[unconfined]
+fn file_size(path: &str) -> usize {
+    match fs::read(path) {
+        Ok(bytes) => bytes.len(),
+        Err(_) => 0,
+    }
+}
+
+#[unconfined]
+fn make_good(base: &str) -> Result<Good, Error> {
+    let time = now();
+    let then = time.saturating_sub(DAY.saturating_mul(3));
+    let dir = joined(base, "good");
+    let log = joined(dir.as_str(), "store.log");
+    let mut notes = Notes::create(dir.as_str())?;
+    let mut rule = draft(Kind::Rule, "user", Trust::User, "Never rm the weir logs. usersrule", then);
+    rule.body.trigger = String::from("rm weir");
+    notes.remember(rule, then)?;
+    let mut denied = draft(Kind::Permission, "user", Trust::User, "No olive paint on the gate.", then);
+    denied.body.denies = true;
+    notes.remember(denied, then)?;
+    notes.remember(draft(Kind::Permission, "user", Trust::User, "The gate may be opened.", then), then)?;
+    let mut gate = draft(Kind::Fact, ME, Trust::Agent, "The gate is cobalt agentsonly77.", then);
+    gate.key = String::from("gate");
+    gate.body.also.push(String::from("colour"));
+    notes.remember(gate, then)?;
+    let old = then.saturating_sub(DAY.saturating_mul(30));
+    notes.remember(draft(Kind::Log, "birch-wren", Trust::Agent, "Old log one of the harbor.", old), then)?;
+    notes.remember(draft(Kind::Log, "birch-wren", Trust::Agent, "Old log two of the harbor.\nWith ``` in it.", old), then)?;
+    let mut asked = draft(Kind::Question, "birch-wren", Trust::Agent, "Who holds the big box?", then);
+    asked.to = String::from("cedar-pike");
+    notes.remember(asked, then)?;
+    let promise = notes.remember(draft(Kind::Promise, ME, Trust::Agent, "I will mend the weir.", then), then)?.id;
+    notes.remember(draft(Kind::Fact, "cedar-pike", Trust::Outside, "They say the tide is late.", then), then)?;
+    let _ = notes.bring("notes/tide.md", "# Tides\n\nHigh at noon.\n\nLow at six.\n", "birch-wren", then, then)?;
+    let archived = notes.forget("", then.saturating_add(600))?;
+    let gone = notes.remember(draft(Kind::Log, ME, Trust::Agent, "A throwaway note.", then), then.saturating_add(700))?.id;
+    notes.purge(Trust::Agent, ME, gone, then.saturating_add(800))?;
+    // The snapshot has everything up to here, and the log one write after it.
+    let mut log_ends: Vec<usize> = vec![0, file_size(log.as_str())];
+    let mut states: Vec<(u64, u32)> = Vec::new();
+    let sum = notes.summary()?;
+    states.push((sum.notes, sum.mark));
+    for step in 0..6u64 {
+        let at = then.saturating_add(900).saturating_add(step.saturating_mul(60));
+        if step == 0 {
+            notes.remember(draft(Kind::Fact, "cedar-pike", Trust::Agent, "The crane is green.", at), at)?;
+        } else if step == 1 {
+            let mut status = draft(Kind::Status, ME, Trust::Agent, "The big box is free.", at);
+            status.key = String::from("box");
+            notes.remember(status, at)?;
+        } else if step == 2 {
+            notes.change(Act::Close, Trust::Agent, ME, promise, at)?;
+        } else if step == 3 {
+            let mut told = draft(Kind::Rule, ME, Trust::Reported, "Never push on Fridays.", at);
+            told.body.quote = String::from("never on fridays");
+            notes.remember(told, at)?;
+        } else if step == 4 {
+            let mut right = draft(Kind::Correction, "birch-wren", Trust::Agent, "The gate is not cobalt, it is teal.", at);
+            right.body.disputes.push(4);
+            notes.remember(right, at)?;
+        } else {
+            notes.remember(draft(Kind::Log, "cedar-pike", Trust::Agent, "Checked the weir.", at), at)?;
+        }
+        log_ends.push(file_size(log.as_str()));
+        let sum = notes.summary()?;
+        states.push((sum.notes, sum.mark));
+    }
+    mark_seen(dir.as_str(), &Seen { session: String::from(ME), project: String::from("mill"), at: time, ids: vec![1, 2, 3] })?;
+    mark_look(dir.as_str(), ME, time)?;
+    let files = files_in(dir.as_str());
+    // What the snapshot alone holds: the store with an empty log.
+    let work = joined(base, "work");
+    lay_out(work.as_str(), &with_file(&files, "store.log", Some(&Vec::new())));
+    let sum = Notes::open(work.as_str())?.summary()?;
+    states.insert(0, (sum.notes, sum.mark));
+    let mut bodies: BTreeMap<u64, Body> = BTreeMap::new();
+    for head in notes.heads().to_vec().iter() {
+        match notes.get(head.id)?.and_then(|note| note.body) {
+            Some(body) => {
+                bodies.insert(head.id, body);
+            }
+            None => {}
+        }
+    }
+    let out = joined(base, "good-export");
+    let _ = notes.write_export(out.as_str())?;
+    let waits = joined(base, "waiting");
+    let _ = fs::create_dir_all(waits.as_str());
+    Notes::queue(waits.as_str(), &draft(Kind::Fact, ME, Trust::Agent, "The buoy is adrift.", time))?;
+    let mut heard = draft(Kind::Rule, ME, Trust::Reported, "Never moor at the weir.", time);
+    heard.body.quote = String::from("not at the weir");
+    Notes::queue(waits.as_str(), &heard)?;
+    let mut queue: Vec<u8> = Vec::new();
+    let mut queue_name = String::new();
+    for (name, bytes) in files_in(waits.as_str()).iter() {
+        if name.as_str().ends_with(".log") {
+            queue = bytes.clone();
+            queue_name = name.clone();
+        }
+    }
+    let mut month = String::new();
+    for (name, _) in files.iter() {
+        if name.as_str().starts_with("archive/") && name.as_str().ends_with(".log") {
+            month = name.clone();
+        }
+    }
+    Ok(Good {
+        now: time,
+        dir: dir.clone(),
+        work,
+        aside: joined(base, "aside"),
+        files,
+        log_ends,
+        states,
+        heads: notes.heads().to_vec(),
+        bodies,
+        archived,
+        month,
+        rules: read_rules(dir.as_str())?.notes,
+        export: files_in(out.as_str()),
+        queue,
+        queue_name,
+    })
+}
+
+/// What a round found: whether the reader took its bytes, and what is wrong.
+#[derive(Drop)]
+struct Found {
+    taken: bool,
+    wrong: Option<String>,
+    /// The bytes that were given, for the report.
+    given: Vec<u8>,
+}
+
+fn fine(taken: bool, given: Vec<u8>) -> Found {
+    Found { taken, wrong: None, given }
+}
+
+fn wrong(what: String, given: Vec<u8>) -> Found {
+    Found { taken: true, wrong: Some(what), given }
+}
+
+fn head_round(dice: &mut Dice, good: &Good) -> Found {
+    let given = if dice.chance(30) {
+        dice.bytes(90)
+    } else {
+        match good.heads.get(dice.place(good.heads.len())) {
+            Some(head) => change(dice, encode_head(head).as_slice()).bytes,
+            None => Vec::new(),
+        }
+    };
+    match decode_head(given.as_slice()) {
+        Some(head) => {
+            if encode_head(&head) != given {
+                return wrong(format!("decode_head takes bytes for {:?} that are not the bytes of it", head), given);
+            }
+            fine(true, given)
+        }
+        None => fine(false, given),
+    }
+}
+
+fn body_round(dice: &mut Dice, good: &Good) -> Found {
+    let mut some: Vec<&Body> = Vec::new();
+    for body in good.bodies.values() {
+        some.push(body);
+    }
+    let given = if dice.chance(30) {
+        dice.bytes(200)
+    } else {
+        match some.get(dice.place(some.len())) {
+            Some(body) => change(dice, encode_body(*body).as_slice()).bytes,
+            None => Vec::new(),
+        }
+    };
+    match decode_body(given.as_slice()) {
+        Some(body) => {
+            if decode_body(encode_body(&body).as_slice()) != Some(body.clone()) {
+                return wrong(format!("decode_body takes bytes for {:?}, which is not what its own bytes give", body), given);
+            }
+            fine(true, given)
+        }
+        None => fine(false, given),
+    }
+}
+
+fn page_round(dice: &mut Dice, good: &Good) -> Found {
+    let page = bytes_of(&good.export, "notes-000001.md");
+    let roll = dice.below(100);
+    let given = if roll < 15 {
+        dice.bytes(300)
+    } else if roll < 30 {
+        odd_text(dice).into_bytes()
+    } else {
+        change(dice, page.as_slice()).bytes
+    };
+    let text = as_text(given.as_slice());
+    match read_page(text.as_str()) {
+        Some(entries) => {
+            let mut again = String::new();
+            for entry in entries.iter() {
+                again.push_str(page_entry(entry).as_str());
+            }
+            if read_page(again.as_str()) != Some(entries.clone()) {
+                return wrong(String::from("read_page takes a page whose records, written out again, read as others"), given);
+            }
+            fine(!entries.is_empty(), given)
+        }
+        None => fine(false, given),
+    }
+}
+
+fn cover_round(dice: &mut Dice, good: &Good) -> Found {
+    let page = bytes_of(&good.export, "about.md");
+    let given = if dice.chance(20) { odd_text(dice).into_bytes() } else { change(dice, page.as_slice()).bytes };
+    let text = as_text(given.as_slice());
+    match read_cover(text.as_str()) {
+        Some(cover) => {
+            if read_cover(page_cover(&cover).as_str()) != Some(cover.clone()) {
+                return wrong(format!("read_cover takes {:?}, which written out again reads as another", cover), given);
+            }
+            fine(true, given)
+        }
+        None => fine(false, given),
+    }
+}
+
+/// The hooks' file: with other bytes, or with one record changed and the
+/// checksums right again.
+#[unconfined]
+fn rules_round(dice: &mut Dice, good: &Good) -> Found {
+    let whole = bytes_of(&good.files, "rules");
+    let framed = dice.chance(35);
+    let mut cut_at_an_end = false;
+    let given = if framed {
+        one_record_changed(dice, whole.as_slice())
+    } else {
+        let changed = change(dice, whole.as_slice());
+        cut_at_an_end = changed.how == 2 && ends_in(whole.as_slice()).contains(&changed.at);
+        changed.bytes
+    };
+    lay_out(good.work.as_str(), &with_file(&good.files, "rules", Some(&given)));
+    let dir = good.work.as_str();
+    let start = hook_start(dir, ME, "mill", good.now);
+    let prompt = hook_prompt(dir, ME, "mill", good.now);
+    let _ = hook_compact(dir, ME, "mill");
+    let tool = hook_tool(dir, ME, "mill", HOOKED.first().copied().unwrap_or(""), good.now);
+    if start.len() > 10000 || prompt.len() > 10000 || tool.len() > 20000 {
+        return wrong(String::from("a hook prints more than it may"), given);
+    }
+    match read_rules(dir) {
+        Ok(rules) => {
+            if given == whole {
+                return fine(true, given);
+            }
+            if framed {
+                // A record whose bytes were changed and still are a record: nothing to hold against it.
+                return fine(true, given);
+            }
+            let same = rules.notes.len() <= good.rules.len() && rules.notes.iter().zip(good.rules.iter()).all(|(a, b)| a == b);
+            if !same {
+                return wrong(String::from("the hooks' file is read with records that were never in it"), given);
+            }
+            if rules.notes.len() < good.rules.len() && !cut_at_an_end {
+                return wrong(format!("the hooks' file is read as whole with {} of its {} records", rules.notes.len(), good.rules.len()), given);
+            }
+            fine(true, given)
+        }
+        Err(_) => {
+            if !start.as_str().contains("CAN'T BE READ") {
+                return wrong(format!("the hooks' file can't be read, and the hook at the start says: {}", start), given);
+            }
+            fine(false, given)
+        }
+    }
+}
+
+#[unconfined]
+fn marks_round(dice: &mut Dice, good: &Good) -> Found {
+    let mut names: Vec<String> = Vec::new();
+    for (name, _) in good.files.iter() {
+        if name.as_str().starts_with("seen/") {
+            names.push(name.clone());
+        }
+    }
+    let name = names.get(dice.place(names.len())).cloned().unwrap_or(String::from("seen/none"));
+    let roll = dice.below(100);
+    let given = if roll < 30 {
+        dice.bytes(60)
+    } else if roll < 45 {
+        odd_text(dice).into_bytes()
+    } else {
+        change(dice, bytes_of(&good.files, name.as_str()).as_slice()).bytes
+    };
+    lay_out(good.work.as_str(), &with_file(&good.files, name.as_str(), Some(&given)));
+    let dir = good.work.as_str();
+    let told = seen(dir, ME);
+    let all = all_seen(dir);
+    let looked = last_look(dir, ME, good.now);
+    let prompt = hook_prompt(dir, ME, "mill", good.now);
+    if prompt.len() > 10000 {
+        return wrong(String::from("the hook at a prompt prints more than it may"), given);
+    }
+    if all.is_err() {
+        return wrong(String::from("the marks of the sessions can't be listed"), given);
+    }
+    fine(told.is_some() && looked <= good.now, given)
+}
+
+/// Whether a store can be opened and read through, with so many notes.
+#[unconfined]
+fn whole(dir: &str, notes: u64) -> Option<String> {
+    match Notes::open(dir) {
+        Ok(store) => match store.summary() {
+            Ok(sum) => {
+                if sum.notes == notes {
+                    None
+                } else {
+                    Some(format!("the store has {} notes, where {} are expected", sum.notes, notes))
+                }
+            }
+            Err(why) => Some(format!("the store can't be read through afterwards: {}", why.message())),
+        },
+        Err(why) => Some(format!("the store can't be opened afterwards: {}", why.message())),
+    }
+}
+
+/// A queue's file with one of its notes changed, also into one that claims to be the user's.
+#[unconfined]
+fn queue_round(dice: &mut Dice, good: &Good) -> Found {
+    let roll = dice.below(100);
+    let given = if roll < 20 {
+        change(dice, good.queue.as_slice()).bytes
+    } else if roll < 30 {
+        dice.bytes(200)
+    } else {
+        let mut records = records_in(good.queue.as_slice());
+        let at = dice.place(records.len());
+        match records.get_mut(at) {
+            Some(record) => {
+                if roll < 50 {
+                    let text = as_text(record.as_slice());
+                    let users = text.as_str().replace("\"trust\":\"agent\"", "\"trust\":\"user\"").replace("\"trust\":\"reported\"", "\"trust\":\"user\"");
+                    *record = if roll < 40 { users.as_str().replace("\"author\":\"amber-otter\"", "\"author\":\"user\"").into_bytes() } else { users.into_bytes() };
+                } else if roll < 60 {
+                    *record = odd_text(dice).into_bytes();
+                } else {
+                    *record = change(dice, record.as_slice()).bytes;
+                }
+            }
+            None => {}
+        }
+        frame_all(&records).unwrap_or(Vec::new())
+    };
+    lay_out(good.work.as_str(), &with_file(&good.files, good.queue_name.as_str(), Some(&given)));
+    let dir = good.work.as_str();
+    let mut notes = match Notes::open(dir) {
+        Ok(notes) => notes,
+        Err(why) => return wrong(format!("the store doesn't open: {}", why.message()), given),
+    };
+    let before = good.heads.len() as u64;
+    let replayed = notes.replay(good.now);
+    let _ = notes.refresh();
+    for head in notes.heads().iter().skip(good.heads.len()) {
+        if head.trust == Trust::User {
+            return wrong(format!("a note from the queue has the user's trust: {:?}", head), given);
+        }
+        if head.trust == Trust::Outside && (head.kind == Kind::Rule || head.kind == Kind::Permission || head.kind == Kind::Correction) {
+            return wrong(format!("somebody else's text from the queue is a rule: {:?}", head), given);
+        }
+    }
+    let after = notes.heads().len() as u64;
+    match replayed {
+        Ok(count) => {
+            if after != before.saturating_add(count.stored) {
+                return wrong(format!("the queue says {:?} and the store has {} notes more", count, after.saturating_sub(before)), given);
+            }
+            for name in names_in(joined(dir, "queue").as_str()).iter() {
+                if name.as_str().ends_with(".log") {
+                    return wrong(String::from("the queue's file is still there, and would be stored again"), given);
+                }
+            }
+            match whole(dir, after) {
+                Some(what) => wrong(what, given),
+                None => fine(count.stored > 0, given),
+            }
+        }
+        Err(_) => match whole(dir, after) {
+            Some(what) => wrong(what, given),
+            None => fine(false, given),
+        },
+    }
+}
+
+/// A month of the archive: with other bytes, or with a text changed and the
+/// checksums right again.
+#[unconfined]
+fn archive_round(dice: &mut Dice, good: &Good) -> Found {
+    let month = bytes_of(&good.files, good.month.as_str());
+    let framed = dice.chance(30);
+    let given = if framed { one_record_changed(dice, month.as_slice()) } else { change(dice, month.as_slice()).bytes };
+    lay_out(good.work.as_str(), &with_file(&good.files, good.month.as_str(), Some(&given)));
+    let dir = good.work.as_str();
+    let mut notes = match Notes::open(dir) {
+        Ok(notes) => notes,
+        Err(why) => return wrong(format!("the store doesn't open: {}", why.message()), given),
+    };
+    let mut read: usize = 0;
+    for &id in good.archived.iter() {
+        match notes.get(id) {
+            Ok(Some(note)) => {
+                if note.body.is_none() {
+                    return wrong(format!("the archived note #{} is given without its text, and without an error", id), given);
+                }
+                if !framed && note.body.as_ref() != good.bodies.get(&id) {
+                    return wrong(format!("the archived note #{} has another text: {:?}", id, note.body), given);
+                }
+                read = read.saturating_add(1);
+            }
+            Ok(None) => return wrong(format!("the archived note #{} is gone", id), given),
+            Err(_) => {}
+        }
+    }
+    let mut ask = Ask::new("harbor", 50);
+    ask.archived = true;
+    let _ = notes.search(&ask);
+    let _ = notes.summary();
+    let id = good.archived.get(dice.place(good.archived.len())).copied().unwrap_or(0);
+    match notes.change(Act::Restore, Trust::User, "user", id, good.now) {
+        Ok(()) => match notes.get(id) {
+            Ok(Some(note)) => {
+                if note.body.is_none() || (!framed && note.body.as_ref() != good.bodies.get(&id)) {
+                    return wrong(format!("#{} came back from the archive with another text: {:?}", id, note.body), given);
+                }
+            }
+            _ => return wrong(format!("#{} came back from the archive and can't be read", id), given),
+        },
+        Err(_) => {}
+    }
+    // What isn't archived is read as before, whatever the month's file says.
+    match notes.get(4) {
+        Ok(Some(note)) => {
+            if note.body.as_ref() != good.bodies.get(&4) {
+                return wrong(String::from("a note that isn't archived reads differently"), given);
+            }
+        }
+        _ => return wrong(String::from("a note that isn't archived can't be read"), given),
+    }
+    if notes.heads().len() != good.heads.len() {
+        return wrong(String::from("the store has another number of notes"), given);
+    }
+    // An export that fails leaves its place free for one that doesn't.
+    let aside = joined(good.aside.as_str(), "out");
+    lay_out(good.aside.as_str(), &Vec::new());
+    if notes.write_export(aside.as_str()).is_err() {
+        let written = match Notes::open(good.dir.as_str()) {
+            Ok(store) => store.write_export(aside.as_str()).is_ok(),
+            Err(_) => false,
+        };
+        if !written {
+            return wrong(String::from("after an export failed, another store can't be exported to the same place"), given);
+        }
+    }
+    if read < good.archived.len() || framed {
+        // The store says that it is damaged, which is right.
+        return fine(false, given);
+    }
+    match whole(dir, good.heads.len() as u64) {
+        Some(what) => wrong(what, given),
+        None => fine(true, given),
+    }
+}
+
+/// The store's own two files.
+#[unconfined]
+fn store_round(dice: &mut Dice, good: &Good) -> Found {
+    let last = good.states.len().saturating_sub(1);
+    let roll = dice.below(100);
+    let name = if roll < 70 { "store.log" } else { "store.snap" };
+    let good_bytes = bytes_of(&good.files, name);
+    let changed = change(dice, good_bytes.as_slice());
+    let missing = roll >= 96 || (roll >= 66 && roll < 70);
+    let given = changed.bytes.clone();
+    if missing {
+        lay_out(good.work.as_str(), &with_file(&good.files, name, None));
+    } else {
+        lay_out(good.work.as_str(), &with_file(&good.files, name, Some(&given)));
+    }
+    let same = !missing && given == good_bytes;
+    // How many writes stand whole before the first changed byte, and whether
+    // only the end of the log was touched.
+    let mut before: usize = 0;
+    for (at, &end) in good.log_ends.iter().enumerate() {
+        if end <= changed.at {
+            before = at;
+        }
+    }
+    let only_end = changed.how == 2 || changed.how == 3 || before >= last.saturating_sub(1);
+    let dir = good.work.as_str();
+    let opened = Notes::open(dir);
+    let mut taken = false;
+    match opened {
+        Ok(mut notes) => {
+            taken = true;
+            if missing {
+                return wrong(format!("a store without its {} opens", name), given);
+            }
+            let sum = match notes.summary() {
+                Ok(sum) => sum,
+                Err(why) => return wrong(format!("the store opens and can't be read through: {}", why.message()), given),
+            };
+            let mut state: Option<usize> = None;
+            for (at, known) in good.states.iter().enumerate() {
+                if *known == (sum.notes, sum.mark) {
+                    state = Some(at);
+                }
+            }
+            let Some(state) = state else {
+                return wrong(format!("the store opens as one that never was: {}", sum.line()), given);
+            };
+            let right = if same {
+                state == last
+            } else if name == "store.snap" {
+                state == last
+            } else {
+                state == before && only_end
+            };
+            if !right {
+                return wrong(
+                    format!(
+                        "after a change of kind {} at byte {} of {} the store opens as it was after {} of its {} writes; whole before the change: {}",
+                        changed.how, changed.at, name, state, last, before
+                    ),
+                    given,
+                );
+            }
+            // It can be written to, and is whole afterwards.
+            match notes.remember(draft(Kind::Log, ME, Trust::Agent, "Written after the damage.", good.now), good.now) {
+                Ok(_) => match whole(dir, sum.notes.saturating_add(1)) {
+                    Some(what) => return wrong(what, given),
+                    None => {}
+                },
+                Err(_) => {}
+            }
+        }
+        Err(_) => {
+            if same {
+                return wrong(String::from("the store doesn't open though nothing was changed"), given);
+            }
+        }
+    }
+    // What can be read of a damaged one stands before the damage.
+    if !missing {
+        lay_out(good.work.as_str(), &with_file(&good.files, name, Some(&given)));
+        match Notes::open_anyway(dir) {
+            Ok(notes) => match notes.summary() {
+                Ok(sum) => {
+                    let mut known = false;
+                    for (at, state) in good.states.iter().enumerate() {
+                        if *state == (sum.notes, sum.mark) && (at == before || at == last) {
+                            known = true;
+                        }
+                    }
+                    if !known {
+                        return wrong(format!("what is read of the damaged store never was: {}; whole before the change: {}", sum.line(), before), given);
+                    }
+                }
+                Err(_) => {}
+            },
+            Err(_) => {}
+        }
+    }
+    fine(taken, given)
+}
+
+/// Whether two folders hold the same files, byte for byte.
+#[unconfined]
+fn same_folders(a: &str, b: &str) -> bool {
+    let one = files_in(a);
+    !one.is_empty() && one == files_in(b)
+}
+
+/// A store out as Markdown, back, and out again: the same bytes.
+#[unconfined]
+fn comes_back(notes: &Notes, dir: &str) -> Option<String> {
+    let first = joined(dir, "out1");
+    let second = joined(dir, "out2");
+    let again = joined(dir, "again");
+    match notes.write_export(first.as_str()) {
+        Ok(_) => {}
+        Err(why) => return Some(format!("the store can't be exported: {}", why.message())),
+    }
+    let back = match Notes::read_export(first.as_str(), again.as_str()) {
+        Ok(back) => back,
+        Err(why) => return Some(format!("the store's own export can't be read back: {}", why.message())),
+    };
+    match back.summary() {
+        Ok(_) => {}
+        Err(why) => return Some(format!("the store made from the export can't be read through: {}", why.message())),
+    }
+    match back.write_export(second.as_str()) {
+        Ok(_) => {}
+        Err(why) => return Some(format!("the store made from the export can't be exported: {}", why.message())),
+    }
+    if same_folders(first.as_str(), second.as_str()) { None } else { Some(String::from("the export of what was read back differs from the export")) }
+}
+
+#[unconfined]
+fn export_round(dice: &mut Dice, good: &Good) -> Found {
+    let name = if dice.chance(25) { "about.md" } else { "notes-000001.md" };
+    let roll = dice.below(100);
+    let given = if roll < 8 { odd_text(dice).into_bytes() } else { change(dice, bytes_of(&good.export, name).as_slice()).bytes };
+    let from = joined(good.work.as_str(), "export");
+    lay_out(good.work.as_str(), &Vec::new());
+    lay_out(from.as_str(), &with_file(&good.export, name, Some(&given)));
+    let to = joined(good.work.as_str(), "store");
+    match Notes::read_export(from.as_str(), to.as_str()) {
+        Ok(notes) => {
+            match notes.summary() {
+                Ok(_) => {}
+                Err(why) => return wrong(format!("a store is made from the export and can't be read through: {}", why.message()), given),
+            }
+            match comes_back(&notes, good.work.as_str()) {
+                Some(what) => wrong(what, given),
+                None => fine(true, given),
+            }
+        }
+        Err(_) => {
+            if Notes::open(to.as_str()).is_ok() {
+                return wrong(String::from("the export is refused, and a store stands where it was to go"), given);
+            }
+            // What was refused leaves nothing that stands in the way of a good one.
+            lay_out(from.as_str(), &good.export);
+            match Notes::read_export(from.as_str(), to.as_str()) {
+                Ok(_) => {}
+                Err(why) => return wrong(format!("after an export was refused, a good one can't be read to the same place: {}", why.message()), given),
+            }
+            fine(false, given)
+        }
+    }
+}
+
+fn file_name(name: &str) -> bool {
+    for c in name.chars() {
+        if c < ' ' || c == '\u{7f}' {
+            return false;
+        }
+    }
+    !name.is_empty() && name.len() <= 256
+}
+
+#[unconfined]
+fn bring_round(dice: &mut Dice, good: &Good) -> Found {
+    let text = if dice.chance(85) { odd_text(dice) } else { as_text(dice.bytes(400).as_slice()) };
+    let file = if dice.chance(85) { String::from("odd.md") } else { odd_text(dice) };
+    let mut given = file.clone().into_bytes();
+    given.push(10);
+    given.extend_from_slice(text.as_bytes());
+    lay_out(good.work.as_str(), &good.files);
+    let dir = good.work.as_str();
+    let mut notes = match Notes::open(dir) {
+        Ok(notes) => notes,
+        Err(why) => return wrong(format!("the store doesn't open: {}", why.message()), given),
+    };
+    let parts = pieces(text.as_str()).len() as u64;
+    let brought = match notes.bring(file.as_str(), text.as_str(), ME, good.now, good.now) {
+        Ok(brought) => brought,
+        Err(Error::BadFile) => {
+            if file_name(file.as_str()) {
+                return wrong(String::from("a file's name of one line is refused"), given);
+            }
+            return fine(false, given);
+        }
+        Err(why) => return wrong(format!("a file is refused: {:?}: {}", why, why.message()), given),
+    };
+    if !file_name(file.as_str()) {
+        return wrong(String::from("a file's name that isn't one line is taken"), given);
+    }
+    if brought.added.saturating_add(brought.known) != parts {
+        return wrong(format!("the file has {} parts and {:?} came of it", parts, brought), given);
+    }
+    for head in notes.heads().iter().skip(good.heads.len()) {
+        if head.kind != Kind::Log || head.trust != Trust::Agent || head.spoken || head.origin != (Origin::Imported { signed: false }) || head.place != Place::Here {
+            return wrong(format!("what came from a file is more than a session's log: {:?}", head), given);
+        }
+    }
+    match notes.bring(file.as_str(), text.as_str(), ME, good.now, good.now) {
+        Ok(second) => {
+            if second.added != 0 || second.known != parts {
+                return wrong(format!("the same file a second time adds notes: {:?}", second), given);
+            }
+        }
+        Err(why) => return wrong(format!("the same file is refused the second time: {}", why.message()), given),
+    }
+    let count = (good.heads.len() as u64).saturating_add(brought.added);
+    match whole(dir, count) {
+        Some(what) => return wrong(what, given),
+        None => {}
+    }
+    if dice.chance(30) {
+        let _ = notes.refresh();
+        match comes_back(&notes, joined(dir, "x").as_str()) {
+            Some(what) => return wrong(what, given),
+            None => {}
+        }
+    }
+    fine(brought.added > 0, given)
+}
+
+/// A value for a tool's argument: often of the wrong kind.
+fn any_json(dice: &mut Dice, deep: u64) -> String {
+    let roll = dice.below(100);
+    if roll < 20 {
+        format!("{}", dice.below(200))
+    } else if roll < 25 {
+        String::from("18446744073709551616")
+    } else if roll < 30 {
+        String::from("-1")
+    } else if roll < 35 {
+        String::from("1e999")
+    } else if roll < 45 {
+        String::from(if dice.chance(50) { "true" } else { "null" })
+    } else if roll < 70 {
+        let mut out = String::from("\"");
+        for c in odd_text(dice).as_str().chars() {
+            if c == '"' || c == '\\' || c < ' ' {
+                out.push_str(format!("\\u{:04x}", u32::from(c)).as_str());
+            } else {
+                out.push(c);
+            }
+        }
+        out.push_str("\"");
+        out
+    } else if roll < 85 && deep < 3 {
+        let mut out = String::from("[");
+        for at in 0..dice.below(70) {
+            if at > 0 {
+                out.push_str(",");
+            }
+            out.push_str(any_json(dice, deep.saturating_add(1)).as_str());
+        }
+        out.push_str("]");
+        out
+    } else if roll < 90 {
+        // Deeper than anything a tool takes.
+        let mut out = String::new();
+        let depth = 1u64.saturating_add(dice.below(3000));
+        for _ in 0..depth {
+            out.push_str("[");
+        }
+        for _ in 0..depth {
+            out.push_str("]");
+        }
+        out
+    } else {
+        String::from("{\"id\":1}")
+    }
+}
+
+const TOOLS: [&str; 7] = ["moult_remember", "moult_search", "moult_get", "moult_update", "moult_context", "moult_forget", "moult_nothing"];
+const ARGUMENTS: [&str; 30] = [
+    "kind", "text", "gist", "quote", "outside", "source", "key", "replaces", "disputes", "covers", "to", "until", "denied", "open", "scope",
+    "also", "query", "limit", "kinds", "author", "everywhere", "archived", "ids", "id", "action", "task", "budget", "apply", "sign", "trust",
+];
+
+fn any_call(dice: &mut Dice) -> String {
+    let mut out = String::from(r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":""#);
+    out.push_str(TOOLS.get(dice.place(TOOLS.len())).copied().unwrap_or(""));
+    out.push_str(r#"","arguments":{"#);
+    let count = dice.below(6);
+    for at in 0..count {
+        if at > 0 {
+            out.push_str(",");
+        }
+        out.push_str("\"");
+        out.push_str(ARGUMENTS.get(dice.place(ARGUMENTS.len())).copied().unwrap_or(""));
+        out.push_str("\":");
+        let name = dice.below(10);
+        if name == 0 {
+            out.push_str("\"fact\"");
+        } else if name == 1 {
+            out.push_str("\"close\"");
+        } else {
+            out.push_str(any_json(dice, 0).as_str());
+        }
+    }
+    out.push_str("}}}");
+    out
+}
+
+/// A session's tools, message by message.
+#[unconfined]
+fn tools_round(dice: &mut Dice, good: &Good, made: &Server) -> Found {
+    lay_out(good.work.as_str(), &good.files);
+    let dir = good.work.as_str();
+    let mut session = Session::new();
+    let mut tools = Moult::new(dir, Some(String::from(ME)), Some(String::from("mill")));
+    let context = CallContext::empty();
+    let _ = handle_message(made, &mut session, &mut tools, &context, START.as_bytes());
+    let _ = handle_message(made, &mut session, &mut tools, &context, READY.as_bytes());
+    let mut given: Vec<u8> = Vec::new();
+    let mut answered = false;
+    for _ in 0..1u64.saturating_add(dice.below(4)) {
+        let roll = dice.below(100);
+        let call = CALLS.get(dice.place(CALLS.len())).copied().unwrap_or("");
+        let message = if roll < 10 {
+            dice.bytes(120)
+        } else if roll < 45 {
+            change(dice, call.as_bytes()).bytes
+        } else if roll < 55 {
+            call.as_bytes().to_vec()
+        } else {
+            any_call(dice).into_bytes()
+        };
+        given.extend_from_slice(message.as_slice());
+        given.push(10);
+        match handle_message(made, &mut session, &mut tools, &context, message.as_slice()) {
+            Some(reply) => {
+                if read(reply.as_slice()).is_none() {
+                    return wrong(format!("the tools answer with what is no JSON: {}", as_text(reply.as_slice())), given);
+                }
+                answered = true;
+            }
+            None => {}
+        }
+    }
+    let mut notes = match Notes::open(dir) {
+        Ok(notes) => notes,
+        Err(why) => return wrong(format!("the store doesn't open after the tools: {}", why.message()), given),
+    };
+    let me = notes.number(ME);
+    let count = notes.heads().len();
+    for (at, head) in notes.heads().iter().enumerate() {
+        match good.heads.get(at) {
+            Some(before) => {
+                // What another session wrote and didn't leave open is as it was.
+                if before.author != me && !before.open && *head != *before {
+                    return wrong(format!("the tools of one session changed another's note: {:?} is now {:?}", before, head), given);
+                }
+            }
+            None => {
+                if head.author != me || head.trust == Trust::User {
+                    return wrong(format!("a note that the tools wrote is not the session's own: {:?}", head), given);
+                }
+            }
+        }
+    }
+    let _ = notes.search(&Ask::new("weir", 20));
+    match whole(dir, count as u64) {
+        Some(what) => wrong(what, given),
+        None => fine(answered, given),
+    }
+}
+
+/// The hook before a tool call, which reads what the harness says of the call.
+#[unconfined]
+fn tool_hook_round(dice: &mut Dice, good: &Good) -> Found {
+    let roll = dice.below(100);
+    let call = HOOKED.get(dice.place(HOOKED.len())).copied().unwrap_or("");
+    let given = if roll < 15 {
+        dice.bytes(150)
+    } else if roll < 30 {
+        odd_text(dice).into_bytes()
+    } else if roll < 40 {
+        call.as_bytes().to_vec()
+    } else if roll < 50 {
+        format!("{{\"tool_name\":\"Bash\",\"tool_input\":{}}}", any_json(dice, 0)).into_bytes()
+    } else {
+        change(dice, call.as_bytes()).bytes
+    };
+    let text = as_text(given.as_slice());
+    let out = hook_tool(good.dir.as_str(), ME, "mill", text.as_str(), good.now);
+    if out.is_empty() {
+        return fine(false, given);
+    }
+    if read(out.as_bytes()).is_none() || out.len() > 20000 {
+        return wrong(format!("the hook before a tool call prints what is no JSON, or too much: {}", out), given);
+    }
+    if out.as_str().contains(SESSIONS_OWN) {
+        return wrong(String::from("the hook before a tool call prints a session's text"), given);
+    }
+    let low = text.as_str().to_lowercase();
+    if !(low.as_str().contains("rm") && low.as_str().contains("weir")) {
+        return wrong(format!("the hook before a tool call shows a rule whose trigger isn't in the call: {}", out), given);
+    }
+    fine(true, given)
+}
+
+#[unconfined]
+fn millis() -> u64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(since) => since.as_secs().saturating_mul(1000).saturating_add(since.subsec_millis() as u64),
+        Err(_) => 0,
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for &byte in bytes.iter().take(600) {
+        out.push_str(format!("{:02x}", byte).as_str());
+    }
+    if bytes.len() > 600 {
+        out.push_str(format!("... ({} bytes)", bytes.len()).as_str());
+    }
+    out
+}
+
+/// What the readers do with what was never changed. If this fails, the rounds say nothing.
+#[unconfined]
+fn controls(good: &Good) -> Option<String> {
+    let matching = hook_tool(good.dir.as_str(), ME, "mill", HOOKED.first().copied().unwrap_or(""), good.now);
+    if !matching.as_str().contains(USERS_OWN) {
+        return Some(format!("the hook before a tool call doesn't show the rule that fits: {}", matching));
+    }
+    if !hook_tool(good.dir.as_str(), ME, "mill", HOOKED.get(1).copied().unwrap_or(""), good.now).is_empty() {
+        return Some(String::from("the hook before a tool call shows a rule for a call that it doesn't fit"));
+    }
+    if !hook_start(good.dir.as_str(), ME, "mill", good.now).as_str().contains(USERS_OWN) {
+        return Some(String::from("the hook at the start doesn't show the user's rule"));
+    }
+    if good.archived.len() < 2 || good.rules.len() < 4 || good.states.len() != 8 || good.log_ends.len() != 8 || good.queue.is_empty() || good.month.is_empty() {
+        return Some(format!(
+            "the good store isn't as the rounds need it: {} archived, {} in the hooks' file, {} states, {} bytes of queue",
+            good.archived.len(),
+            good.rules.len(),
+            good.states.len(),
+            good.queue.len()
+        ));
+    }
+    if records_in(good.queue.as_slice()).len() != 2 || records_in(bytes_of(&good.files, "rules").as_slice()).len() != good.rules.len().saturating_add(1) {
+        return Some(String::from("the records of the queue or of the hooks' file aren't found where this program looks for them"));
+    }
+    if records_in(bytes_of(&good.files, good.month.as_str()).as_slice()).len() < good.archived.len() {
+        return Some(String::from("the texts of the archive aren't found where this program looks for them"));
+    }
+    if one_record_changed(&mut Dice { state: 1 }, &[]).len() != 0 || frame_all(&records_in(good.queue.as_slice())) != Some(good.queue.clone()) {
+        return Some(String::from("the queue's file, taken apart and put together, isn't what it was"));
+    }
+    None
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let number = |at: usize, or: u64| match args.get(at) {
+        Some(text) => text.as_str().parse::<u64>().unwrap_or(or),
+        None => or,
+    };
+    let seed = number(0, 1);
+    let rounds = number(1, 1000);
+    let from = number(2, 0);
+    let mut base = match std::env::var("FUZZ_TMP") {
+        Ok(set) => set,
+        Err(_) => String::from(if fs::metadata("/dev/shm").is_ok() { "/dev/shm" } else { "/tmp" }),
+    };
+    base.push_str(format!("/fuzz-{}-{}", seed, from).as_str());
+    let _ = fs::remove_dir_all(base.as_str());
+    let _ = fs::create_dir_all(base.as_str());
+    let good = match make_good(base.as_str()) {
+        Ok(good) => good,
+        Err(why) => {
+            println!("FAIL: the good store can't be made: {}", why.message());
+            return 1;
+        }
+    };
+    match controls(&good) {
+        Some(what) => {
+            println!("FAIL: {}", what);
+            return 1;
+        }
+        None => {}
+    }
+    let Some(made) = server() else {
+        println!("FAIL: the tools can't be made");
+        return 1;
+    };
+    // For each reader: rounds, those in which it took what it was given, and the slowest in milliseconds.
+    let mut tally: Vec<(u64, u64, u64)> = Vec::new();
+    for _ in READERS.iter() {
+        tally.push((0, 0, 0));
+    }
+    let began = millis();
+    for at in 0..rounds {
+        let round = from.saturating_add(at);
+        let mut dice = Dice { state: mix(seed ^ mix(round)) };
+        let reader = dice.place(READERS.len());
+        // For `run.sh`, which has to say where a round fell over or didn't end.
+        let _ = fs::write(joined(base.as_str(), "round").as_str(), format!("{}", round).as_bytes());
+        let start = millis();
+        let found = match reader {
+            0 => head_round(&mut dice, &good),
+            1 => body_round(&mut dice, &good),
+            2 => page_round(&mut dice, &good),
+            3 => cover_round(&mut dice, &good),
+            4 => rules_round(&mut dice, &good),
+            5 => marks_round(&mut dice, &good),
+            6 => queue_round(&mut dice, &good),
+            7 => archive_round(&mut dice, &good),
+            8 => store_round(&mut dice, &good),
+            9 => export_round(&mut dice, &good),
+            10 => bring_round(&mut dice, &good),
+            11 => tools_round(&mut dice, &good, &made),
+            _ => tool_hook_round(&mut dice, &good),
+        };
+        let took = millis().saturating_sub(start);
+        let name = READERS.get(reader).copied().unwrap_or("");
+        let mut what = found.wrong;
+        if what.is_none() && took > SLOW {
+            what = Some(format!("the round took {} ms", took));
+        }
+        match what {
+            Some(what) => {
+                println!("FAILURE with seed {} in round {}, reader {}:\n  {}", seed, round, name, what);
+                println!("again: fuzz {} 1 {}; the folder is {}\nthe bytes that were given, in hex:\n  {}", seed, round, base, hex(found.given.as_slice()));
+                return 1;
+            }
+            None => {}
+        }
+        match tally.get_mut(reader) {
+            Some((all, taken, slowest)) => {
+                *all = all.saturating_add(1);
+                if found.taken {
+                    *taken = taken.saturating_add(1);
+                }
+                *slowest = (*slowest).max(took);
+            }
+            None => {}
+        }
+    }
+    let took = millis().saturating_sub(began).max(1);
+    for (at, (all, taken, slowest)) in tally.iter().enumerate() {
+        println!("{:>10}: {} rounds, taken in {}, refused in {}, slowest {} ms", READERS.get(at).copied().unwrap_or(""), all, taken, all.saturating_sub(*taken), slowest);
+    }
+    println!("PASS: seed {}, rounds {} to {}, {} ms, {} rounds a second", seed, from, from.saturating_add(rounds), took, rounds.saturating_mul(1000).checked_div(took).unwrap_or(0));
+    let _ = fs::remove_dir_all(base.as_str());
+    0
+}
