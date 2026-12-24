@@ -4,8 +4,9 @@ from Prim.Native.Nat use ◌≤◌
 from native.List use length
 from std.List use ◌++◌
 from Rattle.moult_core.crate.given {𝓁} use
-    head-current-given, head-knowledge-given, head-obligations-given, search-keep-given
-from Rattle.moult_core.specs use current, knowledge, obligations
+    decide-decide-given, decide-find-given, head-current-given, head-knowledge-given,
+    head-obligations-given, search-keep-given
+from Rattle.moult_core.specs use Allowed, Each, current, find, knowledge, obligations
 
 abbrev pub search-keep : search-keep-given
 search-keep = record {
@@ -27,4 +28,17 @@ head-obligations = record {
 abbrev pub head-knowledge : head-knowledge-given
 head-knowledge = record {
   loop-head = λ now. now.out ++ knowledge now.head-iterator ≡ knowledge now.heads.now;
+}
+
+-- The head is among those that are left, if it is there at all.
+abbrev pub decide-find : decide-find-given
+decide-find = record {
+  loop-head = λ now. find now.args.id now.head-iterator ≡ find now.args.id now.args.heads.now;
+}
+
+-- Each id that is taken so far may be replaced by this writer.
+abbrev pub decide-decide : decide-decide-given
+decide-decide = record {
+  loop-id = λ now. Each (Allowed now.args.writer now.args.heads.now) now.out;
+  loop-head = λ now. Each (Allowed now.args.writer now.args.heads.now) now.out;
 }

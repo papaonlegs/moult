@@ -31,6 +31,10 @@ mod _ {A : Type 0} where
         (λ passed. (step x passed, keep-each P test step rest))
         (λ _. keep-each P test step rest)
 
+  pub each-push : (P : A → Type 0) (list : List A) (x : A) → Each P list → P x → Each P (list ++ [ x ])
+  each-push P [] x _ here = (here, tt)
+  each-push P (first ∷ rest) x (head, others) here = (head, each-push P rest x others here)
+
   -- One more turn of a loop that keeps what passes a test: the next element is kept or left out.
   pub keep-step : (test : A → Bool) (out next_out left rest whole : List A) (x : A) (flag : Bool)
       → left ≡ x ∷ rest

@@ -29,6 +29,28 @@ impl Trust {
         }
     }
 
+    pub fn is_user(self) -> bool
+        ensures { result ≡ specs.is_user self }
+    {
+        match self {
+            Trust::Outside => false,
+            Trust::Agent => false,
+            Trust::Reported => false,
+            Trust::User => true,
+        }
+    }
+
+    pub fn is_outside(self) -> bool
+        ensures { result ≡ specs.is_outside self }
+    {
+        match self {
+            Trust::Outside => true,
+            Trust::Agent => false,
+            Trust::Reported => false,
+            Trust::User => false,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Trust::Outside => "outside",

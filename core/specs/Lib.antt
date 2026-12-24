@@ -3,14 +3,16 @@
 
 from Prim.Native.Nat use ℕ
 from Rattle.moult_core.types use
+    Accepted, Refused, decide-Answer as Answer,
     Agent, Archived, Correction, Decision, Fact, Here, Imported, Log, Outside, Permission, Pointer,
     Promise, Purged, Question, Reported, Rule, Status, Summary, User, Written, head-Head as Head,
     head-Origin as Origin, head-Place as Place, head-Trust as Trust, head-Writer as Writer,
     record-Kind as Kind
 from native.Bool use eqb
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
 -- ---- Lists
@@ -38,6 +40,18 @@ rank Outside = 0
 rank Agent = 1
 rank Reported = 2
 rank User = 3
+
+abbrev pub is_user : Trust → Bool
+is_user Outside = false
+is_user Agent = false
+is_user Reported = false
+is_user User = true
+
+abbrev pub is_outside : Trust → Bool
+is_outside Outside = true
+is_outside Agent = false
+is_outside Reported = false
+is_outside User = false
 
 -- A rule, a permission or a correction: what a session is held to.
 abbrev pub is_restriction : Kind → Bool
@@ -116,3 +130,44 @@ knowledge = keep is_knowledge
 -- Nothing has replaced it, and it is here.
 abbrev pub Stands : Head → Type 0
 Stands head = (head.replaced_by ≡ 0) × (head.place ≡ Here)
+
+-- ---- Who may change a head
+
+-- The first head with this id.
+abbrev pub find : ℕ → List Head → Option Head
+find id [] = none
+find id (head ∷ rest) = cond (eqb head.id id) (some head) (find id rest)
+
+-- The writer speaks for the user, or wrote the head, or the head's author left it open.
+abbrev pub MayChange : Writer → Head → Type 0
+MayChange writer head =
+    (writer.channel ≡ User) ⊎ (writer.author ≡ head.author) ⊎ (head.open ≡ true)
+
+-- The test that the code makes. It asks more than `MayChange`: a writer of somebody else's text
+-- changes only heads of somebody else's text.
+abbrev pub may_change : Writer → Head → Bool
+may_change writer head =
+    cond (is_user writer.channel) true
+      (cond (is_outside writer.channel && not (is_outside head.trust)) false
+        (cond (eqb writer.author head.author) true head.open))
+
+-- The id is that of a head of the list which nothing has replaced and which the writer may change.
+abbrev pub Allowed : Writer → List Head → ℕ → Type 0
+Allowed writer heads id =
+    (head : Head) × In head heads × (head.id ≡ id) × (head.replaced_by ≡ 0) × MayChange writer head
+
+-- A rule, a permission or a correction.
+abbrev pub Restriction : Kind → Type 0
+Restriction kind = (kind ≡ Rule) ⊎ (kind ≡ Permission) ⊎ (kind ≡ Correction)
+
+-- What holds of a new record that is accepted from a writer: somebody else's text is no rule,
+-- permission or correction, and only the user's channel gives the user's trust.
+abbrev pub Admitted : Writer → Head → Type 0
+Admitted writer new =
+    ((new.trust ≡ Outside) → ¬ Restriction new.kind)
+    × ((new.trust ≡ User) → (writer.channel ≡ User))
+
+-- What holds of an answer that accepts: of the ids it replaces, and of those it disputes.
+abbrev pub WhenAccepted : Answer → (List ℕ → List ℕ → Type 0) → Type 0
+WhenAccepted (Refused _) _ = Unit {0}
+WhenAccepted (Accepted replaces disputes) P = P replaces disputes

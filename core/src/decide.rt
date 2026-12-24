@@ -1,0 +1,342 @@
+//! Who may write what: a new record against the heads that are there.
+
+use crate::head::{Head, Trust, Writer, is_here, is_restriction};
+use crate::record::Kind;
+
+/// Why a request is refused. An id is that of the record that stands in the way.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Why {
+    /// The new record has no id, or is already replaced, closed or put away.
+    NotNew,
+    /// A record with the new one's id is there already.
+    IdTaken,
+    /// The new record's author is not the writer.
+    NotYourName,
+    /// The new record's trust is not the channel's.
+    TrustNotChannel,
+    /// Somebody else's text can't be a rule, a permission or a correction.
+    OutsideRestriction,
+    /// Only what the user typed, or what is quoted of the user, is the user's own words.
+    NotTheUsersWords,
+    /// No record has this id.
+    NoSuchId(u64),
+    /// The record was replaced already, by the second one.
+    Replaced { id: u64, by: u64 },
+    /// The writer may not change the record. A dispute says so without changing it.
+    NotYours(u64),
+    /// The record is trusted more than the writer's channel.
+    TrustLower(u64),
+    /// A rule or a permission gives way only to one of its own kind.
+    KindDiffers(u64),
+    /// A current record of the scope holds the key, and the writer may not replace it.
+    KeyHeld(u64),
+    /// Only a promise or a question is closed.
+    NotClosable(u64),
+    AlreadyClosed(u64),
+    /// Only the user may do this to the record.
+    NeedsUser(u64),
+    NotHere(u64),
+    NotArchived(u64),
+    /// The record may not be forgotten yet.
+    StillNeeded(u64),
+}
+
+impl Why {
+    pub fn message(self) -> &'static str {
+        match self {
+            Why::NotNew => "a new record has an id and is not yet replaced, closed or put away",
+            Why::IdTaken => "a record with this id is there already",
+            Why::NotYourName => "the author of a new record is the session that writes it",
+            Why::TrustNotChannel => "the trust of a new record is that of the channel it came by",
+            Why::OutsideRestriction => "somebody else's text can't be a rule, a permission or a correction",
+            Why::NotTheUsersWords => "only what the user typed or what is quoted of the user is the user's own words",
+            Why::NoSuchId(_) => "no record has this id",
+            Why::Replaced { id: _, by: _ } => "this record was replaced already; look at the newer one",
+            Why::NotYours(_) => "this record is another session's and is not open; file a dispute instead",
+            Why::TrustLower(_) => "this record is trusted more than what would replace it",
+            Why::KindDiffers(_) => "a rule or a permission is replaced only by one of its own kind, unless the user does it",
+            Why::KeyHeld(_) => "a current record holds this key, and it can't be replaced by this writer; file a dispute instead",
+            Why::NotClosable(_) => "only a promise or a question is closed",
+            Why::AlreadyClosed(_) => "this record is closed already",
+            Why::NeedsUser(_) => "only the user may do this",
+            Why::NotHere(_) => "this record is put away",
+            Why::NotArchived(_) => "this record is not in the archive",
+            Why::StillNeeded(_) => "this record may not be forgotten yet",
+        }
+    }
+
+    /// The record that stands in the way, or 0 if there is none.
+    pub fn id(self) -> u64 {
+        match self {
+            Why::NotNew => 0,
+            Why::IdTaken => 0,
+            Why::NotYourName => 0,
+            Why::TrustNotChannel => 0,
+            Why::OutsideRestriction => 0,
+            Why::NotTheUsersWords => 0,
+            Why::NoSuchId(id) => id,
+            Why::Replaced { id, by: _ } => id,
+            Why::NotYours(id) => id,
+            Why::TrustLower(id) => id,
+            Why::KindDiffers(id) => id,
+            Why::KeyHeld(id) => id,
+            Why::NotClosable(id) => id,
+            Why::AlreadyClosed(id) => id,
+            Why::NeedsUser(id) => id,
+            Why::NotHere(id) => id,
+            Why::NotArchived(id) => id,
+            Why::StillNeeded(id) => id,
+        }
+    }
+}
+
+/// The answer to a new record.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub enum Answer {
+    Refused(Why),
+    /// The records that the new one takes the place of, and those it disputes.
+    Accepted { replaces: Vec<u64>, disputes: Vec<u64> },
+}
+
+/// The first head with this id.
+pub fn find(heads: &[Head], id: u64) -> Option<Head>
+    ensures { result ≡ specs.find id heads.now }
+{
+    for head in heads {
+        if head.id == id {
+            return Some(*head);
+        }
+    }
+    None
+}
+
+fn has(ids: &[u64], id: u64) -> bool {
+    for &other in ids {
+        if other == id {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the writer may replace, close or withdraw this head: the user may,
+/// its author may, and anyone may if it is open. Somebody else's text changes
+/// only somebody else's text.
+pub fn may_change(writer: Writer, head: &Head) -> bool
+    ensures { result ≡ specs.may_change writer head.now }
+    ensures means { (result ≡ true) → specs.MayChange writer head.now }
+{
+    let may = if writer.channel.is_user() {
+        true
+    } else if writer.channel.is_outside() && !head.trust.is_outside() {
+        false
+    } else if writer.author == head.author {
+        true
+    } else {
+        head.open
+    };
+    prove! { may ≡ specs.may_change writer head.now };
+    may
+}
+
+/// Whether the new record stays where an open head lets others write: a
+/// writer who is neither the user nor the author stays in the head's scope.
+fn in_reach(writer: Writer, new: &Head, head: &Head) -> bool {
+    if writer.channel.is_user() {
+        return true;
+    }
+    if writer.author == head.author {
+        return true;
+    }
+    new.scope == head.scope
+}
+
+/// Trust never goes down: the new record is trusted as much as the head. The
+/// one exception is an author who replaces what it reported of the user by
+/// what it says itself, and not where the head is the user's own words or a
+/// rule, a permission or a correction.
+fn keeps_trust(writer: Writer, new: &Head, head: &Head) -> bool {
+    if new.trust.rank() >= head.trust.rank() {
+        return true;
+    }
+    if writer.author != head.author {
+        return false;
+    }
+    if head.spoken {
+        return false;
+    }
+    if is_restriction(head.kind) {
+        return false;
+    }
+    head.trust.rank() == 2 && new.trust.rank() == 1
+}
+
+fn kind_code(kind: Kind) -> u8 {
+    match kind {
+        Kind::Rule => 1,
+        Kind::Permission => 2,
+        Kind::Promise => 3,
+        Kind::Question => 4,
+        Kind::Correction => 5,
+        Kind::Decision => 6,
+        Kind::Fact => 7,
+        Kind::Pointer => 8,
+        Kind::Status => 9,
+        Kind::Log => 10,
+        Kind::Summary => 11,
+    }
+}
+
+/// A rule or a permission is replaced only by one of its own kind, unless the
+/// user does it.
+fn keeps_kind(writer: Writer, new: &Head, head: &Head) -> bool {
+    if writer.channel.is_user() {
+        return true;
+    }
+    let old = kind_code(head.kind);
+    if old != 1 && old != 2 {
+        return true;
+    }
+    kind_code(new.kind) == old
+}
+
+/// What is wrong with a new record as it comes, before the heads it names are
+/// looked at.
+fn unfit(writer: Writer, new: &Head, heads: &[Head]) -> Option<Why>
+    ensures { (result ≡ None) → specs.Admitted writer new.now }
+{
+    if new.id == 0 {
+        return Some(Why::NotNew);
+    }
+    if new.replaced_by != 0 {
+        return Some(Why::NotNew);
+    }
+    if new.replaced_at != 0 {
+        return Some(Why::NotNew);
+    }
+    if new.closed_at != 0 {
+        return Some(Why::NotNew);
+    }
+    if !is_here(new.place) {
+        return Some(Why::NotNew);
+    }
+    match find(heads, new.id) {
+        Some(_) => return Some(Why::IdTaken),
+        None => {}
+    }
+    if new.author != writer.author {
+        return Some(Why::NotYourName);
+    }
+    if new.trust.rank() != writer.channel.rank() {
+        return Some(Why::TrustNotChannel);
+    }
+    if writer.channel.is_outside() {
+        if is_restriction(new.kind) {
+            return Some(Why::OutsideRestriction);
+        }
+    }
+    if new.spoken {
+        if new.trust.rank() < 2 {
+            return Some(Why::NotTheUsersWords);
+        }
+    }
+    None
+}
+
+/// Why this writer's new record can't take the place of the head with this
+/// id, or `None` if it can.
+fn objection(writer: Writer, new: &Head, heads: &[Head], id: u64) -> Option<Why>
+    ensures { (result ≡ None) → specs.Allowed writer heads.now id }
+{
+    let head = match find(heads, id) {
+        Some(head) => head,
+        None => return Some(Why::NoSuchId(id)),
+    };
+    if head.replaced_by != 0 {
+        return Some(Why::Replaced { id: id, by: head.replaced_by });
+    }
+    if !may_change(writer, &head) {
+        return Some(Why::NotYours(id));
+    }
+    if !in_reach(writer, new, &head) {
+        return Some(Why::NotYours(id));
+    }
+    if !keeps_trust(writer, new, &head) {
+        return Some(Why::TrustLower(id));
+    }
+    if !keeps_kind(writer, new, &head) {
+        return Some(Why::KindDiffers(id));
+    }
+    None
+}
+
+/// The first of these ids that no head has.
+fn missing(heads: &[Head], ids: &[u64]) -> Option<u64> {
+    for &id in ids {
+        match find(heads, id) {
+            Some(_) => {}
+            None => return Some(id),
+        }
+    }
+    None
+}
+
+/// Whether a head holds this key in this scope now.
+fn holds(head: &Head, scope: u64, key: u64) -> bool {
+    if key == 0 {
+        return false;
+    }
+    if head.key != key {
+        return false;
+    }
+    if head.scope != scope {
+        return false;
+    }
+    crate::head::is_current(head)
+}
+
+/// Whether a new record from this writer may be stored, and what it replaces.
+///
+/// It is refused if it is not a fresh record of the writer's own name and
+/// channel; if an id that it replaces or disputes isn't there; if a record
+/// that it replaces was replaced already, or may not be changed by this
+/// writer, or is trusted more, or is a rule or permission of another kind.
+/// A current record that holds the new one's key in its scope is replaced
+/// too, and if that isn't allowed the new record is refused with its id.
+pub fn decide(writer: Writer, new: &Head, replaces: &[u64], disputes: &[u64], heads: &[Head]) -> Answer
+    ensures allowed {
+        specs.WhenAccepted result (λ replaced _. specs.Each (specs.Allowed writer heads.now) replaced)
+    }
+    ensures admitted { specs.WhenAccepted result (λ _ _. specs.Admitted writer new.now) }
+{
+    match unfit(writer, new, heads) {
+        Some(why) => return Answer::Refused(why),
+        None => {}
+    }
+    match missing(heads, disputes) {
+        Some(id) => return Answer::Refused(Why::NoSuchId(id)),
+        None => {}
+    }
+    let mut out: Vec<u64> = Vec::new();
+    for &id in replaces {
+        match objection(writer, new, heads, id) {
+            Some(why) => return Answer::Refused(why),
+            None => {}
+        }
+        if !has(out.as_slice(), id) {
+            out.push(id);
+        }
+    }
+    for head in heads {
+        if holds(head, new.scope, new.key) {
+            match objection(writer, new, heads, head.id) {
+                Some(_) => return Answer::Refused(Why::KeyHeld(head.id)),
+                None => {}
+            }
+            if !has(out.as_slice(), head.id) {
+                out.push(head.id);
+            }
+        }
+    }
+    Answer::Accepted { replaces: out, disputes: disputes.to_vec() }
+}

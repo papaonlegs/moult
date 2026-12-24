@@ -1,0 +1,65 @@
+-- Who may change a head: finding it, and what the test for it means.
+
+from Prim.Native.Nat use ℕ
+from Rattle.moult_core.crate.proofs.Lists use cond-cases
+from Rattle.moult_core.crate.proofs.Views use eqb-is
+from Rattle.moult_core.specs use In, find
+from Rattle.moult_core.types use head-Head as Head
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub eqb-same : (a b : ℕ) → a ≡ b → eqb a b ≡ true
+eqb-same a b = grind (eqb-eq-true_iff, eqb-eq-false_iff)
+
+pub eqb-other : (a b : ℕ) → ¬ (a ≡ b) → eqb a b ≡ false
+eqb-other a b = grind (eqb-eq-true_iff, eqb-eq-false_iff)
+
+-- ---- The loop that finds a head
+
+pub find-here : (id : ℕ) (left rest whole : List Head) (x : Head)
+    → left ≡ x ∷ rest
+    → x.id ≡ id
+    → find id left ≡ find id whole
+    → some x ≡ find id whole
+find-here id left rest whole x step same so_far =
+    sym (ap (λ t. cond t (some x) (find id rest)) (eqb-same x.id id same))
+    ∙ ap (λ list. find id list) (sym step)
+    ∙ so_far
+
+pub find-past : (id : ℕ) (left rest whole : List Head) (x : Head)
+    → left ≡ x ∷ rest
+    → ¬ (x.id ≡ id)
+    → find id left ≡ find id whole
+    → find id rest ≡ find id whole
+find-past id left rest whole x step differs so_far =
+    sym (ap (λ t. cond t (some x) (find id rest)) (eqb-other x.id id differs))
+    ∙ ap (λ list. find id list) (sym step)
+    ∙ so_far
+
+pub find-end : (id : ℕ) (left whole : List Head)
+    → left ≡ []
+    → find id left ≡ find id whole
+    → none ≡ find id whole
+find-end id left whole empty so_far = ap (λ list. find id list) (sym empty) ∙ so_far
+
+-- ---- What was found
+
+-- The head that is found is in the list, and has the id.
+pub find-in : (id : ℕ) (heads : List Head) (head : Head)
+    → find id heads ≡ some head
+    → In head heads × (head.id ≡ id)
+find-in id [] head never = absurd (cc only never)
+find-in id (first ∷ rest) head is =
+    cond-cases (λ found. found ≡ some head → In head (first ∷ rest) × (head.id ≡ id))
+      (eqb first.id id) (some first) (find id rest)
+      (λ same found.
+        let it : first ≡ head = cc only found in
+        (inl it, subst (λ (h : Head). h.id ≡ id) it (eqb-is first.id id same)))
+      (λ _ found.
+        let later = find-in id rest head found in
+        (inr later.0, later.1))
+      is

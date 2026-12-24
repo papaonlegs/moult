@@ -3,10 +3,11 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Goals {𝓁} ⦃this_target : ThisTarget⦄ where
 use Rattle.moult_core.crate.needs as needs
-from Rattle.moult_core.crate.proofs.Lists use keep-each, keep-end, keep-step
+from Rattle.moult_core.crate.proofs.Lists use each-push, keep-each, keep-end, keep-step
+from Rattle.moult_core.crate.proofs.Who use find-end, find-here, find-in, find-past
 from Rattle.moult_core.crate.proofs.Views use current-stands
 from Rattle.moult_core.specs use
-    Each, Stands, current, is_current, is_knowledge, is_obligation, knowledge, obligations
+    Allowed, Each, Stands, current, is_current, is_knowledge, is_obligation, knowledge, obligations
 from std.Logic use inl, inr
 from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -72,3 +73,71 @@ pub head-current-returns-clause-sound : needs.head-current-returns-clause-sound-
 head-current-returns-clause-sound known =
     subst (λ list. Each Stands list) (sym known.prove)
       (keep-each Stands is_current current-stands known.args.heads.now)
+
+-- ---- Finding a head
+
+pub decide-find-loop-head-preserved : needs.decide-find-loop-head-preserved-goal {𝓁}
+decide-find-loop-head-preserved known =
+    find-past known.args.id known.loop-head.head-iterator known.borrow-next.new known.args.heads.now
+      known.in-Some.field-0.now (rw known.in-Some.is at known.next.ensures.value.lower)
+      known.if-id-id.is known.loop-head.invariant
+
+pub decide-find-returns-then-id-id : needs.decide-find-returns-then-id-id-goal {𝓁}
+decide-find-returns-then-id-id known =
+    find-here known.args.id known.loop-head.head-iterator known.borrow-next.new known.args.heads.now
+      known.in-Some.field-0.now (rw known.in-Some.is at known.next.ensures.value.lower)
+      known.if-id-id.is known.loop-head.invariant
+
+pub decide-find-returns : needs.decide-find-returns-goal {𝓁}
+decide-find-returns known =
+    find-end known.args.id known.loop-head.head-iterator known.args.heads.now
+      (rw known.in-None.is at known.next.ensures.value.lower).0 known.loop-head.invariant
+
+-- ---- Row 2: each id that an accepted record replaces names a head that is not replaced and that
+-- the writer may change
+
+pub decide-objection-returns : needs.decide-objection-returns-goal {𝓁}
+decide-objection-returns known =
+    λ _.
+      let found =
+        find-in known.args.id known.args.heads.now known.in-Some.field-0
+          (sym known.find.ensures.value ∙ known.in-Some.is) in
+      (known.in-Some.field-0, found.0, found.1, known.if-replaced_by-ne0.is,
+       known.may_change.ensures.means known.if-not-may_change.is)
+
+pub decide-decide-loop-id-preserved : needs.decide-decide-loop-id-preserved-goal {𝓁}
+decide-decide-loop-id-preserved known =
+    elim known.if-not-has.branch [
+      | inl way ↦
+          subst (λ list. Each (Allowed known.args.writer known.args.heads.now) list)
+            (sym (way.out-is ∙ way.push.ensures.value))
+            (each-push (Allowed known.args.writer known.args.heads.now) known.loop-id.out
+              known.in-Some-next.field-0.now known.loop-id.invariant
+              (known.objection.ensures.value known.in-None-objection.is))
+      | inr way ↦
+          subst (λ list. Each (Allowed known.args.writer known.args.heads.now) list) (sym way.out-is)
+            known.loop-id.invariant
+    ]
+
+pub decide-decide-loop-head-preserved : needs.decide-decide-loop-head-preserved-goal {𝓁}
+decide-decide-loop-head-preserved known =
+    elim known.if-holds.branch [
+      | inl held ↦
+          elim held.if-not-has-then-holds.branch [
+            | inl way ↦
+                subst (λ list. Each (Allowed known.args.writer known.args.heads.now) list)
+                  (sym (held.out-is ∙ way.out-is ∙ way.push-then-not-has.ensures.value))
+                  (each-push (Allowed known.args.writer known.args.heads.now) known.loop-head.out
+                    known.in-Some-next-2.field-0.now.id known.loop-head.invariant
+                    (held.objection-then-holds.ensures.value held.in-None-objection-2.is))
+            | inr way ↦
+                subst (λ list. Each (Allowed known.args.writer known.args.heads.now) list)
+                  (sym (held.out-is ∙ way.out-is)) known.loop-head.invariant
+          ]
+      | inr way ↦
+          subst (λ list. Each (Allowed known.args.writer known.args.heads.now) list) (sym way.out-is)
+            known.loop-head.invariant
+    ]
+
+pub decide-decide-returns-clause-allowed : needs.decide-decide-returns-clause-allowed-goal {𝓁}
+decide-decide-returns-clause-allowed known = known.loop-head.invariant

@@ -9,12 +9,14 @@
 #![targets("x86_64-linux")]
 #![total]
 
+pub mod decide;
 pub mod head;
 pub mod record;
 pub mod search;
 pub mod show;
 pub mod words;
 
+pub use decide::{Answer, Why, decide, find, may_change};
 pub use head::{
     Head, Name, Origin, Place, Trust, Writer, closes, current, is_current, is_here, is_knowledge, is_lore, is_obligation,
     is_restriction, knowledge, obligations,
