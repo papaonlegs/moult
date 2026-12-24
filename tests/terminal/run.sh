@@ -1,0 +1,63 @@
+#!/bin/bash
+# What a person at a terminal can do and a session's shell can't.
+#
+#   tests/terminal/run.sh ./moult
+#
+# It needs bash and `script`, which gives a command a terminal of its own.
+set -u
+moult=$(realpath "${1:?which program?}")
+dir=$(mktemp -d) || exit 2
+trap 'rm -rf "$dir"' EXIT
+export MOULT_DIR=$dir/store MOULT_SESSION=quiet-heron
+passed=0; failed=0
+check() { # label, command...
+    local label=$1; shift
+    if "$@" >/dev/null 2>&1; then passed=$((passed + 1)); echo "ok   $label"; else failed=$((failed + 1)); echo "FAIL $label"; fi
+}
+# Runs a command in a terminal and types what `answer` makes of the code shown.
+at_terminal() { # right|wrong|nothing, command...
+    local how=$1; shift
+    local in=$dir/in out=$dir/out; rm -f "$in" "$out"; mkfifo "$in"; : >"$out"
+    script -qec "$*" /dev/null <"$in" >"$out" 2>&1 &
+    local job=$!
+    exec 9>"$in"
+    for _ in $(seq 100); do grep -q "to agree:" "$out" && break; kill -0 $job 2>/dev/null || break; sleep 0.05; done
+    local code; code=$(grep -o 'Type [0-9]*' "$out" | tail -1 | cut -d' ' -f2)
+    case $how in
+        right) echo "$code" >&9 ;;
+        wrong) echo "0000" >&9 ;;
+        nothing) echo >&9 ;;
+    esac
+    wait $job; local rc=$?
+    exec 9>&-
+    return $rc
+}
+has() { "$moult" get "$1" | grep -qF -- "$2"; }
+hasnt() { ! has "$1" "$2"; }
+none() { ! "$moult" get "$1"; }
+
+"$moult" init || exit 2
+"$moult" rule "Never move the kettle." >/dev/null 2>&1 </dev/null
+check "a rule from a shell without a terminal is only reported" has 1 "author=quiet-heron trust=reported"
+"$moult" confirm 1 </dev/null >/dev/null 2>&1
+check "and can't be confirmed from there" none 2
+echo 1234 | "$moult" retire 1 >/dev/null 2>&1
+check "or retired, whatever is piped in" hasnt 1 "withdrawn"
+at_terminal wrong "$moult" confirm 1
+check "at a terminal, a wrong code changes nothing" none 2
+at_terminal nothing "$moult" rule Moss
+check "nor does an empty line" none 2
+at_terminal right "$moult" confirm 1
+check "the right code makes it the user's own" has 2 "author=user trust=user"
+check "with the same text" has 2 "Never move the kettle."
+check "in place of what was reported" has 1 "[replaced by #2]"
+"$moult" remember --kind rule --replaces 2 "Move it." >/dev/null 2>&1
+check "which no session replaces" none 3
+at_terminal right "$moult" deny "\"Pushing to main\""
+check "a denial is the user's" has 3 "trust=user"
+check "and says that it is one" has 3 "[denied]"
+at_terminal right "$moult" retire 2
+check "the user retires a rule" has 2 "[withdrawn]"
+at_terminal right "$moult" retire 2
+check "control: once" none 4
+echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi

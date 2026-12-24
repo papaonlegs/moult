@@ -1,4 +1,4 @@
-//! Moult's notes on disk: a thin layer of IO over `rattle_store`.
+//! Moult's records on disk: a thin layer of IO over `rattle_store`.
 //!
 //! A store is a folder that any number of processes can have open. None holds
 //! its lock between calls: a write takes it, reads what others have written,
@@ -6,8 +6,12 @@
 //! as busy. Nothing here is total, because it does IO, but overflows, indices
 //! and casts are proof obligations as everywhere in Rattle.
 //!
-//! The search index is in memory. It is made at the first search and then kept
-//! in step with the store, so only a process's first search pays for it.
+//! What may be written is decided in `moult_core`, over the list of all heads.
+//! Its functions give the list as it should be afterwards, and what is written
+//! is the difference between the two lists. Nothing here changes a head itself.
+//!
+//! The heads and the names are kept in memory, and so is the search index. The
+//! index is made at the first search and then kept in step with the store.
 
 #![targets("x86_64-linux")]
 
@@ -15,14 +19,20 @@ use std::io;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moult_core::show::decimal;
-use moult_core::{FORMAT, Index, Record, Refusal, State, check, decode, encode, words};
-use rattle_journal::crc32c;
-use rattle_store::{
-    Batch, Column, Effect, Refreshed, Store, StoreError, TableDef, Value, column, encode_effects, key1,
+use moult_core::{
+    Among, Answer, Body, Draft, FORMAT, Finder, Head, Kind, Names, Note, Refusal, Trust, Why, Writer, accept, channel_of, check,
+    close, decide, decode_body, decode_head, encode_body, encode_head, head_of, is_current, is_here, withdraw,
 };
+use rattle_journal::crc32c;
+use rattle_store::{Batch, Column, Effect, Refreshed, State, Store, StoreError, TableDef, Value, column, encode_effects, key1};
+use rattle_words::{likeness, trigrams};
 
 const ABOUT: usize = 0; // name INT key, value INT
-const NOTES: usize = 1; // id INT key, record BYTES
+const HEADS: usize = 1; // id INT key, head BYTES
+const BODIES: usize = 2; // id INT key, body BYTES
+const NAMES: usize = 3; // number INT key, name TEXT
+const DISPUTES: usize = 4; // disputed id INT and disputing id INT, both key
+const TABLES: [usize; 5] = [ABOUT, HEADS, BODIES, NAMES, DISPUTES];
 
 /// The row of `ABOUT` that holds the format number.
 const FORMAT_ROW: i64 = 1;
@@ -31,6 +41,9 @@ const PATIENCE_SECONDS: u64 = 5;
 
 /// Once the log is this long, a write also makes a snapshot and empties it.
 const LONG_LOG: usize = 1024 * 1024;
+
+/// From this likeness on, of 1000, a writer is told about a record.
+const ALIKE: u32 = 500;
 
 /// Why the store said no.
 #[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,13 +58,19 @@ pub enum Error {
     NotRead,
     /// Another version of Moult made it.
     OtherFormat(u64),
+    /// The record is not written as records have to be.
     Refused(Refusal),
-    /// A note says it replaces one that isn't there.
+    /// The writer may not do this.
+    Denied(Why),
     NoSuchNote(u64),
-    /// A note's bytes don't hold a note.
+    /// What is stored under this id isn't a record.
     Damaged(u64),
+    /// The name with this number is missing or stored wrongly.
+    BadName(u64),
     /// Every id has been used.
     Full,
+    /// There are more records than the search index holds.
+    IndexFull,
     Io(io::ErrorKind),
     Store(StoreError),
 }
@@ -65,9 +84,12 @@ impl Error {
             Error::NotRead => String::from("the store has no format number; Moult didn't make it"),
             Error::OtherFormat(found) => with_number("the store has a format this version can't read: ", *found),
             Error::Refused(why) => String::from(why.message()),
+            Error::Denied(why) => denial(*why),
             Error::NoSuchNote(id) => with_number("there is no note #", *id),
             Error::Damaged(id) => with_number("the store holds something that isn't a note at #", *id),
+            Error::BadName(n) => with_number("the store's list of names is damaged at ", *n),
             Error::Full => String::from("the store has used every id"),
+            Error::IndexFull => String::from("there are more records than the search index holds"),
             Error::Io(kind) => {
                 let mut out = String::from("the system refused: ");
                 out.push_str(format!("{:?}", kind).as_str());
@@ -83,36 +105,75 @@ impl Error {
     }
 }
 
+/// Why not, and which record stands in the way.
+fn denial(why: Why) -> String {
+    let mut out = String::new();
+    if why.id() != 0 {
+        out.push_str(with_number("#", why.id()).as_str());
+        out.push_str(": ");
+    }
+    out.push_str(why.message());
+    match why {
+        Why::Replaced { id, by } => {
+            if by != id {
+                out.push_str(with_number(", #", by).as_str());
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 fn with_number(text: &str, n: u64) -> String {
     let mut out = String::from(text);
     out.push_str(decimal(n).as_str());
     out
 }
 
+fn table(kinds: &[rattle_store::Kind], keys: usize) -> TableDef {
+    let mut columns: Vec<Column> = Vec::new();
+    let mut key: Vec<usize> = Vec::new();
+    for &kind in kinds.iter() {
+        if columns.len() < keys {
+            key.push(columns.len());
+        }
+        columns.push(column(kind, false));
+    }
+    TableDef { columns, key, indexes: Vec::new() }
+}
+
 fn schema() -> Vec<TableDef> {
-    let mut about: Vec<Column> = Vec::new();
-    about.push(column(rattle_store::Kind::Int, false));
-    about.push(column(rattle_store::Kind::Int, false));
-    let mut notes: Vec<Column> = Vec::new();
-    notes.push(column(rattle_store::Kind::Int, false));
-    notes.push(column(rattle_store::Kind::Bytes, false));
+    let int = rattle_store::Kind::Int;
+    let bytes = rattle_store::Kind::Bytes;
     let mut tables: Vec<TableDef> = Vec::new();
-    tables.push(TableDef { columns: about, key: vec![0], indexes: Vec::new() });
-    tables.push(TableDef { columns: notes, key: vec![0], indexes: Vec::new() });
+    tables.push(table(&[int, int], 1));
+    tables.push(table(&[int, bytes], 1));
+    tables.push(table(&[int, bytes], 1));
+    tables.push(table(&[int, rattle_store::Kind::Text], 1));
+    tables.push(table(&[int, int], 2));
     tables
 }
 
-/// The key of a note, or `None` for an id past what the store can hold.
-fn note_key(id: u64) -> Option<Vec<u8>> {
-    if id > 0x7fff_ffff_ffff_ffff { None } else { Some(key1(&Value::Int(id as i64))) }
+/// An id or a number as the store holds it, or `None` if it is too large.
+fn int(n: u64) -> Option<Value> {
+    if n > 0x7fff_ffff_ffff_ffff { None } else { Some(Value::Int(n as i64)) }
 }
 
-/// The record in one row of `NOTES`.
-fn record_in(fields: &Vec<Value>, id: u64) -> Result<Record, Error> {
+fn int_in(fields: &Vec<Value>, at: usize) -> u64 {
+    match fields.get(at) {
+        Some(Value::Int(n)) => {
+            if *n >= 0 { *n as u64 } else { 0 }
+        }
+        _ => 0,
+    }
+}
+
+fn head_in(fields: &Vec<Value>) -> Result<Head, Error> {
+    let id = int_in(fields, 0);
     match fields.get(1) {
-        Some(Value::Bytes(bytes)) => match decode(bytes.as_slice()) {
-            Some(record) => {
-                if record.id == id { Ok(record) } else { Err(Error::Damaged(id)) }
+        Some(Value::Bytes(bytes)) => match decode_head(bytes.as_slice()) {
+            Some(head) => {
+                if head.id == id && id > 0 { Ok(head) } else { Err(Error::Damaged(id)) }
             }
             None => Err(Error::Damaged(id)),
         },
@@ -120,25 +181,43 @@ fn record_in(fields: &Vec<Value>, id: u64) -> Result<Record, Error> {
     }
 }
 
-fn row_id(fields: &Vec<Value>) -> u64 {
-    match fields.first() {
-        Some(Value::Int(id)) => {
-            if *id >= 0 { *id as u64 } else { 0 }
-        }
-        _ => 0,
+fn body_in(fields: &Vec<Value>) -> Result<Body, Error> {
+    match fields.get(1) {
+        Some(Value::Bytes(bytes)) => match decode_body(bytes.as_slice()) {
+            Some(body) => Ok(body),
+            None => Err(Error::Damaged(int_in(fields, 0))),
+        },
+        _ => Err(Error::Damaged(int_in(fields, 0))),
     }
 }
 
-/// Adds a note, as it should be from now on, to a batch.
-fn put(batch: &mut Batch, record: &Record) -> Result<(), Error> {
-    if record.id > 0x7fff_ffff_ffff_ffff {
+/// Adds a row that starts with a number to a batch.
+fn put(batch: &mut Batch, table: usize, first: u64, second: Value) -> Result<(), Error> {
+    let Some(first) = int(first) else {
         return Err(Error::Full);
-    }
+    };
     let mut row: Vec<Value> = Vec::new();
-    row.push(Value::Int(record.id as i64));
-    row.push(Value::Bytes(encode(record)));
-    batch.put(NOTES, row);
+    row.push(first);
+    row.push(second);
+    batch.put(table, row);
     Ok(())
+}
+
+/// Adds the heads that are new or differ. Both lists are in the same order,
+/// and new ones come last. Gives the ids of those it added.
+fn put_changed(batch: &mut Batch, before: &[Head], after: &[Head]) -> Result<Vec<u64>, Error> {
+    let mut out: Vec<u64> = Vec::new();
+    for (at, head) in after.iter().enumerate() {
+        let same = match before.get(at) {
+            Some(old) => *old == *head,
+            None => false,
+        };
+        if !same {
+            put(batch, HEADS, head.id, Value::Bytes(encode_head(head)))?;
+            out.push(head.id);
+        }
+    }
+    Ok(out)
 }
 
 fn patience() -> Duration {
@@ -155,89 +234,309 @@ fn refusal(why: StoreError) -> Error {
     }
 }
 
-fn note_in(state: &rattle_store::State, id: u64) -> Result<Option<Record>, Error> {
-    let Some(key) = note_key(id) else {
-        return Ok(None);
-    };
-    match state.get(NOTES, key.as_slice()).map_err(refusal)? {
-        Some(fields) => Ok(Some(record_in(&fields, id)?)),
-        None => Ok(None),
-    }
+/// The rows of a table, some at a time, because `scan` copies what it gives.
+#[derive(Drop)]
+struct Rows {
+    table: usize,
+    from: Vec<u8>,
+    done: bool,
 }
 
-fn format_in(state: &rattle_store::State) -> Result<Option<u64>, Error> {
-    match state.get(ABOUT, key1(&Value::Int(FORMAT_ROW)).as_slice()).map_err(refusal)? {
-        Some(fields) => match fields.get(1) {
-            Some(Value::Int(n)) => Ok(Some(if *n >= 0 { *n as u64 } else { 0 })),
-            _ => Ok(Some(0)),
-        },
-        None => Ok(None),
+impl Rows {
+    fn of(table: usize) -> Rows {
+        Rows { table, from: Vec::new(), done: false }
     }
-}
 
-/// Every note that nothing has replaced, in order of id.
-fn live_in(state: &rattle_store::State) -> Result<Vec<Record>, Error> {
-    let mut out: Vec<Record> = Vec::new();
-    let mut from: Vec<u8> = Vec::new();
-    // A few rows at a time, because `scan` copies what it gives.
-    for _ in 0..state.count(NOTES).map_err(refusal)? {
-        let rows = state.scan(NOTES, from.as_slice(), 256).map_err(refusal)?;
+    fn next(&mut self, state: &State) -> Result<Vec<rattle_store::Row>, Error> {
+        if self.done {
+            return Ok(Vec::new());
+        }
+        let rows = state.scan(self.table, self.from.as_slice(), 256).map_err(refusal)?;
         match rows.last() {
             Some(row) => {
-                from = row.key.clone();
-                from.push(0);
+                self.from = row.key.clone();
+                self.from.push(0);
             }
-            None => return Ok(out),
+            None => self.done = true,
         }
-        for row in rows.iter() {
-            let record = record_in(&row.fields, row_id(&row.fields))?;
-            if record.state == State::Live {
-                out.push(record);
-            }
-        }
+        Ok(rows)
     }
-    Ok(out)
 }
 
-fn index_one(index: &mut Index, record: &Record) {
-    let mut found = words(record.gist.as_str());
-    found.append(&mut words(record.text.as_str()));
-    index.add(record.id, found);
+fn format_in(state: &State) -> Result<Option<u64>, Error> {
+    match state.get(ABOUT, key1(&Value::Int(FORMAT_ROW)).as_slice()).map_err(refusal)? {
+        Some(fields) => Ok(Some(int_in(&fields, 1))),
+        None => Ok(None),
+    }
 }
 
-/// Brings an index up to date with what was written since. `None` if it has to
-/// be made again.
-fn follow(index: Option<Index>, news: &Refreshed) -> Result<Option<Index>, Error> {
-    if news.reloaded {
-        return Ok(None);
-    }
-    let Some(mut index) = index else {
+fn body_of(state: &State, id: u64) -> Result<Option<Body>, Error> {
+    let Some(key) = int(id) else {
         return Ok(None);
     };
-    for effect in news.effects.iter() {
-        match effect {
-            Effect::Set(table, row) => {
-                if *table == NOTES {
-                    let record = record_in(&row.fields, row_id(&row.fields))?;
-                    if record.state == State::Live {
-                        index_one(&mut index, &record);
+    match state.get(BODIES, key1(&key).as_slice()).map_err(refusal)? {
+        Some(fields) => Ok(Some(body_in(&fields)?)),
+        None => Ok(None),
+    }
+}
+
+/// Where in the list the head with this id is. The list is in order of ids.
+fn place_of(heads: &[Head], id: u64) -> Option<usize> {
+    match heads.binary_search_by_key(&id, |head| head.id) {
+        Ok(at) => Some(at),
+        Err(_) => None,
+    }
+}
+
+fn head_at(heads: &[Head], id: u64) -> Option<Head> {
+    match place_of(heads, id) {
+        Some(at) => heads.get(at).copied(),
+        None => None,
+    }
+}
+
+/// Whether searches look at this record.
+fn is_searched(head: &Head) -> bool {
+    is_here(head.place) && head.replaced_by == 0
+}
+
+/// What this process keeps in memory of the store it has open.
+#[derive(Drop)]
+struct View {
+    /// In order of ids.
+    heads: Vec<Head>,
+    names: Names,
+    /// `None` until the first search.
+    finder: Option<Finder>,
+}
+
+impl View {
+    fn read(state: &State) -> Result<View, Error> {
+        let mut view = View { heads: Vec::new(), names: Names::new(), finder: None };
+        for &table in [NAMES, HEADS].iter() {
+            let mut rows = Rows::of(table);
+            for _ in 0..state.count(table).map_err(refusal)? {
+                let some = rows.next(state)?;
+                if some.is_empty() {
+                    break;
+                }
+                for row in some.iter() {
+                    if table == NAMES {
+                        view.take_name(&row.fields)?;
                     } else {
-                        index.hide(record.id);
+                        view.heads.push(head_in(&row.fields)?);
                     }
                 }
             }
-            // Nothing removes notes yet.
-            Effect::Remove(_, _) => return Ok(None),
+        }
+        Ok(view)
+    }
+
+    /// Names come in order, so each gets the number that its row says.
+    fn take_name(&mut self, fields: &Vec<Value>) -> Result<(), Error> {
+        let number = int_in(fields, 0);
+        match fields.get(1) {
+            Some(Value::Text(bytes)) => {
+                let Ok(name) = String::from_utf8(bytes.clone()) else {
+                    return Err(Error::BadName(number));
+                };
+                if self.names.number(name.as_str()) == number && number > 0 {
+                    return Ok(());
+                }
+                if self.names.learn(name.as_str()) == Some(number) { Ok(()) } else { Err(Error::BadName(number)) }
+            }
+            _ => Err(Error::BadName(number)),
         }
     }
-    Ok(Some(index))
+
+    fn take_head(&mut self, head: Head) {
+        let last = match self.heads.last() {
+            Some(last) => last.id,
+            None => 0,
+        };
+        if head.id > last {
+            self.heads.push(head);
+            return;
+        }
+        match place_of(self.heads.as_slice(), head.id) {
+            Some(at) => match self.heads.get_mut(at) {
+                Some(place) => *place = head,
+                None => {}
+            },
+            None => {}
+        }
+    }
+
+    /// Takes in what was written since.
+    fn follow(&mut self, state: &State, news: &Refreshed) -> Result<(), Error> {
+        if news.reloaded {
+            *self = View::read(state)?;
+            return Ok(());
+        }
+        let mut changed: Vec<u64> = Vec::new();
+        for effect in news.effects.iter() {
+            match effect {
+                Effect::Set(table, row) => {
+                    if *table == NAMES {
+                        self.take_name(&row.fields)?;
+                    } else if *table == HEADS {
+                        let head = head_in(&row.fields)?;
+                        changed.push(head.id);
+                        self.take_head(head);
+                    }
+                }
+                Effect::Remove(_, _) => {}
+            }
+        }
+        self.index_again(state, &changed)
+    }
+
+    /// Brings the index up to date for these records.
+    fn index_again(&mut self, state: &State, ids: &Vec<u64>) -> Result<(), Error> {
+        let Some(mut finder) = self.finder.take() else {
+            return Ok(());
+        };
+        for &id in ids.iter() {
+            match head_at(self.heads.as_slice(), id) {
+                Some(head) => {
+                    if !is_searched(&head) {
+                        finder.remove(id);
+                    } else if !finder.contains(id) {
+                        self.index_one(&mut finder, state, &head)?;
+                    }
+                }
+                None => {}
+            }
+        }
+        self.finder = Some(finder);
+        Ok(())
+    }
+
+    fn index_one(&self, finder: &mut Finder, state: &State, head: &Head) -> Result<(), Error> {
+        match body_of(state, head.id)? {
+            Some(body) => {
+                if finder.add(head.id, &body, self.names.text(head.key), head.trust.is_outside()) {
+                    Ok(())
+                } else {
+                    Err(Error::IndexFull)
+                }
+            }
+            // Its text should be here, because it is neither archived nor purged.
+            None => Err(Error::Damaged(head.id)),
+        }
+    }
+
+    fn with_finder(&mut self, state: &State) -> Result<(), Error> {
+        if self.finder.is_some() {
+            return Ok(());
+        }
+        let mut finder = Finder::new();
+        for head in self.heads.iter() {
+            if is_searched(head) {
+                self.index_one(&mut finder, state, head)?;
+            }
+        }
+        self.finder = Some(finder);
+        Ok(())
+    }
+
+    /// The current records that dispute this one, as far as it is current itself.
+    fn disputes_of(&self, state: &State, head: &Head) -> Result<Vec<u64>, Error> {
+        let mut out: Vec<u64> = Vec::new();
+        let Some(key) = int(head.id) else {
+            return Ok(out);
+        };
+        if !is_current(head) {
+            return Ok(out);
+        }
+        for row in state.scan(DISPUTES, key1(&key).as_slice(), 64).map_err(refusal)? {
+            if int_in(&row.fields, 0) != head.id {
+                return Ok(out);
+            }
+            let by = int_in(&row.fields, 1);
+            match head_at(self.heads.as_slice(), by) {
+                Some(other) => {
+                    if is_current(&other) {
+                        out.push(by);
+                    }
+                }
+                None => {}
+            }
+        }
+        Ok(out)
+    }
+
+    fn note(&self, state: &State, head: &Head) -> Result<Note, Error> {
+        Ok(Note {
+            head: *head,
+            author: String::from(self.names.text(head.author)),
+            scope: String::from(self.names.text(head.scope)),
+            key: String::from(self.names.text(head.key)),
+            to: String::from(self.names.text(head.to)),
+            body: body_of(state, head.id)?,
+            disputed_by: self.disputes_of(state, head)?,
+        })
+    }
+
+    /// Which records a search may return.
+    fn among(&self, ask: &Ask) -> Among {
+        let mut scopes: Vec<u64> = Vec::new();
+        for scope in ask.scopes.iter() {
+            scopes.push(self.names.number(scope.as_str()));
+        }
+        let author = self.names.number(ask.author.as_str());
+        let mut out = Among::new();
+        for head in self.heads.iter() {
+            let fits = is_searched(head)
+                && (ask.scopes.is_empty() || scopes.contains(&head.scope))
+                && (ask.kinds.is_empty() || ask.kinds.contains(&head.kind))
+                && (ask.author.is_empty() || head.author == author);
+            if fits {
+                out.add(head.id);
+            }
+        }
+        out
+    }
+}
+
+/// A search. Empty lists and an empty author let everything through.
+#[derive(Drop, Clone)]
+pub struct Ask {
+    pub query: String,
+    pub limit: usize,
+    pub scopes: Vec<String>,
+    pub kinds: Vec<Kind>,
+    pub author: String,
+}
+
+impl Ask {
+    pub fn new(query: &str, limit: usize) -> Ask {
+        Ask { query: String::from(query), limit, scopes: Vec::new(), kinds: Vec::new(), author: String::new() }
+    }
+}
+
+/// What came of a new record.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Saved {
+    pub id: u64,
+    /// What it took the place of, by a link or by its key.
+    pub replaced: Vec<u64>,
+}
+
+/// A change to a record that is there.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Act {
+    /// A promise that was kept or a question that was answered.
+    Close,
+    /// The record was wrong, and nothing takes its place.
+    Withdraw,
 }
 
 /// What is in a store, in few enough words to compare it with a copy.
 #[derive(Drop, Clone, PartialEq, Eq, Debug)]
 pub struct Summary {
     pub notes: u64,
-    /// Those that nothing has replaced.
+    /// Those that are here, not replaced and not closed.
     pub current: u64,
     /// The id the next note gets, or 0 if there is none left.
     pub next: u64,
@@ -258,30 +557,29 @@ impl Summary {
     }
 }
 
-/// Reads every row, and every note as a note.
-fn summary_of(state: &rattle_store::State) -> Result<Summary, Error> {
+/// Reads every row, and every record as a record.
+fn summary_of(state: &State) -> Result<Summary, Error> {
     let mut out = Summary { notes: 0, current: 0, next: 0, mark: 0 };
-    for table in [ABOUT, NOTES].iter() {
-        let mut from: Vec<u8> = Vec::new();
-        for _ in 0..state.count(*table).map_err(refusal)? {
-            let rows = state.scan(*table, from.as_slice(), 256).map_err(refusal)?;
-            match rows.last() {
-                Some(row) => {
-                    from = row.key.clone();
-                    from.push(0);
-                }
-                None => break,
+    for &table in TABLES.iter() {
+        let mut rows = Rows::of(table);
+        for _ in 0..state.count(table).map_err(refusal)? {
+            let some = rows.next(state)?;
+            if some.is_empty() {
+                break;
             }
             let mut effects: Vec<Effect> = Vec::new();
-            for row in rows {
-                if *table == NOTES {
-                    let record = record_in(&row.fields, row_id(&row.fields))?;
+            for row in some {
+                if table == HEADS {
+                    let head = head_in(&row.fields)?;
                     out.notes = out.notes.saturating_add(1);
-                    if record.state == State::Live {
+                    if is_current(&head) {
                         out.current = out.current.saturating_add(1);
                     }
+                    if is_here(head.place) && body_of(state, head.id)?.is_none() {
+                        return Err(Error::Damaged(head.id));
+                    }
                 }
-                effects.push(Effect::Set(*table, row));
+                effects.push(Effect::Set(table, row));
             }
             let mut bytes: Vec<u8> = Vec::new();
             bytes.extend_from_slice(out.mark.to_be_bytes().as_slice());
@@ -289,7 +587,7 @@ fn summary_of(state: &rattle_store::State) -> Result<Summary, Error> {
             out.mark = crc32c(bytes.as_slice());
         }
     }
-    out.next = match state.next_id(NOTES).map_err(refusal)? {
+    out.next = match state.next_id(HEADS).map_err(refusal)? {
         Some(next) => {
             if next > 0 { next as u64 } else { 0 }
         }
@@ -307,12 +605,11 @@ pub fn now() -> u64 {
     }
 }
 
-/// A store of notes, as this process last read it.
+/// A store of records, as this process last read it.
 #[derive(Drop)]
 pub struct Notes {
     store: Store,
-    /// `None` until the first search.
-    index: Option<Index>,
+    view: View,
 }
 
 impl Notes {
@@ -330,17 +627,17 @@ impl Notes {
         };
         {
             let mut writer = store.write(patience()).map_err(refusal)?;
-            if writer.state().count(ABOUT).map_err(refusal)? > 0 || writer.state().count(NOTES).map_err(refusal)? > 0 {
-                return Err(Error::Exists);
+            for &table in TABLES.iter() {
+                if writer.state().count(table).map_err(refusal)? > 0 {
+                    return Err(Error::Exists);
+                }
             }
-            let mut row: Vec<Value> = Vec::new();
-            row.push(Value::Int(FORMAT_ROW));
-            row.push(Value::Int(FORMAT as i64));
             let mut batch = Batch::new();
-            batch.insert(ABOUT, row);
+            put(&mut batch, ABOUT, FORMAT_ROW as u64, Value::Int(FORMAT as i64))?;
             writer.commit(&batch).map_err(refusal)?;
         }
-        Ok(Notes { store, index: None })
+        let view = View::read(store.state())?;
+        Ok(Notes { store, view })
     }
 
     /// Opens the store in `dir`. It never makes one.
@@ -349,81 +646,109 @@ impl Notes {
         let (store, _) = Store::open(dir, &schema(), patience()).map_err(refusal)?;
         match format_in(store.state())? {
             Some(found) => {
-                if found == FORMAT { Ok(Notes { store, index: None }) } else { Err(Error::OtherFormat(found)) }
+                if found != FORMAT {
+                    return Err(Error::OtherFormat(found));
+                }
             }
-            None => Err(Error::NotRead),
+            None => return Err(Error::NotRead),
         }
+        let view = View::read(store.state())?;
+        Ok(Notes { store, view })
     }
 
     /// Reads what other processes have written since the last look.
     #[unconfined]
     pub fn refresh(&mut self) -> Result<(), Error> {
         let news = self.store.refresh(patience()).map_err(refusal)?;
-        self.index = follow(self.index.take(), &news)?;
-        Ok(())
+        self.view.follow(self.store.state(), &news)
     }
 
-    /// Stores a note and gives its id. The id and state it came with are ignored.
+    /// Stores one record. `now` is the time from which what it replaces counts
+    /// as replaced.
     #[unconfined]
-    pub fn remember(&mut self, record: Record) -> Result<u64, Error> {
-        let mut records: Vec<Record> = Vec::new();
-        records.push(record);
-        self.remember_all(records)
+    pub fn remember(&mut self, draft: Draft, now: u64) -> Result<Saved, Error> {
+        let mut drafts: Vec<Draft> = Vec::new();
+        drafts.push(draft);
+        match self.remember_all(drafts, now)?.pop() {
+            Some(saved) => Ok(saved),
+            None => Err(Error::Full),
+        }
     }
 
-    /// Stores several notes, all of them or none, and gives the last one's id.
-    /// The notes they replace are marked as superseded in the same write.
+    /// Stores several records, all of them or none.
     #[unconfined]
-    pub fn remember_all(&mut self, records: Vec<Record>) -> Result<u64, Error> {
+    pub fn remember_all(&mut self, drafts: Vec<Draft>, now: u64) -> Result<Vec<Saved>, Error> {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
-        self.index = follow(self.index.take(), &news)?;
-        let mut id = match writer.state().next_id(NOTES).map_err(refusal)? {
+        self.view.follow(writer.state(), &news)?;
+        let mut id = match writer.state().next_id(HEADS).map_err(refusal)? {
             Some(next) => {
                 if next > 0 { next as u64 } else { 1 }
             }
             None => return Err(Error::Full),
         };
-        let mut last: u64 = 0;
+        let mut names = self.view.names.clone();
+        let mut heads = self.view.heads.clone();
         let mut batch = Batch::new();
-        let mut added: Vec<Record> = Vec::new();
-        let mut replaced: Vec<u64> = Vec::new();
-        for mut record in records {
-            check(&record).map_err(|why| Error::Refused(why))?;
-            for &older in record.replaces.iter() {
-                match note_in(writer.state(), older)? {
-                    Some(mut found) => {
-                        found.state = State::Superseded;
-                        put(&mut batch, &found)?;
-                        replaced.push(older);
+        let mut out: Vec<Saved> = Vec::new();
+        for mut draft in drafts {
+            check(&draft).map_err(|why| Error::Refused(why))?;
+            for name in [&draft.author, &draft.scope, &draft.key, &draft.to].iter() {
+                match names.learn(name.as_str()) {
+                    Some(number) => put(&mut batch, NAMES, number, rattle_store::text(name.as_str()))?,
+                    None => {}
+                }
+            }
+            let channel = channel_of(&draft, heads.as_slice());
+            let head = head_of(&draft, channel, id, &names);
+            let by = Writer { channel, author: head.author };
+            let answer = decide(by, &head, draft.body.replaces.as_slice(), draft.body.disputes.as_slice(), heads.as_slice());
+            match answer {
+                Answer::Refused(why) => return Err(Error::Denied(why)),
+                Answer::Accepted { replaces, disputes } => {
+                    for &about in disputes.iter() {
+                        match int(id) {
+                            Some(this) => put(&mut batch, DISPUTES, about, this)?,
+                            None => return Err(Error::Full),
+                        }
                     }
-                    None => return Err(Error::NoSuchNote(older)),
+                    draft.body.replaces = replaces.clone();
+                    put(&mut batch, BODIES, id, Value::Bytes(encode_body(&draft.body)))?;
+                    heads = accept(heads.as_slice(), &head, replaces.as_slice(), now);
+                    out.push(Saved { id, replaced: replaces });
                 }
             }
-            record.id = id;
-            record.state = State::Live;
-            put(&mut batch, &record)?;
-            last = id;
             id = id.saturating_add(1);
-            added.push(record);
         }
+        let changed = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
         writer.commit(&batch).map_err(refusal)?;
-        match &mut self.index {
-            Some(index) => {
-                for record in added.iter() {
-                    index_one(index, record);
-                }
-                for &older in replaced.iter() {
-                    index.hide(older);
-                }
-            }
-            None => {}
-        }
+        self.view.names = names;
+        self.view.heads = heads;
+        self.view.index_again(writer.state(), &changed)?;
         if writer.log_bytes() > LONG_LOG {
-            // The notes are safe whether or not this works; the next write tries again.
+            // The records are safe whether or not this works; the next write tries again.
             let _ = writer.checkpoint();
         }
-        Ok(last)
+        Ok(out)
+    }
+
+    /// Makes one change to a stored record.
+    #[unconfined]
+    pub fn change(&mut self, act: Act, channel: Trust, author: &str, id: u64, now: u64) -> Result<(), Error> {
+        let mut writer = self.store.write(patience()).map_err(refusal)?;
+        let news = writer.take_news();
+        self.view.follow(writer.state(), &news)?;
+        let by = Writer { channel, author: self.view.names.number(author) };
+        let answer = match act {
+            Act::Close => close(by, self.view.heads.as_slice(), id, now),
+            Act::Withdraw => withdraw(by, self.view.heads.as_slice(), id, now),
+        };
+        let heads = answer.map_err(|why| Error::Denied(why))?;
+        let mut batch = Batch::new();
+        let changed = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
+        writer.commit(&batch).map_err(refusal)?;
+        self.view.heads = heads;
+        self.view.index_again(writer.state(), &changed)
     }
 
     /// Reads everything once and says what is there.
@@ -439,38 +764,61 @@ impl Notes {
         self.store.copy_to(dir, patience()).map_err(refusal)
     }
 
-    #[unconfined]
-    pub fn get(&self, id: u64) -> Result<Option<Record>, Error> {
-        note_in(self.store.state(), id)
+    /// What decisions know of every record, in order of ids.
+    pub fn heads(&self) -> &[Head] {
+        self.view.heads.as_slice()
     }
 
-    /// Every note that nothing has replaced, in order of id.
-    #[unconfined]
-    pub fn all_live(&self) -> Result<Vec<Record>, Error> {
-        live_in(self.store.state())
+    /// The number of a session, a scope or a key, or 0 if no record has it.
+    pub fn number(&self, name: &str) -> u64 {
+        self.view.names.number(name)
     }
 
-    /// The live notes that match a query best, best first, at most `limit`.
-    /// The first search indexes every live note.
     #[unconfined]
-    pub fn search(&mut self, query: &str, limit: usize) -> Result<Vec<Record>, Error> {
-        let index = match self.index.take() {
-            Some(index) => index,
-            None => {
-                let mut index = Index::new();
-                for record in live_in(self.store.state())?.iter() {
-                    index_one(&mut index, record);
-                }
-                index
-            }
+    pub fn get(&self, id: u64) -> Result<Option<Note>, Error> {
+        match head_at(self.view.heads.as_slice(), id) {
+            Some(head) => Ok(Some(self.view.note(self.store.state(), &head)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// The records that match best, best first. Those that are replaced, or no
+    /// longer here, are not among them. The first search makes the index.
+    #[unconfined]
+    pub fn search(&mut self, ask: &Ask) -> Result<Vec<Note>, Error> {
+        self.view.with_finder(self.store.state())?;
+        let among = self.view.among(ask);
+        let ids = match &self.view.finder {
+            Some(finder) => finder.search(ask.query.as_str(), ask.limit, &among),
+            None => Vec::new(),
         };
-        let hits = index.search(&words(query), limit);
-        self.index = Some(index);
-        let mut out: Vec<Record> = Vec::new();
-        for hit in hits {
-            match note_in(self.store.state(), hit.id)? {
-                Some(record) => out.push(record),
+        let mut out: Vec<Note> = Vec::new();
+        for id in ids {
+            match self.get(id)? {
+                Some(note) => out.push(note),
                 None => {}
+            }
+        }
+        Ok(out)
+    }
+
+    /// Up to three other records whose one line is much like this record's. It is
+    /// for the writer to say whether one of them is replaced; the store never
+    /// takes likeness for sameness.
+    #[unconfined]
+    pub fn similar(&mut self, id: u64) -> Result<Vec<Note>, Error> {
+        let Some(gist) = self.get(id)?.and_then(|note| note.body).map(|body| body.gist) else {
+            return Ok(Vec::new());
+        };
+        let own = trigrams(gist.as_str());
+        let mut out: Vec<Note> = Vec::new();
+        for note in self.search(&Ask::new(gist.as_str(), 8))? {
+            let alike = match &note.body {
+                Some(body) => note.head.id != id && likeness(&own, &trigrams(body.gist.as_str())) >= ALIKE,
+                None => false,
+            };
+            if alike && out.len() < 3 {
+                out.push(note);
             }
         }
         Ok(out)

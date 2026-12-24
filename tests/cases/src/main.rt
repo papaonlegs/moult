@@ -12,7 +12,7 @@ mod store_cases;
 
 use std::fs;
 
-use moult_core::{Kind, Record, State, gist_of};
+use moult_core::{Body, Draft, Kind};
 
 #[derive(Drop)]
 pub struct Tally {
@@ -34,19 +34,11 @@ impl Tally {
     }
 }
 
+pub const TIME: u64 = 1767225600;
+
 /// A made-up note, as one comes before it is stored.
-pub fn note(kind: Kind, text: &str) -> Record {
-    Record {
-        id: 0,
-        kind,
-        state: State::Live,
-        recorded: 1767225600,
-        author: String::from("amber-otter"),
-        scope: String::from("shared"),
-        gist: gist_of(text),
-        text: String::from(text),
-        replaces: Vec::new(),
-    }
+pub fn note(kind: Kind, text: &str) -> Draft {
+    Draft::new(kind, "amber-otter", TIME, Body::new(text))
 }
 
 pub fn has(text: &str, part: &str) -> bool {
@@ -77,8 +69,8 @@ fn main() -> u8 {
     };
     let mut t = Tally { failed: Vec::new(), passes: 0 };
     core_cases::records(&mut t);
-    core_cases::words_of_texts(&mut t);
-    core_cases::ranking(&mut t);
+    core_cases::limits(&mut t);
+    core_cases::finding(&mut t);
     core_cases::display(&mut t);
     store_cases::all(&mut t, base.as_str());
     mcp_cases::all(&mut t, base.as_str());

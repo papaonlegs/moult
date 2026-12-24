@@ -1,0 +1,75 @@
+//! Whether a person at a terminal agrees.
+//!
+//! This stops a session that was talked into running one command. It is no wall:
+//! a program of the same Unix user that sets out to act as a terminal can.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, IsTerminal, Read, Write};
+
+use moult_core::show::{decimal, safe};
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Consent {
+    /// The code came back as it was shown.
+    Given,
+    /// Something else was typed, or nothing.
+    Refused,
+    /// There is no terminal, so nobody was asked.
+    NobodyThere,
+}
+
+/// Four digits that a program can't know beforehand.
+#[unconfined]
+fn code() -> Option<String> {
+    let mut bytes: [u8; 4] = [0, 0, 0, 0];
+    let mut source = File::open("/dev/urandom").ok()?;
+    source.read_exact(&mut bytes).ok()?;
+    let mut n: u64 = 0;
+    for &byte in bytes.iter() {
+        n = (n << 8) | (byte as u64);
+    }
+    Some(decimal(1000 + n % 9000))
+}
+
+/// One line, without its end. At most 64 bytes.
+#[unconfined]
+fn typed(terminal: &mut File) -> String {
+    let mut out: Vec<u8> = Vec::new();
+    for _ in 0..64 {
+        let mut one: [u8; 1] = [0];
+        match terminal.read(&mut one) {
+            Ok(1) => {}
+            _ => break,
+        }
+        if one[0] == 10 || one[0] == 13 {
+            break;
+        }
+        out.push(one[0]);
+    }
+    String::from_utf8(out).unwrap_or(String::new())
+}
+
+/// Shows what is about to be stored and asks for a code to be typed.
+#[unconfined]
+pub fn ask(question: &str, text: &str) -> Consent {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Consent::NobodyThere;
+    }
+    let Ok(mut terminal) = OpenOptions::new().read(true).write(true).open("/dev/tty") else {
+        return Consent::NobodyThere;
+    };
+    let Some(code) = code() else {
+        return Consent::Refused;
+    };
+    let mut out = String::from("\n");
+    out.push_str(question);
+    out.push_str("\n\n");
+    out.push_str(safe(text, true).as_str());
+    out.push_str("\n\nType ");
+    out.push_str(code.as_str());
+    out.push_str(" to agree: ");
+    if terminal.write_all(out.as_bytes()).is_err() {
+        return Consent::NobodyThere;
+    }
+    if typed(&mut terminal).as_str().trim() == code.as_str() { Consent::Given } else { Consent::Refused }
+}

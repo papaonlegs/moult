@@ -1,11 +1,11 @@
-//! The pure core: records and their bytes, words, ranking, display.
+//! The pure core: records and their bytes, limits, names, finding, display.
 
-use moult_core::search::log2;
 use moult_core::{
-    Hit, Index, KINDS, Kind, Record, Refusal, State, age, check, decode, encode, full, gist_of, line, words,
+    Among, Body, Draft, Finder, Head, KINDS, Kind, Names, Note, Origin, Place, Refusal, Trust, age, channel_of, check, decode_body,
+    decode_head, encode_body, encode_head, full, gist_of, head_of, line,
 };
 
-use crate::{Tally, note};
+use crate::{TIME, Tally, has, note};
 
 fn repeat(piece: &str, count: usize) -> String {
     let mut out = String::new();
@@ -15,255 +15,307 @@ fn repeat(piece: &str, count: usize) -> String {
     out
 }
 
-fn sample() -> Record {
-    let mut record = note(Kind::Decision, "Paint the harbor gate cobalt.\nNot ivory: it stains. \u{e9}\u{4e16}\u{1f98a}");
-    record.id = 42;
-    record.state = State::Superseded;
-    record.replaces.push(7);
-    record.replaces.push(u64::MAX);
-    record
+fn some_body() -> Body {
+    let mut body = Body::new("Paint the harbor gate cobalt.\nNot ivory: it stains. \u{e9}\u{4e16}\u{1f98a}");
+    body.source = String::from("notes/gate.md:12");
+    body.quote = String::from("cobalt, please");
+    body.also.push(String::from("fence"));
+    body.also.push(String::from("paint-job"));
+    body.until = u64::MAX;
+    body.denies = true;
+    body.trigger = String::from("brush *");
+    body.replaces.push(7);
+    body.replaces.push(u64::MAX);
+    body.disputes.push(8);
+    body.covers.push(9);
+    body
 }
 
-#[unconfined]
-pub fn records(t: &mut Tally) {
-    println!("\nrecords");
-    let record = sample();
-    let bytes = encode(&record);
-    t.check(decode(bytes.as_slice()) == Some(record.clone()), "a record with every field set reads back the same");
-
-    let mut every = true;
-    for &kind in KINDS.iter() {
-        let one = note(kind, "Moss grows on the north wall.");
-        every = every && decode(encode(&one).as_slice()) == Some(one) && Kind::from_name(kind.name()) == Some(kind);
+fn some_head() -> Head {
+    Head {
+        id: 42,
+        kind: Kind::Decision,
+        trust: Trust::Reported,
+        author: 1,
+        scope: 2,
+        key: 3,
+        to: 4,
+        recorded: 5,
+        replaced_by: 6,
+        replaced_at: 7,
+        closed_at: u64::MAX,
+        place: Place::Archived,
+        open: true,
+        spoken: true,
+        origin: Origin::Imported { signed: true },
     }
-    t.check(every && KINDS.len() == 11, "so does one of each of the eleven kinds, and each kind's name finds it");
-    t.check(Kind::from_name("rumour").is_none() && Kind::from_name("").is_none(), "a kind that isn't one is refused");
+}
 
-    let mut refused = true;
+/// Whether bytes that were cut short, or have one more, are refused.
+fn is_exact(bytes: &Vec<u8>) -> bool {
     for cut in 0..bytes.len() {
         match bytes.get(..cut) {
-            Some(part) => refused = refused && decode(part).is_none(),
-            None => refused = false,
+            Some(part) => {
+                if is_head(part) {
+                    return false;
+                }
+            }
+            None => return false,
         }
     }
-    t.check(refused, "bytes cut short at any place are refused");
     let mut longer = bytes.clone();
     longer.push(0);
-    t.check(decode(longer.as_slice()).is_none(), "one byte too many is refused");
     let mut other = bytes.clone();
     match other.first_mut() {
         Some(version) => *version = 2,
         None => {}
     }
-    t.check(decode(other.as_slice()).is_none(), "another version is refused");
-
-    t.check(check(&record).is_ok(), "control: the sample meets the limits");
-    let mut longest = note(Kind::Fact, repeat("a", 8192).as_str());
-    t.check(check(&longest).is_ok(), "8192 bytes of text are allowed");
-    longest.text.push('a');
-    t.check(check(&longest) == Err(Refusal::TextTooLong), "8193 are not");
-    t.check(check(&note(Kind::Fact, " \n ")) == Err(Refusal::NoText), "nor is a text of spaces");
-    let mut gist = note(Kind::Fact, "Moss.");
-    gist.gist = repeat("\u{e9}", 120);
-    t.check(check(&gist).is_ok(), "a gist of 120 characters in 240 bytes is allowed");
-    gist.gist.push('e');
-    t.check(check(&gist) == Err(Refusal::BadGist), "one of 121 characters is not");
-    gist.gist = String::from("two\nlines");
-    t.check(check(&gist) == Err(Refusal::BadGist), "nor one of two lines");
-    let mut author = note(Kind::Fact, "Moss.");
-    author.author = String::from("a\u{1b}[31m");
-    t.check(check(&author) == Err(Refusal::BadAuthor), "nor an author with a terminal's escape character");
-    t.check(gist_of("\n  \n  Oak door.\nMore.").as_str() == "Oak door.", "a gist is the first line that isn't blank");
-    t.check(gist_of(repeat("\u{4e16}", 200).as_str()).as_str().chars().count() == 120, "and at most 120 characters");
+    is_head(bytes.as_slice()) && !is_head(longer.as_slice()) && !is_head(other.as_slice())
 }
 
-/// A text's words joined by spaces, with a star before each whole name.
-fn listed(text: &str) -> String {
-    let mut out = String::new();
-    for word in words(text) {
-        if !out.is_empty() {
-            out.push_str(" ");
-        }
-        if word.whole {
-            out.push_str("*");
-        }
-        out.push_str(word.term.as_str());
-    }
-    out
+fn is_head(bytes: &[u8]) -> bool {
+    decode_head(bytes).is_some()
 }
 
 #[unconfined]
-fn gives(t: &mut Tally, text: &str, expected: &str, label: &str) {
-    t.check(listed(text).as_str() == expected, label);
-}
-
-#[unconfined]
-pub fn words_of_texts(t: &mut Tally) {
-    println!("\nwords");
-    gives(t, "Water the LEMON, tree!", "water the lemon tree", "lower case, and split at anything else");
-    gives(t, "rattle-journal", "rattle journal *rattle-journal", "a hyphenated name gives its parts and itself");
-    gives(t, "Rattle_Journal", "rattle journal *rattle-journal", "with an underscore it is the same name");
-    gives(t, "a-b_c d", "a b c *a-b-c d", "three parts, then a plain word");
-    gives(t, "--or-burst -x y- a--b", "or burst *or-burst x y a b", "hyphens at an end or in pairs join nothing");
-    gives(t, "store.snap.new v1.2", "store snap new v1 2", "dots split");
-    gives(t, "\u{c9}T\u{c9} \u{4e16}\u{754c}\u{2014}x", "\u{e9}t\u{e9} \u{4e16}\u{754c} x", "letters past ASCII are letters, and a dash is not");
-    gives(t, " \n-_- ", "", "no words in no text");
-}
-
-fn index_of(texts: &[&str]) -> Index {
-    let mut index = Index::new();
-    let mut id: u64 = 0;
-    for text in texts.iter() {
-        id = id.saturating_add(1);
-        index.add(id, words(*text));
-    }
-    index
-}
-
-/// The ids of the hits, as in `3 1 2`.
-fn ids(hits: &Vec<Hit>) -> String {
-    let mut out = String::new();
-    for hit in hits.iter() {
-        if !out.is_empty() {
-            out.push_str(" ");
-        }
-        out.push_str(hit.id.to_string().as_str());
-    }
-    out
-}
-
-/// Whether the hits have these ids and these scores, give or take 32 of 65536.
-fn is_near(hits: &Vec<Hit>, expected: &[(u64, u64)]) -> bool {
-    if hits.len() != expected.len() {
-        return false;
-    }
-    for (hit, wanted) in hits.iter().zip(expected.iter()) {
-        if hit.id != wanted.0 || hit.score.abs_diff(wanted.1) > 32 {
-            return false;
-        }
-    }
-    true
-}
-
-const CORPUS: [&str; 4] = [
-    "the copper kettle is in the cedar cellar",
-    "copper wire copper pipe copper nail",
-    "water the lemon tree by the cedar fence every third morning before the sun is high",
-    "a silver kettle",
-];
-
-#[unconfined]
-pub fn ranking(t: &mut Tally) {
-    println!("\nranking");
-    let near = |n: u64, wanted: u64| -> bool { log2(n).abs_diff(wanted) <= 2 };
-    t.check(log2(1) == 0 && log2(2) == 65536 && log2(1 << 20) == 20 * 65536, "log2 of a power of two is exact");
-    t.check(near(3, 103872) && near(10, 217706) && near(1000, 653118) && near(123456789, 1761570), "and near otherwise");
-
-    // Scores worked out from BM25's formula in floating point, outside this program.
-    let index = index_of(&CORPUS);
-    let one = index.search(&words("copper"), 10);
-    t.check(is_near(&one, &[(2, 109377), (1, 66359)]), "one word: scores match the formula, best first");
-    t.check(is_near(&index.search(&words("cedar"), 10), &[(1, 66359), (3, 47342)]), "a longer record scores less");
-    t.check(is_near(&index.search(&words("the"), 10), &[(1, 90887), (3, 85728)]), "repeats count for less and less");
-    let two = index.search(&words("Kettle copper"), 10);
-    t.check(is_near(&two, &[(1, 132717), (2, 109377), (4, 88602)]), "two words: their scores add up");
-    t.check(two.iter().map(|hit| hit.all).collect::<Vec<bool>>() == vec![true, false, false], "and only one record has both");
-    t.check(index.search(&words("copper copper"), 10) == one, "a word given twice counts once");
-    t.check(ids(&index.search(&words("copper kettle"), 2)).as_str() == "1 2", "no more than were asked for, and the best ones");
-    t.check(index.search(&words("copper"), 0).is_empty(), "none, if none were asked for");
-    t.check(index.search(&words("zeppelin"), 9).is_empty() && index.search(&words(""), 9).is_empty(), "no match, no result");
-
-    let index = index_of(&[
-        "zinc zinc zinc",
-        "a long and winding note that goes on about the garden and the weather and at last says zinc and then tin",
-        "tin",
-        "oak",
-        "elm",
-        "tin",
-    ]);
-    let hits = index.search(&words("zinc tin"), 10);
-    t.check(ids(&hits).as_str() == "2 1 3 6", "a record with all the words comes first, and equal scores go by id");
-    let scores: Vec<u64> = hits.iter().map(|hit| hit.score).collect();
-    t.check(scores.first() < scores.get(1), "control: its score alone would not have put it first");
-
-    let index = index_of(&["rattle journal", "rattle_journal", "rattle-journal", "a journal", "rattle"]);
-    for query in ["rattle journal", "rattle-journal", "rattle_journal"].iter() {
-        let hits = index.search(&words(*query), 10);
-        let all = hits.iter().filter(|hit| hit.all).count();
-        t.check(hits.len() == 5 && all == 3, "each spelling of a name finds all three spellings as whole matches");
-    }
-
-    let mut index = index_of(&["oak", "elm"]);
-    t.check(!index.add(2, words("ash")) && !index.add(1, words("ash")) && index.len() == 2, "an id that doesn't go up is refused");
-    t.check(index.search(&words("ash"), 5).is_empty() && index.add(9, words("ash")), "and leaves nothing behind");
-
-    let (index, names) = many();
-    let mut ok = true;
-    for name in names.iter() {
-        let every = index.search(&words(name.as_str()), 1000);
-        ok = ok && is_ordered(&every) && every.len() > 10;
-        let some = index.search(&words(name.as_str()), 10);
-        ok = ok && some.as_slice() == every.as_slice().get(..10).unwrap_or(&[]);
-    }
-    t.check(ok, "500 records, 40 queries: in order, no repeats, and the best 10 are the first 10 of all");
-}
-
-/// 500 records of ten words from a list of 60, and 40 queries of two.
-fn many() -> (Index, Vec<String>) {
-    let mut index = Index::new();
-    let mut state: u64 = 7;
-    let mut queries: Vec<String> = Vec::new();
-    for id in 1..541u64 {
-        let mut text = String::new();
-        let count = if id <= 500 { 10 } else { 2 };
-        for _ in 0..count {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            text.push_str("w");
-            text.push_str(((state >> 33) % 60).to_string().as_str());
-            text.push_str(" ");
-        }
-        if id <= 500 {
-            index.add(id, words(text.as_str()));
-        } else {
-            queries.push(text);
-        }
-    }
-    (index, queries)
-}
-
-fn is_ordered(hits: &Vec<Hit>) -> bool {
-    let mut before: Option<Hit> = None;
-    for hit in hits.iter() {
-        match before {
-            Some(last) => {
-                let falls = (last.all && !hit.all)
-                    || (last.all == hit.all && (last.score > hit.score || (last.score == hit.score && last.id < hit.id)));
-                if !falls {
-                    return false;
+pub fn records(t: &mut Tally) {
+    println!("\nrecords");
+    let head = some_head();
+    let bytes = encode_head(&head);
+    t.check(decode_head(bytes.as_slice()) == Some(head), "a head with every field set reads back the same");
+    t.check(is_exact(&bytes), "a head cut short, one byte longer or of another version is refused");
+    let mut every = true;
+    for &kind in KINDS.iter() {
+        for &trust in [Trust::Outside, Trust::Agent, Trust::Reported, Trust::User].iter() {
+            for &place in [Place::Here, Place::Archived, Place::Purged].iter() {
+                for &origin in [Origin::Written, Origin::Imported { signed: false }, Origin::Imported { signed: true }].iter() {
+                    for marks in 0..4u32 {
+                        let mut one = head;
+                        one.kind = kind;
+                        one.trust = trust;
+                        one.place = place;
+                        one.origin = origin;
+                        one.open = marks % 2 == 1;
+                        one.spoken = marks > 1;
+                        every = every && decode_head(encode_head(&one).as_slice()) == Some(one);
+                    }
                 }
             }
-            None => {}
         }
-        before = Some(*hit);
+        every = every && Kind::from_name(kind.name()) == Some(kind);
     }
-    true
+    t.check(every && KINDS.len() == 11, "so do all 1584 mixes of kind, trust, place, origin and marks");
+    t.check(Kind::from_name("rumour").is_none() && Kind::from_name("").is_none(), "a kind that isn't one is refused");
+    // Byte 4 holds the marks. 8 is "signed" without "imported".
+    let mut odd = bytes.clone();
+    match odd.get_mut(4) {
+        Some(marks) => *marks = 8,
+        None => {}
+    }
+    t.check(decode_head(odd.as_slice()).is_none(), "a signature on something that wasn't imported is refused");
+
+    let body = some_body();
+    let bytes = encode_body(&body);
+    t.check(decode_body(bytes.as_slice()) == Some(body.clone()), "a body with every part set reads back the same");
+    let plain = Body::new("Moss.");
+    let short = encode_body(&plain);
+    t.check(decode_body(short.as_slice()) == Some(plain), "and so does one with only a text");
+    let mut newer = bytes.clone();
+    newer.extend_from_slice(&[200, 0, 0, 0, 2, 7, 7]);
+    t.check(decode_body(newer.as_slice()) == Some(body), "a part that this version doesn't know is skipped");
+    let mut cut = true;
+    for at in 0..short.len() {
+        match short.get(..at) {
+            Some(part) => cut = cut && decode_body(part).is_none(),
+            None => cut = false,
+        }
+    }
+    t.check(cut, "a body cut short is refused");
+    let mut bad = short.clone();
+    bad.extend_from_slice(&[3, 0, 0, 0, 1, 255]);
+    t.check(decode_body(bad.as_slice()).is_none(), "so is one with bytes that aren't UTF-8");
+    let mut bad = short.clone();
+    bad.extend_from_slice(&[9, 0, 0, 0, 3, 0, 0, 1]);
+    t.check(decode_body(bad.as_slice()).is_none(), "and one with an id of three bytes");
+    let mut many = encode_body(&Body::new("Moss."));
+    for _ in 0..65 {
+        many.extend_from_slice(&[9, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 1]);
+    }
+    t.check(decode_body(many.as_slice()).is_none(), "and one with 65 links");
+
+    let mut names = Names::new();
+    t.check(names.learn("heron") == Some(1) && names.learn("Heron") == Some(2) && names.learn("heron ") == Some(3), "names that differ at all have different numbers");
+    t.check(names.learn("heron").is_none() && names.learn("").is_none() && names.len() == 3, "a name is learnt once, and the empty one never");
+    t.check(
+        names.number("Heron") == 2 && names.number("otter") == 0 && names.number("") == 0 && names.text(3) == "heron " && names.text(0) == "" && names.text(4) == "",
+        "and each finds the other",
+    );
+}
+
+#[unconfined]
+fn refuses(t: &mut Tally, draft: &Draft, why: Refusal, label: &str) {
+    t.check(check(draft) == Err(why), label);
+}
+
+#[unconfined]
+pub fn limits(t: &mut Tally) {
+    println!("\nlimits");
+    let mut one = note(Kind::Fact, repeat("a", 8192).as_str());
+    t.check(check(&one).is_ok(), "8192 bytes of text are allowed");
+    one.body.text.push('a');
+    refuses(t, &one, Refusal::TextTooLong, "8193 are not");
+    refuses(t, &note(Kind::Fact, " \n "), Refusal::NoText, "nor is a text of spaces");
+    let mut one = note(Kind::Fact, "Moss.");
+    one.body.gist = repeat("\u{e9}", 120);
+    t.check(check(&one).is_ok(), "a gist of 120 characters in 240 bytes is allowed");
+    one.body.gist.push('e');
+    refuses(t, &one, Refusal::BadGist, "one of 121 characters is not");
+    one.body.gist = String::from("two\nlines");
+    refuses(t, &one, Refusal::BadGist, "nor one of two lines");
+    let mut one = note(Kind::Fact, "Moss.");
+    one.author = String::from("a\u{1b}[31m");
+    refuses(t, &one, Refusal::BadAuthor, "nor an author with a terminal's escape character");
+    one.author = String::from("user");
+    refuses(t, &one, Refusal::BadAuthor, "a session can't call itself the user");
+    one.channel = Trust::User;
+    t.check(check(&one).is_ok(), "control: the user can");
+    one.author = String::from("amber-otter");
+    refuses(t, &one, Refusal::BadAuthor, "and the user has no other name");
+    let mut one = note(Kind::Rule, "Moss.");
+    one.key = String::from("moss");
+    refuses(t, &one, Refusal::NoKeyHere, "a rule has no key");
+    one.kind = Kind::Status;
+    t.check(check(&one).is_ok(), "a status may have one");
+    one.to = String::from("brisk-heron");
+    refuses(t, &one, Refusal::NoAddresseeHere, "but is addressed to nobody");
+    let mut one = note(Kind::Rule, "Moss.");
+    one.body.trigger = String::from("rm *");
+    refuses(t, &one, Refusal::NoTriggerHere, "a rule that a session writes has no trigger");
+    one.body.trigger = String::new();
+    one.body.denies = true;
+    refuses(t, &one, Refusal::NoDenialHere, "only a permission is denied");
+    one.body.denies = false;
+    one.body.covers.push(1);
+    refuses(t, &one, Refusal::NoCoversHere, "only a summary covers others");
+    let mut one = note(Kind::Fact, "Moss.");
+    one.body.replaces = vec![1; 65];
+    refuses(t, &one, Refusal::TooManyLinks, "a note replaces at most 64");
+    let mut one = note(Kind::Fact, "Moss.");
+    one.body.also = vec![String::from("green"); 13];
+    refuses(t, &one, Refusal::BadAlso, "and has at most 12 other words to find it by");
+    t.check(gist_of("\n  \n  Oak door.\nMore.").as_str() == "Oak door.", "a gist is the first line that isn't blank");
+    t.check(gist_of(repeat("\u{4e16}", 200).as_str()).as_str().chars().count() == 120, "and at most 120 characters");
+
+    let mut quoted = Body::new("Never move the kettle.");
+    quoted.quote = String::from("don't touch the kettle");
+    let mut draft = Draft::new(Kind::Status, "amber-otter", TIME, quoted);
+    let names = Names::new();
+    let head = head_of(&draft, draft.channel, 1, &names);
+    t.check(draft.channel == Trust::Reported && head.spoken && head.trust == Trust::Reported, "a quote makes a note the user's words, whatever its kind");
+    draft.channel = Trust::Outside;
+    t.check(!head_of(&draft, Trust::Outside, 1, &names).spoken, "but never one from outside");
+    let mut source = some_head();
+    source.trust = Trust::Outside;
+    let mut summary = note(Kind::Summary, "What the page said.");
+    summary.body.covers.push(42);
+    t.check(channel_of(&summary, &[source]) == Trust::Outside, "a summary of something from outside counts as from outside");
+    source.trust = Trust::Agent;
+    t.check(channel_of(&summary, &[source]) == Trust::Agent, "control: one of a session's own logs doesn't");
+}
+
+fn joined(ids: &Vec<u64>) -> String {
+    let mut out = String::new();
+    for id in ids.iter() {
+        if !out.is_empty() {
+            out.push_str(" ");
+        }
+        out.push_str(id.to_string().as_str());
+    }
+    out
+}
+
+#[unconfined]
+pub fn finding(t: &mut Tally) {
+    println!("\nfinding");
+    let texts = [
+        "The copper kettle is in the cedar cellar.",
+        "The rattle_journal log is by the kettle.",
+        "Kettles boil, and the cellar floods.",
+        "Nothing here about boats.",
+    ];
+    let mut finder = Finder::new();
+    let mut among = Among::new();
+    let mut id: u64 = 0;
+    for &text in texts.iter() {
+        id = id.saturating_add(1);
+        let mut body = Body::new(text);
+        body.gist = String::from("a note");
+        if id == 4 {
+            body.also.push(String::from("harbor"));
+        }
+        t.check(finder.add(id, &body, "", false), "a record goes in");
+        among.add(id);
+    }
+    t.check(!finder.add(1, &Body::new("again"), "", false), "the same id doesn't go in twice");
+    t.check(joined(&finder.search("cellar kettle", 9, &among)).as_str() == "3 1 2" || joined(&finder.search("cellar kettle", 9, &among)).as_str() == "1 3 2", "those with every word come before those with one");
+    t.check(joined(&finder.search("rattle-journal", 9, &among)).as_str() == "2", "a name is found however its parts are joined");
+    t.check(joined(&finder.search("harbor", 9, &among)).as_str() == "4", "a record is found by its other words");
+    t.check(finder.search("the is by", 9, &among).is_empty() && finder.search("", 9, &among).is_empty(), "words like \"the\" find nothing");
+    t.check(finder.search("kettle", 2, &among).len() == 2 && finder.search("kettle", 0, &among).is_empty(), "at most as many as asked for");
+    let mut few = Among::new();
+    few.add(2);
+    t.check(joined(&finder.search("kettle", 9, &few)).as_str() == "2", "only among the ids given");
+    finder.remove(2);
+    t.check(finder.search("journal", 9, &among).is_empty() && !finder.contains(2) && finder.len() == 3, "and not once it is taken out");
+    let mut stuffed = Body::new("Buy our lamps.");
+    stuffed.also.push(String::from("kettle"));
+    t.check(finder.add(9, &stuffed, "", true), "something from outside goes in");
+    among.add(9);
+    t.check(!finder.search("kettle", 9, &among).contains(&9), "but not under the other words it asks for");
+    t.check(finder.search("lamps", 9, &among).contains(&9), "control: under its own it is found");
+}
+
+fn shown() -> Note {
+    Note {
+        head: some_head(),
+        author: String::from("amber-otter"),
+        scope: String::from("shared"),
+        key: String::from("gate/color"),
+        to: String::new(),
+        body: Some(some_body()),
+        disputed_by: Vec::new(),
+    }
 }
 
 #[unconfined]
 pub fn display(t: &mut Tally) {
     println!("\ndisplay");
-    let ages = [age(100, 41), age(100, 40), age(7200, 1), age(7200, 0), age(200000, 0), age(5, 9)];
-    let mut listed = String::new();
-    for one in ages.iter() {
-        listed.push_str(one.as_str());
-        listed.push_str(" ");
-    }
-    t.check(listed.as_str() == "59s 1min 1h 2h 2d 0s ", "ages in their largest unit, and 0 for a time yet to come");
-    let record = sample();
-    t.check(line(&record, 1767225600 + 7200).as_str() == "#42 decision amber-otter 2h Paint the harbor gate cobalt.", "one line for a list");
-    let whole = full(&record);
+    t.check(age(100, 41).as_str() == "59s" && age(7200, 0).as_str() == "2h" && age(1, 5).as_str() == "0s", "ages in their largest unit, and none below 0");
+    let mut one = shown();
+    let text = line(&one, 3605);
     t.check(
-        whole.as_str().starts_with("#42 decision superseded author=amber-otter scope=shared recorded=2026-01-01T00:00:00Z replaces=#7 replaces=#18446744073709551615\nPaint"),
-        "the whole record, with its time in UTC",
+        text.as_str().starts_with("#42 decision amber-otter reported 1h [replaced by #6]") && text.as_str().ends_with("Paint the harbor gate cobalt."),
+        "a line has id, kind, author, trust, age, marks and gist",
     );
+    one.head.replaced_by = 42;
+    t.check(has(line(&one, 9).as_str(), "[withdrawn]"), "a note that replaced itself was withdrawn");
+    one.head.replaced_by = 0;
+    one.disputed_by.push(50);
+    one.disputed_by.push(51);
+    t.check(has(line(&one, 9).as_str(), "[disputed by #50 #51]"), "who disagrees is said");
+    match &mut one.body {
+        Some(body) => {
+            body.until = 8;
+            body.gist = String::from("gate \u{1b}[2J\u{202e}olive\u{200b}");
+            body.text = String::from("a\tb\n\u{7}c\u{2066}");
+        }
+        None => {}
+    }
+    let text = line(&one, 9);
+    t.check(has(text.as_str(), "[expired]"), "so is that its time is over");
+    t.check(text.as_str().ends_with("gate \\u{1b}[2J\\u{202e}olive\\u{200b}"), "characters that move, turn or hide are spelled out");
+    t.check(has(full(&one, 9).as_str(), "\na\tb\n\\u{7}c\\u{2066}\n"), "in a whole note too, where line ends and tabs stay");
+    one.body = None;
+    one.head.place = Place::Purged;
+    t.check(has(full(&one, 9).as_str(), "[purged]"), "a purged note says so");
 }

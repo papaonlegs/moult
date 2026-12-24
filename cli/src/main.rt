@@ -5,26 +5,46 @@
 mod args;
 mod sample;
 mod selftest;
+mod terminal;
 
 use std::io::{self, Write};
 
 use args::{Args, number};
 use moult_core::show::decimal;
-use moult_core::{Kind, Record, State, full, gist_of, line};
-use moult_store::{Error, Notes, now};
+use moult_core::{Body, Draft, Kind, Trust, USER, full, line};
+use moult_store::{Act, Ask, Error, Notes, now};
 use sample::Dice;
+use terminal::{Consent, ask};
 
 const USAGE: &str = "moult: notes that agents share
 
   moult init                       make a store
-  moult remember --kind K TEXT     store a note; --gist G gives its one line
+  moult remember --kind K TEXT     store a note
   moult search QUERY               list the best matches; --limit N, 10 if left out
   moult get ID                     print a whole note
+  moult close ID                   a promise is kept, or a question answered
+  moult withdraw ID                a note was wrong, and nothing takes its place
   moult check                      read everything, and say what is there
   moult backup FOLDER              write a copy into a new folder
   moult mcp                        serve the tools on standard input and output
   moult selftest                   check this program in a temporary folder
   moult gen --bytes N              add about N bytes of made-up notes
+
+Yours, at a terminal, where each asks for a code to be typed:
+
+  moult rule TEXT                  a standing instruction
+  moult allow TEXT                 something you allow
+  moult deny TEXT                  something you forbid, or allowed once and take back
+  moult confirm ID                 make a note that a session took down your own
+  moult retire ID                  end any note
+
+Run without a terminal, as from a session's shell, the first three store what a
+session says that you said, and the other two are refused.
+
+remember, rule, allow and deny also take --gist, --source, --key, --until (Unix
+time), --replaces and --disputes (ids with commas), --scope; remember takes
+--quote (the user's own words), --outside (where text by others is from), --to
+and --open yes.
 
 The store is the folder in --dir, or else in MOULT_DIR. The author of a note is
 MOULT_SESSION, or \"terminal\" if that isn't set. The kinds: rule, permission,
@@ -102,32 +122,185 @@ fn init(given: Vec<String>) -> Result<(), Stop> {
     Ok(())
 }
 
+/// The options of every command that writes a note.
+const NOTE: [&str; 9] =
+    ["--dir", "--gist", "--source", "--key", "--until", "--replaces", "--disputes", "--scope", "--trigger"];
+
+#[total]
+fn ids(args: &Args, name: &str) -> Result<Vec<u64>, Stop> {
+    let mut out: Vec<u64> = Vec::new();
+    let Some(given) = args.option(name) else {
+        return Ok(out);
+    };
+    for part in given.split(',') {
+        match number(part.strip_prefix("#").unwrap_or(part)) {
+            Some(id) => out.push(id),
+            None => return Err(usage("ids are numbers with commas between them")),
+        }
+    }
+    Ok(out)
+}
+
+/// The body of a note as the options describe it.
+fn body(args: &Args, text: &str) -> Result<Body, Stop> {
+    let mut out = Body::new(text);
+    match args.option("--gist") {
+        Some(gist) => out.gist = String::from(gist),
+        None => {}
+    }
+    out.source = String::from(args.option("--source").unwrap_or(""));
+    out.quote = String::from(args.option("--quote").unwrap_or(""));
+    out.trigger = String::from(args.option("--trigger").unwrap_or(""));
+    out.replaces = ids(args, "--replaces")?;
+    out.disputes = ids(args, "--disputes")?;
+    match args.option("--until") {
+        Some(time) => match number(time) {
+            Some(time) => out.until = time,
+            None => return Err(usage("--until takes a Unix time in seconds")),
+        },
+        None => {}
+    }
+    Ok(out)
+}
+
+fn session() -> String {
+    variable("MOULT_SESSION").unwrap_or(String::from("terminal"))
+}
+
+#[unconfined]
+fn draft(args: &Args, kind: Kind, author: &str, body: Body) -> Draft {
+    let mut out = Draft::new(kind, author, now(), body);
+    out.key = String::from(args.option("--key").unwrap_or(""));
+    out.scope = String::from(args.option("--scope").unwrap_or("shared"));
+    out
+}
+
+#[unconfined]
+fn store(args: &Args, draft: Draft) -> Result<(), Stop> {
+    let saved = open(args)?.remember(draft, now()).map_err(failed)?;
+    say_id(saved.id);
+    Ok(())
+}
+
 #[unconfined]
 fn remember(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir", "--kind", "--gist"]).map_err(Stop::Usage)?;
+    let mut known: Vec<&str> = NOTE.to_vec();
+    known.extend_from_slice(&["--kind", "--quote", "--outside", "--to", "--open"]);
+    let args = Args::read(given, known.as_slice()).map_err(Stop::Usage)?;
     let Some(text) = args.only() else {
         return Err(usage("remember takes one text; put it in quotes"));
     };
     let Some(kind) = Kind::from_name(args.option("--kind").unwrap_or("")) else {
         return Err(usage("say what kind of note it is with --kind"));
     };
-    let gist = match args.option("--gist") {
-        Some(gist) => String::from(gist),
-        None => gist_of(text),
+    let mut draft = draft(&args, kind, session().as_str(), body(&args, text)?);
+    match args.option("--outside") {
+        Some(from) => {
+            if !draft.body.quote.is_empty() {
+                return Err(usage("a note is either the user's words or an outsider's: --quote or --outside, not both"));
+            }
+            draft.channel = Trust::Outside;
+            if draft.body.source.is_empty() {
+                draft.body.source = String::from(from);
+            }
+        }
+        None => {}
+    }
+    draft.to = String::from(args.option("--to").unwrap_or(""));
+    match args.option("--open") {
+        Some("yes") => draft.open = true,
+        Some("no") => {}
+        None => {}
+        Some(_) => return Err(usage("--open is yes or no")),
+    }
+    store(&args, draft)
+}
+
+/// A rule, or a permission given or denied: the user's own if the user types a
+/// code, and what a session says that the user said if there is no terminal.
+#[unconfined]
+fn decree(given: Vec<String>, kind: Kind, denies: bool, question: &str) -> Result<(), Stop> {
+    let args = Args::read(given, &NOTE).map_err(Stop::Usage)?;
+    let Some(text) = args.only() else {
+        return Err(usage("this takes one text; put it in quotes"));
     };
-    let record = Record {
-        id: 0,
-        kind,
-        state: State::Live,
-        recorded: now(),
-        author: variable("MOULT_SESSION").unwrap_or(String::from("terminal")),
-        scope: String::from("shared"),
-        gist,
-        text: String::from(text),
-        replaces: Vec::new(),
+    let mut body = body(&args, text)?;
+    body.denies = denies;
+    match ask(question, text) {
+        Consent::Given => {
+            let mut draft = draft(&args, kind, USER, body);
+            draft.channel = Trust::User;
+            store(&args, draft)
+        }
+        Consent::Refused => Err(Stop::Failed(String::from("the code wasn't typed, so nothing was stored"))),
+        Consent::NobodyThere => {
+            if body.quote.is_empty() {
+                body.quote = String::from(text);
+            }
+            complain("no terminal, so this is stored as what a session reports, for the user to confirm");
+            store(&args, draft(&args, kind, session().as_str(), body))
+        }
+    }
+}
+
+/// The one id that a command takes, with or without its #.
+#[total]
+fn one_id(args: &Args) -> Result<u64, Stop> {
+    match args.only().and_then(|text| number(text.strip_prefix("#").unwrap_or(text))) {
+        Some(id) => Ok(id),
+        None => Err(usage("this takes one id")),
+    }
+}
+
+/// Makes a note that a session took down the user's own, word for word.
+#[unconfined]
+fn confirm(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let id = one_id(&args)?;
+    let mut notes = open(&args)?;
+    let Some(note) = notes.get(id).map_err(failed)? else {
+        return Err(failed(Error::NoSuchNote(id)));
     };
-    say_id(open(&args)?.remember(record).map_err(failed)?);
+    let Some(mut body) = note.body.clone() else {
+        return Err(Stop::Failed(String::from("the text of this note is no longer here")));
+    };
+    match ask("Moult will keep this note as your own words, for every session:", full(&note, now()).as_str()) {
+        Consent::Given => {}
+        Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
+        Consent::NobodyThere => return Err(Stop::Failed(String::from("only the user at a terminal can confirm a note"))),
+    }
+    body.replaces = vec![id];
+    body.disputes = Vec::new();
+    let mut draft = Draft::new(note.head.kind, USER, now(), body);
+    draft.channel = Trust::User;
+    draft.scope = note.scope.clone();
+    draft.key = note.key.clone();
+    draft.to = note.to.clone();
+    say_id(notes.remember(draft, now()).map_err(failed)?.id);
     Ok(())
+}
+
+#[unconfined]
+fn retire(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let id = one_id(&args)?;
+    let mut notes = open(&args)?;
+    let Some(note) = notes.get(id).map_err(failed)? else {
+        return Err(failed(Error::NoSuchNote(id)));
+    };
+    match ask("This note will no longer hold, and nothing takes its place:", full(&note, now()).as_str()) {
+        Consent::Given => notes.change(Act::Withdraw, Trust::User, USER, id, now()).map_err(failed),
+        Consent::Refused => Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
+        Consent::NobodyThere => Err(Stop::Failed(String::from("only the user at a terminal can retire a note"))),
+    }
+}
+
+/// A change that a session makes to a note.
+#[unconfined]
+fn change(given: Vec<String>, act: Act) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let id = one_id(&args)?;
+    open(&args)?.change(act, Trust::Agent, session().as_str(), id, now()).map_err(failed)
 }
 
 #[unconfined]
@@ -149,8 +322,8 @@ fn search(given: Vec<String>) -> Result<(), Stop> {
         None => 10,
     };
     let time = now();
-    for record in open(&args)?.search(query, limit).map_err(failed)? {
-        let mut out = line(&record, time);
+    for note in open(&args)?.search(&Ask::new(query, limit)).map_err(failed)? {
+        let mut out = line(&note, time);
         out.push_str("\n");
         say(out.as_str());
     }
@@ -160,12 +333,10 @@ fn search(given: Vec<String>) -> Result<(), Stop> {
 #[unconfined]
 fn get(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
-    let Some(id) = args.only().and_then(|text| number(text.strip_prefix("#").unwrap_or(text))) else {
-        return Err(usage("get takes one id"));
-    };
+    let id = one_id(&args)?;
     match open(&args)?.get(id).map_err(failed)? {
-        Some(record) => {
-            say(full(&record).as_str());
+        Some(note) => {
+            say(full(&note, now()).as_str());
             Ok(())
         }
         None => Err(failed(Error::NoSuchNote(id))),
@@ -207,7 +378,7 @@ fn backup(given: Vec<String>) -> Result<(), Stop> {
 #[unconfined]
 fn mcp(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
-    if moult_mcp::serve(folder(&args)?.as_str(), variable("MOULT_SESSION")) {
+    if moult_mcp::serve(folder(&args)?.as_str(), variable("MOULT_SESSION"), variable("MOULT_PROJECT")) {
         Ok(())
     } else {
         Err(Stop::Failed(String::from("the other end stopped listening")))
@@ -226,16 +397,19 @@ fn generate(given: Vec<String>) -> Result<(), Stop> {
     let mut made: u64 = 0;
     let mut last: u64 = 0;
     while made < wanted {
-        let mut records: Vec<Record> = Vec::new();
+        let mut drafts: Vec<Draft> = Vec::new();
         for _ in 0..256 {
             if made < wanted {
-                let record = dice.note(time);
-                made = made.saturating_add(record.text.len() as u64);
+                let draft = dice.note(time);
+                made = made.saturating_add(draft.body.text.len() as u64);
                 time = time.saturating_add(60);
-                records.push(record);
+                drafts.push(draft);
             }
         }
-        last = notes.remember_all(records).map_err(failed)?;
+        match notes.remember_all(drafts, time).map_err(failed)?.last() {
+            Some(saved) => last = saved.id,
+            None => {}
+        }
     }
     let mut out = String::from("last id #");
     out.push_str(decimal(last).as_str());
@@ -262,6 +436,13 @@ fn run() -> Result<(), Stop> {
         "remember" => remember(rest),
         "search" => search(rest),
         "get" => get(rest),
+        "close" => change(rest, Act::Close),
+        "withdraw" => change(rest, Act::Withdraw),
+        "rule" => decree(rest, Kind::Rule, false, "Moult will keep this as your rule, for every session:"),
+        "allow" => decree(rest, Kind::Permission, false, "Moult will keep this as something you allow:"),
+        "deny" => decree(rest, Kind::Permission, true, "Moult will keep this as something you forbid:"),
+        "confirm" => confirm(rest),
+        "retire" => retire(rest),
         "check" => check(rest),
         "backup" => backup(rest),
         "mcp" => mcp(rest),

@@ -1,6 +1,6 @@
 //! Made-up notes, the same ones every time, for measurements.
 
-use moult_core::{KINDS, Record, State, gist_of};
+use moult_core::{Body, Draft, KINDS};
 
 pub const WORDS: [&str; 177] = [
     "amber", "anchor", "apple", "arrow", "autumn", "badge", "bamboo", "barrel", "basil", "beacon", "birch", "blanket",
@@ -54,7 +54,7 @@ impl Dice {
 
     /// A made-up note: 20 to 60 words, some of them hyphenated names or numbers.
     #[total]
-    pub fn note(&mut self, recorded: u64) -> Record {
+    pub fn note(&mut self, recorded: u64) -> Draft {
         let count = 20 + self.roll() % 41;
         let mut text = String::new();
         for _ in 0..count {
@@ -79,16 +79,6 @@ impl Dice {
             Some(kind) => *kind,
             None => moult_core::Kind::Log,
         };
-        Record {
-            id: 0,
-            kind,
-            state: State::Live,
-            recorded,
-            author: String::from("sample"),
-            scope: String::from("shared"),
-            gist: gist_of(text.as_str()),
-            text,
-            replaces: Vec::new(),
-        }
+        Draft::new(kind, "sample", recorded, Body::new(text.as_str()))
     }
 }

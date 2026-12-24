@@ -3,8 +3,8 @@
 use std::fs;
 
 use moult_core::show::decimal;
-use moult_core::{Kind, Record, State, gist_of};
-use moult_store::{Error, Notes};
+use moult_core::{Body, Draft, Kind};
+use moult_store::{Ask, Error, Notes};
 
 use crate::say;
 
@@ -23,18 +23,10 @@ impl Checks {
     }
 }
 
-fn note(kind: Kind, text: &str) -> Record {
-    Record {
-        id: 0,
-        kind,
-        state: State::Live,
-        recorded: 1767225600,
-        author: String::from("selftest"),
-        scope: String::from("shared"),
-        gist: gist_of(text),
-        text: String::from(text),
-        replaces: Vec::new(),
-    }
+const TIME: u64 = 1767225600;
+
+fn note(kind: Kind, text: &str) -> Draft {
+    Draft::new(kind, "selftest", TIME, Body::new(text))
 }
 
 const TEXTS: [&str; 3] = [
@@ -48,22 +40,28 @@ fn checks(all: &mut Checks, dir: &str) -> Result<(), Error> {
     all.check(Notes::open(dir).err() == Some(Error::NoStore), "opening a folder with no store is refused");
     {
         let mut notes = Notes::create(dir)?;
-        all.check(notes.remember(note(Kind::Fact, TEXTS[0]))? == 1, "the first note is #1");
-        all.check(notes.remember(note(Kind::Rule, TEXTS[1]))? == 2, "the second is #2");
-        all.check(notes.remember(note(Kind::Promise, TEXTS[2]))? == 3, "the third is #3");
+        all.check(notes.remember(note(Kind::Fact, TEXTS[0]), TIME)?.id == 1, "the first note is #1");
+        all.check(notes.remember(note(Kind::Rule, TEXTS[1]), TIME)?.id == 2, "the second is #2");
+        all.check(notes.remember(note(Kind::Promise, TEXTS[2]), TIME)?.id == 3, "the third is #3");
     }
     all.check(Notes::create(dir).err() == Some(Error::Exists), "making a second store there is refused");
     let mut notes = Notes::open(dir)?;
-    all.check(notes.all_live()?.len() == 3, "all three are there after a reopen");
+    all.check(notes.summary()?.current == 3, "all three are there after a reopen");
     let same = match notes.get(2)? {
-        Some(found) => found.text.as_str() == TEXTS[1] && found.kind == Kind::Rule && found.author.as_str() == "selftest",
+        Some(found) => {
+            let same = match &found.body {
+                Some(body) => body.text.as_str() == TEXTS[1],
+                None => false,
+            };
+            same && found.head.kind == Kind::Rule && found.author.as_str() == "selftest"
+        }
         None => false,
     };
     all.check(same, "a note reads back as it was written");
     all.check(notes.get(4)?.is_none(), "an id nobody has finds nothing");
-    let found = notes.search("lemon tree", 10)?;
-    all.check(found.len() == 1 && found.first().map(|hit| hit.id) == Some(2), "search finds the right note");
-    all.check(notes.search("zeppelin", 10)?.is_empty(), "search for a word nobody used finds nothing");
+    let found = notes.search(&Ask::new("lemon tree", 10))?;
+    all.check(found.len() == 1 && found.first().map(|hit| hit.head.id) == Some(2), "search finds the right note");
+    all.check(notes.search(&Ask::new("zeppelin", 10))?.is_empty(), "search for a word nobody used finds nothing");
     let mut copy = String::from(dir);
     copy.push_str("/copy");
     notes.copy_to(copy.as_str())?;
