@@ -9,8 +9,8 @@
 
 use mcp_core::{Annotations, CallOutcome, Json, RegisterError, Server, ServerInfo, Tool, ToolResult};
 use mcp_io::{CallContext, Tools, serve_stdio};
-use moult_core::show::{date, decimal};
-use moult_core::{Body, Draft, Kind, Line, Note, Trust, context, full, gist_of, line};
+use moult_core::show::{date, decimal, safe};
+use moult_core::{Body, Draft, Kind, Line, Note, Trust, context, full, gist_of, line, push_framed};
 use moult_store::{Act, Ask, Error, Notes, last_look, mark_look, now, scopes_of};
 
 pub const VERSION: &str = "0.0.2";
@@ -231,7 +231,9 @@ impl Moult {
     #[unconfined]
     fn search(&mut self, arguments: &Json) -> Result<String, String> {
         let limit = number_of(arguments, "limit");
-        let mut ask = Ask::new(text_of(arguments, "query"), if limit == 0 { 10 } else if limit <= 50 { limit as usize } else { 50 });
+        let limit: usize = if limit == 0 { 10 } else if limit <= 50 { limit as usize } else { 50 };
+        // One more than is shown, to know whether there is more.
+        let mut ask = Ask::new(text_of(arguments, "query"), limit.saturating_add(1));
         if !is_set(arguments, "everywhere") {
             ask.scopes = self.scopes();
         }
@@ -244,12 +246,24 @@ impl Moult {
             }
         }
         let (mut notes, mut out) = self.readable()?;
-        let found = notes.search(&ask).map_err(|why| why.message())?;
+        let mut found = notes.search(&ask).map_err(|why| why.message())?;
+        let more = found.len() > limit;
+        found.truncate(limit);
+        let near = if found.is_empty() && !ask.archived { notes.nearest(ask.query.as_str()).map_err(|why| why.message())? } else { Vec::new() };
         if !notes.is_damaged() {
             self.notes = Some(notes);
         }
-        out.push_str(if found.is_empty() { "No note matches." } else { "" });
         out.push_str(lines(&found, now()).as_str());
+        if more {
+            out.push_str("More notes match: add words, or raise limit.");
+        }
+        if found.is_empty() {
+            out.push_str("No note matches.");
+            if !near.is_empty() {
+                out.push_str(" Known words much like yours, without their endings:\n");
+                push_framed(&mut out, safe(near.join(" ").as_str(), false).as_str());
+            }
+        }
         Ok(out)
     }
 

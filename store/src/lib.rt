@@ -1333,6 +1333,16 @@ impl Notes {
         }
     }
 
+    /// Known words like those of a query that nobody used.
+    #[unconfined]
+    pub fn nearest(&mut self, query: &str) -> Result<Vec<String>, Error> {
+        self.view.with_finder(self.store.state())?;
+        match &self.view.finder {
+            Some(finder) => Ok(finder.nearest(query)),
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// The same as `search`, for a process that asks only once: it makes no
     /// index that would serve the next question too.
     #[unconfined]

@@ -103,6 +103,9 @@ pub fn all(t: &mut Tally, base: &str) {
     let one = peer.call("moult_search", r#"{"query":"cedar kettle","limit":1}"#);
     t.check(has(one.as_str(), "#1 fact") && !has(one.as_str(), "#2 rule"), "limit 1 gives one");
     t.check(peer.call("moult_search", r#"{"query":"zeppelin"}"#).as_str() == "No note matches.", "no match says so");
+    let near = peer.call("moult_search", r#"{"query":"ketle zeppelin"}"#);
+    t.check(near.as_str() == "No note matches. Known words much like yours, without their endings:\n```\nkettl\n```\n", "and offers a word that is there and much like it");
+    t.check(has(one.as_str(), "More notes match") && !has(found.as_str(), "More notes match"), "more matches than were asked for are mentioned");
     let whole = peer.call("moult_get", r#"{"ids":[2,1,9]}"#);
     let whole = whole.as_str();
     t.check(

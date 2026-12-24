@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use rattle_search::{Field, Filter, Index, Term, Want};
-use rattle_words::{Kind, Options, stem, terms};
+use rattle_words::{Kind, Options, likeness, stem, terms, trigrams};
 
 use crate::record::Body;
 
@@ -45,6 +45,9 @@ pub struct Finder {
     /// The terms of the one query that this is for, or `None` if it is for any.
     only: Option<Vec<String>>,
 }
+
+/// How like a known word has to be to one that nobody used, of 1000.
+const NEAR: u32 = 350;
 
 /// The terms that a query looks for.
 fn wants(query: &str) -> Vec<Want> {
@@ -142,6 +145,34 @@ impl Finder {
 
     pub fn remove(&mut self, id: u64) {
         let _ = self.index.remove(id);
+    }
+
+    /// For the words of a query that no record here has: the known words that
+    /// are most like them, at most three for each.
+    pub fn nearest(&self, query: &str) -> Vec<String> {
+        let known = self.index.vocabulary();
+        let mut out: Vec<String> = Vec::new();
+        for want in wants(query) {
+            if known.contains(&want.text.as_str()) {
+                continue;
+            }
+            let own = trigrams(want.text.as_str());
+            let mut near: Vec<(u32, &str)> = Vec::new();
+            for &word in known.iter() {
+                let alike = likeness(&own, &trigrams(word));
+                if alike >= NEAR {
+                    near.push((alike, word));
+                }
+            }
+            near.sort_by(|a, b| b.0.cmp(&a.0));
+            for (_, word) in near.into_iter().take(3) {
+                let word = String::from(word);
+                if !out.contains(&word) {
+                    out.push(word);
+                }
+            }
+        }
+        out
     }
 
     /// The ids that match a query best, best first, at most `limit`. Those with
