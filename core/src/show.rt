@@ -129,6 +129,11 @@ pub fn line(note: &Note, now: u64) -> String {
     out
 }
 
+/// Seconds since 1970 as a UTC time.
+pub fn date(seconds: u64) -> String {
+    time(seconds)
+}
+
 /// Seconds since 1970 as a UTC time, or as the bare number if it is past year 9999.
 fn time(seconds: u64) -> String {
     if seconds <= 253402300799 {

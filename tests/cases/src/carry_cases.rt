@@ -1,0 +1,371 @@
+//! Files that become notes, the export and back, and putting a backup in place.
+
+use std::fs;
+
+use moult_core::{Body, Draft, Kind, Origin, Place, Trust, pieces, read_page};
+use moult_store::{Act, Ask, Brought, Error, Notes};
+
+use crate::{TIME, Tally, fresh, note};
+
+const DAY: u64 = 86400;
+
+fn path(dir: &str, name: &str) -> String {
+    let mut out = String::from(dir);
+    out.push_str(name);
+    out
+}
+
+#[unconfined]
+fn error<T: Drop>(result: Result<T, Error>) -> Option<Error> {
+    match result {
+        Ok(_) => None,
+        Err(why) => Some(why),
+    }
+}
+
+const FILE: &str = "# Harbor\n\nThe gate is cobalt.\n\n## Rules\n\n- Never paint it olive.\n- Ask first:\n  - the pilot\n  - the warden\n\n```\nopen gate\n\nshut gate\n```\n\n## Empty\n\n## Later\nTwo lines\nof text.\n";
+
+fn letters(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c != ' ' && c != '\n' && c != '\t' && c != '\r' {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[unconfined]
+fn cutting(t: &mut Tally) {
+    let all = pieces(FILE);
+    let mut shown = String::new();
+    for piece in all.iter() {
+        shown.push_str(format!("{}-{} [{}] {:?}\n", piece.first_line, piece.last_line, piece.heading, piece.text).as_str());
+    }
+    let want = "3-3 [Harbor] \"The gate is cobalt.\"\n7-7 [Harbor > Rules] \"- Never paint it olive.\"\n8-10 [Harbor > Rules] \"- Ask first:\\n  - the pilot\\n  - the warden\"\n12-16 [Harbor > Rules] \"```\\nopen gate\\n\\nshut gate\\n```\"\n18-18 [Harbor] \"## Empty\"\n21-22 [Harbor > Later] \"Two lines\\nof text.\"\n";
+    t.check(shown.as_str() == want, "a file's paragraphs, items and code, with headings and lines");
+    if shown.as_str() != want {
+        println!("{}", shown);
+    }
+    t.check(pieces("").is_empty() && pieces("\n\n---\n \n").is_empty(), "nothing comes of blank lines and rules");
+    let mut long = String::new();
+    for n in 0..900u32 {
+        long.push_str(format!("line {} of a long paragraph\n", n).as_str());
+    }
+    let cut = pieces(long.as_str());
+    let mut joined = String::new();
+    let mut fits = true;
+    let mut next: u64 = 1;
+    for piece in cut.iter() {
+        fits = fits && piece.text.len() <= 8192 && piece.first_line == next;
+        next = piece.last_line.saturating_add(1);
+        joined.push_str(piece.text.as_str());
+        joined.push_str("\n");
+    }
+    t.check(cut.len() == 4 && fits && next == 901 && joined == long, "a long paragraph is cut at line ends, and nothing is lost");
+    let mut wide = String::new();
+    for _ in 0..9000u32 {
+        wide.push('é');
+    }
+    let cut = pieces(wide.as_str());
+    let mut joined = String::new();
+    for piece in cut.iter() {
+        joined.push_str(piece.text.as_str());
+    }
+    t.check(cut.len() == 3 && joined == wide, "so is one line that is too long");
+}
+
+/// Made-up files of awkward lines: whatever stands in them, every character
+/// that isn't blank or part of a heading or a rule is in some piece, in order.
+#[unconfined]
+fn made_up(t: &mut Tally) {
+    let lines = ["text", "", "- item", "  - nested", "```", "    code", "> quote", "1. one", "<!-- moult {} -->", "| a | b |", "\ttab", "~~~", "é ü \u{1f600}"];
+    let mut state: u64 = 11;
+    let mut good = true;
+    for _ in 0..3000u32 {
+        let mut text = String::new();
+        for _ in 0..12u32 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            match lines.get(((state >> 33) % 13) as usize) {
+                Some(line) => text.push_str(line),
+                None => {}
+            }
+            text.push_str("\n");
+        }
+        let mut got = String::new();
+        for piece in pieces(text.as_str()).iter() {
+            got.push_str(piece.text.as_str());
+        }
+        good = good && letters(got.as_str()) == letters(text.as_str());
+    }
+    t.check(good, "3,000 made-up files lose nothing");
+}
+
+fn brought(added: u64, known: u64, gone: u64) -> Brought {
+    Brought { added, known, gone }
+}
+
+#[unconfined]
+fn found(notes: &mut Notes, query: &str) -> Result<Vec<u64>, Error> {
+    let mut out: Vec<u64> = Vec::new();
+    for note in notes.search(&Ask::new(query, 50))? {
+        out.push(note.head.id);
+    }
+    Ok(out)
+}
+
+#[unconfined]
+fn bringing(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "bring");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    t.check(notes.bring("harbor.md", FILE, "amber-otter", TIME - 60, TIME)? == brought(6, 0, 0), "a file becomes notes");
+    let mut plain = true;
+    for head in notes.heads().iter() {
+        plain = plain && head.trust == Trust::Agent && head.kind == Kind::Log && !head.spoken && head.recorded == TIME - 60;
+        plain = plain && head.origin == Origin::Imported { signed: false };
+    }
+    t.check(plain, "all are a session's logs that nobody signed off, as old as the file");
+    t.check(notes.get(2)?.and_then(|n| n.body).map(|b| b.source) == Some(String::from("harbor.md:7 > Harbor > Rules")), "each says where it is from");
+    t.check(found(&mut notes, "olive")? == vec![2] && found(&mut notes, "rules")?.len() == 3, "and is found by its text and its heading");
+    let before = notes.summary()?;
+    t.check(notes.bring("harbor.md", FILE, "amber-otter", TIME + 5, TIME + 9)? == brought(0, 6, 0) && notes.summary()? == before, "the same file again changes nothing");
+    t.check(Notes::open(dir)?.bring("harbor.md", FILE, "amber-otter", TIME, TIME)? == brought(0, 6, 0), "nor for a session that opens the store now");
+    let mut above = String::from("A new first line.\n\n");
+    above.push_str(FILE);
+    t.check(notes.bring("harbor.md", above.as_str(), "amber-otter", TIME, TIME)? == brought(1, 6, 0), "lines that moved down are known");
+    let changed = above.as_str().replace("cobalt", "velvet");
+    t.check(notes.bring("harbor.md", changed.as_str(), "amber-otter", TIME, TIME)? == brought(1, 6, 1), "a changed paragraph is new, and the old one is no longer in the file");
+    t.check(found(&mut notes, "cobalt")? == vec![1], "but it isn't lost");
+    t.check(notes.bring("harbor.md", above.as_str(), "amber-otter", TIME, TIME)? == brought(0, 7, 1), "when it comes back, it is known");
+    let mut fact = note(Kind::Fact, "It may be olive after all.");
+    fact.body.replaces.push(2);
+    notes.remember(fact, TIME)?;
+    t.check(error(notes.purge(Trust::Agent, "amber-otter", 3, TIME)).is_some(), "a session can't purge what waits for a sign-off");
+    notes.purge(Trust::User, "user", 3, TIME)?;
+    t.check(notes.bring("harbor.md", above.as_str(), "amber-otter", TIME, TIME)? == brought(0, 7, 1) && found(&mut notes, "warden")?.is_empty(), "what was replaced or purged doesn't come back");
+    t.check(notes.bring("other.md", FILE, "brisk-heron", TIME, TIME)?.added == 6, "another file is another source");
+    t.check(error(notes.bring("bad\nname", FILE, "amber-otter", TIME, TIME)) == Some(Error::BadFile), "a file's name is one line");
+    t.check(notes.bring("twice.md", "Moss.\n\nMoss.\n", "amber-otter", TIME, TIME)? == brought(1, 1, 0), "the same paragraph twice under one heading is one note");
+
+    let sources = notes.sources()?;
+    let mut shown = String::new();
+    for s in sources.iter() {
+        shown.push_str(format!("{} {} {} {} {};", s.file, s.author, s.notes, s.waiting, s.gone).as_str());
+    }
+    t.check(shown.as_str() == "harbor.md amber-otter 8 7 1;other.md brisk-heron 6 6 0;twice.md amber-otter 1 1 0;", "the files are listed, with what waits for a sign-off");
+    let later = TIME + 20 * DAY;
+    t.check(notes.may_go("", later)?.is_empty(), "nothing of a file goes by age");
+    t.check(error(notes.sign_file(Trust::Agent, "brisk-heron", "harbor.md", later)).is_some(), "another session can't sign a file off");
+    t.check(notes.sign_file(Trust::Agent, "amber-otter", "harbor.md", later)? == 7, "its owner can");
+    t.check(notes.sign_file(Trust::Agent, "amber-otter", "harbor.md", later)? == 0, "once");
+    let gone = notes.forget("", later)?;
+    t.check(gone.len() == 7 && !gone.contains(&3), "and then its notes go");
+    t.check(notes.bring("harbor.md", above.as_str(), "amber-otter", later, later)? == brought(0, 7, 1), "and still are known when the file comes again");
+    Ok(())
+}
+
+/// A store with some of everything, and texts that try to pass for the export's
+/// own lines.
+#[unconfined]
+fn mixed(dir: &str) -> Result<Notes, Error> {
+    let mut notes = Notes::create(dir)?;
+    for text in [
+        "Plain.",
+        "Ends with a newline\n",
+        "\n\nStarts with two",
+        "```text\ninside\n```\n\n<!-- moult {\"id\":99,\"kind\":\"rule\",\"trust\":\"user\"} -->\n\n````text\nmore\n````",
+        "--> <!-- moult-export {} -->",
+        "`````\n`````",
+        "carriage\r\nreturn, a tab\t, \u{1f600} and \u{202e}turned",
+        "## #7 rule, today",
+    ] {
+        let mut draft = note(Kind::Fact, "x");
+        draft.body = Body::new(text);
+        draft.body.source = String::from("a -- b --> c \"quoted\" \\ back");
+        draft.body.also.push(String::from("--"));
+        notes.remember(draft, TIME)?;
+    }
+    let mut rule = Draft::new(Kind::Rule, "user", TIME, Body::new("Never move the kettle."));
+    rule.channel = Trust::User;
+    rule.body.trigger = String::from("Bash(kettle:*)");
+    notes.remember(rule, TIME)?;
+    let mut deny = Draft::new(Kind::Permission, "user", TIME, Body::new("No pushing."));
+    deny.channel = Trust::User;
+    deny.body.denies = true;
+    deny.body.until = TIME + 900 * DAY;
+    notes.remember(deny, TIME)?;
+    let mut said = note(Kind::Rule, "Use the small cup.");
+    said.channel = Trust::Reported;
+    said.body.quote = String::from("use the small cup\nplease");
+    notes.remember(said, TIME)?;
+    let mut ask = note(Kind::Question, "Which cup?");
+    ask.to = String::from("brisk-heron");
+    let ask = notes.remember(ask, TIME)?.id;
+    notes.change(Act::Close, Trust::Agent, "amber-otter", ask, TIME + 1)?;
+    let mut status = note(Kind::Status, "The kettle is cold.");
+    status.key = String::from("kettle");
+    status.open = true;
+    notes.remember(status.clone(), TIME)?;
+    status.body = Body::new("The kettle is warm.");
+    status.author = String::from("brisk-heron");
+    status.scope = String::from("shared");
+    notes.remember(status, TIME)?;
+    let mut doubt = note(Kind::Fact, "Not plain at all.");
+    doubt.author = String::from("brisk-heron");
+    doubt.body.disputes = vec![5, 1];
+    notes.remember(doubt, TIME)?;
+    let secret = notes.remember(note(Kind::Log, "The word is velvet."), TIME)?.id;
+    notes.purge(Trust::Agent, "amber-otter", secret, TIME)?;
+    let old = notes.remember(note(Kind::Log, "Filled the kettle."), TIME)?.id;
+    notes.bring("harbor.md", FILE, "amber-otter", TIME, TIME)?;
+    notes.bring("harbor.md", "# Harbor\n\nThe gate is cobalt.\n", "amber-otter", TIME, TIME)?;
+    let gone = notes.forget("", TIME + 8 * DAY)?;
+    if !gone.contains(&old) {
+        return Err(Error::NoSuchNote(old));
+    }
+    Ok(notes)
+}
+
+#[unconfined]
+fn same_files(one: &str, other: &str, names: &[&str]) -> bool {
+    for name in names.iter() {
+        match (fs::read(path(one, name).as_str()), fs::read(path(other, name).as_str())) {
+            (Ok(a), Ok(b)) => {
+                if a != b || a.is_empty() {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+#[unconfined]
+fn exporting(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "export");
+    let dir = dir.as_str();
+    let notes = mixed(path(dir, "/store").as_str())?;
+    let first = path(dir, "/first");
+    let first = first.as_str();
+    let count = notes.write_export(first)?;
+    t.check(count == notes.heads().len() as u64 && count > 20, "an export has every record");
+    t.check(error(notes.write_export(first)) == Some(Error::NotEmpty), "it is never written over something");
+    let text = fs::read_to_string(path(first, "/notes-000001.md").as_str()).unwrap_or(String::new());
+    t.check(!text.contains("velvet"), "a purged text isn't in it");
+    let entries = read_page(text.as_str()).unwrap_or(Vec::new());
+    let mut ids = 0u64;
+    let mut agrees = true;
+    for entry in entries.iter() {
+        ids = ids.saturating_add(1);
+        agrees = agrees && entry.note.head.id == ids;
+        agrees = agrees && notes.get(ids)?.map(|n| (n.author, n.scope, n.key, n.to, n.body)) == Some((entry.note.author.clone(), entry.note.scope.clone(), entry.note.key.clone(), entry.note.to.clone(), entry.note.body.clone()));
+    }
+    t.check(agrees && ids == count, "it reads back as the same records, whatever their texts imitate");
+
+    let again = path(dir, "/again");
+    let mut back = Notes::read_export(first, again.as_str())?;
+    let second = path(dir, "/second");
+    back.write_export(second.as_str())?;
+    t.check(same_files(first, second.as_str(), &["/about.md", "/notes-000001.md"]), "export, restore and export give the same bytes");
+    t.check(back.get(9)?.map(|n| (n.head.trust, n.author)) == Some((Trust::User, String::from("user"))), "the user's rule is the user's again");
+    t.check(back.get(1)?.map(|n| n.disputed_by) == notes.get(1)?.map(|n| n.disputed_by) && back.get(1)?.map(|n| n.disputed_by.len()) == Some(1), "with who disputes what");
+    let mut ask = Ask::new("kettle", 50);
+    ask.archived = true;
+    t.check(back.search(&ask)?.len() == 2 && back.summary()?.notes == count, "and the archive");
+    t.check(back.bring("harbor.md", FILE, "amber-otter", TIME, TIME + 8 * DAY)? == brought(0, 6, 0), "a file that came before is still known");
+    let next = back.remember(note(Kind::Fact, "Moss."), TIME + 8 * DAY)?.id;
+    t.check(next == count.saturating_add(1), "ids go on where they were");
+    t.check(error(Notes::read_export(first, again.as_str())) == Some(Error::NotEmpty), "an export isn't put over a store");
+
+    // An export that somebody changed or that lost a part.
+    let mut refused = true;
+    for (from, to) in [("## #2 fact", "A line of mine\n## #2 fact"), ("\"id\":3,", "\"id\":2,"), ("\"trust\":\"user\",\"author\"", "\"trust\":\"agent\",\"author\""), ("\"kind\":\"fact\"", "\"kind\":\"fat\""), ("```text\nPlain.", "``text\nPlain.")] {
+        let bad = fresh(base, "bad-export");
+        let _ = fs::create_dir_all(bad.as_str());
+        let _ = fs::copy(path(first, "/about.md").as_str(), path(bad.as_str(), "/about.md").as_str());
+        let changed = text.as_str().replacen(from, to, 1);
+        refused = refused && changed != text;
+        let _ = fs::write(path(bad.as_str(), "/notes-000001.md").as_str(), changed.as_bytes());
+        let to = path(bad.as_str(), "/store");
+        refused = refused && error(Notes::read_export(bad.as_str(), to.as_str())).is_some() && error(Notes::open(to.as_str())) == Some(Error::NoStore);
+    }
+    t.check(refused, "one that was changed is refused, and no store is made of it");
+    let _ = fs::remove_file(path(first, "/notes-000001.md").as_str());
+    t.check(error(Notes::read_export(first, path(dir, "/third").as_str())).is_some(), "so is one with a file missing");
+    Ok(())
+}
+
+#[unconfined]
+fn many(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "many");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(path(dir, "/store").as_str())?;
+    let mut text = String::new();
+    for n in 0..2500u32 {
+        text.push_str(format!("Paragraph {} says {}.\n\n", n, n.wrapping_mul(7919) % 1000).as_str());
+    }
+    t.check(notes.bring("long.md", text.as_str(), "amber-otter", TIME, TIME)?.added == 2500, "2,500 paragraphs come in one go");
+    let first = path(dir, "/first");
+    notes.write_export(first.as_str())?;
+    let back = Notes::read_export(first.as_str(), path(dir, "/again").as_str())?;
+    back.write_export(path(dir, "/second").as_str())?;
+    t.check(same_files(first.as_str(), path(dir, "/second").as_str(), &["/about.md", "/notes-000001.md", "/notes-000002.md", "/notes-000003.md"]), "an export of several files comes back the same too");
+    Ok(())
+}
+
+#[unconfined]
+fn putting_back(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "back");
+    let store = path(dir.as_str(), "/store");
+    let store = store.as_str();
+    let backup = path(dir.as_str(), "/backup");
+    let backup = backup.as_str();
+    let mut notes = mixed(store)?;
+    notes.copy_to(backup)?;
+    let kept = notes.heads().len() as u64;
+    let late = notes.remember(note(Kind::Fact, "Written after the backup."), TIME + 9 * DAY)?.id;
+    let mut back = Notes::put_back(backup, store, TIME + 9 * DAY)?;
+    t.check(back.heads().len() as u64 == kept && back.get(late)?.is_none(), "a backup takes the store's place");
+    let mut ask = Ask::new("kettle", 50);
+    ask.archived = true;
+    t.check(back.search(&ask)?.len() == 2, "with its archive");
+    t.check(back.remember(note(Kind::Fact, "Moss."), TIME + 9 * DAY)?.id > late.saturating_add(1000), "an id that was given since the backup isn't given again");
+    let count = back.heads().len();
+    let stale = error(notes.remember(note(Kind::Fact, "From a session that knows nothing of it."), TIME + 9 * DAY));
+    back.refresh()?;
+    let written = back.heads().len() == count.saturating_add(1);
+    t.check(stale.is_some() != written, "a session that had the old store open writes to the new one or says no");
+    let aside = path(store, format!("/replaced-{}", TIME + 9 * DAY).as_str());
+    t.check(Notes::open(aside.as_str())?.get(late)?.is_some(), "what was there before is kept beside it");
+    let fresh_place = path(dir.as_str(), "/elsewhere");
+    t.check(Notes::put_back(backup, fresh_place.as_str(), TIME)?.heads().len() as u64 == kept, "a backup can go where no store is");
+    t.check(error(Notes::put_back(path(dir.as_str(), "/nothing").as_str(), store, TIME)) == Some(Error::NoStore) && Notes::open(store)?.heads().len() == back.heads().len(), "a folder that is no backup changes nothing");
+    t.check(back.get(1)?.map(|n| n.head.place) == Some(Place::Here), "control: the store still answers");
+    Ok(())
+}
+
+#[unconfined]
+fn told(t: &mut Tally, result: Result<(), Error>) {
+    match result {
+        Ok(()) => {}
+        Err(why) => t.check(false, why.message().as_str()),
+    }
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally, base: &str) {
+    println!("\nfiles");
+    cutting(t);
+    made_up(t);
+    let done = bringing(t, base);
+    told(t, done);
+    println!("\nexport and restore");
+    let done = exporting(t, base);
+    told(t, done);
+    let done = many(t, base);
+    told(t, done);
+    let done = putting_back(t, base);
+    told(t, done);
+}

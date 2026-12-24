@@ -1,0 +1,548 @@
+//! Notes from files, and the export: the store as Markdown, and back.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+
+use moult_core::{Cover, Draft, Entry, Head, Origin, Place, Trust, brought, check, known_by, page_cover, page_entry, pieces, read_cover, read_page};
+use moult_core::show::decimal;
+use rattle_crypto::hmac_sha256;
+use rattle_journal::sync_dir;
+use rattle_store::{Batch, State, Value, key1};
+
+use crate::archive;
+use crate::{
+    ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, clock_in, head_at,
+    imports, int, int_in, month_in, patience, put, put_import, refusal,
+};
+use moult_core::{encode_body, encode_head};
+
+/// So many records stand in one file of an export.
+const PAGE: usize = 1000;
+
+/// A batch of a restore is committed once it has so many bytes of text.
+const BATCH_BYTES: usize = 1024 * 1024;
+
+/// The ids that a restored backup skips, because it can't know which were given
+/// out after it was made.
+const SKIPPED: u64 = 1000000;
+
+/// What came of bringing in a file.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Brought {
+    /// Parts of the file that are records now.
+    pub added: u64,
+    /// Parts that came before, whatever became of their records.
+    pub known: u64,
+    /// Records of parts that are no longer in the file.
+    pub gone: u64,
+}
+
+/// A file that records came from.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Source {
+    pub file: String,
+    pub author: String,
+    pub notes: u64,
+    /// Those that nobody has signed off yet.
+    pub waiting: u64,
+    /// Those whose part of the file is gone.
+    pub gone: u64,
+}
+
+fn is_waiting(head: &Head) -> bool {
+    head.origin == Origin::Imported { signed: false } && head.place == Place::Here
+}
+
+fn salt(state: &State) -> Result<Vec<u8>, Error> {
+    match state.get(SALT, key1(&Value::Int(1)).as_slice()).map_err(refusal)? {
+        Some(fields) => match fields.get(1) {
+            Some(Value::Bytes(salt)) => Ok(salt.clone()),
+            _ => Err(Error::NotRead),
+        },
+        None => Err(Error::NotRead),
+    }
+}
+
+/// By record: those that it disputes, in the order of their ids.
+fn disputes(state: &State) -> Result<BTreeMap<u64, Vec<u64>>, Error> {
+    let mut out: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut rows = Rows::of(DISPUTES);
+    for _ in 0..state.count(DISPUTES).map_err(refusal)? {
+        let some = rows.next(state)?;
+        if some.is_empty() {
+            break;
+        }
+        for row in some.iter() {
+            let by = int_in(&row.fields, 1);
+            let mut list = out.remove(&by).unwrap_or(Vec::new());
+            list.push(int_in(&row.fields, 0));
+            out.insert(by, list);
+        }
+    }
+    Ok(out)
+}
+
+fn is_file_name(name: &str) -> bool {
+    for c in name.chars() {
+        if c < ' ' || c == '\u{7f}' {
+            return false;
+        }
+    }
+    !name.is_empty() && name.len() <= 256
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for &byte in bytes.iter() {
+        out.push_str(format!("{:02x}", byte).as_str());
+    }
+    out
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut high: Option<u8> = None;
+    for &byte in text.as_bytes().iter() {
+        let digit = if byte >= 48 && byte <= 57 {
+            byte - 48
+        } else if byte >= 97 && byte <= 102 {
+            byte - 87
+        } else {
+            return None;
+        };
+        match high {
+            Some(first) => {
+                out.push((first << 4) | digit);
+                high = None;
+            }
+            None => high = Some(digit),
+        }
+    }
+    if high.is_some() { None } else { Some(out) }
+}
+
+fn joined(dir: &str, name: &str) -> String {
+    let mut out = String::from(dir);
+    out.push_str("/");
+    out.push_str(name);
+    out
+}
+
+fn page_name(number: usize) -> String {
+    let mut out = String::from("notes-");
+    out.push_str(format!("{:06}", number).as_str());
+    out.push_str(".md");
+    out
+}
+
+fn io_error(why: io::Error) -> Error {
+    Error::Io(why.kind())
+}
+
+/// Whether nothing is there, or an empty folder.
+#[unconfined]
+fn is_free(dir: &str) -> Result<bool, Error> {
+    match fs::read_dir(dir) {
+        Ok(entries) => {
+            for _ in entries {
+                return Ok(false);
+            }
+            Ok(true)
+        }
+        Err(why) => if why.kind() == io::ErrorKind::NotFound { Ok(true) } else { Err(io_error(why)) },
+    }
+}
+
+/// Writes a new file and has it on disk before it returns.
+#[unconfined]
+fn write_new(path: &str, text: &str) -> Result<(), Error> {
+    fs::write(path, text.as_bytes()).map_err(io_error)?;
+    fs::File::open(path).map_err(io_error)?.sync_all().map_err(io_error)
+}
+
+/// The name beside a folder, for what isn't finished yet.
+fn beside(dir: &str) -> String {
+    let mut out = String::from(dir.trim_end_matches('/'));
+    out.push_str(".new");
+    out
+}
+
+/// Gives a finished folder its name.
+#[unconfined]
+fn put_in_place(from: &str, to: &str) -> Result<(), Error> {
+    let to = to.trim_end_matches('/');
+    sync_dir(from).map_err(io_error)?;
+    fs::rename(from, to).map_err(io_error)?;
+    sync_dir(joined(to, "..").as_str()).map_err(io_error)
+}
+
+impl Notes {
+    /// Makes a session's log of each part of a Markdown file that didn't come
+    /// from it before. `recorded` is when the file was last changed. The file
+    /// goes by the name that is given.
+    #[unconfined]
+    pub fn bring(&mut self, file: &str, text: &str, author: &str, recorded: u64, now: u64) -> Result<Brought, Error> {
+        if !is_file_name(file) {
+            return Err(Error::BadFile);
+        }
+        let salt = salt(self.store.state())?;
+        let mut drafts: Vec<Draft> = Vec::new();
+        let mut arrival = Arrival { file: String::from(file), marks: Vec::new() };
+        for piece in pieces(text).iter() {
+            arrival.marks.push(hmac_sha256(salt.as_slice(), known_by(file, piece).as_slice()).to_vec());
+            drafts.push(brought(file, piece, author, recorded.min(now)));
+        }
+        let all = drafts.len() as u64;
+        let kept = self.keep(drafts, Some(&arrival), now)?;
+        let added = kept.saved.len() as u64;
+        Ok(Brought { added, known: all.saturating_sub(added), gone: kept.gone })
+    }
+
+    /// The files that records came from.
+    #[unconfined]
+    pub fn sources(&self) -> Result<Vec<Source>, Error> {
+        let mut out: Vec<Source> = Vec::new();
+        let mut places: Vec<(u64, u64)> = Vec::new();
+        for row in imports(self.store.state())? {
+            let Some(head) = head_at(self.view.heads.as_slice(), row.id) else {
+                return Err(Error::Damaged(row.id));
+            };
+            let place = (row.file, head.author);
+            let at = match places.iter().position(|&other| other == place) {
+                Some(at) => at,
+                None => {
+                    places.push(place);
+                    out.push(Source {
+                        file: String::from(self.view.names.text(row.file)),
+                        author: String::from(self.view.names.text(head.author)),
+                        notes: 0,
+                        waiting: 0,
+                        gone: 0,
+                    });
+                    out.len().saturating_sub(1)
+                }
+            };
+            match out.get_mut(at) {
+                Some(source) => {
+                    source.notes = source.notes.saturating_add(1);
+                    if is_waiting(&head) {
+                        source.waiting = source.waiting.saturating_add(1);
+                    }
+                    if row.gone > 0 {
+                        source.gone = source.gone.saturating_add(1);
+                    }
+                }
+                None => {}
+            }
+        }
+        Ok(out)
+    }
+
+    /// Signs off every record of a file that is still waiting for it. Gives
+    /// how many there were.
+    #[unconfined]
+    pub fn sign_file(&mut self, channel: Trust, author: &str, file: &str, now: u64) -> Result<u64, Error> {
+        self.refresh()?;
+        let number = self.view.names.number(file);
+        let mut ids: Vec<u64> = Vec::new();
+        for row in imports(self.store.state())? {
+            match head_at(self.view.heads.as_slice(), row.id) {
+                Some(head) => {
+                    if row.file == number && is_waiting(&head) {
+                        ids.push(row.id);
+                    }
+                }
+                None => {}
+            }
+        }
+        if number == 0 || ids.is_empty() {
+            return Ok(0);
+        }
+        self.sign(channel, author, &ids, now)?;
+        Ok(ids.len() as u64)
+    }
+
+    /// Writes every record as Markdown into a new folder.
+    #[unconfined]
+    pub fn write_export(&self, dir: &str) -> Result<u64, Error> {
+        if !is_free(dir)? {
+            return Err(Error::NotEmpty);
+        }
+        let unfinished = beside(dir);
+        if !is_free(unfinished.as_str())? {
+            return Err(Error::NotEmpty);
+        }
+        fs::create_dir_all(unfinished.as_str()).map_err(io_error)?;
+        let state = self.store.state();
+        let texts = self.archived_texts()?;
+        let disputes = disputes(state)?;
+        let mut sources = imports(state)?.into_iter();
+        let mut source = sources.next();
+        let mut page = String::new();
+        let mut on_page: usize = 0;
+        let mut number: usize = 1;
+        for head in self.view.heads.iter() {
+            let mut note = self.view.note(state, head)?;
+            note.disputed_by = Vec::new();
+            let month = month_in(state, head.id)?.unwrap_or(0);
+            if note.body.is_none() && head.place == Place::Archived {
+                note.body = match texts.get(&head.id) {
+                    Some(body) => Some(body.clone()),
+                    None => return Err(Error::Damaged(head.id)),
+                };
+            }
+            let mut entry = Entry { note, disputes: disputes.get(&head.id).cloned().unwrap_or(Vec::new()), month, file: String::new(), mark: String::new(), gone: 0 };
+            // In the order in which they were given, if that is still known.
+            match &entry.note.body {
+                Some(body) => entry.disputes = body.disputes.clone(),
+                None => {}
+            }
+            // Both lists are in the order of ids.
+            let is_its = match &source {
+                Some(row) => row.id == head.id,
+                None => false,
+            };
+            if is_its {
+                match &source {
+                    Some(row) => {
+                        entry.file = String::from(self.view.names.text(row.file));
+                        entry.mark = hex(row.mark.as_slice());
+                        entry.gone = row.gone;
+                    }
+                    None => {}
+                }
+                source = sources.next();
+            }
+            page.push_str(page_entry(&entry).as_str());
+            on_page = on_page.saturating_add(1);
+            if on_page == PAGE {
+                write_new(joined(unfinished.as_str(), page_name(number).as_str()).as_str(), page.as_str())?;
+                page = String::new();
+                on_page = 0;
+                number = number.saturating_add(1);
+            }
+        }
+        if on_page > 0 {
+            write_new(joined(unfinished.as_str(), page_name(number).as_str()).as_str(), page.as_str())?;
+        }
+        let clock = clock_in(state)?;
+        let notes = self.view.heads.len() as u64;
+        let last_id = match state.next_id(HEADS).map_err(refusal)? {
+            Some(next) => if next > 0 { (next as u64).saturating_sub(1) } else { 0 },
+            None => 0x7fff_ffff_ffff_ffff,
+        };
+        let cover = Cover { notes, last_id, salt: hex(salt(state)?.as_slice()), last: clock.last, jumped: clock.jumped };
+        write_new(joined(unfinished.as_str(), "about.md").as_str(), page_cover(&cover).as_str())?;
+        put_in_place(unfinished.as_str(), dir)?;
+        Ok(notes)
+    }
+
+    /// Makes a store of an export, in a folder that has nothing in it. It has
+    /// the same records with the same ids, trust and links, so it is for the
+    /// user to ask for.
+    #[unconfined]
+    pub fn read_export(from: &str, dir: &str) -> Result<Notes, Error> {
+        if !is_free(dir)? {
+            return Err(Error::NotEmpty);
+        }
+        let unfinished = beside(dir);
+        let unfinished = unfinished.as_str();
+        if !is_free(unfinished)? {
+            return Err(Error::NotEmpty);
+        }
+        let about = fs::read_to_string(joined(from, "about.md").as_str()).map_err(io_error)?;
+        let Some(cover) = read_cover(about.as_str()) else {
+            return Err(Error::BadExport(0));
+        };
+        {
+            let mut notes = Notes::create(unfinished)?;
+            notes.fill(from, &cover)?;
+        }
+        put_in_place(unfinished, dir)?;
+        Notes::open(dir)
+    }
+
+    #[unconfined]
+    fn fill(&mut self, from: &str, cover: &Cover) -> Result<(), Error> {
+        let Some(salt) = unhex(cover.salt.as_str()) else {
+            return Err(Error::BadExport(0));
+        };
+        let dir = self.dir.clone();
+        let mut names = self.view.names.clone();
+        let mut writer = self.store.write(patience()).map_err(refusal)?;
+        let mut batch = Batch::new();
+        put(&mut batch, SALT, 1, Value::Bytes(salt))?;
+        put(&mut batch, ABOUT, LAST_ROW as u64, int(cover.last).unwrap_or(Value::Int(0)))?;
+        put(&mut batch, ABOUT, JUMP_ROW as u64, int(cover.jumped).unwrap_or(Value::Int(0)))?;
+        let mut last: u64 = 0;
+        let mut count: u64 = 0;
+        let mut number: usize = 1;
+        while count < cover.notes {
+            let page = fs::read_to_string(joined(from, page_name(number).as_str()).as_str()).map_err(io_error)?;
+            number = number.saturating_add(1);
+            let Some(entries) = read_page(page.as_str()) else {
+                return Err(Error::BadExport(last));
+            };
+            if entries.is_empty() {
+                return Err(Error::BadExport(last));
+            }
+            let mut archived: Vec<(u64, u64, Vec<u8>)> = Vec::new();
+            let mut size: usize = 0;
+            for entry in entries.iter() {
+                let id = entry.note.head.id;
+                if id <= last || id > cover.last_id || !is_sound(entry) {
+                    return Err(Error::BadExport(last));
+                }
+                last = id;
+                count = count.saturating_add(1);
+                let mut head = entry.note.head;
+                for name in [&entry.note.author, &entry.note.scope, &entry.note.key, &entry.note.to, &entry.file].iter() {
+                    match names.learn(name.as_str()) {
+                        Some(n) => put(&mut batch, NAMES, n, rattle_store::text(name.as_str()))?,
+                        None => {}
+                    }
+                }
+                head.author = names.number(entry.note.author.as_str());
+                head.scope = names.number(entry.note.scope.as_str());
+                head.key = names.number(entry.note.key.as_str());
+                head.to = names.number(entry.note.to.as_str());
+                put(&mut batch, HEADS, id, Value::Bytes(encode_head(&head)))?;
+                match &entry.note.body {
+                    Some(body) => {
+                        let bytes = encode_body(body);
+                        size = size.saturating_add(bytes.len());
+                        if entry.month > 0 {
+                            put(&mut batch, ARCHIVED, id, int(entry.month).unwrap_or(Value::Int(0)))?;
+                            archived.push((entry.month, id, bytes));
+                        } else {
+                            put(&mut batch, BODIES, id, Value::Bytes(bytes))?;
+                        }
+                    }
+                    None => {}
+                }
+                for &about in entry.disputes.iter() {
+                    match int(id) {
+                        Some(this) => put(&mut batch, DISPUTES, about, this)?,
+                        None => return Err(Error::Full),
+                    }
+                }
+                if !entry.file.is_empty() {
+                    let Some(mark) = unhex(entry.mark.as_str()) else {
+                        return Err(Error::BadExport(last));
+                    };
+                    put_import(&mut batch, id, names.number(entry.file.as_str()), &mark, entry.gone)?;
+                }
+                if size > BATCH_BYTES {
+                    put_archived(dir.as_str(), &archived)?;
+                    writer.commit(&batch).map_err(refusal)?;
+                    batch = Batch::new();
+                    archived = Vec::new();
+                    size = 0;
+                }
+            }
+            put_archived(dir.as_str(), &archived)?;
+            writer.commit(&batch).map_err(refusal)?;
+            batch = Batch::new();
+        }
+        if count != cover.notes {
+            return Err(Error::BadExport(last));
+        }
+        writer.commit(&batch).map_err(refusal)?;
+        let last_id = if cover.last_id > 0x7fff_ffff_ffff_ffff { 0x7fff_ffff_ffff_ffff } else { cover.last_id as i64 };
+        writer.raise_ids(HEADS, last_id).map_err(refusal)
+    }
+
+    /// Puts a backup in the place of the store in `dir`, or where there is none.
+    /// What was there is kept in a folder beside the new files. Processes that
+    /// have the old store open notice and don't write to it. The next id is far
+    /// ahead, so that no id that was given since the backup is given again.
+    #[unconfined]
+    pub fn put_back(from: &str, dir: &str, now: u64) -> Result<Notes, Error> {
+        let backup = Notes::open(from)?;
+        let _ = backup.summary()?;
+        if !is_free(dir)? {
+            // Nobody writes while this is held.
+            let _held = rattle_store::lock_shared(dir, patience()).map_err(refusal)?;
+            let mut name = String::from("replaced-");
+            name.push_str(decimal(now).as_str());
+            let aside = joined(dir, name.as_str());
+            fs::create_dir(aside.as_str()).map_err(io_error)?;
+            // The log first: a log without a snapshot is taken for damage, and a
+            // store without its log is too, so nobody takes half of it for a whole.
+            for part in ["store.log", "store.snap", "archive"] {
+                match fs::rename(joined(dir, part).as_str(), joined(aside.as_str(), part).as_str()) {
+                    Ok(()) => {}
+                    Err(why) => {
+                        if why.kind() != io::ErrorKind::NotFound {
+                            return Err(io_error(why));
+                        }
+                    }
+                }
+            }
+            sync_dir(aside.as_str()).map_err(io_error)?;
+            sync_dir(dir).map_err(io_error)?;
+        }
+        backup.copy_to(dir)?;
+        let mut notes = Notes::open(dir)?;
+        let next = notes.summary()?.next;
+        {
+            let mut writer = notes.store.write(patience()).map_err(refusal)?;
+            let to = next.saturating_add(SKIPPED);
+            if to < 0x7fff_ffff_ffff_ffff {
+                writer.raise_ids(HEADS, to as i64).map_err(refusal)?;
+            }
+        }
+        Notes::open(dir)
+    }
+}
+
+/// Whether a record of an export could have been stored: the same limits as for
+/// a new one, and a state that a record can be in.
+fn is_sound(entry: &Entry) -> bool {
+    let head = &entry.note.head;
+    let has_text = entry.note.body.is_some();
+    let placed = match head.place {
+        Place::Here => has_text && entry.month == 0,
+        Place::Archived => has_text,
+        Place::Purged => !has_text && entry.month == 0,
+    };
+    let is_file = entry.file.is_empty() || is_file_name(entry.file.as_str());
+    let written = match &entry.note.body {
+        Some(body) => check(&Draft {
+            channel: head.trust,
+            kind: head.kind,
+            author: entry.note.author.clone(),
+            scope: entry.note.scope.clone(),
+            key: entry.note.key.clone(),
+            to: entry.note.to.clone(),
+            open: head.open,
+            recorded: head.recorded,
+            origin: head.origin,
+            body: body.clone(),
+        })
+        .is_ok(),
+        None => !entry.note.author.is_empty() && !entry.note.scope.is_empty(),
+    };
+    placed && is_file && written
+}
+
+#[unconfined]
+fn put_archived(dir: &str, texts: &Vec<(u64, u64, Vec<u8>)>) -> Result<(), Error> {
+    let mut months: Vec<u64> = Vec::new();
+    for (month, _, _) in texts.iter() {
+        if !months.contains(month) {
+            months.push(*month);
+        }
+    }
+    for &month in months.iter() {
+        let mut some: Vec<(u64, Vec<u8>)> = Vec::new();
+        for (other, id, bytes) in texts.iter() {
+            if *other == month {
+                some.push((*id, bytes.clone()));
+            }
+        }
+        archive::add(dir, month, &some)?;
+    }
+    Ok(())
+}

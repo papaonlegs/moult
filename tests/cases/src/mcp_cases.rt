@@ -186,7 +186,7 @@ fn lives(t: &mut Tally, base: &str) {
     t.check(peer.call("moult_update", r#"{"id":3,"action":"withdraw"}"#).as_str() == "Withdrawn: #3", "a wrong note of one's own is taken back");
     t.check(!has(peer.call("moult_search", r#"{"query":"weir"}"#).as_str(), "#3 "), "and search no longer gives it");
     t.check(peer.call("moult_forget", "{}").as_str() == "Of your notes, these may be archived now: 0", "nothing of today's may go");
-    t.check(has(peer.call("moult_forget", r#"{"sign":[2]}"#).as_str(), "error: #2: this record was written here"), "and only imports are signed off");
+    t.check(has(peer.call("moult_forget", r#"{"sign":"notes.md"}"#).as_str(), "Signed off: 0"), "nor is there a file to sign off");
     t.check(peer.call("moult_search", r#"{"query":"weir","archived":true}"#).as_str() == "No note matches.", "the archive is empty");
     let mut other = Moult::new(dir.as_str(), Some(String::from("brisk-otter")), None);
     core::mem::swap(&mut peer.tools, &mut other);

@@ -10,9 +10,9 @@ mod terminal;
 use std::io::{self, Write};
 
 use args::{Args, number};
-use moult_core::show::decimal;
+use moult_core::show::{decimal, safe};
 use moult_core::{Body, Draft, Kind, Trust, USER, full, line};
-use moult_store::{Act, Ask, Error, Notes, now};
+use moult_store::{Act, Ask, Brought, Error, Notes, now};
 use sample::Dice;
 use terminal::{Consent, ask};
 
@@ -27,10 +27,15 @@ const USAGE: &str = "moult: notes that agents share
   moult withdraw ID                a note was wrong, and nothing takes its place
   moult forget                     list what may go to the archive; --apply yes
                                    puts it there; --author S for one session's
-  moult restore ID                 bring a note back from the archive
+  moult unarchive ID               bring a note back from the archive
   moult purge ID                   destroy a note's text for good, or with
                                    --text T only that piece of it
-  moult sign IDS                   imported notes may go in time (ids with commas)
+  moult import FILES               make notes of Markdown files, or of what is new
+                                   in them; --author S, --under DIR to name the
+                                   files from there
+  moult files                      list imported files and what waits for sign-off
+  moult sign FILE                  its imported notes may go in time
+  moult export FOLDER              write every note as Markdown into a new folder
   moult check                      read everything, and say what is there
   moult backup FOLDER              write a copy into a new folder
   moult mcp                        serve the tools on standard input and output
@@ -45,9 +50,10 @@ Yours, at a terminal, where each asks for a code to be typed:
   moult confirm ID                 make a note that a session took down your own
   moult retire ID                  end any note
   moult archive ID                 put any note away
+  moult restore FOLDER             put a backup or an export in the store's place
 
 Run without a terminal, as from a session's shell, the first three store what a
-session says that you said, and the others are refused. There, too, restore and
+session says that you said, and the others are refused. There, too, unarchive and
 purge work on any note; elsewhere only on the session's own ordinary ones.
 
 remember, rule, allow and deny also take --gist, --source, --key, --until (Unix
@@ -403,18 +409,158 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
 #[unconfined]
 fn sign(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
-    let Some(list) = args.only() else {
-        return Err(usage("sign takes ids with commas between them"));
+    let Some(file) = args.only() else {
+        return Err(usage("sign takes one file, by the name that `moult files` shows"));
     };
-    let mut ids: Vec<u64> = Vec::new();
-    for part in list.split(',') {
-        match number(part.strip_prefix("#").unwrap_or(part)) {
-            Some(id) => ids.push(id),
-            None => return Err(usage("ids are numbers with commas between them")),
+    let (channel, author) = who("The notes imported from this file may be forgotten in time:", file)?;
+    let signed = open(&args)?.sign_file(channel, author.as_str(), file, now()).map_err(failed)?;
+    let mut out = String::from("signed off ");
+    out.push_str(decimal(signed).as_str());
+    out.push_str("\n");
+    say(out.as_str());
+    Ok(())
+}
+
+/// When a file was last changed, or now if the system doesn't say.
+#[unconfined]
+fn changed_at(path: &str) -> u64 {
+    match std::fs::metadata(path) {
+        Ok(about) => match about.modified() {
+            Ok(time) => match time.duration_since(std::time::UNIX_EPOCH) {
+                Ok(since) => since.as_secs(),
+                Err(_) => now(),
+            },
+            Err(_) => now(),
+        },
+        Err(_) => now(),
+    }
+}
+
+/// The largest file that is brought in.
+const MOST_BYTES: u64 = 8 * 1024 * 1024;
+
+#[unconfined]
+fn bring(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir", "--author", "--under"]).map_err(Stop::Usage)?;
+    if args.rest.is_empty() {
+        return Err(usage("import takes one or more files"));
+    }
+    let author = match args.option("--author") {
+        Some(name) => String::from(name),
+        None => session(),
+    };
+    let mut under = String::from(args.option("--under").unwrap_or(""));
+    if !under.is_empty() && !under.ends_with("/") {
+        under.push_str("/");
+    }
+    let mut notes = open(&args)?;
+    let mut failures: u64 = 0;
+    for path in args.rest.iter() {
+        let name = path.as_str().strip_prefix(under.as_str()).unwrap_or(path.as_str());
+        let mut out = safe(name, false);
+        match brought_from(&mut notes, path.as_str(), name, author.as_str()) {
+            Ok(done) => {
+                out.push_str(": ");
+                out.push_str(decimal(done.added).as_str());
+                out.push_str(" new, ");
+                out.push_str(decimal(done.known).as_str());
+                out.push_str(" known, ");
+                out.push_str(decimal(done.gone).as_str());
+                out.push_str(" no longer in it\n");
+                say(out.as_str());
+            }
+            Err(why) => {
+                failures = failures.saturating_add(1);
+                out.push_str(": ");
+                out.push_str(why.as_str());
+                complain(out.as_str());
+            }
         }
     }
-    let (channel, author) = who("These imported notes may be forgotten in time:", list)?;
-    open(&args)?.sign(channel, author.as_str(), &ids, now()).map_err(failed)
+    if failures == 0 { Ok(()) } else { Err(Stop::Failed(String::from("not every file was brought in"))) }
+}
+
+#[unconfined]
+fn brought_from(notes: &mut Notes, path: &str, name: &str, author: &str) -> Result<Brought, String> {
+    match std::fs::metadata(path) {
+        Ok(about) => {
+            if about.len() > MOST_BYTES {
+                return Err(String::from("over 8 MB"));
+            }
+        }
+        Err(_) => return Err(String::from("can't be read")),
+    }
+    let recorded = changed_at(path);
+    let Ok(bytes) = std::fs::read(path) else {
+        return Err(String::from("can't be read"));
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Err(String::from("isn't UTF-8"));
+    };
+    notes.bring(name, text.as_str(), author, recorded, now()).map_err(|why| why.message())
+}
+
+#[unconfined]
+fn files(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    if !args.rest.is_empty() {
+        return Err(usage("files takes only options"));
+    }
+    for source in open(&args)?.sources().map_err(failed)? {
+        let mut out = safe(source.file.as_str(), false);
+        out.push_str(" (");
+        out.push_str(safe(source.author.as_str(), false).as_str());
+        out.push_str("): ");
+        out.push_str(decimal(source.notes).as_str());
+        out.push_str(" notes, ");
+        out.push_str(decimal(source.waiting).as_str());
+        out.push_str(" waiting for sign-off, ");
+        out.push_str(decimal(source.gone).as_str());
+        out.push_str(" no longer in the file\n");
+        say(out.as_str());
+    }
+    Ok(())
+}
+
+#[unconfined]
+fn export(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let Some(to) = args.only() else {
+        return Err(usage("export takes one folder, a new one"));
+    };
+    let mut out = String::from(decimal(open(&args)?.write_export(to).map_err(failed)?).as_str());
+    out.push_str(" notes\n");
+    say(out.as_str());
+    Ok(())
+}
+
+/// A backup or an export brings its trust with it, so only the user may put it in place.
+#[unconfined]
+fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let Some(from) = args.only() else {
+        return Err(usage("restore takes one folder: a backup or an export"));
+    };
+    let dir = folder(&args)?;
+    let mut question = String::from(from);
+    question.push_str("\ninto ");
+    question.push_str(dir.as_str());
+    match ask("Every note, rule and permission of the store is replaced by what is in:", question.as_str()) {
+        Consent::Given => {}
+        Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
+        Consent::NobodyThere => return Err(Stop::Failed(String::from("this needs you at a terminal, so nothing was changed"))),
+    }
+    let mut about = String::from(from);
+    about.push_str("/about.md");
+    let notes = if std::fs::metadata(about.as_str()).is_ok() {
+        Notes::read_export(from, dir.as_str()).map_err(failed)?
+    } else {
+        Notes::put_back(from, dir.as_str(), now()).map_err(failed)?
+    };
+    let mut out = notes.summary().map_err(failed)?.line();
+    out.push_str("\n");
+    say(out.as_str());
+    Ok(())
 }
 
 /// A change that a session makes to a note.
@@ -568,7 +714,11 @@ fn run() -> Result<(), Stop> {
         "confirm" => confirm(rest),
         "retire" => retire(rest),
         "forget" => forget(rest),
-        "restore" => put_back(rest),
+        "unarchive" => put_back(rest),
+        "import" => bring(rest),
+        "files" => files(rest),
+        "export" => export(rest),
+        "restore" => put_store_back(rest),
         "archive" => put_away(rest),
         "purge" => purge(rest),
         "sign" => sign(rest),

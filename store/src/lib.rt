@@ -16,9 +16,13 @@
 #![targets("x86_64-linux")]
 
 mod archive;
+mod carry;
+
+pub use carry::{Brought, Source};
 
 use std::collections::BTreeMap;
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moult_core::show::decimal;
@@ -38,7 +42,9 @@ const NAMES: usize = 3; // number INT key, name TEXT
 const DISPUTES: usize = 4; // disputed id INT and disputing id INT, both key
 const ARCHIVED: usize = 5; // id INT key, month INT: which file has the text
 const PURGING: usize = 6; // id INT key, time INT: texts that are not yet out of every file
-const TABLES: [usize; 7] = [ABOUT, HEADS, BODIES, NAMES, DISPUTES, ARCHIVED, PURGING];
+const IMPORTS: usize = 7; // id INT key, file INT, mark BYTES, gone INT: what came from which file
+const SALT: usize = 8; // 1 INT key, salt BYTES: makes the marks useless for guessing a text
+const TABLES: [usize; 9] = [ABOUT, HEADS, BODIES, NAMES, DISPUTES, ARCHIVED, PURGING, IMPORTS, SALT];
 
 /// The row of `ABOUT` that holds the format number.
 const FORMAT_ROW: i64 = 1;
@@ -80,6 +86,12 @@ pub enum Error {
     Clock,
     /// The text to take out of a record isn't in it.
     NotInIt(u64),
+    /// The file's name is longer than 256 bytes, or holds control characters.
+    BadFile,
+    /// The export isn't as Moult wrote it. The number is the id last read.
+    BadExport(u64),
+    /// The folder has something in it.
+    NotEmpty,
     /// The name with this number is missing or stored wrongly.
     BadName(u64),
     /// Every id has been used.
@@ -107,6 +119,9 @@ impl Error {
                 String::from("the clock jumped since the last write, so nothing is forgotten until it has run on for a day")
             }
             Error::NotInIt(id) => with_number("that text isn't in #", *id),
+            Error::BadFile => String::from("the file's name has to be one line of 1 to 256 bytes"),
+            Error::BadExport(id) => with_number("the export isn't as Moult wrote it, somewhere after #", *id),
+            Error::NotEmpty => String::from("the folder isn't empty, so nothing is put there"),
             Error::BadName(n) => with_number("the store's list of names is damaged at ", *n),
             Error::Full => String::from("the store has used every id"),
             Error::IndexFull => String::from("there are more records than the search index holds"),
@@ -173,6 +188,8 @@ fn schema() -> Vec<TableDef> {
     tables.push(table(&[int, int], 2));
     tables.push(table(&[int, int], 1));
     tables.push(table(&[int, int], 1));
+    tables.push(table(&[int, int, bytes, int], 1));
+    tables.push(table(&[int, bytes], 1));
     tables
 }
 
@@ -682,6 +699,71 @@ fn summary_of(state: &State) -> Result<Summary, Error> {
     Ok(out)
 }
 
+/// Pieces of a file: marks to know them by, one for each record.
+#[derive(Drop)]
+struct Arrival {
+    file: String,
+    marks: Vec<Vec<u8>>,
+}
+
+#[derive(Drop)]
+struct Kept {
+    saved: Vec<Saved>,
+    /// How many records are from this file and no longer in it.
+    gone: u64,
+}
+
+/// Where a record came from.
+#[derive(Drop)]
+struct Import {
+    id: u64,
+    file: u64,
+    mark: Vec<u8>,
+    gone: u64,
+}
+
+fn imports(state: &State) -> Result<Vec<Import>, Error> {
+    let mut out: Vec<Import> = Vec::new();
+    let mut rows = Rows::of(IMPORTS);
+    for _ in 0..state.count(IMPORTS).map_err(refusal)? {
+        let some = rows.next(state)?;
+        if some.is_empty() {
+            break;
+        }
+        for row in some.iter() {
+            let mark = match row.fields.get(2) {
+                Some(Value::Bytes(mark)) => mark.clone(),
+                _ => return Err(Error::Damaged(int_in(&row.fields, 0))),
+            };
+            out.push(Import { id: int_in(&row.fields, 0), file: int_in(&row.fields, 1), mark, gone: int_in(&row.fields, 3) });
+        }
+    }
+    Ok(out)
+}
+
+fn put_import(batch: &mut Batch, id: u64, file: u64, mark: &Vec<u8>, gone: u64) -> Result<(), Error> {
+    let mut row: Vec<Value> = Vec::new();
+    for n in [id, file] {
+        match int(n) {
+            Some(n) => row.push(n),
+            None => return Err(Error::Full),
+        }
+    }
+    row.push(Value::Bytes(mark.clone()));
+    row.push(int(gone).unwrap_or(Value::Int(1)));
+    batch.put(IMPORTS, row);
+    Ok(())
+}
+
+/// 32 bytes that nobody can guess.
+#[unconfined]
+fn random() -> Result<Vec<u8>, Error> {
+    let mut bytes: [u8; 32] = [0; 32];
+    let mut source = File::open("/dev/urandom").map_err(|why| Error::Io(why.kind()))?;
+    source.read_exact(&mut bytes).map_err(|why| Error::Io(why.kind()))?;
+    Ok(bytes.to_vec())
+}
+
 /// Seconds since 1970 by the system's clock, or 0 if it is set before that.
 #[unconfined]
 pub fn now() -> u64 {
@@ -779,6 +861,7 @@ impl Notes {
             }
             let mut batch = Batch::new();
             put(&mut batch, ABOUT, FORMAT_ROW as u64, Value::Int(FORMAT as i64))?;
+            put(&mut batch, SALT, 1, Value::Bytes(random()?))?;
             writer.commit(&batch).map_err(refusal)?;
         }
         let view = View::read(store.state())?;
@@ -823,6 +906,13 @@ impl Notes {
     /// Stores several records, all of them or none.
     #[unconfined]
     pub fn remember_all(&mut self, drafts: Vec<Draft>, now: u64) -> Result<Vec<Saved>, Error> {
+        Ok(self.keep(drafts, None, now)?.saved)
+    }
+
+    /// Stores records, and of those that come from a file only the ones that
+    /// didn't come from it before. All of them or none.
+    #[unconfined]
+    fn keep(&mut self, drafts: Vec<Draft>, from: Option<&Arrival>, now: u64) -> Result<Kept, Error> {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
@@ -837,7 +927,36 @@ impl Notes {
         let mut heads = self.view.heads.clone();
         let mut batch = Batch::new();
         let mut out: Vec<Saved> = Vec::new();
-        for mut draft in drafts {
+        let mut file: u64 = 0;
+        // By its mark: the id, since when it is gone from the file, and whether it is there now.
+        let mut known: BTreeMap<Vec<u8>, (u64, u64, bool)> = BTreeMap::new();
+        match from {
+            Some(arrival) => {
+                match names.learn(arrival.file.as_str()) {
+                    Some(number) => put(&mut batch, NAMES, number, rattle_store::text(arrival.file.as_str()))?,
+                    None => {}
+                }
+                file = names.number(arrival.file.as_str());
+                for row in imports(writer.state())? {
+                    if row.file == file {
+                        known.insert(row.mark, (row.id, row.gone, false));
+                    }
+                }
+            }
+            None => {}
+        }
+        for (at, mut draft) in drafts.into_iter().enumerate() {
+            let mark = from.and_then(|arrival| arrival.marks.get(at));
+            match mark {
+                Some(mark) => match known.get(mark).copied() {
+                    Some((old, gone, _)) => {
+                        known.insert(mark.clone(), (old, gone, true));
+                        continue;
+                    }
+                    None => {}
+                },
+                None => {}
+            }
             check(&draft).map_err(|why| Error::Refused(why))?;
             for name in [&draft.author, &draft.scope, &draft.key, &draft.to].iter() {
                 match names.learn(name.as_str()) {
@@ -860,11 +979,37 @@ impl Notes {
                     }
                     draft.body.replaces = replaces.clone();
                     put(&mut batch, BODIES, id, Value::Bytes(encode_body(&draft.body)))?;
-                    heads = accept(heads.as_slice(), &head, replaces.as_slice(), now);
+                    if replaces.is_empty() {
+                        heads.push(head);
+                    } else {
+                        heads = accept(heads.as_slice(), &head, replaces.as_slice(), now);
+                    }
+                    match mark {
+                        Some(mark) => {
+                            put_import(&mut batch, id, file, mark, 0)?;
+                            known.insert(mark.clone(), (id, 0, true));
+                        }
+                        None => {}
+                    }
                     out.push(Saved { id, replaced: replaces });
                 }
             }
             id = id.saturating_add(1);
+        }
+        let mut left: u64 = 0;
+        let mut moved = !out.is_empty();
+        for (mark, (id, gone, there)) in known.iter() {
+            if !*there {
+                left = left.saturating_add(1);
+            }
+            if *there != (*gone == 0) {
+                put_import(&mut batch, *id, file, mark, if *there { 0 } else { now.max(1) })?;
+                moved = true;
+            }
+        }
+        let kept = Kept { saved: out, gone: left };
+        if from.is_some() && !moved {
+            return Ok(kept);
         }
         let changed = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
         put_clock(&mut batch, writer.state(), now)?;
@@ -876,7 +1021,7 @@ impl Notes {
             // The records are safe whether or not this works; the next write tries again.
             let _ = writer.checkpoint();
         }
-        Ok(out)
+        Ok(kept)
     }
 
     /// Makes one change to a stored record.

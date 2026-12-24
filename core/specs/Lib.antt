@@ -4,7 +4,7 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
 from RattleGenerated.Prelude use Err, Ok, Result
 from Rattle.moult_core.types use
-    Accepted, Refused, decide-Answer as Answer,
+    Accepted, Refused, decide-Answer as Answer, draft-Draft as Draft,
     Agent, Archived, Correction, Decision, Fact, Here, Imported, Log, Outside, Permission, Pointer,
     Promise, Purged, Question, Reported, Rule, Status, Summary, User, Written, head-Head as Head,
     head-Origin as Origin, head-Place as Place, head-Trust as Trust, head-Writer as Writer,
@@ -346,3 +346,10 @@ Spared before after = Protected before → after ≡ before
 -- The id is in the set to search among.
 abbrev pub among : (id : ℕ) (ids : List (ℕ × Bool)) → Bool
 among id ids = is_some (lookup (λ (key : ℕ). nat_cmp id key) ids)
+
+-- ---- What comes from a file
+
+-- A session's log that nobody has signed off, whatever the file says.
+abbrev pub PlainImport : Draft → Type 0
+PlainImport draft =
+    (draft.channel ≡ Agent) × (draft.kind ≡ Log) × (draft.origin ≡ Imported false)

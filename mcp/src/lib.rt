@@ -21,7 +21,7 @@ const SEARCH: &str = r#"{"type":"object","properties":{"query":{"type":"string",
 
 const GET: &str = r#"{"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer","minimum":1},"minItems":1,"maxItems":20,"description":"Ids from moult_search, without the #."}},"required":["ids"],"additionalProperties":false}"#;
 
-const FORGET: &str = r#"{"type":"object","properties":{"apply":{"type":"boolean","description":"Left out, it only shows what would go."},"sign":{"type":"array","items":{"type":"integer","minimum":1},"maxItems":1000,"description":"Ids of notes imported from your files whose rules and facts are recorded, so that they may go in time."}},"additionalProperties":false}"#;
+const FORGET: &str = r#"{"type":"object","properties":{"apply":{"type":"boolean","description":"Left out, it only shows what would go."},"sign":{"type":"string","maxLength":256,"description":"An imported file of yours whose rules, facts and open promises you have recorded: its notes may then go in time."}},"additionalProperties":false}"#;
 
 const UPDATE: &str = r#"{"type":"object","properties":{"id":{"type":"integer","minimum":1},"action":{"type":"string","enum":["close","withdraw","restore"],"description":"close: a promise is kept or a question answered. withdraw: your own note was wrong and nothing replaces it. restore: back from the archive."}},"required":["id","action"],"additionalProperties":false}"#;
 
@@ -227,11 +227,11 @@ impl Moult {
 #[unconfined]
 fn forget_own(notes: &mut Notes, author: &str, arguments: &Json, time: u64) -> Result<String, Error> {
     let mut out = String::new();
-    let signed = ids_of(arguments, "sign");
-    if !signed.is_empty() {
-        notes.sign(Trust::Agent, author, &signed, time)?;
+    let file = text_of(arguments, "sign");
+    if !file.is_empty() {
+        let signed = notes.sign_file(Trust::Agent, author, file, time)?;
         out.push_str("Signed off: ");
-        out.push_str(decimal(signed.len() as u64).as_str());
+        out.push_str(decimal(signed).as_str());
         out.push_str("\n");
     }
     if is_set(arguments, "apply") {

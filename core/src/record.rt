@@ -199,7 +199,7 @@ pub(crate) fn is_name(text: &str) -> bool {
     !text.is_empty() && is_line(text, MAX_NAME_BYTES)
 }
 
-fn is_blank(text: &str) -> bool {
+pub(crate) fn is_blank(text: &str) -> bool {
     for c in text.chars() {
         if c != ' ' && !is_control(c) {
             return false;
