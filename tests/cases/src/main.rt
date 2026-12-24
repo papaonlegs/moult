@@ -1,0 +1,8 @@
+//! Self-checking tests for Moult.
+#![targets("x86_64-linux")]
+
+#[unconfined]
+#[partial]
+fn main() -> u8 {
+    if moult_core::format_number() == 1 { 0 } else { 1 }
+}

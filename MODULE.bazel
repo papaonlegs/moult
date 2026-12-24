@@ -1,0 +1,15 @@
+"""Moult: a context store for AI agents, in plain Rattle."""
+
+module(
+    name = "moult",
+    version = "0.0.1",
+)
+
+bazel_dep(name = "rattle")
+
+# From the Rattle community registry; see .bazelrc. rattle_store 0.1.0 asks for
+# rattle_journal 0.1.0, so the newer release is named here to be the one used.
+bazel_dep(name = "rattle_journal", version = "0.2.1")
+bazel_dep(name = "rattle_mcp", version = "0.2.1")
+bazel_dep(name = "rattle_store", version = "0.1.0")
+bazel_dep(name = "rattle_time", version = "0.1.1")

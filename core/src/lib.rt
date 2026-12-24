@@ -1,0 +1,8 @@
+//! Moult's pure core.
+#![targets("x86_64-linux")]
+#![total]
+
+/// The on-disk format number.
+pub fn format_number() -> i64 {
+    1
+}

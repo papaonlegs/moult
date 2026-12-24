@@ -1,0 +1,8 @@
+//! Moult's MCP server.
+#![targets("x86_64-linux")]
+
+use mcp_core::{Server, ServerInfo};
+
+pub fn server() -> Server {
+    Server::new(ServerInfo::new("moult", "0.0.1"))
+}

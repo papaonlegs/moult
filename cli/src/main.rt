@@ -1,0 +1,9 @@
+//! The `moult` program.
+#![targets("x86_64-linux")]
+
+#[unconfined]
+#[partial]
+fn main() -> u8 {
+    println!("moult {}", moult_core::format_number());
+    0
+}

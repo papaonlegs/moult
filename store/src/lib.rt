@@ -1,0 +1,10 @@
+//! Moult's store shell.
+#![targets("x86_64-linux")]
+
+use rattle_store::{Store, TableDef};
+
+#[unconfined]
+pub fn probe(dir: &str) -> bool {
+    let schema: Vec<TableDef> = Vec::new();
+    Store::open(dir, schema).is_ok() && moult_core::format_number() == 1
+}

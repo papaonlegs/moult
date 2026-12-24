@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "moult_store",
+    deps = [
+        "//core:moult_core",
+        "@rattle//library/std",
+        "@rattle_journal//:rattle_journal",
+        "@rattle_store//:rattle_store",
+    ],
+)
