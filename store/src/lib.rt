@@ -33,7 +33,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moult_core::show::decimal;
 use moult_core::{
-    Among, Answer, Body, Clock, Draft, FORMAT, Finder, Head, Kind, Names, Note, Place, Refusal, Trust, Why, Writer, accept,
+    Among, Answer, Body, Clock, Draft, FORMAT, Finder, Head, Kind, Names, Note, Place, Refusal, Trust, USER, Why, Writer, accept,
     archive as put_away, channel_of, check, clean, close, decide, decode_body, decode_head, encode_body, encode_head, forget, head_of,
     is_current, is_here, plan, purge, restore, sign, withdraw, without,
 };
@@ -399,6 +399,14 @@ fn head_at(heads: &[Head], id: u64) -> Option<Head> {
         Some(at) => heads.get(at).copied(),
         None => None,
     }
+}
+
+/// Who asks to change a record. The user's name counts only with the user's
+/// channel: a session that calls itself by it is nobody, and the author of
+/// nothing.
+fn asker(names: &Names, channel: Trust, author: &str) -> Writer {
+    let known = if author == USER && !channel.is_user() { 0 } else { names.number(author) };
+    Writer { channel, author: known }
 }
 
 /// Whether searches look at this record.
@@ -866,6 +874,7 @@ fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View) -
         return Ok(());
     }
     rules::publish(dir, writer.state(), view);
+    rules::sweep(dir)?;
     archive::drop_all(dir, &ids)?;
     writer.checkpoint().map_err(refusal)?;
     let mut batch = Batch::new();
@@ -1087,7 +1096,7 @@ impl Notes {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
-        let by = Writer { channel, author: self.view.names.number(author) };
+        let by = asker(&self.view.names, channel, author);
         let answer = match act {
             Act::Close => close(by, self.view.heads.as_slice(), id, now),
             Act::Withdraw => withdraw(by, self.view.heads.as_slice(), id, now),
@@ -1179,7 +1188,7 @@ impl Notes {
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
         finish_purge(self.dir.as_str(), &mut writer, &self.view)?;
-        let by = Writer { channel, author: self.view.names.number(author) };
+        let by = asker(&self.view.names, channel, author);
         let heads = put_away(by, self.view.heads.as_slice(), id, now).map_err(|why| Error::Denied(why))?;
         let mut batch = Batch::new();
         let (texts, changed) = move_texts(&mut batch, writer.state(), self.view.heads.as_slice(), heads.as_slice(), now)?;
@@ -1197,7 +1206,7 @@ impl Notes {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
-        let by = Writer { channel, author: self.view.names.number(author) };
+        let by = asker(&self.view.names, channel, author);
         let heads = sign(by, self.view.heads.as_slice(), ids.as_slice()).map_err(|why| Error::Denied(why))?;
         let mut batch = Batch::new();
         let _ = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
@@ -1217,7 +1226,7 @@ impl Notes {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
-        let by = Writer { channel, author: self.view.names.number(author) };
+        let by = asker(&self.view.names, channel, author);
         let heads = purge(by, self.view.heads.as_slice(), id).map_err(|why| Error::Denied(why))?;
         let mut batch = Batch::new();
         let changed = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
@@ -1243,7 +1252,7 @@ impl Notes {
         let Some(head) = head_at(self.view.heads.as_slice(), id) else {
             return Err(Error::NoSuchNote(id));
         };
-        if !channel.is_user() && head.author != self.view.names.number(author) {
+        if !channel.is_user() && head.author != asker(&self.view.names, channel, author).author {
             return Err(Error::Denied(Why::NotYours(id)));
         }
         let body = match body_of(writer.state(), id)? {

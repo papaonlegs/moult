@@ -115,20 +115,36 @@ impl Body {
 /// What stands where a secret was taken out.
 pub const REMOVED: &str = "[removed]";
 
-/// The body without a piece of text, wherever it stands. `None` if it isn't there.
+/// What stands there instead where `REMOVED` has no room. It is never longer
+/// than what it stands for, in bytes or in characters.
+pub const REMOVED_SHORT: &str = "*";
+
+/// A text without a piece, wherever it stands. A text that was within `bytes`
+/// and `chars` still is: where the mark would take it over either, the short
+/// mark stands.
+fn taken_out(text: &str, secret: &str, bytes: usize, chars: usize) -> String {
+    let marked = text.replace(secret, REMOVED);
+    if marked.len() <= bytes && marked.as_str().chars().count() <= chars {
+        return marked;
+    }
+    text.replace(secret, REMOVED_SHORT)
+}
+
+/// The body without a piece of text, wherever it stands. `None` if it isn't
+/// there. A body that met the limits of `check_body` still meets them.
 pub fn without(body: &Body, secret: &str) -> Option<Body> {
     if secret.is_empty() {
         return None;
     }
     let mut out = body.clone();
-    out.gist = body.gist.as_str().replace(secret, REMOVED);
-    out.text = body.text.as_str().replace(secret, REMOVED);
-    out.source = body.source.as_str().replace(secret, REMOVED);
-    out.quote = body.quote.as_str().replace(secret, REMOVED);
-    out.trigger = body.trigger.as_str().replace(secret, REMOVED);
+    out.gist = taken_out(body.gist.as_str(), secret, MAX_TEXT_BYTES, MAX_GIST_CHARS);
+    out.text = taken_out(body.text.as_str(), secret, MAX_TEXT_BYTES, MAX_TEXT_BYTES);
+    out.source = taken_out(body.source.as_str(), secret, MAX_LINE_BYTES, MAX_LINE_BYTES);
+    out.quote = taken_out(body.quote.as_str(), secret, MAX_QUOTE_BYTES, MAX_QUOTE_BYTES);
+    out.trigger = taken_out(body.trigger.as_str(), secret, MAX_LINE_BYTES, MAX_LINE_BYTES);
     out.also = Vec::new();
     for word in body.also.iter() {
-        out.also.push(word.as_str().replace(secret, REMOVED));
+        out.also.push(taken_out(word.as_str(), secret, MAX_NAME_BYTES, MAX_NAME_BYTES));
     }
     if out == *body { None } else { Some(out) }
 }

@@ -1,0 +1,196 @@
+//! Cases from an attack on the store. Each of them failed before the change
+//! that came with it.
+
+use std::fs;
+
+use moult_core::{Draft, Kind, Trust, Why};
+use moult_store::{Act, Error, Notes, hook_prompt, hook_start};
+
+use crate::{TIME, Tally, fresh, has, note};
+
+fn path(dir: &str, name: &str) -> String {
+    let mut out = String::from(dir);
+    out.push_str(name);
+    out
+}
+
+#[unconfined]
+fn error<T: Drop>(result: Result<T, Error>) -> Option<Error> {
+    match result {
+        Ok(_) => None,
+        Err(why) => Some(why),
+    }
+}
+
+/// A note of the user's own.
+fn users(kind: Kind, text: &str) -> Draft {
+    let mut out = note(kind, text);
+    out.author = String::from("user");
+    out.channel = Trust::User;
+    out
+}
+
+#[unconfined]
+fn text_of(notes: &Notes, id: u64) -> String {
+    match notes.get(id) {
+        Ok(Some(found)) => match found.body {
+            Some(body) => body.text,
+            None => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+/// Whether any file in the folder, or in a folder inside it, holds these bytes.
+#[unconfined]
+fn anywhere(dir: &str, what: &str) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let name = entry.file_name();
+        let mut inner = path(dir, "/");
+        inner.push_str(name.to_str().unwrap_or(""));
+        match fs::read(inner.as_str()) {
+            Ok(bytes) => {
+                if bytes.windows(what.len().max(1)).any(|some| some == what.as_bytes()) {
+                    return true;
+                }
+            }
+            Err(_) => {
+                if anywhere(inner.as_str(), what) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// `MOULT_SESSION=user` in a session's shell, and no code typed: the name alone
+/// is not the user.
+#[unconfined]
+fn names(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "red-name");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let said = "Never paint the harbor gate olive.";
+    let rule = notes.remember(users(Kind::Rule, said), TIME)?.id;
+    let asked = notes.remember(users(Kind::Question, "Who oils the hinges?"), TIME + 1)?.id;
+    let cut = error(notes.blank(Trust::Agent, "user", rule, "Never ", TIME + 2));
+    t.check(cut == Some(Error::Denied(Why::NotYours(rule))) && text_of(&notes, rule).as_str() == said, "a session that calls itself the user takes nothing out of the user's rule");
+    t.check(has(hook_start(dir, "amber-otter", "", TIME + 3).as_str(), "rule: Never paint the harbor gate olive.\n"), "and the hook still gives the rule as the user said it");
+    let closed = error(notes.change(Act::Close, Trust::Agent, "user", asked, TIME + 4));
+    t.check(closed == Some(Error::Denied(Why::NotYours(asked))), "nor does it close the user's question");
+    t.check(notes.change(Act::Close, Trust::User, "user", asked, TIME + 5).is_ok(), "control: the user does");
+    Ok(())
+}
+
+/// A piece taken out of a note leaves a note that could have been written.
+#[unconfined]
+fn limits(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "red-limits");
+    let store = path(dir.as_str(), "/store");
+    let mut notes = Notes::create(store.as_str())?;
+    let mut text = String::new();
+    for _ in 0..4000 {
+        text.push_str("ab");
+    }
+    let id = notes.remember(note(Kind::Fact, text.as_str()), TIME)?.id;
+    notes.blank(Trust::Agent, "amber-otter", id, "a", TIME + 1)?;
+    let body = notes.get(id)?.and_then(|n| n.body);
+    let fits = match &body {
+        Some(body) => body.text.len() <= 8192 && body.gist.chars().count() <= 120 && !body.text.contains("a"),
+        None => false,
+    };
+    t.check(fits, "a note is within its limits after a piece was taken out of it");
+    let out = path(dir.as_str(), "/export");
+    notes.write_export(out.as_str())?;
+    t.check(Notes::read_export(out.as_str(), path(dir.as_str(), "/again").as_str()).is_ok(), "and a store can still be made of the export that has it");
+    Ok(())
+}
+
+/// The same backup put back twice.
+#[unconfined]
+fn twice(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "red-twice");
+    let store = path(dir.as_str(), "/store");
+    let store = store.as_str();
+    let backup = path(dir.as_str(), "/backup");
+    let backup = backup.as_str();
+    {
+        let mut notes = Notes::create(store)?;
+        notes.remember(note(Kind::Fact, "The kettle is copper."), TIME)?;
+        notes.copy_to(backup)?;
+    }
+    let mut first = Notes::put_back(backup, store, TIME + 10)?;
+    let given = first.remember(note(Kind::Fact, "Written after the first return."), TIME + 11)?.id;
+    let mut second = Notes::put_back(backup, store, TIME + 20)?;
+    let next = second.remember(note(Kind::Fact, "Written after the second."), TIME + 21)?.id;
+    t.check(next > given, "an id given between two returns of the same backup isn't given to another note");
+    Ok(())
+}
+
+/// A permission that ends by itself.
+#[unconfined]
+fn ending(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "red-until");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let mut grant = users(Kind::Permission, "The pilot may board this week.");
+    grant.body.until = TIME + 100;
+    notes.remember(grant, TIME)?;
+    let start = hook_start(dir, "amber-otter", "", TIME + 1);
+    t.check(has(start.as_str(), "may board") && !has(start.as_str(), "[expired]"), "control: a permission with an end is shown while it holds");
+    t.check(hook_prompt(dir, "amber-otter", "", TIME + 50).is_empty(), "control: and nothing more is said of it meanwhile");
+    let told = hook_prompt(dir, "amber-otter", "", TIME + 101);
+    t.check(has(told.as_str(), "[expired]: The pilot may board this week."), "when its time is over, the next prompt says so");
+    t.check(hook_prompt(dir, "amber-otter", "", TIME + 102).is_empty(), "once");
+    Ok(())
+}
+
+/// A crash between writing the hooks' file anew and giving it its name leaves
+/// the new one beside it. Here the rule in it is purged before anything else is
+/// written.
+#[unconfined]
+fn scratch(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "red-scratch");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let file = path(dir, "/rules");
+    let before = fs::read(file.as_str()).unwrap_or(Vec::new());
+    let id = notes.remember(users(Kind::Rule, "The vault opens with 4417-cobalt."), TIME)?.id;
+    let after = fs::read(file.as_str()).unwrap_or(Vec::new());
+    let _ = fs::write(path(dir, "/rules.new").as_str(), after.as_slice());
+    let _ = fs::write(file.as_str(), before.as_slice());
+    t.check(anywhere(dir, "4417-cobalt") && !before.is_empty(), "control: the text is on disk");
+    notes.purge(Trust::User, "user", id, TIME + 1)?;
+    t.check(!anywhere(dir, "4417-cobalt"), "a purged rule is not left in what a crash left of the hooks' file");
+    Ok(())
+}
+
+#[unconfined]
+fn told(t: &mut Tally, result: Result<(), Error>) {
+    match result {
+        Ok(()) => {}
+        Err(why) => t.check(false, why.message().as_str()),
+    }
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally, base: &str) {
+    println!("\nred");
+    let done = names(t, base);
+    told(t, done);
+    let done = limits(t, base);
+    told(t, done);
+    let done = twice(t, base);
+    told(t, done);
+    let done = ending(t, base);
+    told(t, done);
+    let done = scratch(t, base);
+    told(t, done);
+}

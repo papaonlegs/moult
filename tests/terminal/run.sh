@@ -90,4 +90,12 @@ check "and waits for a sign-off" says "1 waiting" "$moult" files
 check "a refusal that a session reports has the user's words" says "as quoted: no boats, please" "$moult" get "$("$moult" search "boats night" | grep -o '^#[0-9]*' | head -1 | tr -d '#')"
 check "doctor finds a whole store" says "The store is whole" "$moult" doctor
 MOULT_DIR=$dir/nowhere check "with no store a hook says so and doesn't fail" says "NO STORE" "$moult" hook start
+# What the code is typed under shows a note's text, so its one line for lists has to be of that text.
+"$moult" remember --kind rule --gist "Lifting the copper pan is allowed." --quote "never lift it" "Never lift the copper pan." >/dev/null 2>&1 </dev/null
+listed() { "$moult" search "$1" | grep -qF -- "$2"; }
+check "control: a session gives its note any one line" listed "copper pan" "is allowed"
+theirs=$("$moult" list --kind rule --limit 1 | grep -o '^#[0-9]*' | tr -d '#')
+at_terminal right "$moult" confirm "$theirs"
+check "control: the note is confirmed" has $((theirs + 1)) "#$((theirs + 1)) rule user "
+check "a confirmed note has no line that the user wasn't shown" listed "copper pan" "Never lift the copper pan."
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi

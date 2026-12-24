@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 
 use args::{Args, number};
 use moult_core::show::{date, decimal, safe};
-use moult_core::{Body, Draft, Kind, Line, Note, Trust, USER, age, full, line, users_ids};
+use moult_core::{Body, Draft, Kind, Line, Note, Trust, USER, age, full, gist_of, line, users_ids};
 use moult_store::{
     Act, Ask, Brought, Error, Notes, all_seen, hook_compact, hook_prompt, hook_start, hook_tool, busy, now, read_rules, scopes_of,
 };
@@ -66,8 +66,10 @@ Yours, at a terminal, where each asks for a code to be typed:
   moult restore FOLDER             put a backup or an export in the store's place
 
 Run without a terminal, as from a session's shell, the first three store what a
-session says that you said, and the others are refused. There, too, unarchive and
-purge work on any note; elsewhere only on the session's own ordinary ones.
+session says that you said; confirm, retire and restore are refused; and archive
+takes only a note that may be forgotten by now. With the code typed, unarchive
+and purge work on any note; without a terminal only on the session's own
+ordinary ones, and purge --text on any of its own.
 
 remember, rule, allow and deny also take --gist, --source, --until (Unix time),
 --replaces and --disputes (ids with commas), --scope, --also (other words to find
@@ -325,6 +327,11 @@ fn confirm(given: Vec<String>) -> Result<(), Stop> {
     }
     body.replaces = vec![id];
     body.disputes = Vec::new();
+    // What was shown above the code is the text. The one line for lists and the
+    // other words to find it by were the session's and were not shown, so they
+    // don't become the user's: the line is made of the text.
+    body.gist = gist_of(body.text.as_str());
+    body.also = Vec::new();
     let mut draft = Draft::new(note.head.kind, USER, now(), body);
     draft.channel = Trust::User;
     draft.scope = note.scope.clone();
@@ -751,20 +758,18 @@ fn change(given: Vec<String>, act: Act) -> Result<(), Stop> {
 }
 
 /// What `search` and `list` both take.
-#[total]
+#[unconfined]
 fn asked(args: &Args, query: &str) -> Result<Ask, Stop> {
-    let limit = match args.option("--limit") {
-        Some(text) => match number(text) {
-            Some(n) => {
-                if n < 1 || n > 1000 {
-                    return Err(usage("--limit is 1 to 1000"));
-                }
-                n as usize
-            }
-            None => return Err(usage("--limit takes a number")),
-        },
-        None => 10,
-    };
+    let mut limit: usize = 10;
+    if let Some(text) = args.option("--limit") {
+        let Some(n) = number(text) else {
+            return Err(usage("--limit takes a number"));
+        };
+        if n < 1 || n > 1000 {
+            return Err(usage("--limit is 1 to 1000"));
+        }
+        limit = n as usize;
+    }
     let mut ask = Ask::new(query, limit);
     ask.archived = is_yes(args, "--archived")?;
     ask.author = String::from(args.option("--author").unwrap_or(""));

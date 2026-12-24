@@ -4,6 +4,7 @@
 
 use std::fs;
 
+use moult_core::show::is_expired;
 use moult_core::{HOOK_BUDGET, Label, Note, call_text, fires, hook, news, open_items, tool_answer, users_ids};
 
 use crate::rules::{Rules, Seen, mark_seen, read_rules, seen};
@@ -80,8 +81,13 @@ pub fn hook_compact(dir: &str, session: &str, project: &str) -> String {
     out
 }
 
+/// Whether a record's time ran out after `since`.
+fn lapsed(note: &Note, since: u64, now: u64) -> bool {
+    is_expired(&note.body, now) && !is_expired(&note.body, since)
+}
+
 /// At every prompt: nothing, unless something that the user said has changed
-/// since this session was last told.
+/// since this session was last told, or its time has run out since.
 #[unconfined]
 pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String {
     let Rules { notes, damaged } = match read_rules(dir) {
@@ -96,7 +102,13 @@ pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String 
     };
     let scopes = scopes_of(session, project);
     let ids = users_ids(notes.as_slice(), scopes.as_slice());
-    if ids == before.ids {
+    let mut over = false;
+    for note in notes.iter() {
+        if ids.contains(&note.head.id) && lapsed(note, before.at, now) {
+            over = true;
+        }
+    }
+    if ids == before.ids && !over {
         return String::new();
     }
     let mut gone: Vec<u64> = Vec::new();
@@ -107,7 +119,7 @@ pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String 
     }
     let mut fresh: Vec<Note> = Vec::new();
     for note in notes {
-        if note.head.trust.is_user() && !before.ids.contains(&note.head.id) {
+        if note.head.trust.is_user() && (!before.ids.contains(&note.head.id) || lapsed(&note, before.at, now)) {
             fresh.push(note);
         }
     }
