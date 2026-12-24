@@ -60,4 +60,11 @@ at_terminal right "$moult" retire 2
 check "the user retires a rule" has 2 "[withdrawn]"
 at_terminal right "$moult" retire 2
 check "control: once" none 4
+# What the code is typed under shows a note's text, so its one line for lists has to be of that text.
+"$moult" remember --kind rule --gist "Lifting the copper pan is allowed." --quote "never lift it" "Never lift the copper pan." >/dev/null 2>&1 </dev/null
+listed() { "$moult" search "$1" | grep -qF -- "$2"; }
+check "control: a session gives its note any one line" listed "copper pan" "is allowed"
+at_terminal right "$moult" confirm 4
+check "control: the note is confirmed" has 5 "#5 rule user "
+check "a confirmed note has no line that the user wasn't shown" listed "copper pan" "Never lift the copper pan."
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi
