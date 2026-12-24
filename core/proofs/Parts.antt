@@ -1,0 +1,24 @@
+-- The parts of what a hook prints: which of them are words of a record.
+
+from Rattle.moult_core.specs use Paired, word_of, words_of
+from Rattle.moult_core.types use hook-Part as Part
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The words of two lists of parts, one after the other.
+pub words-append : (one other : List Part)
+    → words_of (one ++ other) ≡ words_of one ++ words_of other
+words-append [] other = refl
+words-append (part ∷ rest) other =
+    ap (λ list. word_of part ++ list) (words-append rest other)
+    ∙ sym (append_assoc (word_of part) (words_of rest) (words_of other))
+
+-- One more pair at the end.
+pub paired-push : {A B : Type 0} (R : A → B → Type 0) (xs : List A) (ys : List B) (x : A) (y : B)
+    → Paired R xs ys
+    → R x y
+    → Paired R (xs ++ [ x ]) (ys ++ [ y ])
+paired-push R [] [] x y _ last = (last, tt)
+paired-push R [] (b ∷ ys) x y never _ = absurd never
+paired-push R (a ∷ xs) [] x y never _ = absurd never
+paired-push R (a ∷ xs) (b ∷ ys) x y (here, there) last = (here, paired-push R xs ys x y there last)

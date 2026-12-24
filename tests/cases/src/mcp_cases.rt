@@ -72,7 +72,7 @@ pub fn all(t: &mut Tally, base: &str) {
     println!("\ntools");
     let dir = fresh(base, "mcp");
     let Some(made) = server() else {
-        t.check(false, "the server and its five tools can be made");
+        t.check(false, "the server and its six tools can be made");
         return;
     };
     let tools = Moult::new(dir.as_str(), Some(String::from("quiet-heron")), None);
@@ -82,8 +82,8 @@ pub fn all(t: &mut Tally, base: &str) {
     let list = peer.send(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#);
     let list = list.as_str();
     t.check(
-        has(list, r#""name":"moult_remember""#) && has(list, r#""name":"moult_search""#) && has(list, r#""name":"moult_get""#) && has(list, r#""name":"moult_update""#) && has(list, r#""name":"moult_forget""#),
-        "tools/list has the five tools",
+        has(list, r#""name":"moult_remember""#) && has(list, r#""name":"moult_search""#) && has(list, r#""name":"moult_get""#) && has(list, r#""name":"moult_update""#) && has(list, r#""name":"moult_forget""#) && has(list, r#""name":"moult_context""#),
+        "tools/list has the six tools",
     );
     let early = peer.call("moult_search", r#"{"query":"kettle"}"#);
     t.check(has(early.as_str(), "error: there is no store here"), "with no store a tool says so, and makes none");
@@ -94,21 +94,19 @@ pub fn all(t: &mut Tally, base: &str) {
     let second = peer.call("moult_remember", r#"{"kind":"rule","text":"Never move the kettle.","gist":"Kettle stays put"}"#);
     t.check(second.as_str() == "Remembered as #2", "and the next one");
     let found = peer.call("moult_search", r#"{"query":"cedar kettle"}"#);
-    let mut lines = found.as_str().lines();
-    let top = lines.next().unwrap_or("");
-    let next = lines.next().unwrap_or("");
+    let at = |part: &str| found.as_str().find(part).unwrap_or(9999);
     t.check(
-        top.starts_with("#1 fact quiet-heron agent ") && top.ends_with(" The copper kettle is in the cedar cellar."),
-        "moult_search gives id, kind, the session as author, trust, age and gist",
+        found.as_str().starts_with("#1 fact agent ") && at("\nquiet-heron: The copper kettle is in the cedar cellar.\n") < 60,
+        "moult_search gives id, kind, trust and age, and in a frame the session as author and the gist",
     );
-    t.check(next.starts_with("#2 rule quiet-heron agent ") && next.ends_with(" Kettle stays put") && lines.next().is_none(), "one line per note");
+    t.check(at("\n#2 rule agent ") < at("\nquiet-heron: Kettle stays put\n") && at("Never move") == 9999, "one entry per note, best first");
     let one = peer.call("moult_search", r#"{"query":"cedar kettle","limit":1}"#);
-    t.check(one.as_str().lines().count() == 1, "limit 1 gives one");
+    t.check(has(one.as_str(), "#1 fact") && !has(one.as_str(), "#2 rule"), "limit 1 gives one");
     t.check(peer.call("moult_search", r#"{"query":"zeppelin"}"#).as_str() == "No note matches.", "no match says so");
     let whole = peer.call("moult_get", r#"{"ids":[2,1,9]}"#);
     let whole = whole.as_str();
     t.check(
-        has(whole, "author=quiet-heron") && has(whole, "Never move the kettle.") && has(whole, "Under the stairs.") && has(whole, "there is no note #9"),
+        has(whole, "author: quiet-heron") && has(whole, "Never move the kettle.") && has(whole, "Under the stairs.") && has(whole, "there is no note #9"),
         "moult_get gives whole notes, and says which id nobody has",
     );
 
@@ -140,7 +138,7 @@ pub fn all(t: &mut Tally, base: &str) {
     t.check(peer.call("moult_remember", r#"{"kind":"log","text":"The otter is by the weir."}"#).as_str() == "Remembered as #3", "a second session's server writes to the same store");
     core::mem::swap(&mut peer.tools, &mut other);
     let seen = peer.call("moult_search", r#"{"query":"otter"}"#);
-    t.check(seen.as_str().starts_with("#3 log brisk-otter agent "), "and the first one, still running, finds it");
+    t.check(seen.as_str().starts_with("#3 log agent ") && has(seen.as_str(), "\nbrisk-otter: "), "and the first one, still running, finds it");
     // The store put back as it was before that note, under the running server.
     let _ = std::fs::write(log.as_str(), before.as_slice());
     let gone = peer.call("moult_search", r#"{"query":"otter"}"#);
@@ -175,19 +173,19 @@ fn lives(t: &mut Tally, base: &str) {
     let second = peer.call("moult_remember", r#"{"kind":"status","key":"weir/gate","text":"The weir gate is open.","scope":"project"}"#);
     t.check(second.as_str() == "Remembered as #2, replaces #1", "the next under the same key replaces it, and that is said");
     let third = peer.call("moult_remember", r#"{"kind":"fact","text":"The weir gate was open."}"#);
-    t.check(third.as_str().starts_with("Remembered as #3\nMuch like it") && has(third.as_str(), "\n#2 status quiet-heron agent "), "a note much like another says which");
+    t.check(third.as_str().starts_with("Remembered as #3\nMuch like it") && has(third.as_str(), "\n#2 status agent "), "a note much like another says which");
     let old = peer.call("moult_get", r#"{"ids":[1]}"#);
-    t.check(has(old.as_str(), "[replaced by #2]") && has(old.as_str(), "key=weir/gate") && has(old.as_str(), "scope=project:mill"), "a replaced note leads with what replaced it");
+    t.check(has(old.as_str(), "[replaced by #2]") && has(old.as_str(), "key: weir/gate") && has(old.as_str(), "scope: project:mill"), "a replaced note leads with what replaced it");
     let told = peer.call("moult_remember", r#"{"kind":"permission","text":"No pushes to the mill's main branch.","quote":"don't push to main","denied":true}"#);
     t.check(told.as_str() == "Remembered as #4", "what the user said, with the words");
     let told = peer.call("moult_get", r#"{"ids":[4]}"#);
-    t.check(has(told.as_str(), "trust=reported") && has(told.as_str(), "[denied]") && has(told.as_str(), "the user, as quoted: don't push to main"), "is reported, not confirmed, and shows them");
+    t.check(told.as_str().starts_with("#4 permission reported ") && has(told.as_str(), "[denied]") && has(told.as_str(), "the user, as quoted: don't push to main"), "is reported, not confirmed, and shows them");
     let both = peer.call("moult_remember", r#"{"kind":"fact","text":"Moss.","quote":"a","outside":"b"}"#);
     t.check(has(both.as_str(), "error: a note is either"), "words can't be the user's and an outsider's at once");
     let page = peer.call("moult_remember", r#"{"kind":"log","text":"Lamps are cheap here.","outside":"https://example.org/lamps","also":["weir"]}"#);
     t.check(page.as_str() == "Remembered as #5", "a page is quoted");
     let page = peer.call("moult_get", r#"{"ids":[5]}"#);
-    t.check(has(page.as_str(), "trust=outside") && has(page.as_str(), "source: https://example.org/lamps"), "as from outside, with its address");
+    t.check(page.as_str().starts_with("#5 log outside ") && has(page.as_str(), "source: https://example.org/lamps"), "as from outside, with its address");
     let ask = peer.call("moult_remember", r#"{"kind":"question","text":"May I grease the sluice?","to":"user"}"#);
     t.check(ask.as_str() == "Remembered as #6", "a question to the user");
     t.check(peer.call("moult_update", r#"{"id":6,"action":"close"}"#).as_str() == "Closed #6", "is closed once it is answered");

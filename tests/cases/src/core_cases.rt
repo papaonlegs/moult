@@ -2,7 +2,7 @@
 
 use moult_core::{
     Among, Body, Draft, Finder, Head, KINDS, Kind, Names, Note, Origin, Place, Refusal, Trust, age, channel_of, check, decode_body,
-    decode_head, encode_body, encode_head, full, gist_of, head_of, line,
+    decode_head, encode_body, encode_head, full, Line, gist_of, head_of, line,
 };
 
 use crate::{TIME, Tally, has, note};
@@ -292,17 +292,17 @@ pub fn display(t: &mut Tally) {
     println!("\ndisplay");
     t.check(age(100, 41).as_str() == "59s" && age(7200, 0).as_str() == "2h" && age(1, 5).as_str() == "0s", "ages in their largest unit, and none below 0");
     let mut one = shown();
-    let text = line(&one, 3605);
+    let text = line(&Line::of(&one, 3605), 3605);
     t.check(
-        text.as_str().starts_with("#42 decision amber-otter reported 1h [replaced by #6]") && text.as_str().ends_with("Paint the harbor gate cobalt."),
-        "a line has id, kind, author, trust, age, marks and gist",
+        text.as_str() == "#42 decision reported 1h [replaced by #6] [archived] [imported] [denied]\n```\namber-otter: Paint the harbor gate cobalt.\n```\n",
+        "a list has id, kind, trust, age and marks, and in a frame the author and the gist",
     );
     one.head.replaced_by = 42;
-    t.check(has(line(&one, 9).as_str(), "[withdrawn]"), "a note that replaced itself was withdrawn");
+    t.check(has(line(&Line::of(&one, 9), 9).as_str(), "[withdrawn]"), "a note that replaced itself was withdrawn");
     one.head.replaced_by = 0;
     one.disputed_by.push(50);
     one.disputed_by.push(51);
-    t.check(has(line(&one, 9).as_str(), "[disputed by #50 #51]"), "who disagrees is said");
+    t.check(has(line(&Line::of(&one, 9), 9).as_str(), "[disputed by #50 #51]"), "who disagrees is said");
     match &mut one.body {
         Some(body) => {
             body.until = 8;
@@ -311,9 +311,9 @@ pub fn display(t: &mut Tally) {
         }
         None => {}
     }
-    let text = line(&one, 9);
+    let text = line(&Line::of(&one, 9), 9);
     t.check(has(text.as_str(), "[expired]"), "so is that its time is over");
-    t.check(text.as_str().ends_with("gate \\u{1b}[2J\\u{202e}olive\\u{200b}"), "characters that move, turn or hide are spelled out");
+    t.check(has(text.as_str(), "gate \\u{1b}[2J\\u{202e}olive\\u{200b}\n```\n"), "characters that move, turn or hide are spelled out");
     t.check(has(full(&one, 9).as_str(), "\na\tb\n\\u{7}c\\u{2066}\n"), "in a whole note too, where line ends and tabs stay");
     one.body = None;
     one.head.place = Place::Purged;

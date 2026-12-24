@@ -7,12 +7,14 @@ mod sample;
 mod selftest;
 mod terminal;
 
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 
 use args::{Args, number};
 use moult_core::show::{date, decimal, safe};
-use moult_core::{Body, Draft, Kind, Trust, USER, full, line};
-use moult_store::{Act, Ask, Brought, Error, Notes, now};
+use moult_core::{Body, Draft, Kind, Line, Trust, USER, age, full, line, users_ids};
+use moult_store::{
+    Act, Ask, Brought, Error, Notes, all_seen, hook_compact, hook_prompt, hook_start, hook_tool, now, read_rules, scopes_of,
+};
 use sample::Dice;
 use terminal::{Consent, ask};
 
@@ -39,6 +41,10 @@ const USAGE: &str = "moult: notes that agents share
   moult doctor                     say whether the store is whole, and store what
                                    waited for its repair; --into FOLDER saves what
                                    can be read of a damaged one
+  moult status                     what the user said last, who was told, and
+                                   whether anything needs a person
+  moult hook start|compact|prompt|tool
+                                   what Claude Code's hooks print into a session
   moult check                      read everything, and say what is there
   moult backup FOLDER              write a copy into a new folder
   moult mcp                        serve the tools on standard input and output
@@ -196,6 +202,9 @@ fn draft(args: &Args, kind: Kind, author: &str, body: Body) -> Draft {
 #[unconfined]
 fn store(args: &Args, draft: Draft) -> Result<(), Stop> {
     let saved = open(args)?.remember(draft, now()).map_err(failed)?;
+    if saved.blanked {
+        complain("something in it looked like a password or a key and was left out");
+    }
     say_id(saved.id);
     Ok(())
 }
@@ -352,8 +361,7 @@ fn forget(given: Vec<String>) -> Result<(), Stop> {
     for id in notes.may_go(author, time).map_err(failed)? {
         match notes.get(id).map_err(failed)? {
             Some(note) => {
-                let mut out = line(&note, time);
-                out.push_str("\n");
+                let out = line(&Line::of(&note, time), time);
                 say(out.as_str());
             }
             None => {}
@@ -536,6 +544,7 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
     if !notes.is_damaged() {
         let mut notes = open(&args)?;
         let done = notes.replay(now()).map_err(failed)?;
+        notes.republish().map_err(failed)?;
         let mut out = String::from("The store is whole: ");
         out.push_str(notes.summary().map_err(failed)?.line().as_str());
         out.push_str(".\n");
@@ -581,6 +590,88 @@ fn export(given: Vec<String>) -> Result<(), Stop> {
     };
     let mut out = String::from(decimal(open(&args)?.write_export(to).map_err(failed)?).as_str());
     out.push_str(" notes\n");
+    say(out.as_str());
+    Ok(())
+}
+
+/// The hooks of Claude Code. It gives the call on standard input, which only
+/// `tool` needs. None of them fails, because then nobody would see its text.
+#[unconfined]
+fn hook(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let dir = folder(&args)?;
+    let session = variable("MOULT_SESSION").unwrap_or(String::new());
+    let project = variable("MOULT_PROJECT").unwrap_or(String::new());
+    let (dir, session, project) = (dir.as_str(), session.as_str(), project.as_str());
+    let out = match args.only() {
+        Some("start") => hook_start(dir, session, project, now()),
+        Some("compact") => hook_compact(dir, session, project),
+        Some("prompt") => hook_prompt(dir, session, project, now()),
+        Some("tool") => {
+            let mut input = String::new();
+            match io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input) {
+                Ok(_) => hook_tool(dir, session, project, input.as_str(), now()),
+                Err(_) => String::new(),
+            }
+        }
+        _ => return Err(usage("hook takes one of start, compact, prompt and tool")),
+    };
+    say(out.as_str());
+    Ok(())
+}
+
+/// How many of the user's own notes `status` lists.
+const LISTED: usize = 10;
+
+#[unconfined]
+fn status(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    if !args.rest.is_empty() {
+        return Err(usage("status takes only --dir"));
+    }
+    let dir = folder(&args)?;
+    let time = now();
+    let mut notes = open(&args)?;
+    notes.republish().map_err(failed)?;
+    let mut out = notes.summary().map_err(failed)?.line();
+    out.push_str("\n\nWritten with your authority, latest first:\n");
+    let mut listed: usize = 0;
+    let mut all: usize = 0;
+    for head in notes.heads().iter().rev() {
+        if head.trust.is_user() {
+            all = all.saturating_add(1);
+            if listed < LISTED {
+                match notes.get(head.id).map_err(failed)? {
+                    Some(note) => out.push_str(line(&Line::of(&note, time), time).as_str()),
+                    None => {}
+                }
+                listed = listed.saturating_add(1);
+            }
+        }
+    }
+    out.push_str(decimal(all as u64).as_str());
+    out.push_str(" in all\n\nSessions, and whether they were told the latest of it:\n");
+    let rules = read_rules(dir.as_str()).map_err(failed)?;
+    for seen in all_seen(dir.as_str()).map_err(failed)? {
+        let scopes = scopes_of(seen.session.as_str(), seen.project.as_str());
+        let told = users_ids(rules.notes.as_slice(), scopes.as_slice()) == seen.ids;
+        out.push_str(safe(seen.session.as_str(), false).as_str());
+        out.push_str(if told { ": yes, " } else { ": NO, last told " });
+        out.push_str(age(time, seen.at).as_str());
+        out.push_str(" ago\n");
+    }
+    let mut waiting: u64 = 0;
+    for source in notes.sources().map_err(failed)? {
+        waiting = waiting.saturating_add(source.waiting);
+    }
+    if waiting > 0 {
+        out.push_str("\nImported notes that wait for a sign-off: ");
+        out.push_str(decimal(waiting).as_str());
+        out.push_str(" (`moult files`)\n");
+    }
+    if notes.is_purging().map_err(failed)? {
+        out.push_str("\nA purge was cut short. The next write finishes it.\n");
+    }
     say(out.as_str());
     Ok(())
 }
@@ -644,8 +735,7 @@ fn search(given: Vec<String>) -> Result<(), Stop> {
     let mut ask = Ask::new(query, limit);
     ask.archived = is_yes(&args, "--archived")?;
     for note in open(&args)?.search(&ask).map_err(failed)? {
-        let mut out = line(&note, time);
-        out.push_str("\n");
+        let out = line(&Line::of(&note, time), time);
         say(out.as_str());
     }
     Ok(())
@@ -774,6 +864,8 @@ fn run() -> Result<(), Stop> {
         "archive" => put_away(rest),
         "purge" => purge(rest),
         "sign" => sign(rest),
+        "status" => status(rest),
+        "hook" => hook(rest),
         "check" => check(rest),
         "backup" => backup(rest),
         "mcp" => mcp(rest),

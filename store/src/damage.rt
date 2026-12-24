@@ -10,6 +10,7 @@ use moult_core::{Draft, Entry, Kind, Note, Trust, head_of, page_entry, read_page
 use rattle_journal::{Stopped, append_all, crc32c, lock_exclusive, read_log, sync_dir};
 use rattle_store::{Effect, Store, Value, decode_batch};
 
+use crate::rules;
 use crate::{BODIES, Error, HEADS, NAMES, Notes, View, body_in, clock_in, head_in, int_in, patience, refusal, schema};
 
 fn joined(dir: &str, name: &str) -> String {
@@ -94,6 +95,9 @@ impl Notes {
         let (store, _) = Store::open_damaged(dir, &schema(), patience()).map_err(refusal)?;
         let view = View::read(store.state())?;
         let damaged = store.damage().is_some();
+        if damaged {
+            rules::note_damage(dir, true);
+        }
         Ok(Notes { dir: String::from(dir), store, view, damaged })
     }
 

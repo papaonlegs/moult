@@ -1,9 +1,11 @@
-//! Self-checking tests for the decision part of moult_core: what the contracts
-//! in `core/specs` don't say. Prints a line per case and exits non-zero if
-//! any fails. Every head in here is made up, and nothing is read or written.
+//! Self-checking tests for moult_core: what the contracts in `core/specs`
+//! don't say. The decision part is here, and what a session is shown is in
+//! `shown.rt`. Prints a line per case and exits non-zero if any fails. Every
+//! head and note in here is made up, and nothing is read or written.
 
 #![targets("x86_64-linux")]
 
+mod shown;
 mod slow;
 
 use moult_core::{
@@ -999,6 +1001,7 @@ fn main() -> u8 {
     summaries(&mut t);
     carrying_out(&mut t);
     against_the_slow_version(&mut t);
+    shown::run(&mut t);
     if t.failed.is_empty() {
         println!("\nPASS: {} cases", t.passes);
         0

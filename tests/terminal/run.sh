@@ -38,7 +38,7 @@ none() { ! "$moult" get "$1"; }
 
 "$moult" init || exit 2
 "$moult" rule "Never move the kettle." >/dev/null 2>&1 </dev/null
-check "a rule from a shell without a terminal is only reported" has 1 "author=quiet-heron trust=reported"
+check "a rule from a shell without a terminal is only reported" has 1 "#1 rule reported "
 "$moult" confirm 1 </dev/null >/dev/null 2>&1
 check "and can't be confirmed from there" none 2
 echo 1234 | "$moult" retire 1 >/dev/null 2>&1
@@ -48,13 +48,13 @@ check "at a terminal, a wrong code changes nothing" none 2
 at_terminal nothing "$moult" rule Moss
 check "nor does an empty line" none 2
 at_terminal right "$moult" confirm 1
-check "the right code makes it the user's own" has 2 "author=user trust=user"
+check "the right code makes it the user's own" has 2 "#2 rule user "
 check "with the same text" has 2 "Never move the kettle."
 check "in place of what was reported" has 1 "[replaced by #2]"
 "$moult" remember --kind rule --replaces 2 "Move it." >/dev/null 2>&1
 check "which no session replaces" none 3
 at_terminal right "$moult" deny "\"Pushing to main\""
-check "a denial is the user's" has 3 "trust=user"
+check "a denial is the user's" has 3 "#3 permission user "
 check "and says that it is one" has 3 "[denied]"
 at_terminal right "$moult" retire 2
 check "the user retires a rule" has 2 "[withdrawn]"

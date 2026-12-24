@@ -1,0 +1,138 @@
+//! What `moult hook` prints. A hook reads the rules file and its own session's
+//! mark, and never fails: if it has nothing to go by, it says that in capitals,
+//! because an empty answer would read as "there are no rules".
+
+use std::fs;
+
+use moult_core::{HOOK_BUDGET, Label, Note, call_text, fires, hook, news, open_items, tool_answer, users_ids};
+
+use crate::rules::{Rules, Seen, mark_seen, read_rules, seen};
+use crate::Error;
+
+/// The scopes that a session sees unless it asks for more.
+pub fn scopes_of(session: &str, project: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    out.push(String::from("shared"));
+    if !project.is_empty() {
+        let mut scope = String::from("project:");
+        scope.push_str(project);
+        out.push(scope);
+    }
+    if !session.is_empty() {
+        let mut scope = String::from("session:");
+        scope.push_str(session);
+        out.push(scope);
+    }
+    out
+}
+
+const NOTHING_THERE: &str =
+    "MOULT: NO STORE. The user's rules can't be shown, which doesn't mean that there are none. Tell the user that this session's Moult store is missing.\n";
+const NOT_READ: &str =
+    "MOULT: THE RULES FILE CAN'T BE READ. The user's rules can't be shown, which doesn't mean that there are none. Call moult_context, and tell the user.\n";
+const DAMAGED: &str =
+    "MOULT: THE STORE IS DAMAGED. These rules are from before that. Permissions are left out, because a later note may have taken one back. Tell the user to run `moult doctor`.\n";
+
+#[unconfined]
+fn trouble(dir: &str, why: &Error) -> String {
+    if *why != Error::NoStore {
+        return String::from(NOT_READ);
+    }
+    let mut log = String::from(dir);
+    log.push_str("/store.log");
+    String::from(if fs::metadata(log.as_str()).is_ok() { NOT_READ } else { NOTHING_THERE })
+}
+
+#[unconfined]
+fn mark(dir: &str, session: &str, project: &str, ids: Vec<u64>, now: u64) {
+    if !session.is_empty() {
+        // Without the mark it is told the same again, which does no harm.
+        let _ = mark_seen(dir, &Seen { session: String::from(session), project: String::from(project), at: now, ids });
+    }
+}
+
+/// At the start of a session and after its context was compacted: the user's
+/// rules word for word, and the ids of what is open.
+#[unconfined]
+pub fn hook_start(dir: &str, session: &str, project: &str, now: u64) -> String {
+    let rules = match read_rules(dir) {
+        Ok(rules) => rules,
+        Err(why) => return trouble(dir, &why),
+    };
+    let scopes = scopes_of(session, project);
+    let mut out = String::from(if rules.damaged { DAMAGED } else { "" });
+    out.push_str(hook(rules.notes.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET).as_str());
+    if !rules.damaged {
+        mark(dir, session, project, users_ids(rules.notes.as_slice(), scopes.as_slice()), now);
+    }
+    out
+}
+
+/// Before a compaction, for the instructions of whoever writes the summary.
+#[unconfined]
+pub fn hook_compact(dir: &str, session: &str, project: &str) -> String {
+    let rules = match read_rules(dir) {
+        Ok(rules) => rules,
+        Err(_) => return String::new(),
+    };
+    let mut out = String::from("Keep these ids of notes in the store Moult in the summary, exactly as they are:\n");
+    out.push_str(open_items(rules.notes.as_slice(), session, scopes_of(session, project).as_slice()).as_str());
+    out
+}
+
+/// At every prompt: nothing, unless something that the user said has changed
+/// since this session was last told.
+#[unconfined]
+pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String {
+    let Rules { notes, damaged } = match read_rules(dir) {
+        Ok(rules) => rules,
+        Err(why) => return trouble(dir, &why),
+    };
+    if session.is_empty() || damaged {
+        return String::new();
+    }
+    let Some(before) = seen(dir, session) else {
+        return hook_start(dir, session, project, now);
+    };
+    let scopes = scopes_of(session, project);
+    let ids = users_ids(notes.as_slice(), scopes.as_slice());
+    if ids == before.ids {
+        return String::new();
+    }
+    let mut gone: Vec<u64> = Vec::new();
+    for &id in before.ids.iter() {
+        if !ids.contains(&id) {
+            gone.push(id);
+        }
+    }
+    let mut fresh: Vec<Note> = Vec::new();
+    for note in notes {
+        if note.head.trust.is_user() && !before.ids.contains(&note.head.id) {
+            fresh.push(note);
+        }
+    }
+    let out = news(fresh.as_slice(), gone.as_slice(), scopes.as_slice(), now, HOOK_BUDGET, Label::Changed);
+    mark(dir, session, project, ids, now);
+    out
+}
+
+/// Before a tool call, whose description is `input`: the user's rules whose
+/// trigger fits it, in the form that Claude Code takes. It never blocks.
+#[unconfined]
+pub fn hook_tool(dir: &str, session: &str, project: &str, input: &str, now: u64) -> String {
+    let Ok(rules) = read_rules(dir) else {
+        return String::new();
+    };
+    let Some(call) = call_text(input) else {
+        return String::new();
+    };
+    let mut fits: Vec<Note> = Vec::new();
+    for note in rules.notes {
+        if fires(&note, call.as_str()) {
+            fits.push(note);
+        }
+    }
+    let scopes = scopes_of(session, project);
+    let text = news(fits.as_slice(), &[], scopes.as_slice(), now, HOOK_BUDGET, Label::Applies);
+    if text.is_empty() { text } else { tool_answer(text.as_str()) }
+}

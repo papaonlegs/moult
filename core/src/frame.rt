@@ -1,0 +1,53 @@
+//! The data frame: stored text between two fences that it can't close.
+
+/// The fence character, a backtick.
+pub const FENCE: u8 = 96;
+
+/// The longest run of the fence character in a text.
+fn longest(bytes: &[u8]) -> usize
+    ensures { result ≡ specs.longest_run specs.tick bytes.now }
+    ensures short { result ≤ length bytes.now }
+{
+    let mut run: usize = 0;
+    let mut best: usize = 0;
+    for &b in bytes {
+        if b == FENCE {
+            run += 1;
+            if run > best {
+                best = run;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    best
+}
+
+/// Adds a fence of `count` characters.
+fn push_fence(out: &mut String, count: usize)
+    ensures { out.new ≡ out.old ++ specs.copies count specs.tick }
+{
+    let mut left = count;
+    while left > 0 {
+        out.push_str("`");
+        left -= 1;
+    }
+}
+
+/// Adds a text in its frame: a line of fence characters, the text, and the
+/// same line again. The fence is three characters long, or one longer than
+/// the longest run of that character in the text, so nothing in the text
+/// closes the frame. The text is taken as it is: escape it first.
+pub fn push_framed(out: &mut String, text: &str)
+    ensures { out.new ≡ out.old ++ specs.framed text.now }
+    ensures closed { specs.NoRun (specs.fence text.now) specs.tick text.now }
+{
+    let longest = longest(text.as_bytes());
+    let count = if longest < 3 { 3 } else { longest + 1 };
+    push_fence(out, count);
+    out.push_str("\n");
+    out.push_str(text);
+    out.push_str("\n");
+    push_fence(out, count);
+    out.push_str("\n");
+}

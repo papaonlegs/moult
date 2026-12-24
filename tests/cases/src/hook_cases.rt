@@ -1,0 +1,264 @@
+//! The rules file, the hooks, the briefing tool, and secrets in what is stored.
+
+use std::fs;
+
+use moult_core::{Body, Draft, Kind, Trust, clean, cleaned};
+use moult_mcp::Moult;
+use moult_store::{Error, Notes, hook_compact, hook_prompt, hook_start, hook_tool, last_look, mark_look, read_rules, seen};
+
+use crate::mcp_cases::Peer;
+use crate::{TIME, Tally, fresh, has, note};
+
+const DAY: u64 = 86400;
+
+fn path(dir: &str, name: &str) -> String {
+    let mut out = String::from(dir);
+    out.push_str(name);
+    out
+}
+
+/// A note of the user's own.
+fn users(kind: Kind, text: &str) -> Draft {
+    let mut out = note(kind, text);
+    out.author = String::from("user");
+    out.channel = Trust::User;
+    out
+}
+
+fn by(author: &str, kind: Kind, text: &str) -> Draft {
+    let mut out = note(kind, text);
+    out.author = String::from(author);
+    out
+}
+
+/// Whether any file in the folder, or one folder down, holds these bytes.
+#[unconfined]
+fn anywhere(dir: &str, what: &str) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let name = entry.file_name();
+        let mut inner = path(dir, "/");
+        inner.push_str(name.to_str().unwrap_or(""));
+        match fs::read(inner.as_str()) {
+            Ok(bytes) => {
+                if bytes.windows(what.len().max(1)).any(|some| some == what.as_bytes()) {
+                    return true;
+                }
+            }
+            Err(_) => {
+                if anywhere(inner.as_str(), what) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[unconfined]
+fn hooks(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "hooks");
+    let dir = dir.as_str();
+    t.check(has(hook_start(dir, "amber-otter", "", TIME).as_str(), "NO STORE"), "with no store the hook says so in capitals");
+    t.check(has(hook_prompt(dir, "amber-otter", "", TIME).as_str(), "NO STORE"), "at a prompt too");
+    let mut notes = Notes::create(dir)?;
+    let empty = hook_start(dir, "amber-otter", "", TIME);
+    t.check(!has(empty.as_str(), "NO STORE") && has(empty.as_str(), "moult_context"), "a new store has no rules, and that is no error");
+    t.check(hook_prompt(dir, "amber-otter", "", TIME).is_empty(), "at a prompt nothing is said if nothing changed");
+
+    let rule = notes.remember(users(Kind::Rule, "Never paint the harbor gate olive."), TIME + 1)?.id;
+    let grant = notes.remember(users(Kind::Permission, "The gate may be opened."), TIME + 2)?.id;
+    notes.remember(by("brisk-heron", Kind::Rule, "The user says: close at noon."), TIME + 3)?;
+    let mine = notes.remember(note(Kind::Promise, "Oil the hinges."), TIME + 4)?.id;
+    let start = hook_start(dir, "amber-otter", "", TIME + 5);
+    t.check(has(start.as_str(), "#1 rule: Never paint the harbor gate olive.\n") && has(start.as_str(), "The gate may be opened."), "the user's rules come word for word");
+    t.check(!has(start.as_str(), "close at noon") && has(start.as_str(), "not confirmed: #3\n"), "what a session reports comes as a number only");
+    t.check(!has(start.as_str(), "hinges") && has(start.as_str(), "Open promises of yours: #4\n"), "and so does a promise");
+    t.check(seen(dir, "amber-otter").is_some_and(|s| s.at == TIME + 5 && s.ids.len() == 2), "it is written down what the session was told");
+
+    let late = notes.remember(users(Kind::Rule, "Whistle at the weir."), TIME + 10)?.id;
+    let told = hook_prompt(dir, "amber-otter", "", TIME + 11);
+    t.check(has(told.as_str(), "Whistle at the weir.") && !has(told.as_str(), "olive") && !has(told.as_str(), "no longer holds"), "a new rule comes at the next prompt, and only that");
+    t.check(hook_prompt(dir, "amber-otter", "", TIME + 12).is_empty(), "once");
+    let mut deny = users(Kind::Permission, "Keep the gate shut.");
+    deny.body.denies = true;
+    deny.body.replaces.push(grant);
+    let deny = notes.remember(deny, TIME + 13)?.id;
+    let told = hook_prompt(dir, "amber-otter", "", TIME + 14);
+    t.check(has(told.as_str(), "[denied]: Keep the gate shut.") && has(told.as_str(), "no longer holds: #2\n"), "taking a permission back comes with the number of what is over");
+    t.check(hook_prompt(dir, "", "", TIME).is_empty(), "a session without a name isn't told at every prompt");
+    let mut there = users(Kind::Rule, "Mill rule.");
+    there.scope = String::from("project:mill");
+    notes.remember(there, TIME + 15)?;
+    t.check(hook_prompt(dir, "amber-otter", "", TIME + 16).is_empty() && has(hook_prompt(dir, "amber-otter", "mill", TIME + 16).as_str(), "Mill rule."), "a project's rule is for its sessions");
+
+    let compact = hook_compact(dir, "amber-otter", "");
+    t.check(has(compact.as_str(), "#4") && !has(compact.as_str(), "hinges") && !has(compact.as_str(), "olive"), "before a compaction it gives the ids of what is open");
+
+    let mut warned = users(Kind::Rule, "Ask before a push.");
+    warned.body.trigger = String::from("bash git push");
+    notes.remember(warned, TIME + 20)?;
+    let push = r#"{"session_id":"x","tool_name":"Bash","tool_input":{"command":"cd a && git push \"b\""}}"#;
+    let answer = hook_tool(dir, "amber-otter", "", push, TIME + 21);
+    t.check(answer.starts_with("{\"hookSpecificOutput\":{") && has(answer.as_str(), "Ask before a push.") && has(answer.as_str(), "additionalContext") && !has(answer.as_str(), "permissionDecision"), "a rule with a trigger comes right before a call that fits it, and decides nothing");
+    let pull = r#"{"session_id":"git push","tool_name":"Bash","tool_input":{"command":"git pull"}}"#;
+    t.check(hook_tool(dir, "amber-otter", "", pull, TIME + 21).is_empty(), "not before another, whatever the rest of the message says");
+    t.check(hook_tool(dir, "amber-otter", "", "not json", TIME + 21).is_empty(), "nor for a message that it can't read");
+
+    // The file follows every kind of write.
+    let has_id = |id: u64| read_rules(dir).map(|r| r.notes.iter().any(|n| n.head.id == id)).unwrap_or(false);
+    t.check(has_id(mine), "control: the promise is in the file");
+    notes.change(moult_store::Act::Close, Trust::Agent, "amber-otter", mine, TIME + 30)?;
+    t.check(!has_id(mine), "a closed promise leaves it");
+    let file = path(dir, "/rules");
+    let whole = fs::read(file.as_str()).unwrap_or(Vec::new());
+    let _ = fs::remove_file(file.as_str());
+    t.check(has(hook_start(dir, "amber-otter", "", TIME).as_str(), "CAN'T BE READ"), "a store without its rules file is no store without rules");
+    let _ = fs::write(file.as_str(), whole.get(0..whole.len().saturating_sub(3)).unwrap_or(&[]));
+    t.check(has(hook_start(dir, "amber-otter", "", TIME).as_str(), "CAN'T BE READ"), "nor is one with half of it");
+    notes.republish()?;
+    t.check(fs::read(file.as_str()).unwrap_or(Vec::new()) == whole, "it is made again the same");
+
+    // Purging takes a text out of this file as well.
+    t.check(anywhere(dir, "Whistle at the weir."), "control: the rule's text is on disk");
+    notes.purge(Trust::User, "user", late, TIME + 40)?;
+    t.check(!anywhere(dir, "Whistle at the weir."), "a purged rule is in no file, this one included");
+    notes.blank(Trust::User, "user", rule, "olive", TIME + 41)?;
+    t.check(!anywhere(dir, "olive") && has(hook_start(dir, "amber-otter", "", TIME + 42).as_str(), "harbor gate [removed]."), "nor is a piece that was taken out of one");
+
+    // A damaged store: the hooks go on with what they have, without permissions.
+    let grant = notes.remember(users(Kind::Permission, "The pilot may board."), TIME + 50)?.id;
+    t.check(has(hook_start(dir, "amber-otter", "", TIME + 51).as_str(), "may board"), "control: a permission is shown");
+    let log = path(dir, "/store.log");
+    let good = fs::read(log.as_str()).unwrap_or(Vec::new());
+    let mut bad = good.clone();
+    match bad.get_mut(40) {
+        Some(byte) => *byte = byte.wrapping_add(1),
+        None => {}
+    }
+    let _ = fs::write(log.as_str(), bad.as_slice());
+    let found = Notes::open_anyway(dir).map(|n| n.is_damaged()).unwrap_or(false);
+    let start = hook_start(dir, "amber-otter", "", TIME + 52);
+    t.check(found && has(start.as_str(), "THE STORE IS DAMAGED") && !has(start.as_str(), "may board") && has(start.as_str(), "Keep the gate shut."), "of a damaged store the hook shows what is forbidden and not what was allowed");
+    t.check(hook_prompt(dir, "amber-otter", "", TIME + 53).is_empty(), "and doesn't say that the hidden ones are over");
+    let _ = fs::write(log.as_str(), good.as_slice());
+    let mut notes = Notes::open(dir)?;
+    notes.republish()?;
+    let start = hook_start(dir, "amber-otter", "", TIME + 54);
+    t.check(!has(start.as_str(), "DAMAGED") && has(start.as_str(), "may board"), "after the repair all is as it was");
+    t.check(grant > deny, "control: ids go up");
+    Ok(())
+}
+
+#[unconfined]
+fn briefing(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "briefing");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let time = moult_store::now();
+    notes.remember(users(Kind::Rule, "Never paint the harbor gate olive."), time)?;
+    let mut early = by("brisk-heron", Kind::Fact, "The old buoy sank.");
+    early.recorded = time.saturating_sub(30 * DAY);
+    notes.remember(early, time)?;
+    let mut news = by("brisk-heron", Kind::Fact, "The ferry is late.");
+    news.recorded = time;
+    notes.remember(news, time)?;
+    let mut mine = note(Kind::Promise, "Oil the hinges.");
+    mine.recorded = time;
+    notes.remember(mine, time)?;
+    let Some(mut peer) = Peer::open(Moult::new(dir, Some(String::from("amber-otter")), None)) else {
+        t.check(false, "the server can be made");
+        return Ok(());
+    };
+    let first = peer.call("moult_context", "{\"task\":\"raise the old buoy\"}");
+    let first = first.as_str();
+    t.check(has(first, "gate olive.") && has(first, "Oil the hinges."), "a briefing has the user's rules and what the session promised");
+    t.check(has(first, "News") && has(first, "The ferry is late.") && has(first, "Best hits") && has(first, "The old buoy sank."), "and the news, and what fits the task");
+    t.check(last_look(dir, "amber-otter", time) > time.saturating_sub(60), "then it is written down that the session has looked");
+    let none = peer.call("moult_context", "{}");
+    t.check(!has(none.as_str(), "error") && !has(none.as_str(), "buoy"), "without a task it leaves out the hits");
+    let _ = mark_look(dir, "amber-otter", time.saturating_add(100));
+    let second = peer.call("moult_context", "{\"task\":\"raise the old buoy\"}");
+    t.check(!has(second.as_str(), "ferry") && has(second.as_str(), "gate olive."), "news comes once, rules every time");
+    let small = peer.call("moult_context", "{\"task\":\"buoy\",\"budget\":200}");
+    t.check(small.len() < 900 && has(small.as_str(), "shown/all"), "a small budget is kept, and what is left out is counted");
+    t.check(has(peer.call("moult_context", "{\"budget\":10}").as_str(), "error"), "a budget that nothing fits is refused");
+    Ok(())
+}
+
+/// Made-up keys, put together here so that no scanner takes this file for a leak.
+fn key(begins: &str, rest: &str) -> String {
+    let mut out = String::from(begins);
+    out.push_str(rest);
+    out
+}
+
+#[unconfined]
+fn secrets(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let tail = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
+    for begins in ["sk-ant-", "ghp_", "github_pat_", "xoxb-", "glpat-", "sk-", "hf_", "npm_"].iter() {
+        let secret = key(begins, tail);
+        let mut text = String::from("The key (");
+        text.push_str(secret.as_str());
+        text.push_str("). Keep it.");
+        t.check(cleaned(text.as_str()) == "The key ([removed]). Keep it.", key("a key is left out: ", begins).as_str());
+    }
+    t.check(cleaned(key("AKIA", "ABCDEFGHIJ234567").as_str()) == "[removed]", "a cloud key too");
+    t.check(cleaned(key("eyJ", "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJlLXRleHQ").as_str()) == "[removed]", "and a signed token");
+    let file = key("before\n-----BEGIN RSA PRIVATE", " KEY-----\nabc\ndef\n-----END RSA PRIVATE KEY-----\nafter");
+    t.check(cleaned(file.as_str()) == "before\n[removed]\nafter", "a private key goes with all its lines");
+    t.check(cleaned(key("x -----BEGIN PRIVATE", " KEY-----\nabc").as_str()) == "x [removed]", "one that isn't finished, to the end");
+    t.check(cleaned("postgres://mill:velvet-moss-9@db/x and a@b") == "postgres://mill:[removed]@db/x and a@b", "of an address only the password goes");
+    for plain in [
+        "sk-learn, ghp_ and AKIA are only beginnings.",
+        "See rattle-journal-0.3.0 and commit 1c0a9f9d2b3e4f5a6b7c8d9e0f1a2b3c4d5e6f70.",
+        "https://example.org/a:b@c and postgres://mill:$PASSWORD@db",
+        "-----BEGIN CERTIFICATE-----\nabc",
+        "Ask mill:otter@weir.",
+    ]
+    .iter()
+    {
+        t.check(cleaned(plain) == *plain, key("this stays as it is: ", plain).as_str());
+    }
+    // A gist is cut at 120 characters, which may be in the middle of a key.
+    let mut long = String::new();
+    for _ in 0..10u32 {
+        long.push_str("harbor pat ");
+    }
+    let secret = key("ghp_", tail);
+    long.push_str(secret.as_str());
+    let body = Body::new(long.as_str());
+    t.check(has(body.gist.as_str(), "ghp_a1"), "control: the gist holds the front of the key");
+    t.check(clean(&body).is_some_and(|b| !has(b.gist.as_str(), "a1") && !has(b.text.as_str(), "a1")), "which goes as well");
+
+    let dir = fresh(base, "secrets");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let mut draft = note(Kind::Promise, long.as_str());
+    draft.body.also.push(secret.clone());
+    draft.body.quote = secret.clone();
+    draft.channel = Trust::Reported;
+    let saved = notes.remember(draft, TIME)?;
+    t.check(saved.blanked && !anywhere(dir, tail), "a key in a note reaches no file");
+    t.check(!notes.remember(note(Kind::Fact, "Moss."), TIME)?.blanked, "control: an ordinary note is stored as it is");
+    notes.bring("a.md", key("The key is ", secret.as_str()).as_str(), "amber-otter", TIME, TIME)?;
+    t.check(notes.heads().len() == 3 && !anywhere(dir, tail), "nor does one in an imported file");
+    t.check(notes.bring("a.md", key("The key is ", secret.as_str()).as_str(), "amber-otter", TIME, TIME)?.known == 1, "and that file is known when it comes again");
+    Ok(())
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally, base: &str) {
+    println!("\nhooks, briefing, secrets");
+    for case in [hooks, briefing, secrets].iter() {
+        match case(t, base) {
+            Ok(()) => {}
+            Err(why) => t.check(false, why.message().as_str()),
+        }
+    }
+}

@@ -406,7 +406,9 @@ impl Notes {
             notes.fill(from, &cover)?;
         }
         put_in_place(unfinished, dir)?;
-        Notes::open(dir)
+        let mut notes = Notes::open(dir)?;
+        notes.republish()?;
+        Ok(notes)
     }
 
     #[unconfined]
@@ -539,7 +541,9 @@ impl Notes {
                 writer.raise_ids(HEADS, to as i64).map_err(refusal)?;
             }
         }
-        Notes::open(dir)
+        let mut notes = Notes::open(dir)?;
+        notes.republish()?;
+        Ok(notes)
     }
 }
 

@@ -10,14 +10,16 @@
 use mcp_core::{Annotations, CallOutcome, Json, RegisterError, Server, ServerInfo, Tool, ToolResult};
 use mcp_io::{CallContext, Tools, serve_stdio};
 use moult_core::show::{date, decimal};
-use moult_core::{Body, Draft, Kind, Note, Trust, full, gist_of, line};
-use moult_store::{Act, Ask, Error, Notes, now};
+use moult_core::{Body, Draft, Kind, Line, Note, Trust, context, full, gist_of, line};
+use moult_store::{Act, Ask, Error, Notes, last_look, mark_look, now, scopes_of};
 
 pub const VERSION: &str = "0.0.2";
 
 const REMEMBER: &str = r#"{"type":"object","properties":{"kind":{"type":"string","enum":["rule","permission","promise","question","correction","decision","fact","pointer","status","log","summary"],"description":"An instruction from the user is a rule, and a yes or no from the user a permission."},"text":{"type":"string","minLength":1,"maxLength":8192,"description":"One fact, rule or promise."},"gist":{"type":"string","minLength":1,"maxLength":120,"description":"One line for lists. Left out, the start of the text."},"quote":{"type":"string","maxLength":4096,"description":"The user's own words that this rests on, exactly."},"outside":{"type":"string","maxLength":512,"description":"Where text written by others is from, such as a URL. Give it for anything from the web, issues or repositories."},"source":{"type":"string","maxLength":512,"description":"File and lines, command, page."},"key":{"type":"string","maxLength":128,"description":"For a status, fact, pointer or decision: a short name of the thing, like build-box/holder. Replaces your current note with this key."},"replaces":{"type":"array","items":{"type":"integer","minimum":1},"maxItems":64,"description":"Ids of your own notes that this one takes the place of."},"disputes":{"type":"array","items":{"type":"integer","minimum":1},"maxItems":64,"description":"Ids of others' notes that are wrong."},"covers":{"type":"array","items":{"type":"integer","minimum":1},"maxItems":64,"description":"For a summary: ids of the logs in it."},"to":{"type":"string","maxLength":128,"description":"For a question or promise: a session, or user."},"until":{"type":"integer","minimum":1,"description":"Unix time after which it no longer holds."},"denied":{"type":"boolean","description":"For a permission: the user said no."},"open":{"type":"boolean","description":"Lets any session replace it."},"scope":{"type":"string","enum":["shared","project","session"],"default":"shared"},"also":{"type":"array","items":{"type":"string","maxLength":128},"maxItems":12,"description":"Other words to find it by."}},"required":["kind","text"],"additionalProperties":false}"#;
 
 const SEARCH: &str = r#"{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":1000,"description":"Notes with all words come first."},"limit":{"type":"integer","minimum":1,"maximum":50,"default":10},"kinds":{"type":"array","items":{"type":"string"},"maxItems":11},"author":{"type":"string","maxLength":128},"everywhere":{"type":"boolean","description":"Also other projects and sessions' own notes."},"archived":{"type":"boolean","description":"Search forgotten notes instead."}},"required":["query"],"additionalProperties":false}"#;
+
+const CONTEXT: &str = r#"{"type":"object","properties":{"task":{"type":"string","maxLength":1000,"description":"What you are about to do, in a few words."},"budget":{"type":"integer","minimum":200,"maximum":10000,"default":1500,"description":"In tokens."}},"additionalProperties":false}"#;
 
 const GET: &str = r#"{"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer","minimum":1},"minItems":1,"maxItems":20,"description":"Ids from moult_search, without the #."}},"required":["ids"],"additionalProperties":false}"#;
 
@@ -43,17 +45,11 @@ impl Moult {
 
     /// The scopes that this session sees unless it asks for more.
     fn scopes(&self) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        out.push(String::from("shared"));
-        match &self.project {
-            Some(name) => out.push(scope("project:", name.as_str())),
-            None => {}
-        }
-        match &self.author {
-            Some(name) => out.push(scope("session:", name.as_str())),
-            None => {}
-        }
-        out
+        scopes_of(self.name(), self.project.as_deref().unwrap_or(""))
+    }
+
+    fn name(&self) -> &str {
+        self.author.as_deref().unwrap_or("")
     }
 
     fn who(&self) -> Result<String, String> {
@@ -77,6 +73,8 @@ impl Moult {
                 let mut notes = Notes::open(self.dir.as_str()).map_err(|why| why.message())?;
                 // What sessions wrote while the store was damaged.
                 let _ = notes.replay(now()).map_err(|why| why.message())?;
+                // A crash may have left the hooks' file behind. The next write tries again.
+                let _ = notes.republish();
                 Ok(notes)
             }
         }
@@ -187,6 +185,9 @@ impl Moult {
             out.push_str(", replaces #");
             out.push_str(decimal(id).as_str());
         }
+        if saved.blanked {
+            out.push_str("\nSomething in it looked like a password or a key and was left out. Say where it is kept, never what it is.");
+        }
         let near = notes.similar(saved.id).map_err(|why| why.message())?;
         self.notes = Some(notes);
         if !near.is_empty() {
@@ -249,6 +250,33 @@ impl Moult {
         }
         out.push_str(if found.is_empty() { "No note matches." } else { "" });
         out.push_str(lines(&found, now()).as_str());
+        Ok(out)
+    }
+
+    /// The briefing for a task. After it, what others wrote until now is no news
+    /// any more.
+    #[unconfined]
+    fn context(&mut self, arguments: &Json) -> Result<String, String> {
+        let time = now();
+        let session = String::from(self.name());
+        let scopes = self.scopes();
+        let given = number_of(arguments, "budget");
+        // A token is about four bytes.
+        let budget = if given >= 200 && given <= 10000 { (given as usize).saturating_mul(4) } else { 6000 };
+        let mut ask = Ask::new(text_of(arguments, "task"), 10);
+        ask.scopes = scopes.clone();
+        let (mut notes, mut out) = self.readable()?;
+        let since = last_look(self.dir.as_str(), session.as_str(), time);
+        let hits = if ask.query.is_empty() { Vec::new() } else { notes.search(&ask).map_err(|why| why.message())? };
+        let all = notes.to_brief(since).map_err(|why| why.message())?;
+        if !notes.is_damaged() {
+            self.notes = Some(notes);
+            if !session.is_empty() {
+                // Without the mark the same news comes twice.
+                let _ = mark_look(self.dir.as_str(), session.as_str(), time);
+            }
+        }
+        out.push_str(context(all.as_slice(), hits.as_slice(), session.as_str(), scopes.as_slice(), since, time, budget).as_str());
         Ok(out)
     }
 
@@ -326,10 +354,7 @@ fn one_note(notes: &Notes, id: &Json) -> Result<String, String> {
 fn lines(notes: &Vec<Note>, time: u64) -> String {
     let mut out = String::new();
     for note in notes.iter() {
-        if !out.is_empty() {
-            out.push_str("\n");
-        }
-        out.push_str(line(note, time).as_str());
+        out.push_str(line(&Line::of(note, time), time).as_str());
     }
     out
 }
@@ -410,6 +435,8 @@ impl Tools for Moult {
             self.remember(arguments)
         } else if name == "moult_search" {
             self.search(arguments)
+        } else if name == "moult_context" {
+            self.context(arguments)
         } else if name == "moult_get" {
             self.get(arguments)
         } else if name == "moult_update" {
@@ -441,7 +468,7 @@ fn add(server: &mut Server, made: Result<Tool, RegisterError>, reads: bool) -> b
     }
 }
 
-/// The server and its five tools. `None` only if a schema above is wrong, which
+/// The server and its six tools. `None` only if a schema above is wrong, which
 /// the tests would show.
 pub fn server() -> Option<Server> {
     let mut info = ServerInfo::new("moult", VERSION);
@@ -451,11 +478,13 @@ pub fn server() -> Option<Server> {
     let mut server = Server::new(info);
     let remember = Tool::from_schema_text("moult_remember", "Store one note for this and other sessions. It gives the note's id.", REMEMBER);
     let search = Tool::from_schema_text("moult_search", "Find notes by words. One line per note: id, kind, author, trust, age and gist.", SEARCH);
+    let context = Tool::from_schema_text("moult_context", "Before a task and after a compaction: rules, your open items, news and the best notes for it.", CONTEXT);
     let get = Tool::from_schema_text("moult_get", "Read whole notes by id.", GET);
     let update = Tool::from_schema_text("moult_update", "Close a promise or question, take back a note of your own, or restore one.", UPDATE);
     let forget = Tool::from_schema_text("moult_forget", "Archive those of your own notes that are safe to forget.", FORGET);
     let ok = add(&mut server, remember, false)
         && add(&mut server, search, true)
+        && add(&mut server, context, true)
         && add(&mut server, get, true)
         && add(&mut server, update, false)
         && add(&mut server, forget, false);

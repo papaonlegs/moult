@@ -1,5 +1,5 @@
 //! Moult's pure core: records and their bytes, who may change what, what may be
-//! forgotten, and which records a query finds.
+//! forgotten, which records a query finds, and what a session is shown.
 //!
 //! No function here does IO, and every one is `#[total]`: for any input it
 //! returns, without a panic, an overflow, an index out of range or a cast that
@@ -10,29 +10,36 @@
 #![total]
 
 pub mod bring;
+pub mod brief;
 pub mod bytes;
 pub mod clock;
 pub mod decide;
 pub mod draft;
 pub mod forget;
+pub mod frame;
 pub mod head;
+pub mod hook;
 pub mod moves;
 pub mod names;
 pub mod page;
 pub mod record;
+pub mod secret;
 pub mod seek;
 pub mod show;
 
 pub use bring::{Piece, brought, known_by, pieces};
+pub use brief::{CLASSES, CONTEXT_LEAST, Chosen, Class, IDS_NAMED, Item, choose, class_of, context, counts_line};
 pub use bytes::{decode_body, decode_head, encode_body, encode_head};
 pub use clock::Clock;
 pub use decide::{Answer, Why, decide, find, may_change};
 pub use draft::{Draft, Note, channel_of, check, head_of};
 pub use forget::{CLOSED_STAYS, LOG_STAYS, LORE_STAYS, STATUS_STAYS, forget, may_leave, old, plan, protected};
+pub use frame::{FENCE, push_framed};
 pub use head::{
     Head, Name, Origin, Place, Trust, Writer, closes, current, is_current, is_here, is_knowledge, is_lore, is_obligation,
     is_restriction, knowledge, obligations,
 };
+pub use hook::{HOOK_BUDGET, HOOK_CAP, IDS_ON_A_LINE, Label, Part, Words, call_text, fires, hook, hook_parts, news, news_parts, open_items, print, tool_answer, users_ids};
 pub use moves::{accept, archive, close, purge, restore, sign, withdraw};
 pub use names::Names;
 pub use page::{Cover, Entry, page_cover, page_entry, read_cover, read_page};
@@ -40,8 +47,9 @@ pub use record::{
     Body, KINDS, Kind, MAX_ALSO, MAX_GIST_CHARS, MAX_LINE_BYTES, MAX_LINKS, MAX_NAME_BYTES, MAX_QUOTE_BYTES, MAX_TEXT_BYTES,
     REMOVED, Refusal, USER, gist_of, without,
 };
+pub use secret::{clean, cleaned};
 pub use seek::{Among, Finder};
-pub use show::{age, full, line};
+pub use show::{Line, age, full, is_expired, is_past, line, lines, safe};
 
 /// The number a store carries to say how its records are laid out.
 pub const FORMAT: u64 = 2;

@@ -1,0 +1,504 @@
+//! What a hook prints when a session starts. A model reads it as a note from
+//! the system, so the only stored text in it is that of records which the
+//! user confirmed. Of everything else it gives numbers.
+
+use crate::brief::{Chosen, Class, Item, choose, in_reach};
+use coilson::{Json, read, write};
+
+use crate::draft::Note;
+use crate::head::{Origin, is_current, is_restriction};
+use crate::record::{Body, Kind};
+use crate::show::{decimal, is_expired, push_safe};
+
+/// The whole text of a hook is never longer than this, in bytes.
+pub const HOOK_CAP: usize = 10000;
+/// What a hook is given if nobody says otherwise.
+pub const HOOK_BUDGET: usize = 6000;
+/// How many ids one line names before it only counts.
+pub const IDS_ON_A_LINE: usize = 12;
+/// Room for the line that says which of the user's records don't fit.
+const LEFT_OUT_ROOM: usize = 420;
+
+/// The hook's own words.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Label {
+    FromUser,
+    Hash,
+    Space,
+    Colon,
+    LineEnd,
+    ARule,
+    APermission,
+    ACorrection,
+    ANote,
+    IsExpired,
+    IsDenied,
+    NotShown,
+    YourPromises,
+    YourQuestions,
+    ToYou,
+    YouReported,
+    OthersReported,
+    YourImports,
+    AndMore,
+    InAll,
+    Call,
+    NoLonger,
+    Changed,
+    Applies,
+}
+
+impl Label {
+    pub fn text(self) -> &'static str {
+        match self {
+            Label::FromUser => "The user's rules and permissions, word for word:\n",
+            Label::Hash => "#",
+            Label::Space => " ",
+            Label::Colon => ": ",
+            Label::LineEnd => "\n",
+            Label::ARule => "rule",
+            Label::APermission => "permission",
+            Label::ACorrection => "correction",
+            Label::ANote => "note",
+            Label::IsExpired => " [expired]",
+            Label::IsDenied => " [denied]",
+            Label::NotShown => "Records of the user's that are not shown here, for want of room:",
+            Label::YourPromises => "Open promises of yours:",
+            Label::YourQuestions => "Open questions of yours:",
+            Label::ToYou => "Questions put to you:",
+            Label::YouReported => "Rules, permissions and corrections that you reported, not confirmed:",
+            Label::OthersReported => "Reported by other sessions, not confirmed:",
+            Label::YourImports => "Imports of yours that wait for a signature:",
+            Label::AndMore => " and more, ",
+            Label::InAll => " in all",
+            Label::NoLonger => "Of what the user had said, this no longer holds:",
+            Label::Changed => "That changed since this session was last told. The rest still holds.\n",
+            Label::Applies => "These apply to the call that is about to run.\n",
+            Label::Call => "Call moult_context with your task: it gives these in full, the news and the best hits.\n",
+        }
+    }
+}
+
+/// The text of a record that the user confirmed. Its fields are private and
+/// only `Words::of` makes one.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Words {
+    id: u64,
+    text: String,
+}
+
+impl Words {
+    /// The words of a record, if it has the user's trust, is current and
+    /// still has its text.
+    pub fn of(note: &Note) -> Option<Words>
+        ensures { specs.WhenSome result (specs.Says note.now) }
+    {
+        if !note.head.trust.is_user() {
+            return None;
+        }
+        if !is_current(&note.head) {
+            return None;
+        }
+        match &note.body {
+            Some(body) => Some(Words { id: note.head.id, text: body.text.clone() }),
+            None => None,
+        }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn text(&self) -> &str {
+        self.text.as_str()
+    }
+}
+
+/// A piece of what a hook prints: words of its own, a number, or the words
+/// of a record that the user confirmed.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub enum Part {
+    Fixed(Label),
+    Number(u64),
+    Said(Words),
+}
+
+fn fixed(out: &mut Vec<Part>, label: Label)
+    ensures { specs.words_of out.new ≡ specs.words_of out.old }
+{
+    out.push(Part::Fixed(label));
+}
+
+fn number(out: &mut Vec<Part>, n: u64)
+    ensures { specs.words_of out.new ≡ specs.words_of out.old }
+{
+    out.push(Part::Number(n));
+}
+
+fn said(out: &mut Vec<Part>, words: Words)
+    ensures { specs.words_of out.new ≡ specs.words_of out.old ++ [ words ] }
+{
+    out.push(Part::Said(words));
+}
+
+fn kind_label(kind: Kind) -> Label {
+    match kind {
+        Kind::Rule => Label::ARule,
+        Kind::Permission => Label::APermission,
+        Kind::Correction => Label::ACorrection,
+        Kind::Promise => Label::ANote,
+        Kind::Question => Label::ANote,
+        Kind::Decision => Label::ANote,
+        Kind::Fact => Label::ANote,
+        Kind::Pointer => Label::ANote,
+        Kind::Status => Label::ANote,
+        Kind::Log => Label::ANote,
+        Kind::Summary => Label::ANote,
+    }
+}
+
+/// One record of the user's: its number, what it is, its marks, its words.
+fn entry(out: &mut Vec<Part>, words: Words, kind: Kind, expired: bool, denied: bool)
+    ensures { specs.words_of out.new ≡ specs.words_of out.old ++ [ words ] }
+{
+    fixed(out, Label::Hash);
+    number(out, words.id);
+    fixed(out, Label::Space);
+    fixed(out, kind_label(kind));
+    if expired {
+        fixed(out, Label::IsExpired);
+    }
+    if denied {
+        fixed(out, Label::IsDenied);
+    }
+    fixed(out, Label::Colon);
+    said(out, words);
+    fixed(out, Label::LineEnd);
+}
+
+/// A line of ids: at most `IDS_ON_A_LINE` of them, and then how many there
+/// are. Nothing if there is none.
+fn add_ids(out: &mut Vec<Part>, label: Label, ids: &[u64])
+    ensures { specs.words_of out.new ≡ specs.words_of out.old }
+{
+    if ids.is_empty() {
+        return;
+    }
+    fixed(out, label);
+    let mut named: usize = 0;
+    for &id in ids {
+        if named < IDS_ON_A_LINE {
+            fixed(out, Label::Space);
+            fixed(out, Label::Hash);
+            number(out, id);
+            named += 1;
+        }
+    }
+    if named < ids.len() {
+        fixed(out, Label::AndMore);
+        number(out, ids.len() as u64);
+        fixed(out, Label::InAll);
+    }
+    fixed(out, Label::LineEnd);
+}
+
+fn is_denied(body: &Option<Body>) -> bool {
+    match body {
+        Some(body) => body.denies,
+        None => false,
+    }
+}
+
+/// Whether a record is one of the user's that the hook gives word for word:
+/// a rule, a permission or a correction in the session's reach.
+fn is_users(note: &Note, scopes: &[String]) -> bool {
+    is_restriction(note.head.kind) && in_reach(note, scopes)
+}
+
+fn ids_where(notes: &[Note], me: &str, scopes: &[String], which: u8) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for note in notes {
+        let head = &note.head;
+        if is_current(head) && in_reach(note, scopes) {
+            let mine = note.author.as_str() == me;
+            let wanted = match which {
+                0 => mine && head.kind == Kind::Promise,
+                1 => mine && head.kind == Kind::Question,
+                2 => !mine && head.kind == Kind::Question && note.to.as_str() == me,
+                3 => mine && is_restriction(head.kind) && !head.trust.is_user(),
+                4 => !mine && is_restriction(head.kind) && !head.trust.is_user(),
+                _ => mine && head.origin == Origin::Imported { signed: false },
+            };
+            if wanted {
+                out.push(head.id);
+            }
+        }
+    }
+    out
+}
+
+/// The lines of numbers, and the line that says what to call.
+fn add_rest(out: &mut Vec<Part>, notes: &[Note], me: &str, scopes: &[String])
+    ensures { specs.words_of out.new ≡ specs.words_of out.old }
+{
+    add_ids(out, Label::YourPromises, ids_where(notes, me, scopes, 0).as_slice());
+    add_ids(out, Label::YourQuestions, ids_where(notes, me, scopes, 1).as_slice());
+    add_ids(out, Label::ToYou, ids_where(notes, me, scopes, 2).as_slice());
+    add_ids(out, Label::YouReported, ids_where(notes, me, scopes, 3).as_slice());
+    add_ids(out, Label::OthersReported, ids_where(notes, me, scopes, 4).as_slice());
+    add_ids(out, Label::YourImports, ids_where(notes, me, scopes, 5).as_slice());
+    fixed(out, Label::Call);
+}
+
+/// The parts as text. The words of a record are escaped as they are written.
+pub fn print(parts: &[Part]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        match part {
+            Part::Fixed(label) => out.push_str(label.text()),
+            Part::Number(n) => out.push_str(decimal(*n).as_str()),
+            Part::Said(words) => push_safe(&mut out, words.text.as_str(), true),
+        }
+    }
+    out
+}
+
+/// The bytes that one record of the user's takes.
+fn entry_size(words: Words, kind: Kind, expired: bool, denied: bool) -> usize {
+    let mut parts: Vec<Part> = Vec::new();
+    entry(&mut parts, words, kind, expired, denied);
+    print(parts.as_slice()).len()
+}
+
+/// The user's records in the session's reach, each with the bytes it takes.
+fn users_items(notes: &[Note], scopes: &[String], now: u64) -> Vec<Item> {
+    let mut items: Vec<Item> = Vec::new();
+    for note in notes {
+        if is_users(note, scopes) {
+            match Words::of(note) {
+                Some(words) => {
+                    let size = entry_size(words, note.head.kind, is_expired(&note.body, now), is_denied(&note.body));
+                    items.push(Item { class: Class::Confirmed, id: note.head.id, size });
+                }
+                None => {}
+            }
+        }
+    }
+    items
+}
+
+fn rest_size(notes: &[Note], me: &str, scopes: &[String]) -> usize {
+    let mut parts: Vec<Part> = Vec::new();
+    add_rest(&mut parts, notes, me, scopes);
+    print(parts.as_slice()).len()
+}
+
+/// Which of the user's records the hook shows. All of them, if they fit
+/// beside the lines of numbers. If not, room is kept for the line that
+/// names those left out.
+fn users_choice(notes: &[Note], me: &str, scopes: &[String], now: u64, budget: usize) -> Chosen {
+    let items = users_items(notes, scopes, now);
+    let cap = if budget < HOOK_CAP { budget } else { HOOK_CAP };
+    let fixed = rest_size(notes, me, scopes).saturating_add(Label::FromUser.text().len());
+    let room = cap.saturating_sub(fixed);
+    let all = choose(items.as_slice(), room);
+    if all.left.is_empty() {
+        return all;
+    }
+    choose(items.as_slice(), room.saturating_sub(LEFT_OUT_ROOM))
+}
+
+fn id_at(items: &[Item], at: usize) -> Option<u64> {
+    match items.get(at) {
+        Some(item) => Some(item.id),
+        None => None,
+    }
+}
+
+fn is_id(next: Option<u64>, id: u64) -> bool {
+    match next {
+        Some(found) => found == id,
+        None => false,
+    }
+}
+
+/// Adds a record's number, marks and words, if it is one of the user's and
+/// the next one that is shown. Says whether it did.
+fn add_said(out: &mut Vec<Part>, note: &Note, scopes: &[String], now: u64, next: Option<u64>) -> bool
+    ensures { specs.Grown note.now (specs.words_of out.old) (specs.words_of out.new) }
+{
+    if !is_users(note, scopes) {
+        return false;
+    }
+    if !is_id(next, note.head.id) {
+        return false;
+    }
+    match Words::of(note) {
+        Some(words) => {
+            entry(out, words, note.head.kind, is_expired(&note.body, now), is_denied(&note.body));
+            true
+        }
+        None => false,
+    }
+}
+
+/// The parts for the user's records that are shown, in the order of the list.
+fn said_parts(notes: &[Note], scopes: &[String], now: u64, shown: &[Item]) -> Vec<Part>
+    ensures { specs.Each (specs.UsersOwn notes.now) (specs.words_of result) }
+{
+    let mut out: Vec<Part> = Vec::new();
+    if !shown.is_empty() {
+        fixed(&mut out, Label::FromUser);
+    }
+    let mut at: usize = 0;
+    for note in notes {
+        if add_said(&mut out, note, scopes, now, id_at(shown, at)) {
+            at = at.saturating_add(1);
+        }
+    }
+    out
+}
+
+fn ids_of(items: &[Item]) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for item in items {
+        out.push(item.id);
+    }
+    out
+}
+
+/// What the hook prints at the start of a session, as parts: the user's
+/// rules, permissions and corrections in the session's reach, word for word,
+/// as many as fit whole; a line that names those that don't; then, as
+/// numbers only, the session's open promises and questions, the questions put
+/// to it, what was reported and not confirmed, and its imports that wait for
+/// a signature; and a line that says to call `moult_context`. A record whose
+/// time is over is marked and not left out.
+pub fn hook_parts(notes: &[Note], me: &str, scopes: &[String], now: u64, budget: usize) -> Vec<Part>
+    ensures { specs.Each (specs.UsersOwn notes.now) (specs.words_of result) }
+{
+    let chosen = users_choice(notes, me, scopes, now, budget);
+    let mut out = said_parts(notes, scopes, now, chosen.shown.as_slice());
+    add_ids(&mut out, Label::NotShown, ids_of(chosen.left.as_slice()).as_slice());
+    add_rest(&mut out, notes, me, scopes);
+    out
+}
+
+/// The text of the hook, never longer than `HOOK_CAP` bytes. If it came out
+/// longer, what is printed says so and shows no record.
+pub fn hook(notes: &[Note], me: &str, scopes: &[String], now: u64, budget: usize) -> String
+    ensures { length result ≤ types.hook-HOOK_CAP }
+{
+    let parts = hook_parts(notes, me, scopes, now, budget);
+    let text = print(parts.as_slice());
+    if text.len() <= HOOK_CAP {
+        return text;
+    }
+    let short = String::from("MOULT: the briefing is over 10,000 bytes and is not shown. Call moult_context.\n");
+    if short.len() <= HOOK_CAP {
+        return short;
+    }
+    String::new()
+}
+
+/// Whether a record is a rule of the user's whose trigger fits a call: every
+/// word of the trigger stands somewhere in it, in capitals or not.
+pub fn fires(note: &Note, call: &str) -> bool {
+    if !note.head.trust.is_user() || !is_current(&note.head) {
+        return false;
+    }
+    let trigger = match &note.body {
+        Some(body) => body.trigger.to_lowercase(),
+        None => return false,
+    };
+    let call = call.to_lowercase();
+    let mut some = false;
+    for word in trigger.split_whitespace() {
+        if !call.contains(word) {
+            return false;
+        }
+        some = true;
+    }
+    some
+}
+
+/// Some records of the user's, word for word, as many as fit whole; a line
+/// that names those that don't; a line with the ids of what no longer holds;
+/// and `why` as the last line.
+pub fn news_parts(fresh: &[Note], gone: &[u64], scopes: &[String], now: u64, budget: usize, why: Label) -> Vec<Part>
+    ensures { specs.Each (specs.UsersOwn fresh.now) (specs.words_of result) }
+{
+    let items = users_items(fresh, scopes, now);
+    let cap = if budget < HOOK_CAP { budget } else { HOOK_CAP };
+    let taken = LEFT_OUT_ROOM.saturating_mul(2).saturating_add(Label::FromUser.text().len()).saturating_add(why.text().len());
+    let chosen = choose(items.as_slice(), cap.saturating_sub(taken));
+    let mut out = said_parts(fresh, scopes, now, chosen.shown.as_slice());
+    add_ids(&mut out, Label::NotShown, ids_of(chosen.left.as_slice()).as_slice());
+    add_ids(&mut out, Label::NoLonger, gone);
+    fixed(&mut out, why);
+    out
+}
+
+/// `news_parts` as text, or nothing if there is nothing to say.
+pub fn news(fresh: &[Note], gone: &[u64], scopes: &[String], now: u64, budget: usize, why: Label) -> String
+    ensures { length result ≤ types.hook-HOOK_CAP }
+{
+    if users_items(fresh, scopes, now).is_empty() && gone.is_empty() {
+        return String::new();
+    }
+    let parts = news_parts(fresh, gone, scopes, now, budget, why);
+    let text = print(parts.as_slice());
+    if text.len() <= HOOK_CAP {
+        return text;
+    }
+    String::new()
+}
+
+/// The ids of what a session has open, for a summary that has to keep them.
+pub fn open_items(notes: &[Note], me: &str, scopes: &[String]) -> String {
+    let mut parts: Vec<Part> = Vec::new();
+    add_rest(&mut parts, notes, me, scopes);
+    print(parts.as_slice())
+}
+
+/// The ids of what the user said that this session is to be told.
+pub fn users_ids(notes: &[Note], scopes: &[String]) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for note in notes {
+        if note.head.trust.is_user() && is_current(&note.head) && is_users(note, scopes) {
+            out.push(note.head.id);
+        }
+    }
+    out
+}
+
+/// The name and the arguments of the call that Claude Code tells a hook about.
+pub fn call_text(input: &str) -> Option<String> {
+    let json = read(input.as_bytes())?;
+    let mut out = match json.get("tool_name") {
+        Some(Json::String(name)) => name.clone(),
+        _ => return None,
+    };
+    match json.get("tool_input") {
+        Some(arguments) => {
+            out.push_str(" ");
+            out.push_str(String::from_utf8(write(arguments)).ok()?.as_str());
+        }
+        None => {}
+    }
+    Some(out)
+}
+
+/// A text for the model beside a tool call. It says nothing about whether the
+/// call may run.
+pub fn tool_answer(text: &str) -> String {
+    let mut inside: Vec<(String, Json)> = Vec::new();
+    inside.push((String::from("hookEventName"), Json::String(String::from("PreToolUse"))));
+    inside.push((String::from("additionalContext"), Json::String(String::from(text))));
+    let mut out: Vec<(String, Json)> = Vec::new();
+    out.push((String::from("hookSpecificOutput"), Json::Object(inside)));
+    match String::from_utf8(write(&Json::Object(out))) {
+        Ok(text) => text,
+        Err(_) => String::new(),
+    }
+}

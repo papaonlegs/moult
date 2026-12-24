@@ -351,6 +351,11 @@ fn putting_back(t: &mut Tally, base: &str) -> Result<(), Error> {
     let mut ask = Ask::new("kettle", 50);
     ask.archived = true;
     t.check(back.search(&ask)?.len() == 2, "with its archive");
+    // No record stands under the ids that were skipped, so only the count of them can tell.
+    let early = path(dir.as_str(), "/early");
+    back.write_export(early.as_str())?;
+    let mut twin = Notes::read_export(early.as_str(), path(dir.as_str(), "/from-early").as_str())?;
+    t.check(twin.remember(note(Kind::Fact, "Moss."), TIME + 9 * DAY)?.id > late.saturating_add(1000), "nor is it by a store made from an export");
     t.check(back.remember(note(Kind::Fact, "Moss."), TIME + 9 * DAY)?.id > late.saturating_add(1000), "an id that was given since the backup isn't given again");
     let count = back.heads().len();
     let stale = error(notes.remember(note(Kind::Fact, "From a session that knows nothing of it."), TIME + 9 * DAY));

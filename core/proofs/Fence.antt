@@ -1,0 +1,185 @@
+-- The frame: a fence that is longer than every run of its character in the text is nowhere in
+-- the text.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.moult_core.crate.proofs.Lists use cond-cases
+from Rattle.moult_core.crate.proofs.Who use eqb-same
+from Rattle.moult_core.specs use NoRun, copies, fence, framed, larger, longest_run, runs, tick
+from native.Bool use eqb, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Numbers
+
+le-trans : (a b c : ℕ) → a ≤ b → b ≤ c → a ≤ c
+le-trans a b c one other = omega
+
+zero-le : (a : ℕ) → 0 ≤ a
+zero-le a = omega
+
+one-more : (a b : ℕ) → a ≤ b → a + 1 ≤ b + 1
+one-more a b below = omega
+
+plus-zero : (a b : ℕ) → a ≤ b → a + 0 ≤ b
+plus-zero a b below = omega
+
+suc-shift : (run n x : ℕ) → (run + 1) + n ≤ x → run + suc n ≤ x
+suc-shift run n x below = omega
+
+lt-of : (a b : ℕ) → a + 1 ≤ b → a < b
+lt-of a b below = omega
+
+contra : (n a b : ℕ) → 0 + n ≤ a → a ≤ b → b < n → ⊥
+contra n a b one other third = omega
+
+pub larger-left : (a b : ℕ) → a ≤ larger a b
+larger-left a b = grind (ltb-eq-true_iff, ltb-eq-false_iff)
+
+pub larger-right : (a b : ℕ) → b ≤ larger a b
+larger-right a b = grind (ltb-eq-true_iff, ltb-eq-false_iff)
+
+pub larger-more : (a b c d : ℕ) → a ≤ c → b ≤ d → larger a b ≤ larger c d
+larger-more a b c d = grind (ltb-eq-true_iff, ltb-eq-false_iff)
+
+pub fence-small : (longest : ℕ) → longest < 3 → 3 ≡ larger 3 (longest + 1)
+fence-small longest = grind (ltb-eq-true_iff, ltb-eq-false_iff)
+
+pub fence-large : (longest : ℕ) → 3 ≤ longest → longest + 1 ≡ larger 3 (longest + 1)
+fence-large longest = grind (ltb-eq-true_iff, ltb-eq-false_iff)
+
+cond-both : (flag : Bool) (a1 a2 b1 b2 : ℕ) → a1 ≤ b1 → a2 ≤ b2 → cond flag a1 a2 ≤ cond flag b1 b2
+cond-both true a1 a2 b1 b2 one _ = one
+cond-both false a1 a2 b1 b2 _ other = other
+
+-- ---- The loop that writes a fence
+
+pub copies-step : (left next byte : ℕ) (out next_out whole : List ℕ)
+    → 0 < left
+    → next ≡ left - 1
+    → next_out ≡ out ++ [ byte ]
+    → out ++ copies left byte ≡ whole
+    → next_out ++ copies next byte ≡ whole
+copies-step zero next byte out next_out whole never _ _ _ = absurd omega
+copies-step (suc left) next byte out next_out whole _ less pushed so_far =
+    let same : next ≡ left = omega in
+    ap (λ list. list ++ copies next byte) pushed
+    ∙ append_assoc out [ byte ] (copies next byte)
+    ∙ ap (λ n. out ++ (byte ∷ copies n byte)) same
+    ∙ so_far
+
+pub copies-end : (left byte : ℕ) (out whole : List ℕ)
+    → left ≤ 0
+    → out ++ copies left byte ≡ whole
+    → out ≡ whole
+copies-end zero byte out whole _ so_far = sym (append-nil out) ∙ so_far
+copies-end (suc left) byte out whole never _ = absurd omega
+
+-- Seven texts one after the other.
+pub seven : (a b c d e f g o1 o2 o3 o4 o5 o6 : List ℕ)
+    → o1 ≡ a ++ b
+    → o2 ≡ o1 ++ c
+    → o3 ≡ o2 ++ d
+    → o4 ≡ o3 ++ e
+    → o5 ≡ o4 ++ f
+    → o6 ≡ o5 ++ g
+    → o6 ≡ a ++ (b ++ (c ++ (d ++ (e ++ (f ++ g)))))
+seven a b c d e f g o1 o2 o3 o4 o5 o6 s1 s2 s3 s4 s5 s6 =
+    s6
+    ∙ ap (λ list. list ++ g) s5
+    ∙ ap (λ list. (list ++ f) ++ g) s4
+    ∙ ap (λ list. ((list ++ e) ++ f) ++ g) s3
+    ∙ ap (λ list. (((list ++ d) ++ e) ++ f) ++ g) s2
+    ∙ ap (λ list. ((((list ++ c) ++ d) ++ e) ++ f) ++ g) s1
+    ∙ append_assoc ((((a ++ b) ++ c) ++ d) ++ e) f g
+    ∙ append_assoc (((a ++ b) ++ c) ++ d) e (f ++ g)
+    ∙ append_assoc ((a ++ b) ++ c) d (e ++ (f ++ g))
+    ∙ append_assoc (a ++ b) c (d ++ (e ++ (f ++ g)))
+    ∙ append_assoc a b (c ++ (d ++ (e ++ (f ++ g))))
+
+-- What `push_framed` writes is the frame of the text.
+pub framed-built : (n : ℕ) (text line a o1 o2 o3 o4 o5 o6 : List ℕ)
+    → line ≡ [ 10 ]
+    → n ≡ fence text
+    → o1 ≡ a ++ copies n tick
+    → o2 ≡ o1 ++ line
+    → o3 ≡ o2 ++ text
+    → o4 ≡ o3 ++ line
+    → o5 ≡ o4 ++ copies n tick
+    → o6 ≡ o5 ++ line
+    → o6 ≡ a ++ framed text
+framed-built n text line a o1 o2 o3 o4 o5 o6 is_line is_fence s1 s2 s3 s4 s5 s6 =
+    seven a (copies n tick) line text line (copies n tick) line o1 o2 o3 o4 o5 o6 s1 s2 s3 s4 s5 s6
+    ∙ ap (λ m. a ++ (copies m tick ++ (line ++ (text ++ (line ++ (copies m tick ++ line)))))) is_fence
+    ∙ ap (λ (it : List ℕ). a ++ (copies (fence text) tick ++ (it ++ (text ++ (it ++ (copies (fence text) tick ++ it))))))
+        is_line
+
+-- ---- The longest run
+
+-- It is at least the longest so far.
+pub runs-best : (byte run best : ℕ) (text : List ℕ) → best ≤ runs byte run best text
+runs-best byte run best [] = omega
+runs-best byte run best (b ∷ rest) =
+    cond-cases (λ n. best ≤ n) (eqb b byte)
+      (runs byte (run + 1) (larger best (run + 1)) rest) (runs byte 0 best rest)
+      (λ _.
+        le-trans best (larger best (run + 1)) (runs byte (run + 1) (larger best (run + 1)) rest)
+          (larger-left best (run + 1)) (runs-best byte (run + 1) (larger best (run + 1)) rest))
+      (λ _. runs-best byte 0 best rest)
+
+-- A longer run before the text, or a longer one so far, doesn't make it shorter.
+pub runs-more : (byte run run2 best best2 : ℕ) (text : List ℕ)
+    → run ≤ run2
+    → best ≤ best2
+    → runs byte run best text ≤ runs byte run2 best2 text
+runs-more byte run run2 best best2 [] _ better = better
+runs-more byte run run2 best best2 (b ∷ rest) longer better =
+    cond-both (eqb b byte) (runs byte (run + 1) (larger best (run + 1)) rest) (runs byte 0 best rest)
+      (runs byte (run2 + 1) (larger best2 (run2 + 1)) rest) (runs byte 0 best2 rest)
+      (runs-more byte (run + 1) (run2 + 1) (larger best (run + 1)) (larger best2 (run2 + 1)) rest
+        (one-more run run2 longer)
+        (larger-more best (run + 1) best2 (run2 + 1) better (one-more run run2 longer)))
+      (runs-more byte 0 0 best best2 rest (zero-le 0) better)
+
+-- What stands before a text doesn't make its longest run shorter.
+pub runs-after : (byte run best : ℕ) (before rest : List ℕ)
+    → runs byte 0 0 rest ≤ runs byte run best (before ++ rest)
+runs-after byte run best [] rest = runs-more byte 0 run 0 best rest (zero-le run) (zero-le best)
+runs-after byte run best (b ∷ more) rest =
+    cond-cases (λ n. runs byte 0 0 rest ≤ n) (eqb b byte)
+      (runs byte (run + 1) (larger best (run + 1)) (more ++ rest)) (runs byte 0 best (more ++ rest))
+      (λ _. runs-after byte (run + 1) (larger best (run + 1)) more rest)
+      (λ _. runs-after byte 0 best more rest)
+
+-- A text that starts with so many copies has a run that long.
+pub runs-copies : (byte n run best : ℕ) (after : List ℕ)
+    → run ≤ best
+    → run + n ≤ runs byte run best (copies n byte ++ after)
+runs-copies byte zero run best after below =
+    le-trans (run + 0) best (runs byte run best after) (plus-zero run best below)
+      (runs-best byte run best after)
+runs-copies byte (suc n) run best after below =
+    subst
+      (λ flag.
+        run + suc n
+        ≤ cond flag (runs byte (run + 1) (larger best (run + 1)) (copies n byte ++ after))
+            (runs byte 0 best (copies n byte ++ after)))
+      (sym (eqb-same byte byte refl))
+      (suc-shift run n (runs byte (run + 1) (larger best (run + 1)) (copies n byte ++ after))
+        (runs-copies byte n (run + 1) (larger best (run + 1)) after (larger-right best (run + 1))))
+
+-- So many copies in a row are nowhere in a text whose longest run is shorter.
+pub no-run : (byte n : ℕ) (text : List ℕ) → longest_run byte text < n → NoRun n byte text
+no-run byte n text short =
+    λ before after is.
+      contra n (runs byte 0 0 (copies n byte ++ after)) (runs byte 0 0 (before ++ (copies n byte ++ after)))
+        (runs-copies byte n 0 0 after (zero-le 0))
+        (runs-after byte 0 0 before (copies n byte ++ after))
+        (subst (λ list. runs byte 0 0 list < n) is short)
+
+-- The fence of a text is nowhere in it.
+pub framed-closed : (text : List ℕ) → NoRun (fence text) tick text
+framed-closed text =
+    no-run tick (fence text) text
+      (lt-of (longest_run tick text) (larger 3 (longest_run tick text + 1))
+        (larger-right 3 (longest_run tick text + 1)))

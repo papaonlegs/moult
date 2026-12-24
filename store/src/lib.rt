@@ -18,9 +18,13 @@
 mod archive;
 mod carry;
 mod damage;
+mod hooks;
+mod rules;
 
 pub use carry::{Brought, LIVE_BYTES, Source};
 pub use damage::Replayed;
+pub use hooks::{hook_compact, hook_prompt, hook_start, hook_tool, scopes_of};
+pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, read_rules, seen};
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -30,7 +34,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use moult_core::show::decimal;
 use moult_core::{
     Among, Answer, Body, Clock, Draft, FORMAT, Finder, Head, Kind, Names, Note, Place, Refusal, Trust, Why, Writer, accept,
-    archive as put_away, channel_of, check, close, decide, decode_body, decode_head, encode_body, encode_head, forget, head_of,
+    archive as put_away, channel_of, check, clean, close, decide, decode_body, decode_head, encode_body, encode_head, forget, head_of,
     is_current, is_here, plan, purge, restore, sign, withdraw, without,
 };
 use rattle_journal::crc32c;
@@ -628,6 +632,8 @@ pub struct Saved {
     pub id: u64,
     /// What it took the place of, by a link or by its key.
     pub replaced: Vec<u64>,
+    /// Something in it looked like a password or a key and was left out.
+    pub blanked: bool,
 }
 
 /// A change to a record that is there.
@@ -829,11 +835,12 @@ fn move_texts(
 /// Takes the texts that were purged out of the archive's files, and out of the
 /// store's own log by a new snapshot. Only then is the purge crossed off.
 #[unconfined]
-fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>) -> Result<(), Error> {
+fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View) -> Result<(), Error> {
     let ids = ids_in(writer.state(), PURGING)?;
     if ids.is_empty() {
         return Ok(());
     }
+    rules::publish(dir, writer.state(), view);
     archive::drop_all(dir, &ids)?;
     writer.checkpoint().map_err(refusal)?;
     let mut batch = Batch::new();
@@ -879,7 +886,9 @@ impl Notes {
             writer.commit(&batch).map_err(refusal)?;
         }
         let view = View::read(store.state())?;
-        Ok(Notes { dir: String::from(dir), store, view, damaged: false })
+        let mut notes = Notes { dir: String::from(dir), store, view, damaged: false };
+        notes.republish()?;
+        Ok(notes)
     }
 
     /// Opens the store in `dir`. It never makes one.
@@ -936,7 +945,7 @@ impl Notes {
             }
             None => return Err(Error::Full),
         };
-        finish_purge(self.dir.as_str(), &mut writer)?;
+        finish_purge(self.dir.as_str(), &mut writer, &self.view)?;
         let mut names = self.view.names.clone();
         let mut heads = self.view.heads.clone();
         let mut batch = Batch::new();
@@ -969,6 +978,14 @@ impl Notes {
                     }
                     None => {}
                 },
+                None => {}
+            }
+            let mut blanked = false;
+            match clean(&draft.body) {
+                Some(body) => {
+                    draft.body = body;
+                    blanked = true;
+                }
                 None => {}
             }
             check(&draft).map_err(|why| Error::Refused(why))?;
@@ -1005,7 +1022,7 @@ impl Notes {
                         }
                         None => {}
                     }
-                    out.push(Saved { id, replaced: replaces });
+                    out.push(Saved { id, replaced: replaces, blanked });
                 }
             }
             id = id.saturating_add(1);
@@ -1031,6 +1048,7 @@ impl Notes {
         self.view.names = names;
         self.view.heads = heads;
         self.view.index_again(writer.state(), &changed)?;
+        rules::publish(self.dir.as_str(), writer.state(), &self.view);
         if writer.log_bytes() > LONG_LOG {
             // The records are safe whether or not this works; the next write tries again.
             let _ = writer.checkpoint();
@@ -1051,7 +1069,7 @@ impl Notes {
             Act::Restore => restore(by, self.view.heads.as_slice(), id),
         };
         let heads = answer.map_err(|why| Error::Denied(why))?;
-        finish_purge(self.dir.as_str(), &mut writer)?;
+        finish_purge(self.dir.as_str(), &mut writer, &self.view)?;
         let mut batch = Batch::new();
         if act == Act::Restore && body_of(writer.state(), id)?.is_none() {
             match archived_body(self.dir.as_str(), writer.state(), id)? {
@@ -1064,6 +1082,7 @@ impl Notes {
         let changed = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
         writer.commit(&batch).map_err(refusal)?;
         self.view.heads = heads;
+        rules::publish(self.dir.as_str(), writer.state(), &self.view);
         self.view.index_again(writer.state(), &changed)
     }
 
@@ -1096,7 +1115,7 @@ impl Notes {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
-        finish_purge(self.dir.as_str(), &mut writer)?;
+        finish_purge(self.dir.as_str(), &mut writer, &self.view)?;
         if !clock_in(writer.state())?.is_sound(now) {
             return Err(Error::Clock);
         }
@@ -1122,6 +1141,7 @@ impl Notes {
         put_clock(&mut batch, writer.state(), now)?;
         writer.commit(&batch).map_err(refusal)?;
         self.view.heads = heads;
+        rules::publish(self.dir.as_str(), writer.state(), &self.view);
         self.view.index_again(writer.state(), &changed)?;
         Ok(changed)
     }
@@ -1133,7 +1153,7 @@ impl Notes {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
-        finish_purge(self.dir.as_str(), &mut writer)?;
+        finish_purge(self.dir.as_str(), &mut writer, &self.view)?;
         let by = Writer { channel, author: self.view.names.number(author) };
         let heads = put_away(by, self.view.heads.as_slice(), id, now).map_err(|why| Error::Denied(why))?;
         let mut batch = Batch::new();
@@ -1142,6 +1162,7 @@ impl Notes {
         put_clock(&mut batch, writer.state(), now)?;
         writer.commit(&batch).map_err(refusal)?;
         self.view.heads = heads;
+        rules::publish(self.dir.as_str(), writer.state(), &self.view);
         self.view.index_again(writer.state(), &changed)
     }
 
@@ -1158,6 +1179,7 @@ impl Notes {
         put_clock(&mut batch, writer.state(), now)?;
         writer.commit(&batch).map_err(refusal)?;
         self.view.heads = heads;
+        rules::publish(self.dir.as_str(), writer.state(), &self.view);
         Ok(())
     }
 
@@ -1180,8 +1202,9 @@ impl Notes {
         put_clock(&mut batch, writer.state(), now)?;
         writer.commit(&batch).map_err(refusal)?;
         self.view.heads = heads;
+        rules::publish(self.dir.as_str(), writer.state(), &self.view);
         self.view.index_again(writer.state(), &changed)?;
-        finish_purge(self.dir.as_str(), &mut writer)
+        finish_purge(self.dir.as_str(), &mut writer, &self.view)
     }
 
     /// Takes a piece of text, such as a password, out of a record and leaves the
@@ -1216,7 +1239,7 @@ impl Notes {
         writer.commit(&batch).map_err(refusal)?;
         // The index still has the words that were taken out.
         self.view.finder = None;
-        finish_purge(self.dir.as_str(), &mut writer)
+        finish_purge(self.dir.as_str(), &mut writer, &self.view)
     }
 
     /// Whether something was purged and is not yet out of every file.

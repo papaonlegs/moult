@@ -1,0 +1,323 @@
+//! What the hooks read: one small file with the user's rules word for word and
+//! the heads of what is open, and a mark for each session of what it was told.
+//!
+//! A hook runs at every prompt. It opens no store and takes no lock, so it
+//! can't wait for a writer, and it still answers when the store is damaged.
+//! Whoever writes to the store writes this file anew, under the store's lock,
+//! if anything in it has changed.
+
+use std::fs;
+use std::io;
+
+use moult_core::show::decimal;
+use moult_core::{Head, Kind, Note, Origin, Place, closes, decode_body, decode_head, encode_body, encode_head, is_current, is_restriction};
+use rattle_crypto::sha256;
+use rattle_journal::{Stopped, frame_all, read_from, scratch_name, sync_dir, write_atomically};
+use rattle_store::State;
+
+use crate::{Error, Notes, View, body_of, patience, refusal};
+
+const RULES: &str = "rules";
+const FORM: &str = "moult rules 1";
+const DAMAGED: &str = "damaged";
+const SEEN: &str = "seen";
+
+/// How far back a session looks for news that has never looked before.
+const FIRST_LOOK: u64 = 2 * 24 * 60 * 60;
+/// A note is dated before its writer has the lock, so one that is this much
+/// older than the last look may still be new. It is better shown twice.
+const LATE: u64 = 10;
+
+fn joined(dir: &str, name: &str) -> String {
+    let mut out = String::from(dir);
+    out.push_str("/");
+    out.push_str(name);
+    out
+}
+
+fn io_error(why: io::Error) -> Error {
+    Error::Io(why.kind())
+}
+
+/// Whether the file has a record: what the user said, what is open, and what
+/// waits for a signature.
+fn is_told(head: &Head) -> bool {
+    is_current(head) && (is_restriction(head.kind) || closes(head.kind) || head.origin == Origin::Imported { signed: false })
+}
+
+fn push_part(out: &mut Vec<u8>, part: &[u8]) {
+    out.extend_from_slice((part.len() as u64).to_be_bytes().as_slice());
+    out.extend_from_slice(part);
+}
+
+/// Takes one part off the front.
+fn take_part(from: &mut &[u8]) -> Option<Vec<u8>> {
+    let (size, rest) = from.split_at_checked(8)?;
+    let mut n: u64 = 0;
+    for &byte in size.iter() {
+        n = (n << 8) | (byte as u64);
+    }
+    let (part, rest) = rest.split_at_checked(usize::try_from(n).ok()?)?;
+    *from = rest;
+    Some(part.to_vec())
+}
+
+fn take_text(from: &mut &[u8]) -> Option<String> {
+    String::from_utf8(take_part(from)?).ok()
+}
+
+fn read_note(bytes: &[u8]) -> Option<Note> {
+    let mut from = bytes;
+    let head = decode_head(take_part(&mut from)?.as_slice())?;
+    let author = take_text(&mut from)?;
+    let scope = take_text(&mut from)?;
+    let to = take_text(&mut from)?;
+    let body = take_part(&mut from)?;
+    let body = if body.is_empty() { None } else { Some(decode_body(body.as_slice())?) };
+    Some(Note { head, author, scope, key: String::new(), to, body, disputed_by: Vec::new() })
+}
+
+/// The bytes of the file for this state, newest record first. Only what has
+/// the user's trust is given with its text.
+fn bytes_for(state: &State, view: &View) -> Result<Vec<u8>, Error> {
+    let mut records: Vec<Vec<u8>> = Vec::new();
+    records.push(FORM.as_bytes().to_vec());
+    for head in view.heads.iter().rev() {
+        if !is_told(head) {
+            continue;
+        }
+        let mut out: Vec<u8> = Vec::new();
+        push_part(&mut out, encode_head(head).as_slice());
+        push_part(&mut out, view.names.text(head.author).as_bytes());
+        push_part(&mut out, view.names.text(head.scope).as_bytes());
+        push_part(&mut out, view.names.text(head.to).as_bytes());
+        let body = if head.trust.is_user() && head.place == Place::Here { body_of(state, head.id)? } else { None };
+        match body {
+            Some(body) => push_part(&mut out, encode_body(&body).as_slice()),
+            None => push_part(&mut out, &[]),
+        }
+        records.push(out);
+    }
+    frame_all(&records).ok_or(Error::Full)
+}
+
+/// Writes the file if it would say something else than it does. Whoever calls
+/// this holds the store's lock. The note that led here is stored already, so a
+/// failure isn't one of the write: the file is taken away then, and the hooks
+/// say loudly that they have nothing, which is better than an old rule.
+#[unconfined]
+pub(crate) fn publish(dir: &str, state: &State, view: &View) {
+    let path = joined(dir, RULES);
+    let written = match bytes_for(state, view) {
+        Ok(bytes) => {
+            let same = match fs::read(path.as_str()) {
+                Ok(there) => there == bytes,
+                Err(_) => false,
+            };
+            same || write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), dir, bytes.as_slice()).is_ok()
+        }
+        Err(_) => false,
+    };
+    if !written {
+        let _ = fs::remove_file(path.as_str());
+    }
+}
+
+/// Leaves word for the hooks that the store is damaged, or whole again.
+#[unconfined]
+pub(crate) fn note_damage(dir: &str, damaged: bool) {
+    let path = joined(dir, DAMAGED);
+    if damaged {
+        if fs::metadata(path.as_str()).is_err() {
+            let _ = fs::write(path.as_str(), "The hooks read this. `moult doctor` takes it away once the store is whole.\n".as_bytes());
+        }
+    } else {
+        let _ = fs::remove_file(path.as_str());
+    }
+}
+
+/// What a hook has to go by.
+#[derive(Drop)]
+pub struct Rules {
+    /// Newest first. Those that aren't the user's have no text here.
+    pub notes: Vec<Note>,
+    /// Somebody found the store damaged. Permissions are left out then, because
+    /// one of them may have been taken back in what can't be read.
+    pub damaged: bool,
+}
+
+/// Reads the file. It is an error if there is none, or if any of it is wrong.
+#[unconfined]
+pub fn read_rules(dir: &str) -> Result<Rules, Error> {
+    let log = match read_from(joined(dir, RULES).as_str(), 0) {
+        Ok(log) => log,
+        Err(why) => return if why.kind() == io::ErrorKind::NotFound { Err(Error::NoStore) } else { Err(io_error(why)) },
+    };
+    match log.stopped {
+        Stopped::Clean => {}
+        Stopped::TornTail => return Err(Error::NotRead),
+        Stopped::Corrupt => return Err(Error::NotRead),
+        Stopped::TooLong => return Err(Error::NotRead),
+    }
+    let damaged = fs::metadata(joined(dir, DAMAGED).as_str()).is_ok();
+    let mut notes: Vec<Note> = Vec::new();
+    let mut first = true;
+    for bytes in log.records.iter() {
+        if first {
+            if bytes.as_slice() != FORM.as_bytes() {
+                return Err(Error::NotRead);
+            }
+            first = false;
+            continue;
+        }
+        let Some(note) = read_note(bytes.as_slice()) else {
+            return Err(Error::NotRead);
+        };
+        let grant = match &note.body {
+            Some(body) => note.head.kind == Kind::Permission && !body.denies,
+            None => false,
+        };
+        if !(damaged && grant) {
+            notes.push(note);
+        }
+    }
+    if first { Err(Error::NotRead) } else { Ok(Rules { notes, damaged }) }
+}
+
+/// What a session was last told of the user's records, and when.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Seen {
+    pub session: String,
+    pub project: String,
+    pub at: u64,
+    pub ids: Vec<u64>,
+}
+
+/// The file of a session. Its name is a hash, because a session's name may be
+/// longer than a file's, and may have a slash in it.
+fn mark_file(dir: &str, session: &str, what: &str) -> String {
+    let mut name = String::from(SEEN);
+    name.push_str("/");
+    for &byte in sha256(session.as_bytes()).iter().take(16) {
+        name.push_str(format!("{:02x}", byte).as_str());
+    }
+    name.push_str(what);
+    joined(dir, name.as_str())
+}
+
+#[unconfined]
+fn write_mark(dir: &str, path: &str, text: &str) -> Result<(), Error> {
+    let folder = joined(dir, SEEN);
+    match fs::create_dir(folder.as_str()) {
+        Ok(()) => sync_dir(dir).map_err(io_error)?,
+        Err(why) => if why.kind() != io::ErrorKind::AlreadyExists { return Err(io_error(why)); },
+    }
+    write_atomically(path, scratch_name(path).as_str(), folder.as_str(), text.as_bytes()).map_err(io_error)
+}
+
+/// Three lines (session, project, time) and then the ids, one on each.
+#[unconfined]
+pub fn mark_seen(dir: &str, seen: &Seen) -> Result<(), Error> {
+    let mut out = String::from(seen.session.as_str());
+    out.push_str("\n");
+    out.push_str(seen.project.as_str());
+    out.push_str("\n");
+    out.push_str(decimal(seen.at).as_str());
+    out.push_str("\n");
+    for &id in seen.ids.iter() {
+        out.push_str(decimal(id).as_str());
+        out.push_str("\n");
+    }
+    write_mark(dir, mark_file(dir, seen.session.as_str(), ".told").as_str(), out.as_str())
+}
+
+fn read_seen(text: &str) -> Option<Seen> {
+    let mut lines = text.lines();
+    let session = String::from(lines.next()?);
+    let project = String::from(lines.next()?);
+    let at = lines.next()?.parse::<u64>().ok()?;
+    let mut ids: Vec<u64> = Vec::new();
+    for line in lines {
+        ids.push(line.parse::<u64>().ok()?);
+    }
+    Some(Seen { session, project, at, ids })
+}
+
+/// What this session was last told, if anything.
+#[unconfined]
+pub fn seen(dir: &str, session: &str) -> Option<Seen> {
+    read_seen(fs::read_to_string(mark_file(dir, session, ".told").as_str()).ok()?.as_str())
+}
+
+/// What every session was last told, the latest first.
+#[unconfined]
+pub fn all_seen(dir: &str) -> Result<Vec<Seen>, Error> {
+    let mut out: Vec<Seen> = Vec::new();
+    let folder = joined(dir, SEEN);
+    let entries = match fs::read_dir(folder.as_str()) {
+        Ok(entries) => entries,
+        Err(why) => return if why.kind() == io::ErrorKind::NotFound { Ok(out) } else { Err(io_error(why)) },
+    };
+    for entry in entries {
+        let name = entry.map_err(io_error)?.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.ends_with(".told") {
+            match fs::read_to_string(joined(folder.as_str(), name).as_str()).ok().and_then(|text| read_seen(text.as_str())) {
+                Some(seen) => out.push(seen),
+                None => {}
+            }
+        }
+    }
+    out.sort_by(|a, b| b.at.cmp(&a.at));
+    Ok(out)
+}
+
+/// From when on a note by somebody else is news to this session.
+#[unconfined]
+pub fn last_look(dir: &str, session: &str, now: u64) -> u64 {
+    match fs::read_to_string(mark_file(dir, session, ".looked").as_str()) {
+        Ok(text) => match text.trim().parse::<u64>() {
+            Ok(at) => at.saturating_sub(LATE),
+            Err(_) => now.saturating_sub(FIRST_LOOK),
+        },
+        Err(_) => now.saturating_sub(FIRST_LOOK),
+    }
+}
+
+#[unconfined]
+pub fn mark_look(dir: &str, session: &str, now: u64) -> Result<(), Error> {
+    write_mark(dir, mark_file(dir, session, ".looked").as_str(), decimal(now).as_str())
+}
+
+impl Notes {
+    /// The records that a briefing may be about, newest first: rules and the
+    /// like, what is open, and what was recorded after `since`.
+    #[unconfined]
+    pub fn to_brief(&self, since: u64) -> Result<Vec<Note>, Error> {
+        let mut out: Vec<Note> = Vec::new();
+        for head in self.view.heads.iter().rev() {
+            let news = head.kind != Kind::Log && head.recorded > since;
+            if is_current(head) && (is_restriction(head.kind) || closes(head.kind) || news) {
+                match self.get(head.id)? {
+                    Some(note) => out.push(note),
+                    None => {}
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes the hooks' file if it isn't as it should be, as after a crash
+    /// between a write and the file.
+    #[unconfined]
+    pub fn republish(&mut self) -> Result<(), Error> {
+        let mut writer = self.store.write(patience()).map_err(refusal)?;
+        let news = writer.take_news();
+        self.view.follow(writer.state(), &news)?;
+        publish(self.dir.as_str(), writer.state(), &self.view);
+        note_damage(self.dir.as_str(), false);
+        Ok(())
+    }
+}

@@ -1,0 +1,365 @@
+//! What fits: which records a briefing shows within a budget in bytes, and
+//! the briefing itself, as the tool `moult_context` returns it.
+
+use std::collections::BTreeMap;
+
+use crate::draft::Note;
+use crate::head::{closes, is_current, is_restriction};
+use crate::record::Kind;
+use crate::show::{Line, decimal, full, line};
+
+/// A briefing may always take this many bytes, whatever the budget: room for
+/// its line of counts.
+pub const CONTEXT_LEAST: usize = 600;
+/// How many ids the line of counts names before it only counts.
+pub const IDS_NAMED: usize = 8;
+
+/// Why a record is in a briefing. The order written here is the order in
+/// which a budget is spent.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Class {
+    /// A rule or a permission that the user confirmed.
+    Confirmed,
+    /// A rule, a permission or a correction that a session reported.
+    Told,
+    /// The session's own open promises and questions, and questions put to it.
+    Owed,
+    /// What other sessions recorded since this one last looked.
+    News,
+    /// The best hits for the task.
+    Found,
+}
+
+impl Class {
+    /// 0 for `Confirmed` up to 4 for `Found`.
+    pub fn rank(self) -> u8
+        ensures { result ≡ specs.class_rank self }
+    {
+        match self {
+            Class::Confirmed => 0,
+            Class::Told => 1,
+            Class::Owed => 2,
+            Class::News => 3,
+            Class::Found => 4,
+        }
+    }
+}
+
+/// One record that might be shown: why, which, and the bytes that it takes
+/// with everything that is printed for it.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Item {
+    pub class: Class,
+    pub id: u64,
+    pub size: usize,
+}
+
+/// What a budget allows: the items to show, in the order to show them, and
+/// those that are left out.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Chosen {
+    pub shown: Vec<Item>,
+    pub left: Vec<Item>,
+}
+
+fn is_class(class: Class, item: &Item) -> bool
+    ensures { result ≡ specs.is_class class item.now }
+{
+    item.class.rank() == class.rank()
+}
+
+/// Adds the items of one class, in the order of the list.
+fn add_class(out: &mut Vec<Item>, items: &[Item], class: Class)
+    ensures { out.new ≡ out.old ++ specs.of_class class items.now }
+{
+    for item in items {
+        if is_class(class, item) {
+            out.push(*item);
+        }
+    }
+}
+
+/// The items class by class, each class in the order of the list.
+fn by_class(items: &[Item]) -> Vec<Item>
+    ensures { result ≡ specs.by_class items.now }
+{
+    let mut out: Vec<Item> = Vec::new();
+    add_class(&mut out, items, Class::Confirmed);
+    add_class(&mut out, items, Class::Told);
+    add_class(&mut out, items, Class::Owed);
+    add_class(&mut out, items, Class::News);
+    add_class(&mut out, items, Class::Found);
+    out
+}
+
+/// Each item in turn is shown if it fits whole into what is still free.
+fn fill(items: &[Item], budget: usize) -> Chosen
+    ensures shown { result.shown ≡ specs.fits budget items.now }
+    ensures left { result.left ≡ specs.misses budget items.now }
+{
+    let mut shown: Vec<Item> = Vec::new();
+    let mut left: Vec<Item> = Vec::new();
+    let mut room = budget;
+    for item in items {
+        if item.size <= room {
+            room -= item.size;
+            shown.push(*item);
+        } else {
+            left.push(*item);
+        }
+    }
+    Chosen { shown, left }
+}
+
+/// Which items to show within `budget` bytes. The classes come in their
+/// order, whatever the order of the list, and each class in the order of the
+/// list. An item is shown whole or not at all: each in turn, if it fits into
+/// what is still free. So a small item may be shown after a large one was
+/// left out.
+pub fn choose(items: &[Item], budget: usize) -> Chosen
+    ensures shown { result.shown ≡ specs.fits budget (specs.by_class items.now) }
+    ensures left { result.left ≡ specs.misses budget (specs.by_class items.now) }
+    ensures within { specs.total result.shown ≤ budget }
+    ensures counted { (item : _) → specs.In item items.now → specs.In item result.shown ⊎ specs.In item result.left }
+    ensures rules {
+        specs.total (specs.of_class types.Confirmed items.now) ≤ budget
+          → (item : _) → specs.In item (specs.of_class types.Confirmed items.now) → specs.In item result.shown
+    }
+{
+    let ordered = by_class(items);
+    fill(ordered.as_slice(), budget)
+}
+
+/// Whether a record is in one of the session's scopes. A session with no
+/// scopes named reaches every record.
+pub(crate) fn in_reach(note: &Note, scopes: &[String]) -> bool {
+    if scopes.is_empty() {
+        return true;
+    }
+    for scope in scopes {
+        if scope.as_str() == note.scope.as_str() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Why a record is in the briefing of the session `me`, if it is: it is
+/// current, in one of the session's scopes, and
+/// - a rule, a permission or a correction, with the user's trust or without;
+/// - or a promise or a question of the session's own that is open, or a
+///   question put to it;
+/// - or anything but a log that another session recorded after `since`.
+pub fn class_of(note: &Note, me: &str, scopes: &[String], since: u64) -> Option<Class> {
+    let head = &note.head;
+    if !is_current(head) {
+        return None;
+    }
+    if !in_reach(note, scopes) {
+        return None;
+    }
+    if is_restriction(head.kind) {
+        if head.trust.is_user() {
+            return Some(Class::Confirmed);
+        }
+        return Some(Class::Told);
+    }
+    let mine = note.author.as_str() == me;
+    if closes(head.kind) {
+        if mine {
+            return Some(Class::Owed);
+        }
+        if head.kind == Kind::Question && note.to.as_str() == me {
+            return Some(Class::Owed);
+        }
+    }
+    if !mine && head.kind != Kind::Log && head.recorded > since {
+        return Some(Class::News);
+    }
+    None
+}
+
+/// One record as the briefing would print it.
+#[derive(Drop)]
+struct Piece {
+    class: Class,
+    id: u64,
+    text: String,
+}
+
+/// The records that might be shown, each as it would be printed: those of
+/// the list that have a class, and then the hits that are not among them.
+/// News and hits are a line each, the others are whole.
+fn pieces(notes: &[Note], hits: &[Note], me: &str, scopes: &[String], since: u64, now: u64) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::new();
+    let mut seen: BTreeMap<u64, bool> = BTreeMap::new();
+    for note in notes {
+        match class_of(note, me, scopes, since) {
+            Some(class) => {
+                let text = if class.rank() == Class::News.rank() { line(&Line::of(note, now), now) } else { full(note, now) };
+                seen.insert(note.head.id, true);
+                out.push(Piece { class, id: note.head.id, text });
+            }
+            None => {}
+        }
+    }
+    for hit in hits {
+        if !seen.contains_key(&hit.head.id) {
+            seen.insert(hit.head.id, true);
+            out.push(Piece { class: Class::Found, id: hit.head.id, text: line(&Line::of(hit, now), now) });
+        }
+    }
+    out
+}
+
+fn heading(class: Class) -> &'static str {
+    match class {
+        Class::Confirmed => "## The user's rules and permissions\n",
+        Class::Told => "## Rules, permissions and corrections that sessions reported, not confirmed\n",
+        Class::Owed => "## Your open promises and questions, and questions put to you\n",
+        Class::News => "## News from other sessions\n",
+        Class::Found => "## Best hits for the task\n",
+    }
+}
+
+fn short_name(class: Class) -> &'static str {
+    match class {
+        Class::Confirmed => "the user's ",
+        Class::Told => ", reported ",
+        Class::Owed => ", open ",
+        Class::News => ", news ",
+        Class::Found => ", hits ",
+    }
+}
+
+fn count_of(items: &[Item], class: Class) -> usize {
+    let mut count: usize = 0;
+    for item in items {
+        if is_class(class, item) {
+            count = count.saturating_add(1);
+        }
+    }
+    count
+}
+
+fn push_count(out: &mut String, shown: &[Item], left: &[Item], class: Class) {
+    let seen = count_of(shown, class);
+    out.push_str(short_name(class));
+    out.push_str(decimal(seen as u64).as_str());
+    out.push_str("/");
+    out.push_str(decimal(seen.saturating_add(count_of(left, class)) as u64).as_str());
+}
+
+/// The last line of a briefing: for each class how many records are shown
+/// and how many there are, the ids of the first that are left out, and what
+/// to call for the rest.
+pub fn counts_line(shown: &[Item], left: &[Item]) -> String {
+    let mut out = String::from("-- shown/all: ");
+    push_count(&mut out, shown, left, Class::Confirmed);
+    push_count(&mut out, shown, left, Class::Told);
+    push_count(&mut out, shown, left, Class::Owed);
+    push_count(&mut out, shown, left, Class::News);
+    push_count(&mut out, shown, left, Class::Found);
+    out.push_str(".");
+    if !left.is_empty() {
+        out.push_str(" Not shown:");
+        let mut named: usize = 0;
+        for item in left {
+            if named < IDS_NAMED {
+                out.push_str(" #");
+                out.push_str(decimal(item.id).as_str());
+                named += 1;
+            }
+        }
+        if named < left.len() {
+            out.push_str(" and ");
+            out.push_str(decimal((left.len() - named) as u64).as_str());
+            out.push_str(" more");
+        }
+        out.push_str(". moult_get ID gives one of them; moult_context with a larger budget gives more.");
+    }
+    out.push_str("\n");
+    out
+}
+
+fn items_of(pieces: &[Piece]) -> Vec<Item> {
+    let mut out: Vec<Item> = Vec::new();
+    for piece in pieces {
+        out.push(Item { class: piece.class, id: piece.id, size: piece.text.len() });
+    }
+    out
+}
+
+/// The bytes that the headings may take: one for each class that has a record.
+fn headings_size(items: &[Item]) -> usize {
+    let mut size: usize = 0;
+    for &class in CLASSES.iter() {
+        if count_of(items, class) > 0 {
+            size = size.saturating_add(heading(class).len());
+        }
+    }
+    size
+}
+
+pub const CLASSES: [Class; 5] = [Class::Confirmed, Class::Told, Class::Owed, Class::News, Class::Found];
+
+fn is_next(shown: &[Item], at: usize, piece: &Piece) -> bool {
+    match shown.get(at) {
+        Some(item) => item.id == piece.id && item.class.rank() == piece.class.rank(),
+        None => false,
+    }
+}
+
+/// The chosen records class by class, each class under its heading.
+fn push_shown(out: &mut String, pieces: &[Piece], shown: &[Item]) {
+    let mut at: usize = 0;
+    for &class in CLASSES.iter() {
+        let mut first = true;
+        for piece in pieces {
+            if piece.class.rank() == class.rank() && is_next(shown, at, piece) {
+                if first {
+                    out.push_str(heading(class));
+                    first = false;
+                }
+                out.push_str(piece.text.as_str());
+                at = at.saturating_add(1);
+            }
+        }
+    }
+}
+
+/// The briefing for a task, as the tool `moult_context` returns it.
+///
+/// `notes` are the records to brief from and `hits` the best hits for the
+/// task, best first. The session is `me`, in `scopes`, and last looked at
+/// `since`. Each record that `class_of` gives a class, and each hit that is
+/// not one of those, is shown whole or not at all, by `choose`, within what
+/// `budget` leaves after the headings and the line of counts. That line comes
+/// last and says how many are shown and how many there are, class by class.
+///
+/// The text is never longer than `budget` bytes, or than `CONTEXT_LEAST` if
+/// the budget is less than that. If it came out longer, what is returned
+/// says so and shows no record.
+pub fn context(notes: &[Note], hits: &[Note], me: &str, scopes: &[String], since: u64, now: u64, budget: usize) -> String
+    ensures { (length result ≤ budget) ⊎ (length result ≤ types.brief-CONTEXT_LEAST) }
+{
+    let pieces = pieces(notes, hits, me, scopes, since, now);
+    let items = items_of(pieces.as_slice());
+    let cap = if budget < CONTEXT_LEAST { CONTEXT_LEAST } else { budget };
+    let kept = headings_size(items.as_slice()).saturating_add(CONTEXT_LEAST);
+    let chosen = choose(items.as_slice(), cap.saturating_sub(kept));
+    let mut out = String::new();
+    push_shown(&mut out, pieces.as_slice(), chosen.shown.as_slice());
+    out.push_str(counts_line(chosen.shown.as_slice(), chosen.left.as_slice()).as_str());
+    if out.len() <= budget {
+        return out;
+    }
+    if out.len() <= CONTEXT_LEAST {
+        return out;
+    }
+    let short = String::from("MOULT: this briefing did not fit its budget and is not shown. Call moult_context with a larger budget.\n");
+    if short.len() <= CONTEXT_LEAST {
+        return short;
+    }
+    String::new()
+}
