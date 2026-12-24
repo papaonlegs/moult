@@ -1411,7 +1411,9 @@ impl Notes {
     pub fn copy_to(&self, dir: &str) -> Result<(), Error> {
         private_folder(dir)?;
         self.store.copy_to(dir, patience()).map_err(refusal)?;
-        archive::copy(self.dir.as_str(), dir)
+        archive::copy(self.dir.as_str(), dir)?;
+        rules::publish(dir, self.store.state(), &self.view);
+        Ok(())
     }
 
     /// What decisions know of every record, in order of ids.

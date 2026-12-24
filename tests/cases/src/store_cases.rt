@@ -3,7 +3,7 @@
 use std::fs;
 
 use moult_core::{Draft, Head, Kind, KINDS, Note, Refusal, Trust, Why, is_current};
-use moult_store::{Act, Ask, Error, Notes};
+use moult_store::{Act, Ask, Error, Notes, read_rules};
 
 use crate::{TIME, Tally, fresh, note};
 
@@ -68,6 +68,7 @@ fn copies(t: &mut Tally, base: &str) -> Result<(), Error> {
     let mut copy = Notes::open(to.as_str())?;
     t.check(copy.summary()? == whole && currents(copy.heads()) == 300, "the copy holds what was there when it was made");
     t.check(notes.summary()? != whole, "control: the store itself has moved on");
+    t.check(read_rules(to.as_str()).is_ok(), "the hooks can read the copy's rules at once");
     // The same counts, one letter different.
     let other = path(dir, "/other");
     copy.copy_to(other.as_str())?;
