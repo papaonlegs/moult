@@ -1,4 +1,4 @@
-//! A second, slow version of the rules, written from the text of PLAN-core.md
+//! A second, slow version of the rules, written from the text of PLAN.md
 //! and not from the code in `core/`. It names everything that stands against
 //! a new record, where `decide` stops at the first thing it finds.
 //!
