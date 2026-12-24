@@ -286,7 +286,7 @@ fn is_purged(place: Place) -> bool {
 }
 
 /// Purges a record, wherever it is: its text is to be destroyed. The user may
-/// do that; so may its author, unless it is protected.
+/// do that; so may its author, unless it is protected or has the user's trust.
 pub fn purge(writer: Writer, heads: &[Head], id: u64) -> Result<Vec<Head>, Why>
     ensures { specs.WhenOk result (specs.Matched specs.Lasting heads.now) }
 {
@@ -299,6 +299,9 @@ pub fn purge(writer: Writer, heads: &[Head], id: u64) -> Result<Vec<Head>, Why>
     }
     if !writer.channel.is_user() {
         if protected(&head) {
+            return Err(Why::NeedsUser(id));
+        }
+        if head.trust.is_user() {
             return Err(Why::NeedsUser(id));
         }
         if writer.author != head.author {
