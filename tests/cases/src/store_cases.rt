@@ -115,6 +115,8 @@ pub fn all(t: &mut Tally, base: &str) {
     told(t, done);
     let done = scopes(t, fresh(base, "scopes").as_str());
     told(t, done);
+    let done = weights(t, base);
+    told(t, done);
     println!("\nmade-up histories");
     let done = histories(t, base);
     told(t, done);
@@ -350,6 +352,33 @@ fn pick<'a>(from: &[&'a str], at: u64) -> &'a str {
 /// Writes, closings and withdrawals by three sessions on one store. After each,
 /// a session that has been running all along, and now and then a store opened
 /// anew, have to agree on every head and on what a search finds.
+/// A word that only replaced notes used a lot is rare among the current ones, so
+/// it counts for more than a word that several current notes have.
+#[unconfined]
+fn weights(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "weights");
+    let mut one = Notes::create(dir.as_str())?;
+    let mut two = Notes::open(dir.as_str())?;
+    for _ in 0..3u32 {
+        one.remember(note(Kind::Fact, "cobalt gate"), TIME)?;
+    }
+    two.refresh()?;
+    t.check(seen(&mut one, "cobalt")?.len() == 3 && seen(&mut two, "cobalt")?.len() == 3, "control: both sessions have an index");
+    let mut last: u64 = 0;
+    for _ in 0..8u32 {
+        let mut next = note(Kind::Fact, "velvet gate");
+        if last > 0 {
+            next.body.replaces.push(last);
+        }
+        last = one.remember(next, TIME)?.id;
+    }
+    two.refresh()?;
+    let first = seen(&mut one, "cobalt velvet")?;
+    t.check(first.len() == 4 && first.first() == Some(&last), "replaced notes don't make a word common");
+    t.check(seen(&mut two, "cobalt velvet")? == first, "nor in a session that follows");
+    Ok(())
+}
+
 #[unconfined]
 fn histories(t: &mut Tally, base: &str) -> Result<(), Error> {
     let mut dice = Dice { state: 7 };
