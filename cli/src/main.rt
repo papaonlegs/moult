@@ -13,7 +13,7 @@ use args::{Args, number};
 use moult_core::show::{date, decimal, safe};
 use moult_core::{Body, Draft, Kind, Line, Trust, USER, age, full, line, users_ids};
 use moult_store::{
-    Act, Ask, Brought, Error, Notes, all_seen, hook_compact, hook_prompt, hook_start, hook_tool, now, read_rules, scopes_of,
+    Act, Ask, Brought, Error, Notes, all_seen, hook_compact, hook_prompt, hook_start, hook_tool, busy, now, read_rules, scopes_of,
 };
 use sample::Dice;
 use terminal::{Consent, ask};
@@ -82,6 +82,8 @@ promise, question, correction, decision, fact, pointer, status, log, summary.
 enum Stop {
     /// It was asked for in a way that makes no sense.
     Usage(String),
+    /// Another process has the store.
+    Busy,
     /// It was tried, and failed.
     Failed(String),
 }
@@ -92,7 +94,7 @@ fn usage(text: &str) -> Stop {
 }
 
 fn failed(why: Error) -> Stop {
-    Stop::Failed(why.message())
+    if why == Error::Busy { Stop::Busy } else { Stop::Failed(why.message()) }
 }
 
 /// Prints without a panic when nobody reads, as in `moult search .. | head -1`.
@@ -889,12 +891,31 @@ fn run() -> Result<(), Stop> {
     }
 }
 
+/// The store that the command line names, found without knowing the command.
+fn given_folder() -> String {
+    let Ok(given) = std::env::try_args() else {
+        return String::new();
+    };
+    let mut next = false;
+    for argument in given {
+        if next {
+            return argument;
+        }
+        next = argument.as_str() == "--dir";
+    }
+    variable("MOULT_DIR").unwrap_or(String::new())
+}
+
 #[unconfined]
 fn main() -> u8 {
     match run() {
         Ok(()) => 0,
         Err(Stop::Failed(why)) => {
             complain(why.as_str());
+            1
+        }
+        Err(Stop::Busy) => {
+            complain(busy(given_folder().as_str()).as_str());
             1
         }
         Err(Stop::Usage(why)) => {

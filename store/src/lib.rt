@@ -139,6 +139,7 @@ impl Error {
             Error::BadName(n) => with_number("the store's list of names is damaged at ", *n),
             Error::Full => String::from("the store has used every id"),
             Error::IndexFull => String::from("there are more records than the search index holds"),
+            Error::Io(io::ErrorKind::StorageFull) => String::from("the disk is full; nothing was changed"),
             Error::Io(kind) => {
                 let mut out = String::from("the system refused: ");
                 out.push_str(format!("{:?}", kind).as_str());
@@ -784,6 +785,26 @@ fn random() -> Result<Vec<u8>, Error> {
     let mut source = File::open("/dev/urandom").map_err(|why| Error::Io(why.kind()))?;
     source.read_exact(&mut bytes).map_err(|why| Error::Io(why.kind()))?;
     Ok(bytes.to_vec())
+}
+
+/// The message for `Error::Busy`, with the number of the process that last had
+/// the lock for itself, if it still runs. That is who has it now, unless many
+/// are reading.
+#[unconfined]
+pub fn busy(dir: &str) -> String {
+    let mut out = Error::Busy.message();
+    let mut path = String::from(dir);
+    path.push_str("/store.lock");
+    let Some(who) = std::fs::read_to_string(path.as_str()).ok().and_then(|text| text.trim().parse::<u64>().ok()) else {
+        return out;
+    };
+    let mut running = String::from("/proc/");
+    running.push_str(decimal(who).as_str());
+    if who != std::process::id() as u64 && std::fs::metadata(running.as_str()).is_ok() {
+        out.push_str("; the last to write was process ");
+        out.push_str(decimal(who).as_str());
+    }
+    out
 }
 
 /// Seconds since 1970 by the system's clock, or 0 if it is set before that.

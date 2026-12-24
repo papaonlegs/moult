@@ -1,0 +1,56 @@
+#!/bin/bash
+# A full disk, a folder that can't be written, and a writer that is stopped
+# while it holds the lock.
+#
+#   tests/disk/run.sh ./moult ./kill        needs sudo, for a small filesystem
+set -u
+moult=$(realpath "${1:?which program?}"); kill=$(realpath "${2:?and the kill program?}")
+dir=$(mktemp -d) || exit 2
+mkdir "$dir/small"; sudo mount -t tmpfs -o size=3m,uid="$(id -u)" tmpfs "$dir/small" || exit 2
+trap 'sudo umount "$dir/small"; rm -rf "$dir"' EXIT
+passed=0; failed=0
+check() { local label=$1; shift; if "$@" >/dev/null 2>&1; then passed=$((passed + 1)); echo "ok   $label"; else failed=$((failed + 1)); echo "FAIL $label"; fi; }
+says() { local want=$1; shift; "$@" 2>&1 </dev/null | grep -qiE -- "$want"; }
+
+export MOULT_DIR=$dir/small/store MOULT_SESSION=quiet-heron
+"$moult" init
+stored=0; long=$(head -c 6000 /dev/zero | tr '\0' 'm')
+for n in $(seq 2000); do
+    if out=$("$moult" remember --kind fact "note $n $long" 2>&1); then stored=$((stored + 1)); else break; fi
+done
+echo "     $stored notes fit; then: $out"
+check "a full disk refuses a note, and says why" grep -qiE "space|full|storage" <<<"$out"
+check "after a hundred or more that fit" test "$stored" -gt 100
+check "nothing that was stored is lost" says "^$stored notes" "$moult" check
+check "and searching still works" says "#1 fact" "$moult" search "note 1"
+before=$("$moult" check)
+for n in 1 2 3 4 5; do "$moult" remember --kind fact "again $long" >/dev/null 2>&1; done
+check "refused again and again, the store stays the same" test "$("$moult" check)" = "$before"
+check "a hook gives the rules or says loudly that it can't" says "moult_context" "$moult" hook start
+cp -r "$MOULT_DIR" "$dir/big"; export MOULT_DIR=$dir/big
+check "moved to a larger disk, it takes notes again" says "^#$((stored + 1))$" "$moult" remember --kind fact "It goes on."
+
+chmod -R a-w "$dir/big"
+if [ "$(id -u)" != 0 ]; then
+    check "a folder that can't be written refuses a note" says "permission|read.only|written" "$moult" remember --kind fact Moss
+    check "and answers a search, or says why not" says "#1 fact|permission|read.only|written" "$moult" search "note 1"
+fi
+chmod -R u+w "$dir/big"
+
+"$kill" init "$dir/held" || exit 2
+"$kill" write "$dir/held" one 100000 >"$dir/log" 2>&1 & pid=$!
+export MOULT_DIR=$dir/held; busy=0
+for _ in $(seq 40); do
+    sleep 0.1; command kill -STOP $pid
+    start=$(date +%s%N); out=$("$moult" remember --kind fact "While another is stopped." 2>&1); rc=$?
+    took=$((($(date +%s%N) - start) / 1000000)); command kill -CONT $pid
+    if [ $rc != 0 ]; then busy=1; break; fi
+done
+echo "     $out, after $took ms"
+check "control: a writer was stopped while it had the lock" test $busy = 1
+check "then the next one says that the store is busy" grep -qi "busy" <<<"$out"
+check "and by whom" grep -q "$pid" <<<"$out"
+check "after 4 to 8 seconds" test "$took" -ge 4000 -a "$took" -le 8000
+check "and once it goes on, a note is stored" "$moult" remember --kind fact "After that."
+command kill -9 $pid; wait $pid 2>/dev/null
+echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi

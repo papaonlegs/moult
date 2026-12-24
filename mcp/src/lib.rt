@@ -11,7 +11,7 @@ use mcp_core::{Annotations, CallOutcome, Json, RegisterError, Server, ServerInfo
 use mcp_io::{CallContext, Tools, serve_stdio};
 use moult_core::show::{date, decimal, safe};
 use moult_core::{Body, Draft, Kind, Line, Note, Trust, context, full, gist_of, line, push_framed};
-use moult_store::{Act, Ask, Error, Notes, last_look, mark_look, now, scopes_of};
+use moult_store::{Act, Ask, Error, Notes, busy, last_look, mark_look, now, scopes_of};
 
 pub const VERSION: &str = "0.0.2";
 
@@ -65,7 +65,7 @@ impl Moult {
         match self.notes.take() {
             Some(mut notes) => match notes.refresh() {
                 Ok(()) => Ok(notes),
-                Err(Error::Busy) => Err(Error::Busy.message()),
+                Err(Error::Busy) => Err(busy(self.dir.as_str())),
                 // Such as a store put back from a backup. Read what is there now.
                 Err(_) => Notes::open(self.dir.as_str()).map_err(|why| why.message()),
             },
@@ -176,7 +176,7 @@ impl Moult {
             Err(why) => {
                 // Refused, so nothing about the store has changed.
                 self.notes = Some(notes);
-                return Err(why.message());
+                return Err(if why == Error::Busy { busy(self.dir.as_str()) } else { why.message() });
             }
         };
         let mut out = String::from("Remembered as #");
