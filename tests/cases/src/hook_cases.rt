@@ -162,6 +162,17 @@ fn hooks(t: &mut Tally, base: &str) -> Result<(), Error> {
     let start = hook_start(dir, "amber-otter", "", TIME + 52);
     t.check(found && has(start.as_str(), "THE STORE IS DAMAGED") && !has(start.as_str(), "may board") && has(start.as_str(), "Keep the gate shut."), "of a damaged store the hook shows what is forbidden and not what was allowed");
     t.check(hook_prompt(dir, "amber-otter", "", TIME + 53).is_empty(), "and doesn't say that the hidden ones are over");
+    let _ = hook_prompt(dir, "quiet-heron", "", TIME + 53);
+    let _ = fs::write(log.as_str(), good.as_slice());
+    let _ = Notes::open(dir)?.republish();
+    let told = hook_prompt(dir, "quiet-heron", "", TIME + 53);
+    t.check(!has(told.as_str(), "DAMAGED") && has(told.as_str(), "may board"), "a session that was told of the damage at a prompt is told the rest once the store is whole");
+    t.check(hook_prompt(dir, "quiet-heron", "", TIME + 53).is_empty(), "once");
+    let _ = fs::write(log.as_str(), bad.as_slice());
+    let _ = Notes::open_anyway(dir);
+    let told = hook_prompt(dir, "quiet-heron", "", TIME + 53);
+    t.check(has(told.as_str(), "THE STORE IS DAMAGED") && !has(told.as_str(), "may board"), "a session at work hears of new damage at its next prompt");
+    t.check(hook_prompt(dir, "quiet-heron", "", TIME + 53).is_empty(), "once too");
     let _ = fs::write(log.as_str(), good.as_slice());
     let mut notes = Notes::open(dir)?;
     notes.republish()?;

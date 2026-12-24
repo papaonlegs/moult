@@ -445,17 +445,36 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
     let id = one_id(&args)?;
     let mut notes = open(&args)?;
     let text = shown(&notes, id)?;
-    match args.option("--text") {
+    let gone = match args.option("--text") {
         Some(secret) => {
             let (channel, author) = who("A piece of this note is destroyed for good:", text.as_str())?;
             notes.blank(channel, author.as_str(), id, secret, now()).map_err(failed)?;
+            String::from(secret)
         }
         None => {
             let (channel, author) = who("The text of this note is destroyed for good:", text.as_str())?;
+            let was = notes.get(id).map_err(failed)?.and_then(|note| note.body).map(|body| body.text).unwrap_or(String::new());
             notes.purge(channel, author.as_str(), id, now()).map_err(failed)?;
+            was
         }
+    };
+    say("It is out of this note, in the store and its archive. Backups, exports and transcripts made before still have it.\n");
+    let (ids, files) = notes.traces(gone.as_str()).map_err(failed)?;
+    if !ids.is_empty() {
+        let mut out = String::from("STILL THERE, in other notes:");
+        for &id in ids.iter() {
+            out.push_str(" #");
+            out.push_str(decimal(id).as_str());
+        }
+        out.push_str("\n");
+        say(out.as_str());
     }
-    say("It is out of the store and its archive. Backups, exports and transcripts made before still have it.\n");
+    for file in files.iter() {
+        let mut out = String::from("STILL THERE, in a file that you have to delete yourself: ");
+        out.push_str(safe(file.as_str(), false).as_str());
+        out.push_str("\n");
+        say(out.as_str());
+    }
     Ok(())
 }
 

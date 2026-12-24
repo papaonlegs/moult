@@ -285,6 +285,24 @@ pub fn all_seen(dir: &str) -> Result<Vec<Seen>, Error> {
     Ok(out)
 }
 
+/// Whether this session was told that the store is damaged and not yet that it
+/// is whole again.
+#[unconfined]
+pub(crate) fn was_warned(dir: &str, session: &str) -> bool {
+    fs::metadata(mark_file(dir, session, ".warned").as_str()).is_ok()
+}
+
+#[unconfined]
+pub(crate) fn mark_warned(dir: &str, session: &str, damaged: bool) {
+    let path = mark_file(dir, session, ".warned");
+    // Without the mark it is told the same again, which does no harm.
+    if damaged {
+        let _ = write_mark(dir, path.as_str(), "");
+    } else {
+        let _ = fs::remove_file(path.as_str());
+    }
+}
+
 /// From when on a note by somebody else is news to this session.
 #[unconfined]
 pub fn last_look(dir: &str, session: &str, now: u64) -> u64 {

@@ -227,6 +227,34 @@ fn crashes(t: &mut Tally, base: &str) -> Result<(), Error> {
     }
     t.check(good, "cut short at any byte of the texts, nothing is lost and the next try works");
 
+    // A damaged length makes everything after it look like one torn record.
+    let dir = fresh(base, "archive-length");
+    let dir = dir.as_str();
+    let mut notes = filled(dir)?;
+    notes.remember(note(Kind::Log, "Oiled the winch."), TIME)?;
+    notes.archive(Trust::User, "user", 1, TIME + 8 * DAY)?;
+    notes.archive(Trust::User, "user", 2, TIME + 8 * DAY)?;
+    let place = path(dir, "/archive");
+    let mut name = String::new();
+    for entry in fs::read_dir(place.as_str()).map_err(|why| Error::Io(why.kind()))? {
+        name = String::from(entry.map_err(|why| Error::Io(why.kind()))?.file_name().to_str().unwrap_or(""));
+    }
+    let kept_in = joined_with(place.as_str(), name.as_str());
+    let good = fs::read(kept_in.as_str()).unwrap_or(Vec::new());
+    t.check(Notes::open(dir)?.get(1)?.is_some_and(|n| n.body.is_some()), "control: the text can be read before the damage");
+    for at in 0..4usize {
+        let mut bad = good.clone();
+        if let Some(byte) = bad.get_mut(at) {
+            *byte = byte.wrapping_add(1);
+        }
+        let _ = fs::write(kept_in.as_str(), bad.as_slice());
+        let mut notes = Notes::open(dir)?;
+        let refused = notes.archive(Trust::User, "user", 3, TIME + 8 * DAY).is_err();
+        let kept = fs::read(kept_in.as_str()).unwrap_or(Vec::new()) == bad;
+        t.check(refused && kept && Notes::open(dir)?.get(2).is_err(), "a damaged length in the archive is an error, and nothing behind it is cut off");
+    }
+    let _ = fs::write(kept_in.as_str(), good.as_slice());
+
     // A purge that stops after its first write, because something is in the way
     // of the archive's new file.
     let dir = fresh(base, "crash-purge");
@@ -246,6 +274,13 @@ fn crashes(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(!again.is_purging()? && !holds(dir, "cobalt"), "and the next write finishes it");
     t.check(text_of(again.get(2)?).as_str() == "The harbor gate is wet." && again.summary().is_ok(), "with everything else as it was");
     Ok(())
+}
+
+fn joined_with(dir: &str, name: &str) -> String {
+    let mut out = String::from(dir);
+    out.push_str("/");
+    out.push_str(name);
+    out
 }
 
 #[unconfined]

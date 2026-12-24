@@ -9,7 +9,7 @@ use std::fs;
 use std::io;
 
 use moult_core::show::decimal;
-use rattle_journal::{Stopped, append_all, frame_all, read_log, scratch_name, sync_dir, truncate_to, write_atomically};
+use rattle_journal::{Recovered, Stopped, append_all, frame_all, read_log, scratch_name, sync_dir, truncate_to, write_atomically};
 use rattle_time::format_rfc3339;
 
 use crate::Error;
@@ -83,18 +83,57 @@ pub fn months(dir: &str) -> Result<Vec<u64>, Error> {
     Ok(out)
 }
 
+/// Whether what looks like a torn end is a whole record with a damaged length.
+/// A record starts with four bytes of length and four of a CRC-32C over what
+/// follows. If that checksum is right for some shorter length, the record is
+/// all there, and so may be others after it. A crash doesn't leave that.
+fn is_length_wrong(tail: &[u8]) -> bool {
+    let (Some(check), Some(body)) = (tail.get(4..8), tail.get(8..)) else {
+        return false;
+    };
+    let mut want: u32 = 0;
+    for &byte in check {
+        want = (want << 8) | (byte as u32);
+    }
+    let mut state: u32 = 0xffff_ffff;
+    for &byte in body {
+        state = state ^ (byte as u32);
+        for _ in 0..8 {
+            state = if state & 1 == 1 { (state >> 1) ^ 0x82f6_3b78 } else { state >> 1 };
+        }
+        if !state == want {
+            return true;
+        }
+    }
+    false
+}
+
+/// One month's file. Its end may be torn, as a crash leaves it; anything else
+/// that is wrong with it is damage, and an error.
+#[unconfined]
+fn whole(path: &str, month: u64) -> Result<Recovered, Error> {
+    let log = read_log(path).map_err(io_error)?;
+    let sound = match log.stopped {
+        Stopped::Clean => true,
+        Stopped::TornTail => {
+            let bytes = fs::read(path).map_err(io_error)?;
+            match bytes.get(log.good_bytes..) {
+                Some(tail) => !is_length_wrong(tail),
+                None => false,
+            }
+        }
+        Stopped::Corrupt => false,
+        Stopped::TooLong => false,
+    };
+    if sound { Ok(log) } else { Err(Error::DamagedArchive(month)) }
+}
+
 /// Every text in one month's file, in the order they came. A month with no file
 /// has none. A torn end is a crash while something was put away, and that
 /// something is still in the store.
 #[unconfined]
 pub fn read(dir: &str, month: u64) -> Result<Vec<(u64, Vec<u8>)>, Error> {
-    let log = read_log(file(dir, month).as_str()).map_err(io_error)?;
-    match log.stopped {
-        Stopped::Clean => {}
-        Stopped::TornTail => {}
-        Stopped::Corrupt => return Err(Error::DamagedArchive(month)),
-        Stopped::TooLong => return Err(Error::DamagedArchive(month)),
-    }
+    let log = whole(file(dir, month).as_str(), month)?;
     let mut out: Vec<(u64, Vec<u8>)> = Vec::new();
     for record in log.records.iter() {
         if record.len() < 8 {
@@ -130,12 +169,9 @@ pub fn add(dir: &str, month: u64, texts: &Vec<(u64, Vec<u8>)>) -> Result<(), Err
         }
     }
     let path = file(dir, month);
-    let log = read_log(path.as_str()).map_err(io_error)?;
-    match log.stopped {
-        Stopped::Clean => {}
-        Stopped::TornTail => truncate_to(path.as_str(), log.good_bytes).map_err(io_error)?,
-        Stopped::Corrupt => return Err(Error::DamagedArchive(month)),
-        Stopped::TooLong => return Err(Error::DamagedArchive(month)),
+    let log = whole(path.as_str(), month)?;
+    if log.stopped != Stopped::Clean {
+        truncate_to(path.as_str(), log.good_bytes).map_err(io_error)?;
     }
     let mut batch: Vec<Vec<u8>> = Vec::new();
     let mut size: usize = 0;

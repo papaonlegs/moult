@@ -365,6 +365,23 @@ fn putting_back(t: &mut Tally, base: &str) -> Result<(), Error> {
     let aside = path(store, format!("/replaced-{}", TIME + 9 * DAY).as_str());
     let mut old = Notes::open(aside.as_str())?;
     t.check(old.get(late)?.is_some() && old.search(&ask)?.len() == 2 && old.summary().is_ok(), "what was there before is kept beside it, whole");
+    let (ids, files) = back.traces("Written after\nWritten after the backup.")?;
+    t.check(ids.is_empty() && files.len() == 1 && files.iter().all(|f| f.starts_with("replaced-") && f.ends_with("/store.log")), "a text that is only in what was put aside is found there");
+    let (ids, files) = back.traces("Moss.")?;
+    t.check(!ids.is_empty() && files.is_empty(), "and one in a note is found by the note's id");
+    let left = fs::read_dir(store).map(|entries| entries.filter(|e| e.as_ref().is_ok_and(|e| e.file_name().to_str().unwrap_or("").starts_with("restoring-"))).count()).unwrap_or(99);
+    t.check(left == 0, "nothing is left of the folder in which the store was made ready");
+    // A crash between the steps of the swap leaves one of these.
+    let log = path(store, "/store.log");
+    let held = path(dir.as_str(), "/held");
+    let _ = fs::rename(log.as_str(), held.as_str());
+    t.check(Notes::open(store).is_err(), "a store without its log is refused");
+    let snap = path(store, "/store.snap");
+    let _ = fs::rename(snap.as_str(), path(dir.as_str(), "/snap").as_str());
+    t.check(Notes::open(store).is_err(), "and one without either isn't taken for a new one");
+    let _ = fs::rename(path(dir.as_str(), "/snap").as_str(), snap.as_str());
+    let _ = fs::rename(held.as_str(), log.as_str());
+    t.check(Notes::open(store).is_ok(), "control: with both it opens");
     let page = path(dir.as_str(), "/page");
     back.write_export(page.as_str())?;
     t.check(Notes::read_export(page.as_str(), path(dir.as_str(), "/from-page").as_str())?.summary()?.next == back.summary()?.next, "an export too knows which ids were given");

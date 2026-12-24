@@ -27,7 +27,7 @@ pub use hooks::{hook_compact, hook_prompt, hook_start, hook_tool, scopes_of};
 pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, read_rules, seen};
 
 use std::collections::BTreeMap;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -416,6 +416,44 @@ fn is_searched(head: &Head) -> bool {
 
 fn is_wanted(head: &Head, archived: bool) -> bool {
     if archived { head.place == Place::Archived } else { is_searched(head) }
+}
+
+fn joined(dir: &str, name: &str) -> String {
+    let mut out = String::from(dir);
+    out.push_str("/");
+    out.push_str(name);
+    out
+}
+
+fn io_error(why: io::Error) -> Error {
+    Error::Io(why.kind())
+}
+
+/// Every file in a folder and those within it, by its path from there. A link is
+/// not followed.
+#[unconfined]
+fn files_in(dir: &str) -> Result<Vec<String>, Error> {
+    let mut out: Vec<String> = Vec::new();
+    let mut left: Vec<String> = vec![String::new()];
+    while let Some(inside) = left.pop() {
+        for entry in fs::read_dir(joined(dir, inside.as_str()).as_str()).map_err(io_error)? {
+            let entry = entry.map_err(io_error)?;
+            let name = entry.file_name();
+            // A name that isn't text is none that Moult gave.
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let path = if inside.is_empty() { String::from(name) } else { joined(inside.as_str(), name) };
+            let kind = entry.file_type().map_err(io_error)?;
+            if kind.is_dir() {
+                left.push(path);
+            } else if kind.is_file() {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// What this process keeps in memory of the store it has open.
@@ -1361,6 +1399,42 @@ impl Notes {
             Some(finder) => self.found(finder, ask),
             None => Ok(Vec::new()),
         }
+    }
+
+    /// Where a text still is: the records that have it, and the files in the
+    /// store's folder besides its own, such as what a restore put aside. Of a
+    /// text with several lines it looks for the longest.
+    #[unconfined]
+    pub fn traces(&self, text: &str) -> Result<(Vec<u64>, Vec<String>), Error> {
+        let mut what = "";
+        for line in text.lines() {
+            if line.trim().len() > what.len() {
+                what = line.trim();
+            }
+        }
+        let mut ids: Vec<u64> = Vec::new();
+        let mut files: Vec<String> = Vec::new();
+        if what.is_empty() {
+            return Ok((ids, files));
+        }
+        for head in self.view.heads.iter() {
+            if let Some(body) = self.get(head.id)?.and_then(|note| note.body) {
+                if without(&body, what).is_some() {
+                    ids.push(head.id);
+                }
+            }
+        }
+        for name in files_in(self.dir.as_str())? {
+            let own = !name.contains('/') && (name.starts_with("store.") || name.as_str() == "rules") || name.starts_with("archive/");
+            if own {
+                continue;
+            }
+            let bytes = fs::read(joined(self.dir.as_str(), name.as_str()).as_str()).map_err(io_error)?;
+            if bytes.windows(what.len().max(1)).any(|some| some == what.as_bytes()) {
+                files.push(name);
+            }
+        }
+        Ok((ids, files))
     }
 
     /// The records that a search without words would choose from, newest first,

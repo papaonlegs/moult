@@ -144,6 +144,24 @@ fn io_error(why: io::Error) -> Error {
     Error::Io(why.kind())
 }
 
+/// Moves those of the parts that are there from one folder into another, in
+/// this order.
+#[unconfined]
+fn swap(from: &str, to: &str, parts: &[&str]) -> Result<(), Error> {
+    for &part in parts {
+        match fs::rename(joined(from, part).as_str(), joined(to, part).as_str()) {
+            Ok(()) => {}
+            Err(why) => {
+                if why.kind() != io::ErrorKind::NotFound {
+                    return Err(io_error(why));
+                }
+            }
+        }
+    }
+    sync_dir(to).map_err(io_error)?;
+    sync_dir(from).map_err(io_error)
+}
+
 /// Whether nothing is there, or an empty folder.
 #[unconfined]
 fn is_free(dir: &str) -> Result<bool, Error> {
@@ -513,7 +531,8 @@ impl Notes {
         // it may have been put back from this same backup before, and has given
         // ids since that the backup knows nothing of.
         let mut given: u64 = 0;
-        if !is_free(dir)? {
+        let free = is_free(dir)?;
+        if !free {
             match Store::open_damaged(dir, &schema(), patience()) {
                 Ok((old, _)) => match old.state().next_id(HEADS) {
                     Ok(Some(next)) => {
@@ -525,37 +544,41 @@ impl Notes {
                 },
                 Err(_) => {}
             }
+        }
+        // Everything is made ready in a folder of its own, so that a crash until
+        // then changes nothing.
+        let mut name = String::from("restoring-");
+        name.push_str(decimal(now).as_str());
+        let ready = joined(dir, name.as_str());
+        fs::create_dir_all(dir).map_err(io_error)?;
+        backup.copy_to(ready.as_str())?;
+        {
+            let mut notes = Notes::open(ready.as_str())?;
+            let next = notes.summary()?.next;
+            let mut writer = notes.store.write(patience()).map_err(refusal)?;
+            // What is given in the old store until it is out of the way is far
+            // fewer than are skipped.
+            let to = next.max(given).saturating_add(SKIPPED);
+            if to < 0x7fff_ffff_ffff_ffff {
+                writer.raise_ids(HEADS, to as i64).map_err(refusal)?;
+            }
+        }
+        // The log first on the way out and last on the way in: a store without
+        // its log is taken for damage, so nobody takes half of one for a whole.
+        if free {
+            swap(ready.as_str(), dir, &["store.lock", "store.gate", "archive", "store.snap", "store.log"])?;
+        } else {
             // Nobody writes while this is held.
             let _held = rattle_store::lock_shared(dir, patience()).map_err(refusal)?;
             let mut name = String::from("replaced-");
             name.push_str(decimal(now).as_str());
             let aside = joined(dir, name.as_str());
             fs::create_dir(aside.as_str()).map_err(io_error)?;
-            // The log first: a log without a snapshot is taken for damage, and a
-            // store without its log is too, so nobody takes half of it for a whole.
-            for part in ["store.log", "store.snap", "archive"] {
-                match fs::rename(joined(dir, part).as_str(), joined(aside.as_str(), part).as_str()) {
-                    Ok(()) => {}
-                    Err(why) => {
-                        if why.kind() != io::ErrorKind::NotFound {
-                            return Err(io_error(why));
-                        }
-                    }
-                }
-            }
-            sync_dir(aside.as_str()).map_err(io_error)?;
-            sync_dir(dir).map_err(io_error)?;
+            swap(dir, aside.as_str(), &["store.log", "store.snap", "archive"])?;
+            swap(ready.as_str(), dir, &["archive", "store.snap", "store.log"])?;
         }
-        backup.copy_to(dir)?;
-        let mut notes = Notes::open(dir)?;
-        let next = notes.summary()?.next;
-        {
-            let mut writer = notes.store.write(patience()).map_err(refusal)?;
-            let to = next.max(given).saturating_add(SKIPPED);
-            if to < 0x7fff_ffff_ffff_ffff {
-                writer.raise_ids(HEADS, to as i64).map_err(refusal)?;
-            }
-        }
+        // Only lock files are left in it.
+        let _ = fs::remove_dir_all(ready.as_str());
         let mut notes = Notes::open(dir)?;
         notes.republish()?;
         Ok(notes)

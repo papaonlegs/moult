@@ -36,11 +36,13 @@ pub struct Moult {
     project: Option<String>,
     /// `None` before the first call, and after one that failed.
     notes: Option<Notes>,
+    /// What the next answer has to say first.
+    notice: String,
 }
 
 impl Moult {
     pub fn new(dir: &str, author: Option<String>, project: Option<String>) -> Moult {
-        Moult { dir: String::from(dir), author, project, notes: None }
+        Moult { dir: String::from(dir), author, project, notes: None, notice: String::new() }
     }
 
     /// The scopes that this session sees unless it asks for more.
@@ -72,7 +74,12 @@ impl Moult {
             None => {
                 let mut notes = Notes::open(self.dir.as_str()).map_err(|why| why.message())?;
                 // What sessions wrote while the store was damaged.
-                let _ = notes.replay(now()).map_err(|why| why.message())?;
+                let waited = notes.replay(now()).map_err(|why| why.message())?;
+                if waited.refused > 0 {
+                    self.notice = String::from("Notes that waited for the store's repair were refused and are in its folder `queue`: ");
+                    self.notice.push_str(decimal(waited.refused).as_str());
+                    self.notice.push_str(". Tell the user.\n");
+                }
                 // A crash may have left the hooks' file behind. The next write tries again.
                 let _ = notes.republish();
                 Ok(notes)
@@ -188,7 +195,8 @@ impl Moult {
         if saved.blanked {
             out.push_str("\nSomething in it looked like a password or a key and was left out. Say where it is kept, never what it is.");
         }
-        let near = notes.similar(saved.id).map_err(|why| why.message())?;
+        // The note is stored, so nothing that fails from here on is an error.
+        let near = notes.similar(saved.id).unwrap_or(Vec::new());
         self.notes = Some(notes);
         if !near.is_empty() {
             out.push_str("\nMuch like it, and still current. If yours takes the place of one, say so with replaces or disputes:\n");
@@ -464,7 +472,11 @@ impl Tools for Moult {
             return CallOutcome::Failed(String::from("no such tool"));
         };
         match answer {
-            Ok(text) => CallOutcome::Done(ToolResult::text(text.as_str())),
+            Ok(text) => {
+                let mut out = std::mem::take(&mut self.notice);
+                out.push_str(text.as_str());
+                CallOutcome::Done(ToolResult::text(out.as_str()))
+            }
             Err(why) => CallOutcome::Done(ToolResult::error(why.as_str())),
         }
     }

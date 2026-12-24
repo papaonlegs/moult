@@ -89,6 +89,8 @@ fn cases(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(has(after.as_str(), "The harbor gate is velvet.") && has(after.as_str(), "late-lark") && has(after.as_str(), "Moss on the harbor wall."), "the later ones can be read beside it, with their authors");
     let from = after.as_str().find("## #").unwrap_or(0);
     t.check(after.as_str().get(from..).and_then(read_page).is_some_and(|all| all.len() == 2), "in the form of an export");
+    let (ids, files) = saved.traces("The harbor gate is velvet.")?;
+    t.check(ids.is_empty() && files.len() == 1 && files.iter().all(|f| f.as_str() == "after-damage.md"), "whoever purges one of those is told that the text is there");
     t.check(saved.remember(note(Kind::Fact, "It goes on."), TIME + 300).is_ok(), "and that store can be written to");
 
     // Repaired, here by putting the true bytes back.
@@ -103,6 +105,16 @@ fn cases(t: &mut Tally, base: &str) -> Result<(), Error> {
     Notes::queue(dir, &late)?;
     let _ = notes.replay(TIME + 401)?;
     t.check(notes.replay(TIME + 402)? == Replayed { stored: 0, refused: 0 } && notes.heads().len() == 8, "once too if none was refused");
+    let mut lost = note(Kind::Fact, "The pilot is ill.");
+    lost.body.disputes.push(77);
+    Notes::queue(dir, &lost)?;
+    let Some(mut peer) = Peer::open(Moult::new(dir, Some(String::from("quiet-heron")), None)) else {
+        t.check(false, "the server can be made again");
+        return Ok(());
+    };
+    let first = peer.call("moult_search", "{\"query\":\"harbor\"}");
+    let second = peer.call("moult_search", "{\"query\":\"harbor\"}");
+    t.check(has(first.as_str(), "were refused and are in its folder `queue`: 1.") && !has(second.as_str(), "were refused"), "a session is told, once, if a note that waited was refused");
     let mut mine = note(Kind::Fact, "Moss.");
     mine.author = String::from("user");
     mine.channel = Trust::User;

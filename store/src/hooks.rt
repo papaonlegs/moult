@@ -7,7 +7,7 @@ use std::fs;
 use moult_core::show::is_expired;
 use moult_core::{HOOK_BUDGET, Label, Note, call_text, fires, hook, news, open_items, tool_answer, users_ids};
 
-use crate::rules::{Rules, Seen, mark_seen, read_rules, seen};
+use crate::rules::{Rules, Seen, mark_seen, mark_warned, read_rules, seen, was_warned};
 use crate::Error;
 
 /// The scopes that a session sees unless it asks for more.
@@ -63,6 +63,9 @@ pub fn hook_start(dir: &str, session: &str, project: &str, now: u64) -> String {
     let scopes = scopes_of(session, project);
     let mut out = String::from(if rules.damaged { DAMAGED } else { "" });
     out.push_str(hook(rules.notes.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET).as_str());
+    if !session.is_empty() {
+        mark_warned(dir, session, rules.damaged);
+    }
     if !rules.damaged {
         mark(dir, session, project, users_ids(rules.notes.as_slice(), scopes.as_slice()), now);
     }
@@ -86,7 +89,8 @@ fn lapsed(note: &Note, since: u64, now: u64) -> bool {
     is_expired(&note.body, now) && !is_expired(&note.body, since)
 }
 
-/// At every prompt: nothing, unless something that the user said has changed
+/// At every prompt: nothing, unless the store was found damaged or is whole
+/// again, or something that the user said has changed
 /// since this session was last told, or its time has run out since.
 #[unconfined]
 pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String {
@@ -94,7 +98,16 @@ pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String 
         Ok(rules) => rules,
         Err(why) => return trouble(dir, &why),
     };
-    if session.is_empty() || damaged {
+    if session.is_empty() {
+        return String::new();
+    }
+    // Permissions are hidden while the store is damaged, so a session that has
+    // some in mind has to hear of it, and again when it is whole.
+    let warned = was_warned(dir, session);
+    if damaged != warned {
+        return hook_start(dir, session, project, now);
+    }
+    if damaged {
         return String::new();
     }
     let Some(before) = seen(dir, session) else {
