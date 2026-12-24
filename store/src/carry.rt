@@ -320,6 +320,21 @@ impl Notes {
             return Err(Error::NotEmpty);
         }
         fs::create_dir_all(unfinished.as_str()).map_err(io_error)?;
+        let notes = match self.write_pages(unfinished.as_str()) {
+            Ok(notes) => notes,
+            Err(why) => {
+                // Nothing stays of what isn't finished, or the place would be taken for the next try.
+                let _ = fs::remove_dir_all(unfinished.as_str());
+                return Err(why);
+            }
+        };
+        put_in_place(unfinished.as_str(), dir)?;
+        Ok(notes)
+    }
+
+    /// The pages of an export and the page about it, into a folder that is there.
+    #[unconfined]
+    fn write_pages(&self, unfinished: &str) -> Result<u64, Error> {
         let state = self.store.state();
         let texts = self.archived_texts()?;
         let disputes = disputes(state)?;
@@ -363,14 +378,14 @@ impl Notes {
             page.push_str(page_entry(&entry).as_str());
             on_page = on_page.saturating_add(1);
             if on_page == PAGE {
-                write_new(joined(unfinished.as_str(), page_name(number).as_str()).as_str(), page.as_str())?;
+                write_new(joined(unfinished, page_name(number).as_str()).as_str(), page.as_str())?;
                 page = String::new();
                 on_page = 0;
                 number = number.saturating_add(1);
             }
         }
         if on_page > 0 {
-            write_new(joined(unfinished.as_str(), page_name(number).as_str()).as_str(), page.as_str())?;
+            write_new(joined(unfinished, page_name(number).as_str()).as_str(), page.as_str())?;
         }
         let clock = clock_in(state)?;
         let notes = self.view.heads.len() as u64;
@@ -379,8 +394,7 @@ impl Notes {
             None => 0x7fff_ffff_ffff_ffff,
         };
         let cover = Cover { notes, last_id, salt: hex(salt(state)?.as_slice()), last: clock.last, jumped: clock.jumped };
-        write_new(joined(unfinished.as_str(), "about.md").as_str(), page_cover(&cover).as_str())?;
-        put_in_place(unfinished.as_str(), dir)?;
+        write_new(joined(unfinished, "about.md").as_str(), page_cover(&cover).as_str())?;
         Ok(notes)
     }
 
@@ -401,9 +415,17 @@ impl Notes {
         let Some(cover) = read_cover(about.as_str()) else {
             return Err(Error::BadExport(0));
         };
-        {
-            let mut notes = Notes::create(unfinished)?;
-            notes.fill(from, &cover)?;
+        let filled = match Notes::create(unfinished) {
+            Ok(mut notes) => notes.fill(from, &cover),
+            Err(why) => Err(why),
+        };
+        match filled {
+            Ok(()) => {}
+            Err(why) => {
+                // Nothing stays of what was refused, or the place would be taken for the next try.
+                let _ = fs::remove_dir_all(unfinished);
+                return Err(why);
+            }
         }
         put_in_place(unfinished, dir)?;
         let mut notes = Notes::open(dir)?;

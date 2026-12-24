@@ -253,6 +253,35 @@ fn exporting(t: &mut Tally, base: &str) -> Result<(), Error> {
     let count = notes.write_export(first)?;
     t.check(count == notes.heads().len() as u64 && count > 20, "an export has every record");
     t.check(error(notes.write_export(first)) == Some(Error::NotEmpty), "it is never written over something");
+    // An export that fails half way: here because a month of the archive lost its end.
+    let months = path(dir, "/store/archive");
+    let mut month = String::new();
+    match fs::read_dir(months.as_str()) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry {
+                    Ok(entry) => match entry.file_name().to_str() {
+                        Some(name) => {
+                            if name.ends_with(".log") {
+                                month = path(months.as_str(), "/");
+                                month.push_str(name);
+                            }
+                        }
+                        None => {}
+                    },
+                    Err(_) => {}
+                }
+            }
+        }
+        Err(_) => {}
+    }
+    let whole = fs::read(month.as_str()).unwrap_or(Vec::new());
+    let cut: Vec<u8> = whole.iter().take(whole.len() >> 1).copied().collect();
+    let _ = fs::write(month.as_str(), cut.as_slice());
+    let failed = path(dir, "/failed");
+    let fails = !whole.is_empty() && notes.write_export(failed.as_str()).is_err();
+    let _ = fs::write(month.as_str(), whole.as_slice());
+    t.check(fails && notes.write_export(failed.as_str()).is_ok(), "an export that failed half way leaves its place free for the next one");
     let text = fs::read_to_string(path(first, "/notes-000001.md").as_str()).unwrap_or(String::new());
     t.check(!text.contains("velvet"), "a purged text isn't in it");
     let mut one_end = true;
@@ -291,6 +320,7 @@ fn exporting(t: &mut Tally, base: &str) -> Result<(), Error> {
 
     // An export that somebody changed or that lost a part.
     let mut refused = true;
+    let mut retried = true;
     for (from, to) in [("## #2 fact", "A line of mine\n## #2 fact"), ("\"id\":3,", "\"id\":2,"), ("\"trust\":\"user\",\"author\"", "\"trust\":\"agent\",\"author\""), ("\"kind\":\"fact\"", "\"kind\":\"fat\""), ("```text\nPlain.", "``text\nPlain.")] {
         let bad = fresh(base, "bad-export");
         let _ = fs::create_dir_all(bad.as_str());
@@ -300,8 +330,11 @@ fn exporting(t: &mut Tally, base: &str) -> Result<(), Error> {
         let _ = fs::write(path(bad.as_str(), "/notes-000001.md").as_str(), changed.as_bytes());
         let to = path(bad.as_str(), "/store");
         refused = refused && error(Notes::read_export(bad.as_str(), to.as_str())).is_some() && error(Notes::open(to.as_str())) == Some(Error::NoStore);
+        let _ = fs::write(path(bad.as_str(), "/notes-000001.md").as_str(), text.as_bytes());
+        retried = retried && Notes::read_export(bad.as_str(), to.as_str()).is_ok();
     }
     t.check(refused, "one that was changed is refused, and no store is made of it");
+    t.check(retried, "and once the export is right again, it is read to the same place");
     let _ = fs::remove_file(path(first, "/notes-000001.md").as_str());
     t.check(error(Notes::read_export(first, path(dir, "/third").as_str())).is_some(), "so is one with a file missing");
     Ok(())
