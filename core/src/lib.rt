@@ -1,5 +1,5 @@
 //! Moult's pure core: records and their bytes, who may change what, what may be
-//! forgotten, and which records a query finds.
+//! forgotten, which records a query finds, and what a session is shown.
 //!
 //! No function here does IO, and every one is `#[total]`: for any input it
 //! returns, without a panic, an overflow, an index out of range or a cast that
@@ -23,14 +23,17 @@ pub mod record;
 pub mod seek;
 pub mod show;
 
+pub use brief::{CLASSES, CONTEXT_LEAST, Chosen, Class, IDS_NAMED, Item, choose, class_of, context, counts_line};
 pub use bytes::{decode_body, decode_head, encode_body, encode_head};
 pub use decide::{Answer, Why, decide, find, may_change};
 pub use draft::{Draft, Note, channel_of, check, head_of};
 pub use forget::{CLOSED_STAYS, LOG_STAYS, LORE_STAYS, STATUS_STAYS, forget, may_leave, old, plan, protected};
+pub use frame::{FENCE, push_framed};
 pub use head::{
     Head, Name, Origin, Place, Trust, Writer, closes, current, is_current, is_here, is_knowledge, is_lore, is_obligation,
     is_restriction, knowledge, obligations,
 };
+pub use hook::{HOOK_BUDGET, HOOK_CAP, IDS_ON_A_LINE, Label, Part, Words, hook, hook_parts, print};
 pub use moves::{accept, archive, close, purge, restore, withdraw};
 pub use names::Names;
 pub use record::{
@@ -38,7 +41,7 @@ pub use record::{
     Refusal, USER, gist_of,
 };
 pub use seek::{Among, Finder};
-pub use show::{age, full, line};
+pub use show::{Line, age, full, is_expired, is_past, line, safe};
 
 /// The number a store carries to say how its records are laid out.
 pub const FORMAT: u64 = 2;
