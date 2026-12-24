@@ -109,6 +109,25 @@ pub fn all(t: &mut Tally, base: &str) {
     t.check(has(bad.as_str(), "error: "), "so is a kind that isn't one");
     let bad = peer.call("moult_remember", r#"{"kind":"fact","text":"Moss.","gist":"two\nlines"}"#);
     t.check(has(bad.as_str(), "error: the gist has to be one line"), "and a gist of two lines");
+    // A second session's server on the same store, while the first keeps running.
+    let first = Moult::new(dir.as_str(), Some(String::from("quiet-heron")));
+    let mut other = Moult::new(dir.as_str(), Some(String::from("brisk-otter")));
+    let mut mine = first;
+    core::mem::swap(&mut peer.tools, &mut mine);
+    t.check(peer.call("moult_search", r#"{"query":"otter"}"#).as_str() == "No note matches.", "control: nothing about otters yet");
+    let mut log = dir.clone();
+    log.push_str("/store.log");
+    let before = std::fs::read(log.as_str()).unwrap_or(Vec::new());
+    core::mem::swap(&mut peer.tools, &mut other);
+    t.check(peer.call("moult_remember", r#"{"kind":"log","text":"The otter is by the weir."}"#).as_str() == "Remembered as #3", "a second session's server writes to the same store");
+    core::mem::swap(&mut peer.tools, &mut other);
+    let seen = peer.call("moult_search", r#"{"query":"otter"}"#);
+    t.check(seen.as_str().starts_with("#3 log brisk-otter "), "and the first one, still running, finds it");
+    // The store put back as it was before that note, under the running server.
+    let _ = std::fs::write(log.as_str(), before.as_slice());
+    let gone = peer.call("moult_search", r#"{"query":"otter"}"#);
+    t.check(gone.as_str() == "No note matches.", "after a restore under it, it goes on from what is there now");
+    t.check(peer.call("moult_remember", r#"{"kind":"log","text":"The otter is by the mill."}"#).as_str() == "Remembered as #3", "and can write to it");
     peer.tools = Moult::new(dir.as_str(), None);
     let bad = peer.call("moult_remember", r#"{"kind":"fact","text":"Moss."}"#);
     t.check(has(bad.as_str(), "error: this server was started without MOULT_SESSION"), "with no session name nothing is stored");
@@ -120,5 +139,5 @@ pub fn all(t: &mut Tally, base: &str) {
         },
         Err(_) => 0,
     };
-    t.check(count == 2, "none of the refused notes was stored");
+    t.check(count == 3, "none of the refused notes was stored");
 }

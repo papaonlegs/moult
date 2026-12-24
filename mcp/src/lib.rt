@@ -1,7 +1,7 @@
 //! Moult's tools for agents: a Model Context Protocol server over `rattle_mcp`.
 //!
-//! Each call opens the store, does its work and closes it, so servers for
-//! several sessions can share one folder. The author of a note is fixed when
+//! The store is read at the first call and followed from then on, so servers for
+//! several sessions can share one folder and each sees the others' notes. The author of a note is fixed when
 //! the server starts. No tool takes it as an argument.
 
 #![targets("x86_64-linux")]
@@ -26,15 +26,31 @@ pub struct Moult {
     dir: String,
     /// `None` if nobody said whose session this is; then it only reads.
     author: Option<String>,
+    /// `None` before the first call, and after one that failed.
+    notes: Option<Notes>,
 }
 
 impl Moult {
     pub fn new(dir: &str, author: Option<String>) -> Moult {
-        Moult { dir: String::from(dir), author }
+        Moult { dir: String::from(dir), author, notes: None }
+    }
+
+    /// The store as it is now. Whoever calls this gives it back if all is well.
+    #[unconfined]
+    fn current(&mut self) -> Result<Notes, String> {
+        match self.notes.take() {
+            Some(mut notes) => match notes.refresh() {
+                Ok(()) => Ok(notes),
+                Err(Error::Busy) => Err(Error::Busy.message()),
+                // Such as a store put back from a backup. Read what is there now.
+                Err(_) => Notes::open(self.dir.as_str()).map_err(|why| why.message()),
+            },
+            None => Notes::open(self.dir.as_str()).map_err(|why| why.message()),
+        }
     }
 
     #[unconfined]
-    fn remember(&self, arguments: &Json) -> Result<String, String> {
+    fn remember(&mut self, arguments: &Json) -> Result<String, String> {
         let Some(author) = &self.author else {
             return Err(String::from("this server was started without MOULT_SESSION, so it can't say who wrote a note"));
         };
@@ -57,15 +73,16 @@ impl Moult {
             text: String::from(text),
             replaces: Vec::new(),
         };
-        let mut notes = open(self.dir.as_str())?;
+        let mut notes = self.current()?;
         let id = notes.remember(record).map_err(|why| why.message())?;
+        self.notes = Some(notes);
         let mut out = String::from("Remembered as #");
         out.push_str(decimal(id).as_str());
         Ok(out)
     }
 
     #[unconfined]
-    fn search(&self, arguments: &Json) -> Result<String, String> {
+    fn search(&mut self, arguments: &Json) -> Result<String, String> {
         let limit = match arguments.get("limit") {
             Some(Json::Number(n)) => match n.as_i64() {
                 Some(n) => {
@@ -75,8 +92,9 @@ impl Moult {
             },
             _ => 10,
         };
-        let notes = open(self.dir.as_str())?;
+        let mut notes = self.current()?;
         let found = notes.search(text_of(arguments, "query"), limit).map_err(|why| why.message())?;
+        self.notes = Some(notes);
         if found.is_empty() {
             return Ok(String::from("No note matches."));
         }
@@ -92,8 +110,8 @@ impl Moult {
     }
 
     #[unconfined]
-    fn get(&self, arguments: &Json) -> Result<String, String> {
-        let notes = open(self.dir.as_str())?;
+    fn get(&mut self, arguments: &Json) -> Result<String, String> {
+        let notes = self.current()?;
         let mut out = String::new();
         match arguments.get("ids") {
             Some(Json::Array(ids)) => {
@@ -103,6 +121,7 @@ impl Moult {
             }
             _ => {}
         }
+        self.notes = Some(notes);
         Ok(out)
     }
 }
@@ -126,11 +145,6 @@ fn one_note(notes: &Notes, id: &Json) -> Result<String, String> {
             Ok(out)
         }
     }
-}
-
-#[unconfined]
-fn open(dir: &str) -> Result<Notes, String> {
-    Notes::open(dir).map_err(|why| why.message())
 }
 
 fn text_of<'a>(arguments: &'a Json, name: &str) -> &'a str {

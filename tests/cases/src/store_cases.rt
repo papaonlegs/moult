@@ -44,18 +44,22 @@ pub fn all(t: &mut Tally, base: &str) {
         Ok(()) => {}
         Err(why) => t.check(false, why.message().as_str()),
     }
-    match Notes::open(dir) {
+    match following(t, fresh(base, "following").as_str()) {
+        Ok(()) => {}
+        Err(why) => t.check(false, why.message().as_str()),
+    }
+    match fs::File::open(path(dir, "/store.lock").as_str()) {
         Ok(held) => {
-            t.check(error(Notes::open(dir)) == Some(Error::Busy), "a second open while one is held gives up as busy");
-            t.check(held.all_live().is_ok(), "control: the first one still works");
+            t.check(held.lock().is_ok(), "control: the lock is there and free");
+            t.check(error(Notes::open(dir)) == Some(Error::Busy), "opening while another process holds the lock gives up as busy");
         }
-        Err(_) => t.check(false, "open before the busy case"),
+        Err(_) => t.check(false, "the lock file opens"),
     }
     t.check(Notes::open(dir).is_ok(), "and once that is dropped it opens");
 
-    // An unreadable log looks empty to rattle_store 0.1.0, so stand in an empty one.
+    // A log that lost everything, the format number included.
     let _ = fs::write(path(dir, "/store.log").as_str(), "");
-    t.check(error(Notes::open(dir)) == Some(Error::NotRead), "a store whose log reads as empty is refused, not opened as new");
+    t.check(error(Notes::open(dir)) == Some(Error::NotRead), "a store whose log was emptied is refused, not opened as new");
 }
 
 #[unconfined]
@@ -95,11 +99,56 @@ fn replaced(t: &mut Tally, dir: &str) -> Result<(), Error> {
         newer.replaces.push(3);
         t.check(notes.remember(newer)? == 4, "a note that replaces another gets the next id");
     }
-    let notes = Notes::open(dir)?;
+    let mut notes = Notes::open(dir)?;
     let old = notes.get(3)?.map(|record| record.state);
     t.check(old == Some(State::Superseded), "after a reopen the old one is there, marked as superseded");
     let found = notes.search("lantern", 10)?;
     t.check(found.len() == 1 && found.first().map(|hit| hit.id) == Some(4), "and search gives only the new one");
     t.check(notes.all_live()?.len() == 3, "three are live");
+    Ok(())
+}
+
+fn ids(found: &Vec<moult_core::Record>) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for record in found.iter() {
+        out.push(record.id);
+    }
+    out
+}
+
+/// Two sessions with the store open at once, both with an index in memory.
+#[unconfined]
+fn following(t: &mut Tally, dir: &str) -> Result<(), Error> {
+    let mut one = Notes::create(dir)?;
+    one.remember(note(Kind::Status, "The lantern by the bridge is lit."))?;
+    let mut two = Notes::open(dir)?;
+    t.check(ids(&one.search("lantern", 9)?) == vec![1] && ids(&two.search("lantern", 9)?) == vec![1], "two sessions find the same note");
+    let mut newer = note(Kind::Status, "The lantern by the bridge is out.");
+    newer.replaces.push(1);
+    two.remember(newer)?;
+    t.check(ids(&two.search("lantern", 9)?) == vec![2], "the one that replaces it finds only the new one");
+    one.refresh()?;
+    t.check(ids(&one.search("lantern", 9)?) == vec![2], "and so does the other, once it has looked");
+    t.check(one.remember(note(Kind::Fact, "Moss by the lantern."))? == 3, "it can write without looking first");
+    two.remember(note(Kind::Fact, "Fern by the lantern."))?;
+    one.remember(note(Kind::Fact, "Ivy by the lantern."))?;
+    t.check(one.search("lantern", 9)?.len() == 4, "and a write brings in what the other wrote");
+    // Enough to make a snapshot, which the other has to notice.
+    let mut long = String::new();
+    for _ in 0..700 {
+        long.push_str("pebble beach ");
+    }
+    long.truncate(8000);
+    for _ in 0..150 {
+        two.remember(note(Kind::Fact, long.as_str()))?;
+    }
+    t.check(fs::metadata(path(dir, "/store.log").as_str()).map(|m| m.len() < 1100000).unwrap_or(false), "a long log is folded into a snapshot");
+    one.refresh()?;
+    let last = two.remember(note(Kind::Fact, "Heather by the lantern."))?;
+    one.refresh()?;
+    let found = ids(&one.search("lantern", 9)?);
+    t.check(found.len() == 5 && found.contains(&last) && one.search("pebble", 200)?.len() == 150, "and the other session still finds everything");
+    let mut fresh = Notes::open(dir)?;
+    t.check(ids(&fresh.search("lantern", 9)?).len() == 5 && fresh.all_live()? == one.all_live()?, "as does one that opens the store now");
     Ok(())
 }

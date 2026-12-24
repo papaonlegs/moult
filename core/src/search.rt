@@ -28,6 +28,7 @@ struct Posting {
 struct Doc {
     id: u64,
     words: u32,
+    hidden: bool,
 }
 
 #[derive(Drop)]
@@ -88,9 +89,19 @@ impl Index {
                 }
             }
         }
-        self.docs.push(Doc { id, words: length });
+        self.docs.push(Doc { id, words: length, hidden: false });
         self.words = self.words.saturating_add(length as u64);
         true
+    }
+
+    /// Leaves a record out of all results from now on. Its words still count
+    /// towards how rare a word is, until the index is made again.
+    pub fn hide(&mut self, id: u64) {
+        for doc in self.docs.iter_mut() {
+            if doc.id == id {
+                doc.hidden = true;
+            }
+        }
     }
 
     /// The best `k` records for these words, best first. A record with every
@@ -125,7 +136,7 @@ impl Index {
         }
         let mut best: Vec<Hit> = Vec::new();
         for ((doc, &score), &matched) in self.docs.iter().zip(scores.iter()).zip(found.iter()) {
-            if matched > 0 {
+            if matched > 0 && !doc.hidden {
                 keep(&mut best, Hit { id: doc.id, score, all: matched >= needed }, k);
             }
         }

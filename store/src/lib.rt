@@ -1,24 +1,22 @@
 //! Moult's notes on disk: a thin layer of IO over `rattle_store`.
 //!
-//! A store is a folder. One process has it open at a time; another waits up to
-//! five seconds and then gives up as busy. Nothing here is total, because it
-//! does IO, but overflows, indices and casts are proof obligations as
-//! everywhere in Rattle.
+//! A store is a folder that any number of processes can have open. None holds
+//! its lock between calls: a write takes it, reads what others have written,
+//! decides and commits. A process that waits five seconds for the lock gives up
+//! as busy. Nothing here is total, because it does IO, but overflows, indices
+//! and casts are proof obligations as everywhere in Rattle.
 //!
-//! Known gap: `rattle_store` 0.1.0 reads a log that it can't open as an empty
-//! one. `open` catches that when the format number is missing as a result,
-//! which is always so while the store has no snapshot, and this crate never
-//! writes one.
+//! The search index is in memory. It is made at the first search and then kept
+//! in step with the store, so only a process's first search pays for it.
 
 #![targets("x86_64-linux")]
 
-use std::fs;
 use std::io;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moult_core::show::decimal;
 use moult_core::{FORMAT, Index, Record, Refusal, State, check, decode, encode, words};
-use rattle_store::{Batch, Column, Store, StoreError, TableDef, Value, column, key1};
+use rattle_store::{Batch, Column, Effect, Refreshed, Store, StoreError, TableDef, Value, column, key1};
 
 const ABOUT: usize = 0; // name INT key, value INT
 const NOTES: usize = 1; // id INT key, record BYTES
@@ -27,7 +25,9 @@ const NOTES: usize = 1; // id INT key, record BYTES
 const FORMAT_ROW: i64 = 1;
 
 const PATIENCE_SECONDS: u64 = 5;
-const PAUSE_MILLISECONDS: u64 = 20;
+
+/// Once the log is this long, a write also makes a snapshot and empties it.
+const LONG_LOG: usize = 1024 * 1024;
 
 /// Why the store said no.
 #[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
@@ -38,7 +38,7 @@ pub enum Error {
     Exists,
     /// Another process had it open for the whole wait.
     Busy,
-    /// The files are there but the format number isn't, so they were not read right.
+    /// The store has no format number, so Moult didn't make it.
     NotRead,
     /// Another version of Moult made it.
     OtherFormat(u64),
@@ -59,7 +59,7 @@ impl Error {
             Error::NoStore => String::from("there is no store here; `moult init` makes one"),
             Error::Exists => String::from("there is a store here already"),
             Error::Busy => String::from("busy: another process has had the store open for 5 seconds"),
-            Error::NotRead => String::from("the store has no format number; its files could not be read, or are not Moult's"),
+            Error::NotRead => String::from("the store has no format number; Moult didn't make it"),
             Error::OtherFormat(found) => with_number("the store has a format this version can't read: ", *found),
             Error::Refused(why) => String::from(why.message()),
             Error::NoSuchNote(id) => with_number("there is no note #", *id),
@@ -138,41 +138,96 @@ fn put(batch: &mut Batch, record: &Record) -> Result<(), Error> {
     Ok(())
 }
 
-#[unconfined]
-fn is_file(dir: &str, name: &str) -> Result<bool, Error> {
-    let mut path = String::from(dir);
-    path.push_str("/");
-    path.push_str(name);
-    match fs::metadata(path.as_str()) {
-        Ok(_) => Ok(true),
-        Err(why) => {
-            if why.kind() == io::ErrorKind::NotFound { Ok(false) } else { Err(Error::Io(why.kind())) }
-        }
+fn patience() -> Duration {
+    Duration::from_secs(PATIENCE_SECONDS)
+}
+
+fn refusal(why: StoreError) -> Error {
+    match why {
+        StoreError::NoStore => Error::NoStore,
+        StoreError::Exists => Error::Exists,
+        StoreError::Locked => Error::Busy,
+        StoreError::Io(kind) => Error::Io(kind),
+        other => Error::Store(other),
     }
 }
 
-/// Whether the folder has a store's files, whatever is in them.
-#[unconfined]
-fn has_files(dir: &str) -> Result<bool, Error> {
-    Ok(is_file(dir, "store.log")? || is_file(dir, "store.snap")?)
+fn note_in(state: &rattle_store::State, id: u64) -> Result<Option<Record>, Error> {
+    let Some(key) = note_key(id) else {
+        return Ok(None);
+    };
+    match state.get(NOTES, key.as_slice()).map_err(refusal)? {
+        Some(fields) => Ok(Some(record_in(&fields, id)?)),
+        None => Ok(None),
+    }
 }
 
-/// Opens the files, waiting for another process to let go of them.
-#[unconfined]
-fn open_files(dir: &str) -> Result<Store, Error> {
-    let start = Instant::now();
-    loop {
-        match Store::open(dir, schema()) {
-            Ok((store, _)) => return Ok(store),
-            Err(StoreError::Locked) => {
-                if start.elapsed() >= Duration::from_secs(PATIENCE_SECONDS) {
-                    return Err(Error::Busy);
-                }
-                std::thread::sleep(Duration::from_millis(PAUSE_MILLISECONDS));
+fn format_in(state: &rattle_store::State) -> Result<Option<u64>, Error> {
+    match state.get(ABOUT, key1(&Value::Int(FORMAT_ROW)).as_slice()).map_err(refusal)? {
+        Some(fields) => match fields.get(1) {
+            Some(Value::Int(n)) => Ok(Some(if *n >= 0 { *n as u64 } else { 0 })),
+            _ => Ok(Some(0)),
+        },
+        None => Ok(None),
+    }
+}
+
+/// Every note that nothing has replaced, in order of id.
+fn live_in(state: &rattle_store::State) -> Result<Vec<Record>, Error> {
+    let mut out: Vec<Record> = Vec::new();
+    let mut from: Vec<u8> = Vec::new();
+    // A few rows at a time, because `scan` copies what it gives.
+    for _ in 0..state.count(NOTES).map_err(refusal)? {
+        let rows = state.scan(NOTES, from.as_slice(), 256).map_err(refusal)?;
+        match rows.last() {
+            Some(row) => {
+                from = row.key.clone();
+                from.push(0);
             }
-            Err(why) => return Err(Error::Store(why)),
+            None => return Ok(out),
+        }
+        for row in rows.iter() {
+            let record = record_in(&row.fields, row_id(&row.fields))?;
+            if record.state == State::Live {
+                out.push(record);
+            }
         }
     }
+    Ok(out)
+}
+
+fn index_one(index: &mut Index, record: &Record) {
+    let mut found = words(record.gist.as_str());
+    found.append(&mut words(record.text.as_str()));
+    index.add(record.id, found);
+}
+
+/// Brings an index up to date with what was written since. `None` if it has to
+/// be made again.
+fn follow(index: Option<Index>, news: &Refreshed) -> Result<Option<Index>, Error> {
+    if news.reloaded {
+        return Ok(None);
+    }
+    let Some(mut index) = index else {
+        return Ok(None);
+    };
+    for effect in news.effects.iter() {
+        match effect {
+            Effect::Set(table, row) => {
+                if *table == NOTES {
+                    let record = record_in(&row.fields, row_id(&row.fields))?;
+                    if record.state == State::Live {
+                        index_one(&mut index, &record);
+                    } else {
+                        index.hide(record.id);
+                    }
+                }
+            }
+            // Nothing removes notes yet.
+            Effect::Remove(_, _) => return Ok(None),
+        }
+    }
+    Ok(Some(index))
 }
 
 /// Seconds since 1970 by the system's clock, or 0 if it is set before that.
@@ -184,54 +239,60 @@ pub fn now() -> u64 {
     }
 }
 
-/// An open store of notes. It lets go of the folder when dropped.
+/// A store of notes, as this process last read it.
 #[derive(Drop)]
 pub struct Notes {
     store: Store,
+    /// `None` until the first search.
+    index: Option<Index>,
 }
 
 impl Notes {
     /// Makes a store in `dir`, and the folder too if need be.
     #[unconfined]
     pub fn create(dir: &str) -> Result<Notes, Error> {
-        if has_files(dir)? {
-            return Err(Error::Exists);
+        let mut store = match Store::create(dir, &schema(), patience()) {
+            Ok(store) => store,
+            Err(StoreError::Exists) => {
+                // One that was cut short before it had its format number?
+                let (store, _) = Store::open(dir, &schema(), patience()).map_err(refusal)?;
+                store
+            }
+            Err(why) => return Err(refusal(why)),
+        };
+        {
+            let mut writer = store.write(patience()).map_err(refusal)?;
+            if writer.state().count(ABOUT).map_err(refusal)? > 0 || writer.state().count(NOTES).map_err(refusal)? > 0 {
+                return Err(Error::Exists);
+            }
+            let mut row: Vec<Value> = Vec::new();
+            row.push(Value::Int(FORMAT_ROW));
+            row.push(Value::Int(FORMAT as i64));
+            let mut batch = Batch::new();
+            batch.insert(ABOUT, row);
+            writer.commit(&batch).map_err(refusal)?;
         }
-        let mut store = open_files(dir)?;
-        // Another process may have made it since.
-        if store.state().count(ABOUT).map_err(|why| Error::Store(why))? > 0 {
-            return Err(Error::Exists);
-        }
-        let mut row: Vec<Value> = Vec::new();
-        row.push(Value::Int(FORMAT_ROW));
-        row.push(Value::Int(FORMAT as i64));
-        let mut batch = Batch::new();
-        batch.insert(ABOUT, row);
-        store.commit(&batch).map_err(|why| Error::Store(why))?;
-        Ok(Notes { store })
+        Ok(Notes { store, index: None })
     }
 
     /// Opens the store in `dir`. It never makes one.
     #[unconfined]
     pub fn open(dir: &str) -> Result<Notes, Error> {
-        if !has_files(dir)? {
-            return Err(Error::NoStore);
+        let (store, _) = Store::open(dir, &schema(), patience()).map_err(refusal)?;
+        match format_in(store.state())? {
+            Some(found) => {
+                if found == FORMAT { Ok(Notes { store, index: None }) } else { Err(Error::OtherFormat(found)) }
+            }
+            None => Err(Error::NotRead),
         }
-        let store = open_files(dir)?;
-        let row = store.state().get(ABOUT, key1(&Value::Int(FORMAT_ROW)).as_slice()).map_err(|why| Error::Store(why))?;
-        let found = match row {
-            Some(fields) => match fields.get(1) {
-                Some(Value::Int(n)) => {
-                    if *n >= 0 { *n as u64 } else { 0 }
-                }
-                _ => 0,
-            },
-            None => return Err(Error::NotRead),
-        };
-        if found != FORMAT {
-            return Err(Error::OtherFormat(found));
-        }
-        Ok(Notes { store })
+    }
+
+    /// Reads what other processes have written since the last look.
+    #[unconfined]
+    pub fn refresh(&mut self) -> Result<(), Error> {
+        let news = self.store.refresh(patience()).map_err(refusal)?;
+        self.index = follow(self.index.take(), &news)?;
+        Ok(())
     }
 
     /// Stores a note and gives its id. The id and state it came with are ignored.
@@ -246,7 +307,10 @@ impl Notes {
     /// The notes they replace are marked as superseded in the same write.
     #[unconfined]
     pub fn remember_all(&mut self, records: Vec<Record>) -> Result<u64, Error> {
-        let mut id = match self.store.state().next_id(NOTES).map_err(|why| Error::Store(why))? {
+        let mut writer = self.store.write(patience()).map_err(refusal)?;
+        let news = writer.take_news();
+        self.index = follow(self.index.take(), &news)?;
+        let mut id = match writer.state().next_id(NOTES).map_err(refusal)? {
             Some(next) => {
                 if next > 0 { next as u64 } else { 1 }
             }
@@ -254,13 +318,16 @@ impl Notes {
         };
         let mut last: u64 = 0;
         let mut batch = Batch::new();
+        let mut added: Vec<Record> = Vec::new();
+        let mut replaced: Vec<u64> = Vec::new();
         for mut record in records {
             check(&record).map_err(|why| Error::Refused(why))?;
             for &older in record.replaces.iter() {
-                match self.get(older)? {
+                match note_in(writer.state(), older)? {
                     Some(mut found) => {
                         found.state = State::Superseded;
                         put(&mut batch, &found)?;
+                        replaced.push(older);
                     }
                     None => return Err(Error::NoSuchNote(older)),
                 }
@@ -270,59 +337,57 @@ impl Notes {
             put(&mut batch, &record)?;
             last = id;
             id = id.saturating_add(1);
+            added.push(record);
         }
-        self.store.commit(&batch).map_err(|why| Error::Store(why))?;
+        writer.commit(&batch).map_err(refusal)?;
+        match &mut self.index {
+            Some(index) => {
+                for record in added.iter() {
+                    index_one(index, record);
+                }
+                for &older in replaced.iter() {
+                    index.hide(older);
+                }
+            }
+            None => {}
+        }
+        if writer.log_bytes() > LONG_LOG {
+            // The notes are safe whether or not this works; the next write tries again.
+            let _ = writer.checkpoint();
+        }
         Ok(last)
     }
 
     #[unconfined]
     pub fn get(&self, id: u64) -> Result<Option<Record>, Error> {
-        let Some(key) = note_key(id) else {
-            return Ok(None);
-        };
-        match self.store.state().get(NOTES, key.as_slice()).map_err(|why| Error::Store(why))? {
-            Some(fields) => Ok(Some(record_in(&fields, id)?)),
-            None => Ok(None),
-        }
+        note_in(self.store.state(), id)
     }
 
     /// Every note that nothing has replaced, in order of id.
     #[unconfined]
     pub fn all_live(&self) -> Result<Vec<Record>, Error> {
-        let mut out: Vec<Record> = Vec::new();
-        let mut from: Vec<u8> = Vec::new();
-        loop {
-            // A few rows at a time, because `scan` copies what it gives.
-            let rows = self.store.state().scan(NOTES, from.as_slice(), 256).map_err(|why| Error::Store(why))?;
-            match rows.last() {
-                Some(row) => {
-                    from = row.key.clone();
-                    from.push(0);
-                }
-                None => return Ok(out),
-            }
-            for row in rows.iter() {
-                let record = record_in(&row.fields, row_id(&row.fields))?;
-                if record.state == State::Live {
-                    out.push(record);
-                }
-            }
-        }
+        live_in(self.store.state())
     }
+
     /// The live notes that match a query best, best first, at most `limit`.
-    /// It reads and indexes every live note each time it is called.
+    /// The first search indexes every live note.
     #[unconfined]
-    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Record>, Error> {
-        let mut index = Index::new();
-        let live = self.all_live()?;
-        for record in live.iter() {
-            let mut found = words(record.gist.as_str());
-            found.append(&mut words(record.text.as_str()));
-            index.add(record.id, found);
-        }
+    pub fn search(&mut self, query: &str, limit: usize) -> Result<Vec<Record>, Error> {
+        let index = match self.index.take() {
+            Some(index) => index,
+            None => {
+                let mut index = Index::new();
+                for record in live_in(self.store.state())?.iter() {
+                    index_one(&mut index, record);
+                }
+                index
+            }
+        };
+        let hits = index.search(&words(query), limit);
+        self.index = Some(index);
         let mut out: Vec<Record> = Vec::new();
-        for hit in index.search(&words(query), limit) {
-            match self.get(hit.id)? {
+        for hit in hits {
+            match note_in(self.store.state(), hit.id)? {
                 Some(record) => out.push(record),
                 None => {}
             }

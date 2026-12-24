@@ -53,7 +53,7 @@ fn checks(all: &mut Checks, dir: &str) -> Result<(), Error> {
         all.check(notes.remember(note(Kind::Promise, TEXTS[2]))? == 3, "the third is #3");
     }
     all.check(Notes::create(dir).err() == Some(Error::Exists), "making a second store there is refused");
-    let notes = Notes::open(dir)?;
+    let mut notes = Notes::open(dir)?;
     all.check(notes.all_live()?.len() == 3, "all three are there after a reopen");
     let same = match notes.get(2)? {
         Some(found) => found.text.as_str() == TEXTS[1] && found.kind == Kind::Rule && found.author.as_str() == "selftest",
