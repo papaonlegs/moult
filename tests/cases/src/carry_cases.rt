@@ -317,6 +317,16 @@ fn many(t: &mut Tally, base: &str) -> Result<(), Error> {
         text.push_str(format!("Paragraph {} says {}.\n\n", n, n.wrapping_mul(7919) % 1000).as_str());
     }
     t.check(notes.bring("long.md", text.as_str(), "amber-otter", TIME, TIME)?.added == 2500, "2,500 paragraphs come in one go");
+    let mut wide = String::new();
+    for n in 0..1100u32 {
+        wide.push_str(format!("{} ", n).as_str());
+        for _ in 0..800u32 {
+            wide.push_str("moss ");
+        }
+        wide.push_str("\n\n");
+    }
+    t.check(notes.live_bytes()? > 60000 && error(notes.bring("wide.md", wide.as_str(), "amber-otter", TIME, TIME)) == Some(Error::TooMuch), "a file that would bring the text in reach over 4 MB is refused");
+    t.check(notes.heads().len() == 2500 && notes.bring("long.md", text.as_str(), "amber-otter", TIME, TIME)?.known == 2500, "and nothing of it is kept");
     let first = path(dir, "/first");
     notes.write_export(first.as_str())?;
     let back = Notes::read_export(first.as_str(), path(dir, "/again").as_str())?;

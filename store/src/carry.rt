@@ -23,6 +23,10 @@ const PAGE: usize = 1000;
 /// A batch of a restore is committed once it has so many bytes of text.
 const BATCH_BYTES: usize = 1024 * 1024;
 
+/// Files are brought in until so many bytes of text are in reach of a search.
+/// Up to there it is tested. Notes that sessions write are always taken.
+pub const LIVE_BYTES: u64 = 4 * 1024 * 1024;
+
 /// The ids that a restored backup skips, because it can't know which were given
 /// out after it was made.
 const SKIPPED: u64 = 1000000;
@@ -194,9 +198,51 @@ impl Notes {
             drafts.push(brought(file, piece, author, recorded.min(now)));
         }
         let all = drafts.len() as u64;
+        if self.live_bytes()?.saturating_add(text.len() as u64) > LIVE_BYTES && !self.has_all(&arrival)? {
+            return Err(Error::TooMuch);
+        }
         let kept = self.keep(drafts, Some(&arrival), now)?;
         let added = kept.saved.len() as u64;
         Ok(Brought { added, known: all.saturating_sub(added), gone: kept.gone })
+    }
+
+    /// Whether nothing in an arrival is new.
+    #[unconfined]
+    fn has_all(&self, arrival: &Arrival) -> Result<bool, Error> {
+        let file = self.view.names.number(arrival.file.as_str());
+        let mut known: BTreeMap<Vec<u8>, u64> = BTreeMap::new();
+        for row in imports(self.store.state())? {
+            if row.file == file {
+                known.insert(row.mark, row.id);
+            }
+        }
+        for mark in arrival.marks.iter() {
+            if !known.contains_key(mark) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// How many bytes the bodies of the records take that aren't archived.
+    #[unconfined]
+    pub fn live_bytes(&self) -> Result<u64, Error> {
+        let state = self.store.state();
+        let mut out: u64 = 0;
+        let mut rows = Rows::of(BODIES);
+        for _ in 0..state.count(BODIES).map_err(refusal)? {
+            let some = rows.next(state)?;
+            if some.is_empty() {
+                break;
+            }
+            for row in some.iter() {
+                match row.fields.get(1) {
+                    Some(Value::Bytes(bytes)) => out = out.saturating_add(bytes.len() as u64),
+                    _ => {}
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The files that records came from.

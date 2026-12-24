@@ -19,7 +19,7 @@ mod archive;
 mod carry;
 mod damage;
 
-pub use carry::{Brought, Source};
+pub use carry::{Brought, LIVE_BYTES, Source};
 pub use damage::Replayed;
 
 use std::collections::BTreeMap;
@@ -94,6 +94,8 @@ pub enum Error {
     BadFile,
     /// The export isn't as Moult wrote it. The number is the id last read.
     BadExport(u64),
+    /// With this file there would be more text in reach than the limit.
+    TooMuch,
     /// The folder has something in it.
     NotEmpty,
     /// The name with this number is missing or stored wrongly.
@@ -126,6 +128,9 @@ impl Error {
             Error::Damage => String::from("the store is damaged, so nothing is written; run `moult doctor`"),
             Error::BadFile => String::from("the file's name has to be one line of 1 to 256 bytes"),
             Error::BadExport(id) => with_number("the export isn't as Moult wrote it, somewhere after #", *id),
+            Error::TooMuch => String::from(
+                "with this file, over 4 MB of text would be in reach of searches; sign off imported files first (`moult files`), and run `moult forget --apply yes`",
+            ),
             Error::NotEmpty => String::from("the folder isn't empty, so nothing is put there"),
             Error::BadName(n) => with_number("the store's list of names is damaged at ", *n),
             Error::Full => String::from("the store has used every id"),
