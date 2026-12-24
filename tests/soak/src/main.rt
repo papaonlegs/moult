@@ -1,0 +1,213 @@
+//! Months of use in minutes: notes of all kinds, replaced, closed, purged,
+//! searched and forgotten, with a clock that runs ahead.
+//!
+//!   soak FOLDER DAYS [NOTES A DAY] [WITHOUT: searches, purges, forgetting]
+//!
+//! One line for each ten days: how much is stored, how much memory this
+//! process has, how many files it holds open, and how large the store is. At
+//! the end the store is opened anew and has to be what this process thinks.
+
+#![targets("x86_64-linux")]
+
+use std::fs;
+use std::time::Instant;
+
+use moult_core::{Body, Draft, Kind, Trust};
+use moult_store::{Act, Ask, Error, Notes};
+
+const START: u64 = 1767225600;
+const DAY: u64 = 86400;
+const WORDS: [&str; 32] = [
+    "harbor", "kettle", "cedar", "lamp", "winch", "gate", "ferry", "pilot", "buoy", "mill", "copper", "olive", "cobalt", "moss",
+    "ledger", "anchor", "rope", "tide", "crane", "barrel", "signal", "bridge", "cellar", "window", "engine", "meadow", "lantern",
+    "quarry", "saddle", "thimble", "walnut", "yarrow",
+];
+
+/// Numbers that look random and come out the same each time.
+#[derive(Drop)]
+struct Dice {
+    state: u64,
+}
+
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.state = self.state ^ (self.state << 13);
+        self.state = self.state ^ (self.state >> 7);
+        self.state = self.state ^ (self.state << 17);
+        self.state
+    }
+
+    fn below(&mut self, limit: u64) -> u64 {
+        self.next().checked_rem(limit).unwrap_or(0)
+    }
+
+    fn word(&mut self) -> &'static str {
+        WORDS.get(self.below(32) as usize).copied().unwrap_or("harbor")
+    }
+
+    fn text(&mut self, words: u64) -> String {
+        let mut out = String::from("The");
+        for _ in 0..words {
+            out.push_str(" ");
+            out.push_str(self.word());
+        }
+        out.push_str(format!(" {}.", self.below(100000)).as_str());
+        out
+    }
+}
+
+/// A number from one of this process's own files in /proc.
+#[unconfined]
+fn memory() -> u64 {
+    let Ok(text) = fs::read_to_string("/proc/self/status") else {
+        return 0;
+    };
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            return rest.trim().split(' ').next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+        }
+    }
+    0
+}
+
+#[unconfined]
+fn open_files() -> usize {
+    match fs::read_dir("/proc/self/fd") {
+        Ok(entries) => entries.count(),
+        Err(_) => 0,
+    }
+}
+
+#[unconfined]
+fn size(dir: &str) -> u64 {
+    let mut out: u64 = 0;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let Ok(about) = entry.metadata() else {
+            continue;
+        };
+        if about.is_dir() {
+            let mut inner = String::from(dir);
+            inner.push_str("/");
+            inner.push_str(entry.file_name().to_str().unwrap_or(""));
+            out = out.saturating_add(size(inner.as_str()));
+        } else {
+            out = out.saturating_add(about.len());
+        }
+    }
+    out
+}
+
+#[unconfined]
+fn one(notes: &mut Notes, dice: &mut Dice, open: &mut Vec<u64>, now: u64, without: &str) -> Result<(), Error> {
+    let what = dice.below(100);
+    let kind = if what < 60 {
+        Kind::Log
+    } else if what < 75 {
+        Kind::Status
+    } else if what < 85 {
+        Kind::Fact
+    } else if what < 95 {
+        Kind::Promise
+    } else if what < 97 {
+        Kind::Decision
+    } else {
+        Kind::Question
+    };
+    let words = dice.below(60).saturating_add(5);
+    let text = dice.text(words);
+    let mut draft = Draft::new(kind, "amber-otter", now, Body::new(text.as_str()));
+    if kind == Kind::Status || kind == Kind::Fact {
+        draft.key = format!("{}/{}", dice.word(), dice.word());
+    }
+    let id = notes.remember(draft, now)?.id;
+    if kind == Kind::Promise || kind == Kind::Question {
+        open.push(id);
+    }
+    if open.len() > 40 {
+        let first = open.remove(0);
+        notes.change(Act::Close, Trust::Agent, "amber-otter", first, now)?;
+    }
+    if dice.below(200) == 0 && kind == Kind::Log && !without.contains("purges") {
+        notes.purge(Trust::Agent, "amber-otter", id, now)?;
+    }
+    if !without.contains("searches") && dice.below(5) == 0 {
+        let query = dice.text(2);
+        let _ = notes.search(&Ask::new(query.as_str(), 10))?;
+    }
+    Ok(())
+}
+
+#[unconfined]
+fn run(dir: &str, days: u64, each: u64, without: &str) -> Result<bool, Error> {
+    let mut notes = Notes::create(dir)?;
+    let mut dice = Dice { state: 88172645463325252 };
+    let mut open: Vec<u64> = Vec::new();
+    let clock = Instant::now();
+    let step = DAY.checked_div(each).unwrap_or(1).max(1);
+    println!("day  notes  current  memory KB  open files  store KB  archive KB  seconds");
+    for day in 0..days {
+        let start = START.saturating_add(day.saturating_mul(DAY));
+        for n in 0..each {
+            one(&mut notes, &mut dice, &mut open, start.saturating_add(n.saturating_mul(step)), without)?;
+        }
+        if !without.contains("forgetting") {
+            notes.forget("", start.saturating_add(DAY))?;
+        }
+        let last = day.saturating_add(1);
+        if last.checked_rem(10) == Some(0) || last == days {
+            let about = notes.summary()?;
+            let mut archive = String::from(dir);
+            archive.push_str("/archive");
+            let away = size(archive.as_str());
+            println!(
+                "{}  {}  {}  {}  {}  {}  {}  {}",
+                last,
+                about.notes,
+                about.current,
+                memory(),
+                open_files(),
+                size(dir).saturating_sub(away) / 1024,
+                away / 1024,
+                clock.elapsed().as_secs()
+            );
+        }
+    }
+    let mine = notes.summary()?;
+    drop(notes);
+    let clock = Instant::now();
+    let there = Notes::open(dir)?.summary()?;
+    println!("opened anew and read whole in {} ms", clock.elapsed().as_millis());
+    Ok(mine == there)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut arguments = std::env::args();
+    let _program = arguments.next();
+    let (Some(dir), Some(days)) = (arguments.next(), arguments.next().and_then(|text| text.parse::<u64>().ok())) else {
+        println!("soak FOLDER DAYS [NOTES A DAY]");
+        return 2;
+    };
+    let each = arguments.next().and_then(|text| text.parse::<u64>().ok()).unwrap_or(700);
+    let without = arguments.next().unwrap_or(String::new());
+    match run(dir.as_str(), days, each, without.as_str()) {
+        Ok(true) => {
+            println!("PASS");
+            0
+        }
+        Ok(false) => {
+            println!("FAIL: the store isn't what this process thinks");
+            1
+        }
+        Err(why) => {
+            println!("FAIL: {}", why.message());
+            1
+        }
+    }
+}
