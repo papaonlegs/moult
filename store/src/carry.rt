@@ -8,12 +8,12 @@ use moult_core::{Cover, Draft, Entry, Head, Origin, Place, Trust, brought, check
 use moult_core::show::decimal;
 use rattle_crypto::hmac_sha256;
 use rattle_journal::sync_dir;
-use rattle_store::{Batch, State, Value, key1};
+use rattle_store::{Batch, State, Store, Value, key1};
 
 use crate::archive;
 use crate::{
     ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, clock_in, head_at,
-    imports, int, int_in, month_in, patience, put, put_import, refusal,
+    imports, int, int_in, month_in, patience, put, put_import, refusal, schema,
 };
 use moult_core::{encode_body, encode_head};
 
@@ -509,7 +509,22 @@ impl Notes {
     pub fn put_back(from: &str, dir: &str, now: u64) -> Result<Notes, Error> {
         let backup = Notes::open(from)?;
         let _ = backup.summary()?;
+        // The next id of the store that is in the way, as far as it can be read:
+        // it may have been put back from this same backup before, and has given
+        // ids since that the backup knows nothing of.
+        let mut given: u64 = 0;
         if !is_free(dir)? {
+            match Store::open_damaged(dir, &schema(), patience()) {
+                Ok((old, _)) => match old.state().next_id(HEADS) {
+                    Ok(Some(next)) => {
+                        if next > 0 {
+                            given = next as u64;
+                        }
+                    }
+                    _ => {}
+                },
+                Err(_) => {}
+            }
             // Nobody writes while this is held.
             let _held = rattle_store::lock_shared(dir, patience()).map_err(refusal)?;
             let mut name = String::from("replaced-");
@@ -536,7 +551,7 @@ impl Notes {
         let next = notes.summary()?.next;
         {
             let mut writer = notes.store.write(patience()).map_err(refusal)?;
-            let to = next.saturating_add(SKIPPED);
+            let to = next.max(given).saturating_add(SKIPPED);
             if to < 0x7fff_ffff_ffff_ffff {
                 writer.raise_ids(HEADS, to as i64).map_err(refusal)?;
             }
