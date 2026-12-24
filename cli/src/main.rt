@@ -62,8 +62,10 @@ Yours, at a terminal, where each asks for a code to be typed:
   moult restore FOLDER             put a backup or an export in the store's place
 
 Run without a terminal, as from a session's shell, the first three store what a
-session says that you said, and the others are refused. There, too, unarchive and
-purge work on any note; elsewhere only on the session's own ordinary ones.
+session says that you said; confirm, retire and restore are refused; and archive
+takes only a note that may be forgotten by now. With the code typed, unarchive
+and purge work on any note; without a terminal only on the session's own
+ordinary ones, and purge --text on any of its own.
 
 remember, rule, allow and deny also take --gist, --source, --key, --until (Unix
 time), --replaces and --disputes (ids with commas), --scope; remember takes
