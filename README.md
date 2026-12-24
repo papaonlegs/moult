@@ -157,6 +157,7 @@ tests/terminal/run.sh ./moult           # what a person can do and a session can
 tests/agree/run.sh ./agree 1 10000      # random steps next to a plain model
 tests/fuzz/run.sh ./fuzz 1 10000        # random and changed bytes for every reader
 tests/kill/run.sh ./kill 60 4           # writers killed at random moments
+tests/readers/run.sh ./moult ./kill     # ten readers beside four busy writers
 tools/gate.sh ./moult                   # before a release, on the kind of machine it is for
 ```
 
