@@ -602,7 +602,7 @@ fn third_look(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(between == 1 && anywhere(half.as_str(), "Written after the backup."), "it gets a folder of its own, and the old one keeps its notes");
     t.check(fs::metadata(path(half.as_str(), "/moving-out").as_str()).is_err(), "and the old folder's mark is gone, so no later restore takes it for an unfinished move");
 
-    // A restore that can't make its copy leaves none.
+    // A restore leaves another one's copy alone.
     let dir = fresh(base, "review-nocopy");
     let store = path(dir.as_str(), "/store");
     let store = store.as_str();
@@ -614,8 +614,8 @@ fn third_look(t: &mut Tally, base: &str) -> Result<(), Error> {
     let ready = format!("{}/restoring-{}", store, TIME + 10 * DAY);
     let _ = fs::create_dir_all(ready.as_str());
     let _ = fs::write(path(ready.as_str(), "/archive").as_str(), b"in the way");
-    t.check(Notes::put_back(backup.as_str(), store, TIME + 10 * DAY).is_err(), "control: this restore can't make its copy");
-    t.check(fs::metadata(ready.as_str()).is_err() && Notes::open(store).is_ok(), "a restore that fails while it copies leaves no half copy behind");
+    t.check(Notes::put_back(backup.as_str(), store, TIME + 10 * DAY).is_ok(), "a folder that another restore is making its copy in is in nobody's way");
+    t.check(fs::metadata(path(ready.as_str(), "/archive").as_str()).is_ok(), "and is left alone");
     Ok(())
 }
 

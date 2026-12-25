@@ -193,17 +193,22 @@ Nor does anything make a model treat a note as data; the frame only helps.
 - Moult 0.1.2 and older read the same store, but don't show when a note was
   checked, and an export that they write loses it. They don't see notes whose
   storing was stopped half way (`queue/*.work`), and don't note in `store.ids`
-  which numbers their restores skip.
+  which numbers their restores skip. If one of them restored twice, its
+  `replaced-` folders were deleted and the store can't be read any more, a number
+  can be given a second time.
 - An imported note is as old as the last change of its file, not of its
   paragraph. A file that is no longer imported, or is deleted, marks nothing.
 - Known and not mended yet: a note that waited and replaces another one names it
   by its number. If a different store is put in the damaged one's place, and not
-  its own backup, that number can be another note's. A fact that more than 64 notes ever disputed may show
-  no dispute. If two sessions import the same file, only you can sign it off. Two
-  large imports at once can pass the limit of 4 MB together. A paragraph that moved
-  within its file keeps the line where it first stood as its source. `moult doctor
-  --into` finds nothing if the very first write of a store is the damaged one, and
-  of a damaged month of the archive it saves only what stands before the damage.
+  its own backup, that number can be another note's. If storing them was stopped
+  half way, the store can't be read any more and an export is put in its place,
+  they are stored a second time, also one that was purged since; a backup is
+  right. A fact that more than 64 notes ever disputed may show no dispute. If two
+  sessions import the same file, only you can sign it off. Two large imports at
+  once can pass the limit of 4 MB together. A paragraph that moved within its file
+  keeps the line where it first stood as its source. `moult doctor --into` finds
+  nothing if the very first write of a store is the damaged one, and of a damaged
+  month of the archive it saves only what stands before the damage.
 - One machine, one Unix account, a local disk with working file locks.
 - Search is by words. It doesn't know that "car" and "vehicle" are alike; give
   other words with `--also` or the tool's `also`.
@@ -236,18 +241,17 @@ Nor does anything make a model treat a note as data; the frame only helps.
 
 `moult backup FOLDER` writes a copy of one moment, reads it back and prints what
 is in it. Others wait while it reads the archive, and go on while it writes. The
-mark at the end of the
-line is of every note and every text, the archive's too. Keep every file of that
-folder.
+mark at the end of the line is of every note and every text, the archive's too.
+Keep every file of that folder.
+
 `moult restore FOLDER`, at a terminal, puts a backup or an export in the store's
-place and keeps what was there beside it. Ids that were given since the backup
-are not given again: the new store begins a million or more behind them. The file
+place and keeps what was there beside it. Ids that were given since the backup are
+not given again: the new store begins a million or more behind them. The file
 `store.ids` says where a store's own ids began, for when it can't be read. If that
 is lost too, the new ones begin at a number of 16 digits, made of the time. An
-export is put back only whole. Its pages name the
-export they belong to, and a page of another one is refused, as are notes of which
-two hold one key, or two say that they took the same place.
-`moult check` looks for that in a store.
+export is put back only whole. Its pages name the export they belong to, and a
+page of another one is refused, as are notes of which two hold one key, or two say
+that they took the same place. `moult check` looks for that in a store.
 
 ## Building
 

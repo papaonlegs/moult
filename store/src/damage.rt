@@ -54,7 +54,7 @@ fn folder_of(path: &str) -> &str {
 
 /// The files of a folder whose names end so.
 #[unconfined]
-fn names_with(folder: &str, end: &str) -> Result<Vec<String>, Error> {
+pub(crate) fn names_with(folder: &str, end: &str) -> Result<Vec<String>, Error> {
     let mut out: Vec<String> = Vec::new();
     for entry in fs::read_dir(folder).map_err(io_error)? {
         let name = entry.map_err(io_error)?.file_name();
@@ -370,7 +370,7 @@ impl Notes {
         let _held = lock_exclusive(joined(folder, "lock").as_str()).map_err(io_error)?;
         let mut own: BTreeSet<u64> = BTreeSet::new();
         // First what an earlier one began.
-        self.work_off(names_with(folder, ".work")?, now, &mut own, &mut out)?;
+        let all = self.work_off(names_with(folder, ".work")?, true, now, &mut own, &mut out)?;
         let mut taken: Vec<String> = Vec::new();
         for path in names_with(folder, ".log")?.into_iter() {
             if read_log(path.as_str()).is_err() {
@@ -386,14 +386,15 @@ impl Notes {
             taken.push(to);
         }
         sync_dir(folder).map_err(io_error)?;
-        self.work_off(taken, now, &mut own, &mut out)?;
+        self.work_off(taken, all, now, &mut own, &mut out)?;
         Ok(out)
     }
 
     /// Stores what is in these files of the queue. `own` are the ids that came
-    /// out of it.
+    /// out of it. Gives whether all files could be read, those before too if `all`
+    /// of them could. What is noted of one that couldn't has to stay.
     #[unconfined]
-    fn work_off(&mut self, paths: Vec<String>, now: u64, own: &mut BTreeSet<u64>, out: &mut Replayed) -> Result<(), Error> {
+    fn work_off(&mut self, paths: Vec<String>, all: bool, now: u64, own: &mut BTreeSet<u64>, out: &mut Replayed) -> Result<bool, Error> {
         // A writer's files that were put aside, oldest first, then the one that
         // was written to last.
         let mut names: Vec<(String, u64, String)> = Vec::new();
@@ -407,7 +408,7 @@ impl Notes {
         let mut order: Vec<(u64, usize, usize)> = Vec::new();
         let mut before = String::new();
         let mut time: u64 = 0;
-        let mut all_read = true;
+        let mut all_read = all;
         for (session, _, path) in names.into_iter() {
             let Ok(log) = read_log(path.as_str()) else {
                 out.unreadable = out.unreadable.saturating_add(1);
@@ -427,7 +428,7 @@ impl Notes {
             files.push(Waiting { path, sound, rows: rows_of(&log.records), records: log.records, kept: Vec::new() });
         }
         if files.is_empty() {
-            return Ok(());
+            return Ok(all_read);
         }
         order.sort();
         let done = self.done_of(files.as_slice(), all_read)?;
@@ -480,9 +481,10 @@ impl Notes {
         // Before the next files' notes take the rows of these: a file that a power
         // cut brings back would be stored again.
         match files.first() {
-            Some(file) => sync_dir(folder_of(file.path.as_str())).map_err(io_error),
-            None => Ok(()),
+            Some(file) => sync_dir(folder_of(file.path.as_str())).map_err(io_error)?,
+            None => {}
         }
+        Ok(all_read)
     }
 
     /// What is noted as stored of these files, by row, and with which id. What is

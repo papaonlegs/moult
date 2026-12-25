@@ -296,6 +296,25 @@ fn waiting(t: &mut Tally, base: &str) -> Result<(), Error> {
     let _ = notes.replay(TIME + 73)?;
     t.check(notes.heads().len() == count && notes.search(&Ask::new("swept barn", 5))?.is_empty(), "nor does one come back that was purged since");
 
+    // One file that can't be read while another is worked off.
+    Notes::queue(dir, &Draft::new(Kind::Log, "wren", TIME + 74, Body::new("Oiled the hinges.")))?;
+    let log = path(dir, "/queue/waiting.log");
+    let work = path(dir, "/queue/old.work");
+    let bytes = fs::read(log.as_str()).unwrap_or(Vec::new());
+    let _ = notes.replay(TIME + 75)?;
+    let count = notes.heads().len();
+    let _ = fs::create_dir(work.as_str());
+    Notes::queue(dir, &Draft::new(Kind::Log, "wren", TIME + 76, Body::new("Waxed the floor.")))?;
+    let done = notes.replay(TIME + 77)?;
+    t.check(done.stored == 1 && done.unreadable == 1, "control: one file can't be read, and the other is stored");
+    let _ = fs::remove_dir(work.as_str());
+    let _ = fs::write(work.as_str(), bytes.as_slice());
+    let pages = fresh(base, "codex-queue-pages");
+    notes.write_export(path(pages.as_str(), "/e").as_str())?;
+    t.check(Notes::put_export_back(path(pages.as_str(), "/e").as_str(), dir, TIME + 78).err() == Some(Error::HalfDone), "an export isn't put back while notes that waited are stored in part");
+    let _ = notes.replay(TIME + 79)?;
+    t.check(notes.heads().len() == count.saturating_add(1), "what is noted of a file that couldn't be read for a while is still known");
+
     // Two that differ only in what they allow.
     let mut grant = Draft::new(Kind::Permission, "wren", TIME + 80, Body::new("Push to main."));
     grant.channel = Trust::Reported;
@@ -338,6 +357,45 @@ fn waiting(t: &mut Tally, base: &str) -> Result<(), Error> {
     notes.refresh()?;
     t.check(in_time, "control: the other one wrote while the queue was worked off");
     t.check(is_only(&under(&notes, "farm")?, "Completed.") && done.older.len() == 1, "nor does one that waited take the place of what is written meanwhile");
+    Ok(())
+}
+
+/// Several restores into one folder at once: each succeeds or changes nothing.
+#[unconfined]
+fn together(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-together");
+    let backup = path(dir.as_str(), "/backup");
+    archived(path(dir.as_str(), "/first").as_str(), "wren", "The wren's own words.")?.copy_to(backup.as_str())?;
+    let mut whole: u64 = 0;
+    let mut given: Vec<u64> = Vec::new();
+    for round in 0..12u64 {
+        let store = format!("{}/store{}", dir, round % 3);
+        let mut others: Vec<std::thread::JoinHandle<bool>> = Vec::new();
+        for _ in 0..3u32 {
+            let (from, to) = (backup.clone(), store.clone());
+            others.push(std::thread::spawn(move || Notes::put_back(from.as_str(), to.as_str(), TIME + 5).is_ok()));
+        }
+        let mut good: u64 = 0;
+        for other in others.into_iter() {
+            good = good.saturating_add(other.join() as u64);
+        }
+        match Notes::open(store.as_str()) {
+            Ok(mut notes) => {
+                if good > 0 && text_of(&notes, 1).as_str() == "The wren's own words." {
+                    whole = whole.saturating_add(1);
+                }
+                if round % 3 == 0 {
+                    given.push(notes.remember(note(Kind::Fact, "After."), TIME + 6)?.id);
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    t.check(whole == 12, "after several restores at once there is a whole store");
+    let mut once = given.clone();
+    once.sort();
+    once.dedup();
+    t.check(given.len() == 4 && once.len() == 4, "and it gives no id twice");
     Ok(())
 }
 
@@ -724,6 +782,8 @@ pub fn all(t: &mut Tally, base: &str) {
     run(t, done, "notes that waited run through");
     let done = lost_ids(t, base);
     run(t, done, "restoring without knowing the ids runs through");
+    let done = together(t, base);
+    run(t, done, "restores at once run through");
     let done = crossed(t, base);
     run(t, done, "links that contradict each other run through");
     let done = saved(t, base);

@@ -13,6 +13,7 @@ use rattle_journal::{scratch_name, sync_dir, write_atomically};
 use rattle_store::{Batch, State, Store, Value, Writer, key1};
 
 use crate::archive;
+use crate::damage::names_with;
 use crate::{
     ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, Texts, clock_in, head_at, put_check,
     imports, int, int_in, misfit, month_in, now, patience, put, put_import, private_folder, refusal, schema,
@@ -162,6 +163,26 @@ fn swap(from: &str, to: &str, parts: &[&str]) -> Result<(), Error> {
     }
     sync_dir(to).map_err(io_error)?;
     sync_dir(from).map_err(io_error)
+}
+
+/// Makes a folder that wasn't there, so that it is this process's own: of the time
+/// and `end`, or of the next second that is free.
+#[unconfined]
+fn new_folder(dir: &str, begin: &str, end: &str, now: u64) -> Result<String, Error> {
+    let mut number = now;
+    loop {
+        let path = format!("{}/{}{}{}", dir, begin, number, end);
+        match fs::create_dir(path.as_str()) {
+            Ok(()) => return Ok(path),
+            Err(why) => if why.kind() != io::ErrorKind::AlreadyExists || number == u64::MAX { return Err(io_error(why)); },
+        }
+        number = number.saturating_add(1);
+    }
+}
+
+#[unconfined]
+fn own_end() -> String {
+    format!("-{}", std::process::id())
 }
 
 /// Whether nothing is there, or an empty folder.
@@ -586,8 +607,8 @@ impl Notes {
         // it may have been put back from this same backup before, and has given
         // ids since that the backup knows nothing of.
         let mut given: u64 = 0;
-        let free = is_free(dir)?;
-        if !free {
+        let known = reserved(dir)?;
+        if !is_free(dir)? {
             given = next_there(dir);
             let unread = given == 0;
             let mut before: u64 = 0;
@@ -610,7 +631,7 @@ impl Notes {
                 // no store to put aside.
                 given = given.max(first.saturating_add(SKIPPED.saturating_mul(before.saturating_add(1))));
             }
-            match reserved(dir)? {
+            match known {
                 Reserved::From(up_to) => given = given.max(up_to),
                 // A store that can be read says it itself. If there is one that
                 // can't, nothing does.
@@ -623,10 +644,8 @@ impl Notes {
         }
         // Everything is made ready in a folder of its own, so that a crash until
         // then changes nothing.
-        let mut name = String::from("restoring-");
-        name.push_str(decimal(now).as_str());
-        let ready = joined(dir, name.as_str());
         private_folder(dir)?;
+        let ready = new_folder(dir, "restoring-", own_end().as_str(), now)?;
         // Whatever stops it from here on, the copy doesn't stay behind: the
         // backup is still where it was.
         match backup.copy_to(ready.as_str()) {
@@ -636,7 +655,7 @@ impl Notes {
                 return Err(why);
             }
         }
-        match Notes::put_in(ready.as_str(), dir, free, given, now) {
+        match Notes::put_in(ready.as_str(), dir, known, given, now) {
             Ok(()) => {}
             Err(why) => {
                 let _ = fs::remove_dir_all(ready.as_str());
@@ -653,8 +672,8 @@ impl Notes {
     /// The second half of `put_back`: the copy in `ready` gets its ids and
     /// takes the place of what is in `dir`.
     #[unconfined]
-    fn put_in(ready: &str, dir: &str, free: bool, given: u64, now: u64) -> Result<(), Error> {
-        {
+    fn put_in(ready: &str, dir: &str, known: Reserved, given: u64, now: u64) -> Result<(), Error> {
+        let to = {
             let mut notes = Notes::open(ready)?;
             let next = notes.summary()?.next;
             let mut writer = notes.store.write(patience()).map_err(refusal)?;
@@ -664,37 +683,29 @@ impl Notes {
             if to < 0x7fff_ffff_ffff_ffff {
                 writer.raise_ids(HEADS, to as i64).map_err(refusal)?;
             }
-            // Written down before the store is in place, so that a later restore
-            // knows of it also when it can't read this store any more.
-            reserve(dir, to)?;
-        }
+            to
+        };
         // The log first on the way out and last on the way in: a store without
         // its log is taken for damage, so nobody takes half of one for a whole.
         // The rules go with their store, or the hooks would show the old ones.
-        if free {
-            swap(ready, dir, &["store.lock", "store.gate", "archive", "store.snap", "rules", "store.log"])?;
-        } else {
-            // Nobody writes while this is held, and nobody reads a store of which
-            // a part is on its way and takes it for damaged.
-            let _held = hold(dir, patience())?;
-            // A restore that was cut short while it moved the old store out
-            // goes on with the same folder, so that the old store stays in one.
-            let aside = match half_moved(dir)? {
+        // Nobody writes while this is held, and nobody reads a store of which a part
+        // is on its way and takes it for damaged.
+        let _held = hold(dir, patience())?;
+        // Another restore may have come first, and its store has given ids since.
+        if reserved(dir)? != known {
+            return Err(Error::Busy);
+        }
+        // Written down before the store is in place, so that a later restore
+        // knows of it also when it can't read this store any more.
+        reserve(dir, to)?;
+        // A restore that was cut short while it moved the old store out goes on
+        // with the same folder, so that the old store stays in one.
+        let begun = half_moved(dir)?;
+        if begun.is_some() || ["store.log", "store.snap", "rules", "archive"].iter().any(|part| fs::metadata(joined(dir, part).as_str()).is_ok()) {
+            let aside = match begun {
                 Some(there) => there,
-                None => {
-                    // Not one that is there from a restore in the same second.
-                    let mut number = now;
-                    loop {
-                        let mut name = String::from("replaced-");
-                        name.push_str(decimal(number).as_str());
-                        let aside = joined(dir, name.as_str());
-                        match fs::create_dir(aside.as_str()) {
-                            Ok(()) => break aside,
-                            Err(why) => if why.kind() != io::ErrorKind::AlreadyExists || number == u64::MAX { return Err(io_error(why)); },
-                        }
-                        number = number.saturating_add(1);
-                    }
-                }
+                // Not one that is there from a restore in the same second.
+                None => new_folder(dir, "replaced-", "", now)?,
             };
             // The mark says, to a restore that is run again after this one was
             // stopped, that the rest of the old store belongs in here too.
@@ -711,9 +722,8 @@ impl Notes {
                 }
             }
             sync_dir(aside.as_str()).map_err(io_error)?;
-            swap(ready, dir, &["archive", "store.snap", "rules", "store.log"])?;
         }
-        Ok(())
+        swap(ready, dir, &["archive", "store.snap", "rules", "store.log"])
     }
 }
 
@@ -755,6 +765,7 @@ fn lock_within(path: &str, wait: Duration) -> Result<fs::File, Error> {
 /// when the store itself is moved out of the way.
 const IDS: &str = "store.ids";
 
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
 enum Reserved {
     From(u64),
     Nothing,
@@ -888,12 +899,14 @@ impl Notes {
     pub fn put_export_back(from: &str, dir: &str, now: u64) -> Result<Notes, Error> {
         // Also into an empty place by way of `put_back`, for the ids that it skips.
         private_folder(dir)?;
-        let mut name = String::from("restoring-export-");
-        name.push_str(decimal(now).as_str());
-        let made = joined(dir, name.as_str());
+        // An export doesn't say which of the notes that waited are stored. They
+        // would be stored a second time, also one that was purged since.
+        if names_with(joined(dir, "queue").as_str(), ".work").is_ok_and(|names| !names.is_empty()) && Notes::open(dir).is_ok() {
+            return Err(Error::HalfDone);
+        }
+        let made = new_folder(dir, "restoring-export-", own_end().as_str(), now)?;
         let made = made.as_str();
-        let _ = Notes::read_export(from, made)?;
-        let out = Notes::put_back(made, dir, now);
+        let out = Notes::read_export(from, made).and_then(|_| Notes::put_back(made, dir, now));
         let _ = fs::remove_dir_all(made);
         out
     }

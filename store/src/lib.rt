@@ -112,6 +112,8 @@ pub enum Error {
     Changed(u64),
     /// With this file there would be more text in reach than the limit.
     TooMuch,
+    /// Notes that waited are stored in part.
+    HalfDone,
     /// The folder has something in it.
     NotEmpty,
     /// The name with this number is missing or stored wrongly.
@@ -170,6 +172,9 @@ impl Error {
             ),
             Error::TooMuch => String::from(
                 "with this file, over 4 MB of text would be in reach of searches; sign off imported files first (`moult files`), and run `moult forget --apply yes`",
+            ),
+            Error::HalfDone => String::from(
+                "notes that waited for a repair are stored only in part, and an export doesn't say which. Run `moult doctor` first, which stores the rest",
             ),
             Error::NotEmpty => String::from("the folder isn't empty, so nothing is put there"),
             Error::BadName(n) => with_number("the store's list of names is damaged at ", *n),
