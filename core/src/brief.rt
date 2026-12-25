@@ -5,12 +5,15 @@ use std::collections::BTreeMap;
 
 use crate::draft::Note;
 use crate::head::{closes, is_current, is_restriction};
+use crate::meaning::{by_meaning, named};
 use crate::record::Kind;
 use crate::show::{Line, decimal, full, line};
 
 /// A briefing may always take this many bytes, whatever the budget: room for
 /// its line of counts.
 pub const CONTEXT_LEAST: usize = 600;
+/// So many of the hits may be there for their meaning only.
+pub const MEANT_MOST: usize = 3;
 /// How many ids the line of counts names before it only counts.
 pub const IDS_NAMED: usize = 8;
 
@@ -189,8 +192,9 @@ struct Piece {
 
 /// The records that might be shown, each as it would be printed: those of
 /// the list that have a class, and then the hits that are not among them.
-/// News and hits are a line each, the others are whole.
-fn pieces(notes: &[Note], hits: &[Note], me: &str, scopes: &[String], since: u64, now: u64) -> Vec<Piece> {
+/// News and hits are a line each, the others are whole. Of the hits that are
+/// among `meant` only the first few come, and each is marked.
+fn pieces(notes: &[Note], hits: &[Note], meant: &[u64], me: &str, scopes: &[String], since: u64, now: u64) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::new();
     let mut seen: BTreeMap<u64, bool> = BTreeMap::new();
     for note in notes {
@@ -203,11 +207,19 @@ fn pieces(notes: &[Note], hits: &[Note], me: &str, scopes: &[String], since: u64
             None => {}
         }
     }
+    let mut marked: usize = 0;
     for hit in hits {
-        if !seen.contains_key(&hit.head.id) {
-            seen.insert(hit.head.id, true);
-            out.push(Piece { class: Class::Found, id: hit.head.id, text: line(&Line::of(hit, now), now) });
+        let only_meant = named(meant, hit.head.id);
+        if seen.contains_key(&hit.head.id) || (only_meant && marked >= MEANT_MOST) {
+            continue;
         }
+        seen.insert(hit.head.id, true);
+        let mut text = line(&Line::of(hit, now), now);
+        if only_meant {
+            marked = marked.saturating_add(1);
+            text = by_meaning(text.as_str());
+        }
+        out.push(Piece { class: Class::Found, id: hit.head.id, text });
     }
     out
 }
@@ -334,16 +346,18 @@ fn push_shown(out: &mut String, pieces: &[Piece], shown: &[Item]) {
 /// task, best first. The session is `me`, in `scopes`, and last looked at
 /// `since`. Each record that `class_of` gives a class, and each hit that is
 /// not one of those, is shown whole or not at all, by `choose`, within what
-/// `budget` leaves after the headings and the line of counts. That line comes
+/// `budget` leaves after the headings and the line of counts. The hits in
+/// `meant` have no word of the task: the first `MEANT_MOST` of them come, marked,
+/// and the others not at all. The line of counts comes
 /// last and says how many are shown and how many there are, class by class.
 ///
 /// The text is never longer than `budget` bytes, or than `CONTEXT_LEAST` if
 /// the budget is less than that. If it came out longer, what is returned
 /// says so and shows no record.
-pub fn context(notes: &[Note], hits: &[Note], me: &str, scopes: &[String], since: u64, now: u64, budget: usize) -> String
+pub fn context(notes: &[Note], hits: &[Note], meant: &[u64], me: &str, scopes: &[String], since: u64, now: u64, budget: usize) -> String
     ensures { (length result ≤ budget) ⊎ (length result ≤ types.brief-CONTEXT_LEAST) }
 {
-    let pieces = pieces(notes, hits, me, scopes, since, now);
+    let pieces = pieces(notes, hits, meant, me, scopes, since, now);
     let items = items_of(pieces.as_slice());
     let cap = if budget < CONTEXT_LEAST { CONTEXT_LEAST } else { budget };
     let kept = headings_size(items.as_slice()).saturating_add(CONTEXT_LEAST);

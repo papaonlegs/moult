@@ -15,7 +15,7 @@ pub const NEAREST: usize = 50;
 const OTHERS: usize = 5;
 
 /// Whether the list has this id.
-fn named(ids: &[u64], id: u64) -> bool
+pub(crate) fn named(ids: &[u64], id: u64) -> bool
     ensures there { (result ≡ true) → specs.In id ids.now }
     ensures not_there { (result ≡ false) → ¬ specs.In id ids.now }
 {

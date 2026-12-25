@@ -9,8 +9,12 @@
 //!                        the two, so that they are known to belong together
 //!   numbers              a log of records: one that says for which model and
 //!                        which store the numbers are, then one for each record
-//!                        of the store: its id and its row
+//!                        of the store: its id, a mark of the text that its row
+//!                        was made from, and the row
 //!   lock                 held by whoever changes one of the others
+//!   found                how many notes that only meaning found were shown to
+//!                        agents, and how many of them were read; it has a lock
+//!                        of its own, on the file itself
 //!
 //! The numbers can always be made again, so nothing depends on them: no copy of
 //! the store has them, and a file that is damaged or for another model or store
@@ -19,7 +23,8 @@
 //!
 //! WHO WAITS FOR WHOM. There are two locks, the store's (S) and `meaning/lock`
 //! (M). Whoever purges has S for itself, commits, and then waits for M, up to
-//! five seconds. Whoever adds numbers takes M first, without waiting, and then
+//! five seconds. A write that finishes the purge of another waits one second, so
+//! that a process that hangs with M doesn't hold up everybody for five. Whoever adds numbers takes M first, without waiting, and then
 //! has to read the store, for which it needs S. Each could wait for the other,
 //! so the one that adds waits for S only a twentieth of a second, and then gives
 //! M back. It holds M from before it reads the store until its rows are written.
@@ -39,15 +44,20 @@
 //!    next addition takes the row out as well, and no search looks at it.
 //! 5. The one that adds is stopped while it has M. The purge gives up after five
 //!    seconds and says that it is unfinished, as with a file of the archive.
+//!    The text leaves the archive and the store's log all the same.
 //! 6. Another store is put in the place of this one. The numbers say which store
 //!    they are for, and a store that was put back counts as another one. Rows
 //!    that were still added for the old one are thrown away with their file.
 //! 7. Another model is put in the place of this one, which needs M too. Whoever
 //!    adds looks after it has M whether the model is still the one it has read.
+//! 8. The one that purges is a Moult from before all this, which knows nothing
+//!    of `meaning/`. It crosses its purge off and the row stays. But the row's
+//!    mark doesn't fit the text that the record has now, or there is none, so no
+//!    search uses the row, and the next one that has M takes it out.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::time::{Duration, Instant};
 
 use moult_core::{Note, asks_meaning, join, share, to_embed};
@@ -59,7 +69,7 @@ use rattle_journal::{Stopped, append_all, frame_all, read_log, scratch_name, syn
 use rattle_store::State;
 use rattle_wordpiece::Vocabulary;
 
-use crate::{Ask, COPY_ROW, Error, Notes, PURGING, about, body_of, head_at, ids_in, io_error, is_searched, joined, patience, private_folder};
+use crate::{Ask, COPY_ROW, Error, Notes, PURGING, about, body_of, head_at, decimal, ids_in, io_error, is_searched, joined, patience, private_folder};
 
 /// Of a text this many pieces are looked at, and of a question so many.
 const TEXT_PIECES: usize = 128;
@@ -73,11 +83,16 @@ const MANY: usize = 16;
 const LONG_MS: u64 = 150;
 /// How long whoever adds numbers waits for the store.
 const SHORT_MS: u64 = 50;
+/// How long a write that finishes the purge of another waits for the numbers.
+/// Whoever adds some has them for a quarter of a second at most.
+const OTHERS_MS: u64 = 1000;
+/// And a tool that counts waits so long for the counts.
+const COUNT_MS: u64 = 20;
 /// Between two tries to get a lock.
 const PAUSE_MS: u64 = 5;
 
 /// What the first record of the numbers' file starts with.
-const MAGIC: [u8; 16] = *b"moult numbers 1\n";
+const MAGIC: [u8; 16] = *b"moult numbers 2\n";
 /// Then come four bytes for the width, the model's mark and the store's.
 const FRONT: usize = 84;
 
@@ -86,6 +101,7 @@ const DAMAGED_NUMBERS: &str = "By words only this time: the numbers for search b
 const OTHER_NUMBERS: &str = "By words only this time: the numbers for search by meaning were for another model or another store. They are made again.";
 const NEW_MODEL: &str = "By words only this time: the model for search by meaning is being changed.";
 const NO_NUMBERS: &str = "By words only this time: the numbers for search by meaning can't be read.";
+const NO_MEANING: &str = "By words only this time: the model for search by meaning makes nothing of this question.";
 const NOT_WRITTEN: &str = "The numbers for search by meaning can't be written.";
 
 fn folder(dir: &str) -> String {
@@ -112,6 +128,21 @@ fn name_of(head: &[u8], vocabulary: &[u8]) -> [u8; 32] {
     sha256(both.as_slice())
 }
 
+/// A number that is written with the highest byte first.
+fn number_in(bytes: &[u8]) -> u64 {
+    let mut out: u64 = 0;
+    for &byte in bytes.iter() {
+        out = (out << 8) | (byte as u64);
+    }
+    out
+}
+
+/// What a text is called beside the row that was made from it. Without the
+/// store's salt nobody can try out which text it may have been.
+fn text_mark(salt: &[u8], text: &str) -> u64 {
+    number_in(hmac_sha256(salt, text.as_bytes()).as_slice().get(..8).unwrap_or(&[]))
+}
+
 fn front_of(width: usize, model: &[u8; 32], store: &[u8; 32]) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::new();
     out.extend_from_slice(MAGIC.as_slice());
@@ -121,32 +152,34 @@ fn front_of(width: usize, model: &[u8; 32], store: &[u8; 32]) -> Vec<u8> {
     out
 }
 
-/// Rows of numbers, each with the id of its record.
+/// Rows of numbers, each with the id of its record and the mark of the text
+/// that it was made from.
 #[derive(Drop)]
 struct Numbers {
     width: usize,
     ids: Vec<u64>,
+    marks: Vec<u64>,
     rows: Vec<i8>,
 }
 
 impl Numbers {
     fn new(width: usize) -> Numbers {
-        Numbers { width, ids: Vec::new(), rows: Vec::new() }
+        Numbers { width, ids: Vec::new(), marks: Vec::new(), rows: Vec::new() }
     }
 
     /// Adds a record of the file, or says that it isn't one.
     fn read(&mut self, record: &[u8]) -> bool {
-        let Some((id, row)) = record.split_at_checked(8) else {
+        let Some((id, rest)) = record.split_at_checked(8) else {
+            return false;
+        };
+        let Some((mark, row)) = rest.split_at_checked(8) else {
             return false;
         };
         if row.len() != self.width {
             return false;
         }
-        let mut n: u64 = 0;
-        for &byte in id.iter() {
-            n = (n << 8) | (byte as u64);
-        }
-        self.ids.push(n);
+        self.ids.push(number_in(id));
+        self.marks.push(number_in(mark));
         for &byte in row.iter() {
             self.rows.push(byte.cast_signed());
         }
@@ -158,6 +191,7 @@ impl Numbers {
         for (at, id) in self.ids.iter().enumerate() {
             let mut record: Vec<u8> = Vec::new();
             record.extend_from_slice(id.to_be_bytes().as_slice());
+            record.extend_from_slice(self.marks.get(at).copied().unwrap_or(0).to_be_bytes().as_slice());
             let from = at.saturating_mul(self.width);
             for &n in self.rows.get(from..from.saturating_add(self.width)).unwrap_or(&[]).iter() {
                 record.push(n.cast_unsigned());
@@ -174,6 +208,7 @@ impl Numbers {
             if !gone.contains(id) {
                 let from = at.saturating_mul(self.width);
                 out.ids.push(*id);
+                out.marks.push(self.marks.get(at).copied().unwrap_or(0));
                 out.rows.extend_from_slice(self.rows.get(from..from.saturating_add(self.width)).unwrap_or(&[]));
             }
         }
@@ -182,6 +217,7 @@ impl Numbers {
 
     fn add_all(&mut self, more: &Numbers) {
         self.ids.extend_from_slice(more.ids.as_slice());
+        self.marks.extend_from_slice(more.marks.as_slice());
         self.rows.extend_from_slice(more.rows.as_slice());
     }
 }
@@ -266,15 +302,16 @@ fn delete(path: &str) -> Result<(), Error> {
 /// Takes the rows of these records out of the numbers. Whoever calls it has the
 /// store's lock, and has committed that the texts are gone. A file that is for
 /// another store or can't be read goes as a whole, because what stands in it may
-/// be made from one of the texts.
+/// be made from one of the texts. For the purge of another it waits less long.
+/// `WouldBlock` says that somebody else had the lock all the time.
 #[unconfined]
-pub fn drop_all(dir: &str, state: &State, ids: &Vec<u64>) -> Result<(), Error> {
+pub fn drop_all(dir: &str, state: &State, ids: &Vec<u64>, own: bool) -> Result<(), Error> {
     match fs::metadata(folder(dir).as_str()) {
         Ok(_) => {}
         Err(why) => return if why.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(io_error(why)) },
     }
-    let Some(_held) = hold(dir, patience())? else {
-        return Err(Error::Io(io::ErrorKind::TimedOut));
+    let Some(_held) = hold(dir, if own { patience() } else { Duration::from_millis(OTHERS_MS) })? else {
+        return Err(Error::Io(io::ErrorKind::WouldBlock));
     };
     let path = file(dir, "numbers");
     delete(scratch_name(path.as_str()).as_str())?;
@@ -303,13 +340,82 @@ pub fn drop_all(dir: &str, state: &State, ids: &Vec<u64>) -> Result<(), Error> {
         return sync_dir(folder(dir).as_str()).map_err(io_error);
     }
     if !found {
-        return Ok(());
+        // An earlier try may have put the new file in its place and stopped
+        // there, and until the folder is synced a power cut brings the old one back.
+        return sync_dir(folder(dir).as_str()).map_err(io_error);
     }
     let mut gone: BTreeSet<u64> = BTreeSet::new();
     for &id in ids.iter() {
         gone.insert(id);
     }
     write_numbers(dir, front.as_slice(), &numbers.without(&gone))
+}
+
+/// For a purge that isn't finished: whether a row of these records is still in
+/// the numbers, and whether they can be read to their end.
+#[unconfined]
+pub fn left_in(dir: &str, ids: &[u64]) -> Result<(bool, bool), Error> {
+    let path = file(dir, "numbers");
+    // A new file that is half written, by a process that was stopped or still is at it.
+    let half = fs::metadata(scratch_name(path.as_str()).as_str()).is_ok_and(|about| about.is_file());
+    if fs::metadata(path.as_str()).is_err() {
+        return Ok((false, !half));
+    }
+    let log = read_log(path.as_str()).map_err(io_error)?;
+    let mut there = false;
+    for record in log.records.iter().skip(1) {
+        there = there || ids.contains(&number_in(record.as_slice().get(..8).unwrap_or(&[])));
+    }
+    Ok((there, !half && log.stopped == Stopped::Clean))
+}
+
+/// How many notes that only meaning found agents were shown, and how many of
+/// them they read. What isn't there, or isn't two numbers, counts as none.
+#[unconfined]
+pub fn found_so_far(dir: &str) -> (u64, u64) {
+    counts_in(fs::read(file(dir, "found").as_str()).unwrap_or(Vec::new()).as_slice())
+}
+
+fn counts_in(bytes: &[u8]) -> (u64, u64) {
+    let text = std::str::from_utf8(bytes).unwrap_or("");
+    match text.trim().split_once(" ") {
+        Some((shown, read)) => match (shown.parse::<u64>(), read.parse::<u64>()) {
+            (Ok(shown), Ok(read)) => (shown, read),
+            _ => (0, 0),
+        },
+        None => (0, 0),
+    }
+}
+
+/// Adds to the two counts, and says whether it could. It waits for nobody but
+/// another that counts, and for that one only a moment: whoever is told no adds
+/// the same the next time. Without a model there is nothing to count.
+#[unconfined]
+pub fn count_found(dir: &str, shown: u64, read: u64) -> bool {
+    if fs::metadata(file(dir, "model").as_str()).is_err() {
+        return true;
+    }
+    let Ok(mut counts) = OpenOptions::new().read(true).write(true).create(true).open(file(dir, "found").as_str()) else {
+        return false;
+    };
+    let started = Instant::now();
+    while counts.try_lock().is_err() {
+        if started.elapsed() >= Duration::from_millis(COUNT_MS) {
+            return false;
+        }
+        let _ = std::thread::try_sleep(Duration::from_millis(1));
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    if counts.read_to_end(&mut bytes).is_err() || counts.seek(SeekFrom::Start(0)).is_err() {
+        return false;
+    }
+    let (before, known) = counts_in(bytes.as_slice());
+    let mut out = decimal(before.saturating_add(shown));
+    out.push_str(" ");
+    out.push_str(decimal(known.saturating_add(read)).as_str());
+    out.push_str("\n");
+    // Neither number ever gets shorter, so one write replaces what was there.
+    counts.write_all(out.as_bytes()).is_ok() && counts.set_len(out.len() as u64).is_ok()
 }
 
 /// A model that was read, with the words it knows.
@@ -430,6 +536,9 @@ pub struct Published<'a> {
     /// The SHA-256 of `model.safetensors` and of `vocab.txt`, in lower case.
     pub model: &'a str,
     pub vocab: &'a str,
+    /// How long the two are, in bytes. A file of another length isn't read.
+    pub model_size: u64,
+    pub vocab_size: u64,
     /// `num_attention_heads` in its `config.json`.
     pub heads: usize,
 }
@@ -475,6 +584,28 @@ impl Notes {
         }
     }
 
+    /// Which of these rows mustn't be used: those of a text that is on its way
+    /// out, and those that weren't made from the text that their record has now.
+    /// A record that has no text here has no row that can be right.
+    #[unconfined]
+    fn stale(&self, numbers: &Numbers, purging: &[u64]) -> Result<BTreeSet<u64>, Error> {
+        let mut out: BTreeSet<u64> = BTreeSet::new();
+        let salt = crate::carry::salt(self.store.state())?;
+        for (at, &id) in numbers.ids.iter().enumerate() {
+            let fits = match head_at(self.view.heads.as_slice(), id) {
+                Some(head) if !purging.contains(&id) => match body_of(self.store.state(), id)? {
+                    Some(body) => numbers.marks.get(at) == Some(&text_mark(salt.as_slice(), to_embed(head.origin, &body).as_str())),
+                    None => false,
+                },
+                _ => false,
+            };
+            if !fits {
+                out.insert(id);
+            }
+        }
+        Ok(out)
+    }
+
     /// The numbers as they are, for whoever may not change them.
     #[unconfined]
     fn only_read(&self, with: &Loaded) -> Result<Tended, Error> {
@@ -485,7 +616,10 @@ impl Notes {
             Ok((numbers, health, _)) => match health {
                 Health::Damaged => out.notice = DAMAGED_NUMBERS,
                 Health::Foreign => out.notice = OTHER_NUMBERS,
-                _ => out.numbers = Some(numbers),
+                _ => {
+                    let purging = ids_in(self.store.state(), PURGING)?;
+                    out.numbers = Some(numbers.without(&self.stale(&numbers, purging.as_slice())?));
+                }
             },
             Err(_) => out.notice = NO_NUMBERS,
         }
@@ -527,16 +661,13 @@ impl Notes {
             return Ok(out);
         };
         let purging = ids_in(self.store.state(), PURGING)?;
-        let mut gone: BTreeSet<u64> = BTreeSet::new();
+        let mut gone = self.stale(&numbers, purging.as_slice())?;
         let mut known: BTreeSet<u64> = BTreeSet::new();
         for &id in numbers.ids.iter() {
-            let dead = match head_at(self.view.heads.as_slice(), id) {
-                Some(head) => head.place == moult_core::Place::Purged || purging.contains(&id),
-                None => true,
-            };
-            if dead || tidy && !self.has_row(id, purging.as_slice()) {
+            if tidy && !self.has_row(id, purging.as_slice()) {
                 gone.insert(id);
-            } else {
+            }
+            if !gone.contains(&id) {
                 known.insert(id);
             }
         }
@@ -554,6 +685,7 @@ impl Notes {
             return Ok(out);
         }
         let started = Instant::now();
+        let salt = crate::carry::salt(self.store.state())?;
         let mut new = Numbers::new(width);
         for head in self.view.heads.iter().rev() {
             if known.contains(&head.id) || !self.has_row(head.id, purging.as_slice()) {
@@ -565,8 +697,10 @@ impl Notes {
             }
             match body_of(self.store.state(), head.id)? {
                 Some(body) => {
+                    let text = to_embed(head.origin, &body);
                     new.ids.push(head.id);
-                    new.rows.append(&mut with.row(to_embed(head.origin, &body).as_str(), TEXT_PIECES));
+                    new.marks.push(text_mark(salt.as_slice(), text.as_str()));
+                    new.rows.append(&mut with.row(text.as_str(), TEXT_PIECES));
                 }
                 None => {}
             }
@@ -619,6 +753,10 @@ impl Notes {
             let Some(numbers) = tended.numbers else {
                 return Ok((Vec::new(), notice));
             };
+            if question.iter().all(|n| *n == 0) {
+                // It is as near to one note as to any other.
+                return Ok((Vec::new(), String::from(NO_MEANING)));
+            }
             let fits = self.view.among(ask);
             let purging = ids_in(self.store.state(), PURGING)?;
             let all = cosines(question.as_slice(), numbers.rows.as_slice(), numbers.width, numbers.ids.len());
@@ -746,6 +884,12 @@ impl Notes {
     /// be the very ones that are expected.
     #[unconfined]
     pub fn install_meaning(&self, model: &str, vocab: &str, expected: &Published) -> Result<(), Error> {
+        // Before a byte is read: a file of any length may be named here.
+        for (path, size, is_model) in [(model, expected.model_size, true), (vocab, expected.vocab_size, false)] {
+            if fs::metadata(path).map_err(io_error)?.len() != size {
+                return Err(Error::OtherFile { model: is_model });
+            }
+        }
         let bytes = fs::read(model).map_err(io_error)?;
         if crate::carry::hex(sha256(bytes.as_slice()).as_slice()).as_str() != expected.model {
             return Err(Error::OtherFile { model: true });
@@ -798,7 +942,7 @@ impl Notes {
         Ok(())
     }
 
-    /// Takes the model and the numbers away. The lock stays, for whoever waits
+    /// Takes the model, the numbers and the counts away. The lock stays, for whoever waits
     /// for it.
     #[unconfined]
     pub fn remove_meaning(&self) -> Result<(), Error> {
@@ -809,7 +953,7 @@ impl Notes {
         let Some(_held) = hold(dir, patience())? else {
             return Err(Error::Busy);
         };
-        for &name in ["model", "vocab", "name", "numbers"].iter() {
+        for &name in ["model", "vocab", "name", "numbers", "found"].iter() {
             let path = file(dir, name);
             delete(path.as_str())?;
             delete(scratch_name(path.as_str()).as_str())?;
@@ -842,8 +986,11 @@ impl Notes {
         let mut known: BTreeSet<u64> = BTreeSet::new();
         match read_numbers(dir, width, front.as_slice()) {
             Ok((numbers, _, _)) => {
+                let stale = self.stale(&numbers, ids_in(self.store.state(), PURGING)?.as_slice())?;
                 for &id in numbers.ids.iter() {
-                    known.insert(id);
+                    if !stale.contains(&id) {
+                        known.insert(id);
+                    }
                 }
             }
             Err(_) => {}

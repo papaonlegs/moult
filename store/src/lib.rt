@@ -25,7 +25,7 @@ mod rules;
 pub use carry::{Brought, LIVE_BYTES, Source};
 pub use damage::{Replayed, Salvaged};
 pub use hooks::{hook_compact, hook_prompt, hook_start, hook_tool, scopes_of};
-pub use meaning::{Found, Published, Standing, Updated};
+pub use meaning::{Found, Published, Standing, Updated, count_found, found_so_far};
 pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, read_rules, seen};
 
 use std::collections::BTreeMap;
@@ -151,6 +151,8 @@ impl Error {
                 let mut out = String::from("the text is out of the store, but not yet out of every file: ");
                 if *month > 0 {
                     out.push_str(Error::DamagedArchive(*month).message().as_str());
+                } else if *kind == io::ErrorKind::WouldBlock {
+                    out.push_str("another process is at the numbers for search by meaning and doesn't let go of them (it holds the store's `meaning/lock`; a search, a server or `moult meaning` does that, and one that hangs has to be stopped)");
                 } else {
                     out.push_str(format!("{:?}", kind).as_str());
                 }
@@ -962,9 +964,8 @@ fn move_texts(
 /// store's own log by a new snapshot. Only then is the purge crossed off.
 #[unconfined]
 fn finish_own_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View) -> Result<(), Error> {
-    finish_purge(dir, writer, view).map_err(|why| match why {
-        Error::DamagedArchive(month) => Error::Unfinished { kind: io::ErrorKind::InvalidData, month },
-        Error::Io(kind) => Error::Unfinished { kind, month: 0 },
+    finish_purge(dir, writer, view, true).map_err(|why| match unfinished(why) {
+        Error::Unfinished { kind, month } => Error::Unfinished { kind, month },
         _ => Error::Unfinished { kind: io::ErrorKind::Other, month: 0 },
     })
 }
@@ -984,33 +985,33 @@ fn private_folder(dir: &str) -> Result<(), Error> {
 fn unfinished(why: Error) -> Error {
     match why {
         Error::DamagedArchive(month) => Error::Unfinished { kind: io::ErrorKind::InvalidData, month },
+        Error::Io(kind) => Error::Unfinished { kind, month: 0 },
         other => other,
     }
 }
 
 #[unconfined]
-fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View) -> Result<(), Error> {
+fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View, own: bool) -> Result<(), Error> {
     let ids = ids_in(writer.state(), PURGING)?;
     if ids.is_empty() {
         return Ok(());
     }
     rules::publish(dir, writer.state(), view);
-    rules::sweep(dir)?;
-    // Everything that can be done is done, whatever fails: the numbers made
-    // of the texts, every month that can be read, and the store's own log.
-    let numbers = meaning::drop_all(dir, writer.state(), &ids);
-    // A month that is damaged keeps the purge open, but not the texts in the
-    // store's own log: those go with a new snapshot all the same.
-    match archive::drop_all(dir, &ids) {
-        Ok(()) => {}
-        Err(Error::DamagedArchive(month)) => {
-            writer.checkpoint().map_err(refusal)?;
-            return Err(Error::DamagedArchive(month));
-        }
-        Err(why) => return Err(why),
+    // Everything that can be done is done, whatever fails: the hooks' files, the
+    // numbers made of the texts, every month that can be read, and the store's
+    // own log, which a new snapshot replaces. The first failure keeps the purge
+    // open. A damaged month comes before the others, because it doesn't mend.
+    let swept = rules::sweep(dir);
+    let numbers = meaning::drop_all(dir, writer.state(), &ids, own);
+    let months = archive::drop_all(dir, &ids);
+    let snapshot = writer.checkpoint().map_err(refusal);
+    if let Err(Error::DamagedArchive(month)) = months {
+        return Err(Error::DamagedArchive(month));
     }
+    swept?;
     numbers?;
-    writer.checkpoint().map_err(refusal)?;
+    months?;
+    snapshot?;
     let mut batch = Batch::new();
     for &id in ids.iter() {
         drop_row(&mut batch, writer.state(), PURGING, id)?;
@@ -1114,7 +1115,7 @@ impl Notes {
             }
             None => return Err(Error::Full),
         };
-        finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
+        finish_purge(self.dir.as_str(), &mut writer, &self.view, false).map_err(unfinished)?;
         let mut names = self.view.names.clone();
         let mut heads = self.view.heads.clone();
         let mut batch = Batch::new();
@@ -1243,7 +1244,7 @@ impl Notes {
             Act::Restore => restore(by, self.view.heads.as_slice(), id),
         };
         let heads = answer.map_err(|why| Error::Denied(why))?;
-        finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
+        finish_purge(self.dir.as_str(), &mut writer, &self.view, false).map_err(unfinished)?;
         let mut batch = Batch::new();
         if act == Act::Restore && body_of(writer.state(), id)?.is_none() {
             match archived_body(self.dir.as_str(), writer.state(), id)? {
@@ -1289,7 +1290,7 @@ impl Notes {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
-        finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
+        finish_purge(self.dir.as_str(), &mut writer, &self.view, false).map_err(unfinished)?;
         if !clock_in(writer.state())?.is_sound(now) {
             return Err(Error::Clock);
         }
@@ -1327,7 +1328,7 @@ impl Notes {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
-        finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
+        finish_purge(self.dir.as_str(), &mut writer, &self.view, false).map_err(unfinished)?;
         let by = asker(&self.view.names, channel, author);
         let heads = put_away(by, self.view.heads.as_slice(), id, now).map_err(|why| Error::Denied(why))?;
         let mut batch = Batch::new();
@@ -1346,7 +1347,7 @@ impl Notes {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
-        finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
+        finish_purge(self.dir.as_str(), &mut writer, &self.view, false).map_err(unfinished)?;
         let by = asker(&self.view.names, channel, author);
         let heads = sign(by, self.view.heads.as_slice(), ids.as_slice()).map_err(|why| Error::Denied(why))?;
         let mut batch = Batch::new();
@@ -1557,8 +1558,8 @@ impl Notes {
     }
 
     /// For a purge that isn't finished: the store's own files that still have
-    /// the longest line of `text`, and the archive's files that can't be read
-    /// and so may have it. A purge that is finished leaves neither, unless
+    /// the longest line of `text`, or numbers that were made of it, and those that
+    /// can't be read and so may have it. A purge that is finished leaves neither, unless
     /// another note has the same line.
     #[unconfined]
     pub fn left_behind(&self, text: &str) -> Result<(Vec<String>, Vec<String>), Error> {
@@ -1583,6 +1584,12 @@ impl Notes {
             } else if month && !archive::reads(path.as_str()) {
                 unread.push(name);
             }
+        }
+        let (there, whole) = meaning::left_in(self.dir.as_str(), ids_in(self.store.state(), PURGING)?.as_slice())?;
+        if there {
+            holding.push(String::from("meaning/numbers"));
+        } else if !whole {
+            unread.push(String::from("meaning/numbers"));
         }
         Ok((holding, unread))
     }
