@@ -20,8 +20,14 @@ MOULT_SESSION=quiet-heron moult remember --kind fact "The copper kettle is in th
 moult search "cedar kettle"
 moult get 1
 moult rule "Never move the kettle."     # yours: it asks for a code at a terminal
-moult help                              # every command
+moult help                              # every command and its options
 ```
+
+`--dir FOLDER` names the store for one command, in place of `MOULT_DIR`.
+Without a terminal, `moult rule` stores the text as what a session says that you
+said, not as yours, and says so. A search gives ten notes; `--limit` (up to
+1,000), `--kind`, `--author` and `--archived yes` change what it looks at. If no
+note has every word of it, it says how many the best one has.
 
 For Claude Code, the tools and the hooks are configuration:
 
@@ -85,8 +91,11 @@ back.
 **Damage.** A store that is missing or can't be read is an error, never an empty
 one. Sessions can go on reading what stands before the damage, with a warning on
 top. New notes from their tools wait on disk for the repair; every other change
-is refused until then. `moult doctor` saves what can be read into a new folder,
-and changes nothing in place.
+is refused until then. `moult doctor` says what can be read, and
+`moult doctor --into NEW_FOLDER` saves that as a whole store there. The notes in
+place stay as they are; only the small file `damaged`, which the hooks read, is
+written beside them. On a whole store it takes that file away, stores the notes
+that waited and writes the hooks' file of rules anew.
 
 ## What is proved, tested and assumed
 
@@ -140,13 +149,19 @@ Nor does anything make a model treat a note as data; the frame only helps.
 - One machine, one Unix account, a local disk with working file locks.
 - Search is by words. It doesn't know that "car" and "vehicle" are alike; give
   other words with `--also` or the tool's `also`.
-- Each process reads the whole store at its start and keeps an index in memory.
-  With 4 MB of text that is 47 MB and about a second on a small server; after
-  that a search takes a few milliseconds. Imports stop at 4 MB in reach.
+- Each command and each session's server reads the whole store at its start;
+  hooks don't. A server makes an index at its first search and keeps it in
+  memory. With 4 MB of text that is 47 MB and about a second on a small server;
+  after that a search takes a few milliseconds. `moult search` makes one for its
+  one query.
+- An import is refused if the file has something new and its size and the stored
+  texts of all notes outside the archive, replaced ones too, come to more than
+  4 MB. A file over 8 MB is never read.
 - Every note ever written keeps a small entry in the store, also when it is
   forgotten or purged. That costs each process about 1 KB of memory a note.
-- A session can cut a piece out of what it wrote itself (`moult purge ID --text`),
-  also where that is protected, so that a password never has to stay.
+- A session can cut a piece out of what it wrote itself, also where
+  that is protected, so that a password never has to stay: `moult purge ID --text
+  "the piece"`.
 - Of passwords and keys it knows some common shapes and leaves those out. Others
   pass.
 - Purging can't reach backups, exports, or old blocks of the disk. In the
