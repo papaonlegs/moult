@@ -2,6 +2,7 @@
 //! that came with it, but for the controls.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 
 use moult_core::{Draft, Kind, Trust};
 use moult_mcp::Moult;
@@ -273,6 +274,134 @@ fn saying(t: &mut Tally, base: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Whether only its owner gets into a folder.
+#[unconfined]
+fn is_private(dir: &str) -> bool {
+    match fs::metadata(dir) {
+        Ok(about) => about.permissions().mode() & 0o777 == 0o700,
+        Err(_) => false,
+    }
+}
+
+/// Found by a second reader of the fixes above.
+#[unconfined]
+fn second_look(t: &mut Tally, base: &str) -> Result<(), Error> {
+    // A purge that is cut short, and then a copy: the copy may not carry the text.
+    let dir = fresh(base, "review-copy");
+    let dir = dir.as_str();
+    let (mut notes, month) = archived(dir)?;
+    let block = rattle_journal::scratch_name(month.as_str());
+    let _ = fs::create_dir_all(path(block.as_str(), "/x").as_str());
+    t.check(notes.purge(Trust::User, "user", 1, TIME + 9 * DAY).is_err() && anywhere(path(dir, "/archive").as_str(), "Painted the harbor"), "control: this purge is cut short, and the text is still in the archive");
+    let copy = path(dir, "-copy");
+    let _ = fs::remove_dir_all(copy.as_str());
+    notes.copy_to(copy.as_str())?;
+    t.check(!anywhere(copy.as_str(), "Painted the harbor"), "a copy made while a purge isn't finished doesn't carry the text");
+    let _ = fs::remove_dir_all(block.as_str());
+
+    // The same with a store that is saved because another month can't be read.
+    let dir = fresh(base, "review-months");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    notes.remember(note(Kind::Log, "Painted the harbor gate cobalt this morning."), TIME)?;
+    notes.remember(note(Kind::Log, "Tarred the slipway in the rain."), TIME)?;
+    notes.archive(Trust::User, "user", 1, TIME + 8 * DAY)?;
+    notes.remember(note(Kind::Fact, "The winch is oiled."), TIME + 30 * DAY)?;
+    notes.archive(Trust::User, "user", 2, TIME + 50 * DAY)?;
+    let mut months = files(path(dir, "/archive").as_str(), ".log");
+    months.sort();
+    t.check(months.len() == 2, "control: the two forgotten notes are in two months' files");
+    let early = months.first().cloned().unwrap_or(String::new());
+    let mut bytes = fs::read(early.as_str()).unwrap_or(Vec::new());
+    match bytes.get_mut(20) {
+        Some(byte) => *byte ^= 4,
+        None => {}
+    }
+    let _ = fs::write(early.as_str(), bytes.as_slice());
+    let why = error(notes.purge(Trust::User, "user", 2, TIME + 51 * DAY)).map(|why| why.message()).unwrap_or(String::new());
+    t.check(has(why.as_str(), "moult doctor --into") && anywhere(path(dir, "/archive").as_str(), "Tarred the slipway"), "a purge that a damaged month stops names the way out; control: its text is still in a file");
+    let why = error(notes.remember(note(Kind::Fact, "Moss."), TIME + 51 * DAY)).map(|why| why.message()).unwrap_or(String::new());
+    t.check(has(why.as_str(), "moult doctor --into"), "and so does every write that it stops");
+    let to = path(dir, "-saved");
+    let _ = fs::remove_dir_all(to.as_str());
+    Notes::open_anyway(dir)?.salvage(to.as_str())?;
+    t.check(!anywhere(to.as_str(), "Tarred the slipway") && Notes::open(to.as_str()).is_ok(), "what is saved of such a store doesn't carry the purged text");
+    t.check(is_private(to.as_str()), "and its folder is for its owner only");
+
+    // Two notes with one key wait, the older in a file that was put aside.
+    let dir = fresh(base, "review-order");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let place = path(dir, "/queue");
+    let state = |text: &str| {
+        let mut out = session(text);
+        out.kind = Kind::Status;
+        out.key = String::from("gate/state");
+        out
+    };
+    Notes::queue(dir, &state("The tide gate is open."))?;
+    let name = files(place.as_str(), ".log").pop().unwrap_or(String::new());
+    let good = fs::read(name.as_str()).unwrap_or(Vec::new()).len();
+    Notes::queue(dir, &session("Filler that gets damaged."))?;
+    let mut bytes = fs::read(name.as_str()).unwrap_or(Vec::new());
+    match bytes.get_mut(good.saturating_add(20)) {
+        Some(byte) => *byte ^= 4,
+        None => {}
+    }
+    let _ = fs::write(name.as_str(), bytes.as_slice());
+    Notes::queue(dir, &state("The tide gate is shut."))?;
+    t.check(files(place.as_str(), ".log").len() == 2, "control: the damaged file was put aside and a new one begun");
+    let done = notes.replay(TIME + 1)?;
+    t.check(done.stored == 2 && text_of(&notes, 2).as_str() == "The tide gate is shut.", "notes that waited are stored in the order they were written");
+
+    // A restore over a store: the rules go with their store.
+    let dir = fresh(base, "review-rules");
+    let store = path(dir.as_str(), "/store");
+    let store = store.as_str();
+    let backup = path(dir.as_str(), "/backup");
+    let mut notes = Notes::create(store)?;
+    notes.remember(note(Kind::Fact, "The kettle is copper."), TIME)?;
+    notes.copy_to(backup.as_str())?;
+    notes.remember(users(Kind::Rule, "Never move the kettle."), TIME + 1)?;
+    let given = notes.remember(note(Kind::Fact, "The kettle is dented."), TIME + 2)?.id;
+    let _ = Notes::put_back(backup.as_str(), store, TIME + 5)?;
+    let aside = format!("{}/replaced-{}", store, TIME + 5);
+    t.check(anywhere(aside.as_str(), "Never move the kettle") && fs::metadata(path(aside.as_str(), "/rules").as_str()).is_ok(), "a restore puts the old store's rules file aside with it");
+
+    // Stopped by an error, a restore leaves no copy behind.
+    t.check(Notes::put_back(backup.as_str(), store, TIME + 5).is_err(), "control: a second restore in the same second is refused");
+    let mut left: u64 = 0;
+    if let Ok(entries) = fs::read_dir(store) {
+        for entry in entries {
+            if let Ok(entry) = entry {
+                if entry.file_name().to_str().unwrap_or("").starts_with("restoring-") {
+                    left = left.saturating_add(1);
+                }
+            }
+        }
+    }
+    t.check(left == 0 && Notes::open(store).is_ok(), "and leaves nothing behind");
+
+    // Cut short after the log was moved out: the rest follows into the same folder.
+    let half = path(store, "/replaced-9");
+    let _ = fs::create_dir_all(half.as_str());
+    let _ = fs::rename(path(store, "/store.log").as_str(), path(half.as_str(), "/store.log").as_str());
+    let _ = Notes::put_back(backup.as_str(), store, TIME + 10)?;
+    let other = format!("{}/replaced-{}", store, TIME + 10);
+    t.check(fs::metadata(path(half.as_str(), "/store.snap").as_str()).is_ok() && fs::metadata(other.as_str()).is_err(), "a restore that was cut short leaves the old store in one folder");
+
+    // An export into an empty place skips ids as a backup does.
+    let export = path(dir.as_str(), "/export");
+    let last = Notes::open(store)?.summary()?.next;
+    Notes::open(store)?.write_export(export.as_str())?;
+    let place = path(dir.as_str(), "/new/place");
+    let mut back = Notes::put_export_back(export.as_str(), place.as_str(), TIME + 20)?;
+    let next = back.remember(note(Kind::Fact, "Moss."), TIME + 21)?.id;
+    t.check(given > 0 && next > last.saturating_add(1000), "an export put where no store is gives no id that could have been given since");
+    t.check(is_private(place.as_str()), "and the folder that a restore makes is for its owner only");
+    Ok(())
+}
+
 #[unconfined]
 fn told(t: &mut Tally, result: Result<(), Error>) {
     match result {
@@ -295,5 +424,7 @@ pub fn all(t: &mut Tally, base: &str) {
     let done = publishing(t, base);
     told(t, done);
     let done = saying(t, base);
+    told(t, done);
+    let done = second_look(t, base);
     told(t, done);
 }

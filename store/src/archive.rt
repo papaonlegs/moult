@@ -234,11 +234,23 @@ pub fn drop_all(dir: &str, ids: &Vec<u64>) -> Result<(), Error> {
     Ok(())
 }
 
+/// The texts without those of some ids: a purge that isn't finished yet has
+/// taken them out of the store, and no copy may carry them on.
+fn but(texts: Vec<(u64, Vec<u8>)>, without: &[u64]) -> Vec<(u64, Vec<u8>)> {
+    let mut out: Vec<(u64, Vec<u8>)> = Vec::new();
+    for (id, bytes) in texts.into_iter() {
+        if !without.contains(&id) {
+            out.push((id, bytes));
+        }
+    }
+    out
+}
+
 /// Copies the months' files into another store's folder.
 #[unconfined]
-pub fn copy(from: &str, to: &str) -> Result<(), Error> {
+pub fn copy(from: &str, to: &str, without: &[u64]) -> Result<(), Error> {
     for month in months(from)? {
-        let texts = read(from, month)?;
+        let texts = but(read(from, month)?, without);
         if !texts.is_empty() {
             add(to, month, &texts)?;
         }
@@ -248,12 +260,26 @@ pub fn copy(from: &str, to: &str) -> Result<(), Error> {
 
 /// The same for an archive that may be damaged: what can be read of each file.
 #[unconfined]
-pub fn copy_readable(from: &str, to: &str) -> Result<(), Error> {
+pub fn copy_readable(from: &str, to: &str, without: &[u64]) -> Result<(), Error> {
     for month in months(from)? {
         let Ok(log) = read_log(file(from, month).as_str()) else {
             continue;
         };
-        let texts = texts_in(&log).unwrap_or(Vec::new());
+        // Record by record: one that is too short for an id costs only itself.
+        let mut found: Vec<(u64, Vec<u8>)> = Vec::new();
+        for record in log.records.iter() {
+            match record.as_slice().split_at_checked(8) {
+                Some((id, body)) => {
+                    let mut n: u64 = 0;
+                    for &byte in id.iter() {
+                        n = (n << 8) | (byte as u64);
+                    }
+                    found.push((n, body.to_vec()));
+                }
+                None => {}
+            }
+        }
+        let texts = but(found, without);
         if !texts.is_empty() {
             add(to, month, &texts)?;
         }

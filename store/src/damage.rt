@@ -12,7 +12,7 @@ use rattle_store::{Batch, Effect, Store, Value, decode_batch};
 
 use crate::archive;
 use crate::rules;
-use crate::{ARCHIVED, BODIES, Error, HEADS, NAMES, Notes, View, body_in, clock_in, drop_row, head_in, ids_in, int_in, month_in, patience, put_changed, refusal, schema};
+use crate::{ARCHIVED, BODIES, Error, HEADS, NAMES, Notes, PURGING, View, body_in, clock_in, drop_row, head_in, ids_in, int_in, month_in, patience, private_folder, put_changed, refusal, schema};
 
 fn joined(dir: &str, name: &str) -> String {
     let mut out = String::from(dir);
@@ -58,6 +58,31 @@ fn aside(path: &str, end: &str) -> String {
             return name;
         }
         n = n.saturating_add(1);
+    }
+}
+
+/// A queue file's name without its ending, as the session's part and its
+/// turn: files that were put aside have a number, the current one comes last.
+fn turn_of(stem: &str) -> (String, u64) {
+    match stem.rfind('.') {
+        Some(at) => {
+            let digits = stem.get(at.saturating_add(1)..).unwrap_or("");
+            let mut n: u64 = 0;
+            let mut is_number = !digits.is_empty();
+            for byte in digits.bytes() {
+                if byte >= b'0' && byte <= b'9' {
+                    n = n.saturating_mul(10).saturating_add(byte.wrapping_sub(b'0') as u64);
+                } else {
+                    is_number = false;
+                }
+            }
+            if is_number {
+                (String::from(stem.get(..at).unwrap_or(stem)), n)
+            } else {
+                (String::from(stem), 0xffff_ffff_ffff_ffff)
+            }
+        }
+        None => (String::from(stem), 0xffff_ffff_ffff_ffff),
     }
 }
 
@@ -206,14 +231,26 @@ impl Notes {
         };
         // Nobody adds to a file while it is read and taken away.
         let _held = lock_exclusive(joined(folder.as_str(), "lock").as_str()).map_err(io_error)?;
+        // In the order they were written: a session's files that were put
+        // aside, oldest first, then the one it writes to now. Otherwise an
+        // older note could take the place of a newer one with the same key.
+        let mut names: Vec<(String, u64, String)> = Vec::new();
         for entry in entries {
             let name = entry.map_err(io_error)?.file_name();
             let Some(name) = name.to_str() else {
                 continue;
             };
-            if name.ends_with(".log") {
-                out = self.replay_file(joined(folder.as_str(), name).as_str(), out, now)?;
+            match name.strip_suffix(".log") {
+                Some(stem) => {
+                    let (session, turn) = turn_of(stem);
+                    names.push((session, turn, String::from(name)));
+                }
+                None => {}
             }
+        }
+        names.sort();
+        for (_, _, name) in names.iter() {
+            out = self.replay_file(joined(folder.as_str(), name.as_str()).as_str(), out, now)?;
         }
         Ok(out)
     }
@@ -257,10 +294,16 @@ impl Notes {
             fs::rename(path, aside(path, ".refused").as_str()).map_err(io_error)?;
             return Ok(out);
         }
-        if !kept.is_empty() {
-            write_records(path, aside(path, ".refused").as_str(), &kept)?;
+        if kept.is_empty() {
+            fs::remove_file(path).map_err(io_error)?;
+            return Ok(out);
         }
-        fs::remove_file(path).map_err(io_error)?;
+        // First only the refused ones under the old name, then the new name:
+        // a crash between the two stores nothing a second time.
+        if kept.len() < log.records.len() {
+            write_records(path, path, &kept)?;
+        }
+        fs::rename(path, aside(path, ".refused").as_str()).map_err(io_error)?;
         Ok(out)
     }
 
@@ -270,8 +313,9 @@ impl Notes {
     /// themselves, because what came between is not known.
     #[unconfined]
     pub fn salvage(&self, dir: &str) -> Result<Salvaged, Error> {
+        private_folder(dir)?;
         self.store.copy_to(dir, patience()).map_err(refusal)?;
-        archive::copy_readable(self.dir.as_str(), dir)?;
+        archive::copy_readable(self.dir.as_str(), dir, ids_in(self.store.state(), PURGING)?.as_slice())?;
         let lost = Notes::open(dir)?.give_up()?;
         let mut names: Vec<(u64, String)> = Vec::new();
         let mut notes = String::new();

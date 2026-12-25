@@ -92,6 +92,9 @@ check "doctor finds a whole store" says "The store is whole" "$moult" doctor
 # Hooks whose settings are incomplete must not stop a session's prompts and calls.
 silent() { env -u MOULT_DIR "$moult" hook "$1" </dev/null; }
 check "a hook that isn't told which store says so and doesn't fail" bash -c "env -u MOULT_DIR '$moult' hook prompt | grep -q MOULT_DIR"
+check "a hook with a wrong name says so where the session reads it, and doesn't fail" bash -c "'$moult' hook begin | grep -q 'SET UP WRONGLY'"
+check "and so does one with a wrong option" bash -c "'$moult' hook start --quick | grep -q 'SET UP WRONGLY'"
+check "arguments that are no text never end with the code that stops a prompt" bash -c "'$moult' hook \$'\\xff'; [ \$? != 2 ]"
 check "nor does the one before a tool call" silent tool
 # What only the user does to the user's own notes.
 at_terminal right "$moult" rule "\"The cellar key hangs by the olive jar.\""

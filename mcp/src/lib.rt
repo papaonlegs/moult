@@ -555,7 +555,7 @@ pub fn server() -> Option<Server> {
         && add(&mut server, context, true, false)
         && add(&mut server, get, true, false)
         && add(&mut server, update, false, true)
-        && add(&mut server, forget, false, false);
+        && add(&mut server, forget, false, true);
     if ok { Some(server) } else { None }
 }
 

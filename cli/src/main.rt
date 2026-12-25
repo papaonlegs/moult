@@ -474,23 +474,32 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
     let id = one_id(&args)?;
     let mut notes = open(&args)?;
     let text = shown(&notes, id)?;
+    let half: Option<String>;
     let gone = match args.option("--text") {
         Some(secret) => {
             let mut question = text.clone();
             question.push_str("\nThis piece of it goes:\n");
             question.push_str(secret);
             let (channel, author) = who("A piece of this note is destroyed for good:", question.as_str())?;
-            notes.blank(channel, author.as_str(), id, secret, now()).map_err(failed)?;
+            half = not_everywhere(notes.blank(channel, author.as_str(), id, secret, now()))?;
             String::from(secret)
         }
         None => {
             let (channel, author) = who("The text of this note is destroyed for good:", text.as_str())?;
             let was = notes.get(id).map_err(failed)?.and_then(|note| note.body).map(|body| body.text).unwrap_or(String::new());
-            notes.purge(channel, author.as_str(), id, now()).map_err(failed)?;
+            half = not_everywhere(notes.purge(channel, author.as_str(), id, now()))?;
             was
         }
     };
-    say("It is out of this note, in the store and its archive. Backups, exports and transcripts made before still have it.\n");
+    match &half {
+        Some(why) => {
+            let mut out = String::from("NOT DONE EVERYWHERE: ");
+            out.push_str(why.as_str());
+            out.push_str(".\n");
+            say(out.as_str());
+        }
+        None => say("It is out of this note, in the store and its archive. Backups, exports and transcripts made before still have it.\n"),
+    }
     let (ids, files) = notes.traces(gone.as_str()).map_err(failed)?;
     if !ids.is_empty() {
         let mut out = String::from("STILL THERE, in notes or in the names they carry:");
@@ -507,7 +516,20 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
         out.push_str("\n");
         say(out.as_str());
     }
-    Ok(())
+    match half {
+        Some(why) => Err(Stop::Failed(why)),
+        None => Ok(()),
+    }
+}
+
+/// A purge that is out of the store, but not yet out of every file, is told
+/// with the files that still hold the text. Every other failure stops here.
+fn not_everywhere<T: Drop>(result: Result<T, Error>) -> Result<Option<String>, Stop> {
+    match result {
+        Ok(_) => Ok(None),
+        Err(Error::Unfinished { kind, month }) => Ok(Some(Error::Unfinished { kind, month }.message())),
+        Err(why) => Err(failed(why)),
+    }
 }
 
 #[unconfined]
@@ -660,11 +682,28 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
             return Err(Stop::Failed(String::from("the store is whole, so there is nothing to save; `moult backup` makes a copy")));
         }
         let mut notes = open(&args)?;
-        let done = notes.replay(now()).map_err(failed)?;
+        // The queue is a thing beside the store: if it can't be worked off, the
+        // rest is still said and done.
+        let (done, stuck) = match notes.replay(now()) {
+            Ok(done) => (Some(done), None),
+            Err(why) => (None, Some(why.message())),
+        };
         notes.republish().map_err(failed)?;
         let mut out = String::from("The store is whole: ");
         out.push_str(notes.summary().map_err(failed)?.line().as_str());
         out.push_str(".\n");
+        match stuck {
+            Some(why) => {
+                out.push_str("NOTES THAT WAIT in the folder `queue` could not all be stored: ");
+                out.push_str(why.as_str());
+                out.push_str(". They are still there.\n");
+            }
+            None => {}
+        }
+        let Some(done) = done else {
+            say(out.as_str());
+            return Ok(());
+        };
         if done.stored > 0 || done.refused > 0 {
             out.push_str("Notes that waited for this: ");
             out.push_str(decimal(done.stored).as_str());
@@ -729,12 +768,19 @@ fn export(given: Vec<String>) -> Result<(), Stop> {
     Ok(())
 }
 
+/// Said where the session reads it, because a hook that only fails is silence,
+/// and silence reads as "there are no rules".
+const MISCALLED: &str = "MOULT: THIS HOOK IS SET UP WRONGLY, so you have not been given the user's rules. It takes one of start, compact, prompt and tool. Tell the user.\n";
+
 /// The hooks of Claude Code. It gives the call on standard input, which only
 /// `tool` needs. None of them fails, because then nobody would see its text, and
 /// with exit code 2 Claude Code would even stop the prompt or the call.
 #[unconfined]
 fn hook(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir"]).map_err(Stop::Failed)?;
+    let Ok(args) = Args::read(given, &["--dir"]) else {
+        say(MISCALLED);
+        return Ok(());
+    };
     let Ok(dir) = folder(&args) else {
         // What is printed before a tool call isn't text for the session.
         if args.only() != Some("tool") {
@@ -756,7 +802,10 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
                 Err(_) => String::new(),
             }
         }
-        _ => return Err(Stop::Failed(String::from("hook takes one of start, compact, prompt and tool"))),
+        _ => {
+            say(MISCALLED);
+            return Ok(());
+        }
     };
     say(out.as_str());
     Ok(())
@@ -844,7 +893,7 @@ fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
         Notes::put_back(from, dir.as_str(), now()).map_err(failed)?
     };
     let mut out = notes.summary().map_err(failed)?.line();
-    out.push_str("\n");
+    out.push_str("\nIf a store was there before, it is kept whole in a folder `replaced-...` inside this one, with every text it held. Delete that folder when you don't need it.\n");
     say(out.as_str());
     Ok(())
 }
@@ -1008,7 +1057,8 @@ fn generate(given: Vec<String>) -> Result<(), Stop> {
 fn run() -> Result<(), Stop> {
     let mut given = match std::env::try_args() {
         Ok(given) => given,
-        Err(_) => return Err(usage("the arguments have to be UTF-8")),
+        // Not as a wrong call, whose exit code 2 would stop a prompt if this is a hook.
+        Err(_) => return Err(Stop::Failed(String::from("the arguments have to be UTF-8"))),
     };
     let _program = given.next();
     let Some(command) = given.next() else {

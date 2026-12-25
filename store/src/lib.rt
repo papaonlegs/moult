@@ -143,7 +143,11 @@ impl Error {
                 } else {
                     out.push_str(format!("{:?}", kind).as_str());
                 }
-                out.push_str(". The next write tries again, and until then nothing else is written");
+                if *month > 0 {
+                    out.push_str(". Nothing else is written until that is done, and a damaged file doesn't mend: `moult doctor --into NEW_FOLDER` saves what can be read, without this text");
+                } else {
+                    out.push_str(". The next write tries again, and until then nothing else is written");
+                }
                 out
             }
             Error::BadFile => String::from("the file's name has to be one line of 1 to 256 bytes"),
@@ -951,6 +955,14 @@ fn private_folder(dir: &str) -> Result<(), Error> {
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|why| Error::Io(why.kind()))
 }
 
+/// A write that an unfinished purge stops says so, and what to do.
+fn unfinished(why: Error) -> Error {
+    match why {
+        Error::DamagedArchive(month) => Error::Unfinished { kind: io::ErrorKind::InvalidData, month },
+        other => other,
+    }
+}
+
 #[unconfined]
 fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View) -> Result<(), Error> {
     let ids = ids_in(writer.state(), PURGING)?;
@@ -1064,7 +1076,7 @@ impl Notes {
             }
             None => return Err(Error::Full),
         };
-        finish_purge(self.dir.as_str(), &mut writer, &self.view)?;
+        finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
         let mut names = self.view.names.clone();
         let mut heads = self.view.heads.clone();
         let mut batch = Batch::new();
@@ -1411,7 +1423,7 @@ impl Notes {
     pub fn copy_to(&self, dir: &str) -> Result<(), Error> {
         private_folder(dir)?;
         self.store.copy_to(dir, patience()).map_err(refusal)?;
-        archive::copy(self.dir.as_str(), dir)?;
+        archive::copy(self.dir.as_str(), dir, ids_in(self.store.state(), PURGING)?.as_slice())?;
         rules::publish(dir, self.store.state(), &self.view);
         Ok(())
     }

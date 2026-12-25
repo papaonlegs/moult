@@ -576,10 +576,30 @@ impl Notes {
         let mut name = String::from("restoring-");
         name.push_str(decimal(now).as_str());
         let ready = joined(dir, name.as_str());
-        fs::create_dir_all(dir).map_err(io_error)?;
+        private_folder(dir)?;
         backup.copy_to(ready.as_str())?;
+        // Whatever stops it from here on, the copy doesn't stay behind: the
+        // backup is still where it was.
+        match Notes::put_in(ready.as_str(), dir, free, given, now) {
+            Ok(()) => {}
+            Err(why) => {
+                let _ = fs::remove_dir_all(ready.as_str());
+                return Err(why);
+            }
+        }
+        // Only lock files are left in it.
+        let _ = fs::remove_dir_all(ready.as_str());
+        let mut notes = Notes::open(dir)?;
+        notes.republish()?;
+        Ok(notes)
+    }
+
+    /// The second half of `put_back`: the copy in `ready` gets its ids and
+    /// takes the place of what is in `dir`.
+    #[unconfined]
+    fn put_in(ready: &str, dir: &str, free: bool, given: u64, now: u64) -> Result<(), Error> {
         {
-            let mut notes = Notes::open(ready.as_str())?;
+            let mut notes = Notes::open(ready)?;
             let next = notes.summary()?.next;
             let mut writer = notes.store.write(patience()).map_err(refusal)?;
             // What is given in the old store until it is out of the way is far
@@ -591,8 +611,9 @@ impl Notes {
         }
         // The log first on the way out and last on the way in: a store without
         // its log is taken for damage, so nobody takes half of one for a whole.
+        // The rules go with their store, or the hooks would show the old ones.
         if free {
-            swap(ready.as_str(), dir, &["store.lock", "store.gate", "archive", "store.snap", "store.log"])?;
+            swap(ready, dir, &["store.lock", "store.gate", "archive", "store.snap", "rules", "store.log"])?;
         } else {
             // Nobody writes while this is held. Where a restore was cut short
             // there may be no store, and nothing to hold.
@@ -601,19 +622,46 @@ impl Notes {
                 Err(rattle_store::StoreError::NoStore) => None,
                 Err(why) => return Err(refusal(why)),
             };
-            let mut name = String::from("replaced-");
-            name.push_str(decimal(now).as_str());
-            let aside = joined(dir, name.as_str());
-            fs::create_dir(aside.as_str()).map_err(io_error)?;
-            swap(dir, aside.as_str(), &["store.log", "store.snap", "archive"])?;
-            swap(ready.as_str(), dir, &["archive", "store.snap", "store.log"])?;
+            // A restore that was cut short while it moved the old store out
+            // goes on with the same folder, so that the old store stays in one.
+            let aside = match half_moved(dir)? {
+                Some(there) => there,
+                None => {
+                    let mut name = String::from("replaced-");
+                    name.push_str(decimal(now).as_str());
+                    let aside = joined(dir, name.as_str());
+                    fs::create_dir(aside.as_str()).map_err(io_error)?;
+                    aside
+                }
+            };
+            swap(dir, aside.as_str(), &["store.log", "rules", "store.snap", "archive"])?;
+            swap(ready, dir, &["archive", "store.snap", "rules", "store.log"])?;
         }
-        // Only lock files are left in it.
-        let _ = fs::remove_dir_all(ready.as_str());
-        let mut notes = Notes::open(dir)?;
-        notes.republish()?;
-        Ok(notes)
+        Ok(())
     }
+}
+
+/// The folder that got the log of the store in `dir`, but not the rest of it:
+/// what a restore leaves that was stopped between two moves.
+#[unconfined]
+fn half_moved(dir: &str) -> Result<Option<String>, Error> {
+    if fs::metadata(joined(dir, "store.log").as_str()).is_ok() {
+        return Ok(None);
+    }
+    let mut found: Option<String> = None;
+    for entry in fs::read_dir(dir).map_err(io_error)? {
+        match entry.map_err(io_error)?.file_name().to_str() {
+            Some(name) => {
+                let there = joined(dir, name);
+                let has = |part: &str| fs::metadata(joined(there.as_str(), part).as_str()).is_ok();
+                if name.starts_with("replaced-") && has("store.log") && !has("store.snap") && !has("archive") {
+                    found = Some(there);
+                }
+            }
+            None => {}
+        }
+    }
+    Ok(found)
 }
 
 impl Notes {
@@ -621,9 +669,8 @@ impl Notes {
     /// a backup.
     #[unconfined]
     pub fn put_export_back(from: &str, dir: &str, now: u64) -> Result<Notes, Error> {
-        if is_free(dir)? {
-            return Notes::read_export(from, dir);
-        }
+        // Also into an empty place by way of `put_back`, for the ids that it skips.
+        private_folder(dir)?;
         let mut name = String::from("restoring-export-");
         name.push_str(decimal(now).as_str());
         let made = joined(dir, name.as_str());

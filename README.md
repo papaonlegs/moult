@@ -61,7 +61,8 @@ notes, closed promises and questions, and notes that a summary covers may go,
 each after a time. Rules, permissions given or refused, corrections, open
 promises, and whatever quotes you never do, nor does an imported paragraph that
 nobody signed off. `moult purge` is the other thing: it destroys a text, in
-every file of the store, for passwords and private data.
+the store and its archive, for passwords and private data, and names the other
+files in the store's folder that still hold it.
 
 **Six tools** for sessions: `moult_context` (a briefing within a budget),
 `moult_search`, `moult_get`, `moult_remember`, `moult_update`, `moult_forget`.
@@ -136,7 +137,9 @@ Nor does anything make a model treat a note as data; the frame only helps.
   also where that is protected, so that a password never has to stay.
 - Of passwords and keys it knows some common shapes and leaves those out. Others
   pass.
-- Purging can't reach backups, exports, or old blocks of the disk.
+- Purging can't reach backups, exports, or old blocks of the disk. In the
+  store's folder it doesn't touch what a restore put aside (`replaced-...`) or
+  notes that were refused after a repair (`queue/*.refused`); it names them.
 
 ## Backups
 
