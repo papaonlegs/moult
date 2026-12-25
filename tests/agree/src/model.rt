@@ -615,7 +615,7 @@ impl Model {
         Ok(())
     }
 
-    /// Whether a summary of the same author and scope stands after a log.
+    /// Whether a summary of the same author and scope that stands after a log names it.
     fn summed_up(&self, log: &Rec, now: u64) -> bool {
         for other in self.recs.iter() {
             if other.kind == Kind::Summary
@@ -625,6 +625,7 @@ impl Model {
                 && other.id > log.id
                 && other.recorded >= log.recorded
                 && other.recorded <= now
+                && other.body.as_ref().is_some_and(|body| body.covers.contains(&log.id))
             {
                 return true;
             }
@@ -696,6 +697,10 @@ impl Model {
         }
         if !why.is_empty() {
             return Err(No::Denied(why));
+        }
+        // By its age a session puts nothing away while the clock can't be believed.
+        if who.channel != Trust::User && !self.sound(now) {
+            return Err(No::Clock);
         }
         let at = self.place(id);
         match self.recs.get_mut(at) {
@@ -846,9 +851,17 @@ impl Model {
         if left == *body {
             return Err(No::NotInIt(id));
         }
+        // The one line follows its text: made of it, or a piece of what is cut.
+        if left.text != body.text && (body.gist == first_line(body.text.as_str()) || secret.contains(body.gist.as_str())) {
+            let line = first_line(left.text.as_str());
+            left.gist = if line.is_empty() { String::from("*") } else { line };
+        }
         let at = self.place(id);
         match self.recs.get_mut(at) {
-            Some(rec) => rec.body = Some(left),
+            Some(rec) => {
+                rec.body = Some(left);
+                rec.checked = 0;
+            }
             None => {}
         }
         self.tick(now);

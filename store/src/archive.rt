@@ -295,19 +295,8 @@ fn but(texts: Vec<(u64, Vec<u8>)>, without: &[u64]) -> Vec<(u64, Vec<u8>)> {
     out
 }
 
-/// Copies the months' files into another store's folder.
-#[unconfined]
-pub fn copy(from: &str, to: &str, without: &[u64]) -> Result<(), Error> {
-    for month in months(from)? {
-        let texts = but(read(from, month)?, without);
-        if !texts.is_empty() {
-            add(to, month, &texts)?;
-        }
-    }
-    Ok(())
-}
-
-/// The same for an archive that may be damaged: what can be read of each file.
+/// Copies the months' files into another store's folder, of an archive that may be
+/// damaged: what can be read of each file.
 #[unconfined]
 pub fn copy_readable(from: &str, to: &str, without: &[u64]) -> Result<(), Error> {
     for month in months(from)? {

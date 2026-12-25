@@ -247,7 +247,7 @@ fn same_files(one: &str, other: &str, names: &[&str]) -> bool {
 fn exporting(t: &mut Tally, base: &str) -> Result<(), Error> {
     let dir = fresh(base, "export");
     let dir = dir.as_str();
-    let notes = mixed(path(dir, "/store").as_str())?;
+    let mut notes = mixed(path(dir, "/store").as_str())?;
     let first = path(dir, "/first");
     let first = first.as_str();
     let count = notes.write_export(first)?;
@@ -333,7 +333,7 @@ fn many(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(notes.heads().len() == 2500 && notes.bring("long.md", text.as_str(), "amber-otter", TIME, TIME)?.known == 2500, "and nothing of it is kept");
     let first = path(dir, "/first");
     notes.write_export(first.as_str())?;
-    let back = Notes::read_export(first.as_str(), path(dir, "/again").as_str())?;
+    let mut back = Notes::read_export(first.as_str(), path(dir, "/again").as_str())?;
     back.write_export(path(dir, "/second").as_str())?;
     t.check(same_files(first.as_str(), path(dir, "/second").as_str(), &["/about.md", "/notes-000001.md", "/notes-000002.md", "/notes-000003.md"]), "an export of several files comes back the same too");
 

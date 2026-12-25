@@ -13,15 +13,19 @@ use crate::draft::Note;
 use crate::frame::push_framed;
 use crate::head::{Head, Origin, Place, closes, is_current};
 use crate::record::{Body, Kind, is_control};
-use crate::state::is_stale;
+use crate::state::{is_ahead, is_stale};
 
 /// The decimal digits of `n`.
 pub fn decimal(n: u64) -> String {
     n.to_string()
 }
 
-/// How long ago `then` was, in its largest whole unit.
+/// How long ago `then` was, in its largest whole unit, or that it is still to
+/// come by this clock.
 pub fn age(now: u64, then: u64) -> String {
+    if is_ahead(then, now) {
+        return String::from("[a time to come]");
+    }
     let seconds = now.saturating_sub(then);
     let (count, unit) = if seconds < 60 {
         (seconds, "s")
@@ -270,7 +274,9 @@ fn push_facts(out: &mut String, line: &Line, now: u64) {
     if is_current(head) && line.checked != 0 {
         out.push_str(", checked ");
         out.push_str(age(now, line.checked).as_str());
-        out.push_str(" ago");
+        if !is_ahead(line.checked, now) {
+            out.push_str(" ago");
+        }
     } else if is_current(head) && head.kind == Kind::Status {
         // What a status says changes, so it says this too.
         out.push_str(", not checked since");

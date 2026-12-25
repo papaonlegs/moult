@@ -23,8 +23,8 @@ mod rules;
 
 pub use carry::{Brought, LIVE_BYTES, Source};
 pub use damage::{Replayed, Salvaged};
-pub use hooks::{hook_compact, hook_prompt, hook_start, hook_tool, scopes_of};
-pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, read_rules, seen};
+pub use hooks::{Told, hook_compact, hook_prompt, hook_start, hook_tool, scopes_of, was_told};
+pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, read_rules, rules_now, seen};
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -36,7 +36,7 @@ use moult_core::show::decimal;
 use moult_core::{
     Among, Answer, Body, Clock, Draft, FORMAT, Finder, Head, Kind, MAX_LINKS, Names, Note, Origin, Place, Refusal, Trust, USER, Why, Writer, accept,
     archive as put_away, channel_of, fit, check, clean, close, decide, decode_body, decode_head, encode_body, encode_head, forget, head_of,
-    is_current, is_expired, is_here, is_stale, is_under, last_look as latest_look, may_check, plan, state_first, purge, restore, sign, withdraw, without,
+    covers, gist_of, goes_early, is_current, is_expired, is_here, is_stale, is_under, last_look as latest_look, may_check, plan, state_first, purge, restore, sign, withdraw, without,
 };
 use rattle_journal::crc32c;
 use rattle_store::{Batch, Column, Effect, Refreshed, State, Store, StoreError, TableDef, Value, column, encode_effects, key1};
@@ -105,6 +105,13 @@ pub enum Error {
     BadFile,
     /// The export isn't as Moult wrote it. The number is the id last read.
     BadExport(u64),
+    /// The records of an export or a store don't fit together: two hold one key,
+    /// or a link says what the other end doesn't. The number is one of them.
+    Mixed(u64),
+    /// The record, or what it would replace, is no longer what was shown.
+    Changed(u64),
+    /// The file that says which ids were given can't be read.
+    BadIds,
     /// With this file there would be more text in reach than the limit.
     TooMuch,
     /// The folder has something in it.
@@ -155,6 +162,17 @@ impl Error {
             }
             Error::BadFile => String::from("the file's name has to be one line of 1 to 256 bytes"),
             Error::BadExport(id) => with_number("the export isn't as Moult wrote it, somewhere after #", *id),
+            Error::Mixed(id) => with_number(
+                "these notes don't fit together: two hold one key, or a link says what the other end doesn't. Pages of two exports in one folder look like that. See #",
+                *id,
+            ),
+            Error::Changed(id) => with_number(
+                "nothing was stored: the note, or what it would take the place of, has changed since it was shown. Look again, and confirm it then: #",
+                *id,
+            ),
+            Error::BadIds => String::from(
+                "the file store.ids says up to which number notes have had one, and it can't be read, so a new note could get the number of an old one. Nothing was changed. Keep this folder and restore into a new one",
+            ),
             Error::TooMuch => String::from(
                 "with this file, over 4 MB of text would be in reach of searches; sign off imported files first (`moult files`), and run `moult forget --apply yes`",
             ),
@@ -580,6 +598,14 @@ impl View {
         self.gone.get(&head.id).copied().unwrap_or(0)
     }
 
+    /// Of a row of `ABOUT` that was taken out.
+    fn drop_checked(&mut self, key: &[u8]) {
+        self.checked.retain(|&id, _| match int(id) {
+            Some(Value::Int(id)) => key1(&Value::Int(id.saturating_neg())).as_slice() != key,
+            _ => true,
+        });
+    }
+
     fn take_check(&mut self, fields: &Vec<Value>) {
         match check_in(fields) {
             Some((id, time)) => {
@@ -646,7 +672,11 @@ impl View {
                         self.take_check(&row.fields);
                     }
                 }
-                Effect::Remove(_, _) => {}
+                Effect::Remove(table, key) => {
+                    if *table == ABOUT {
+                        self.drop_checked(key.as_slice());
+                    }
+                }
             }
         }
         self.index_again(state, &changed)
@@ -904,6 +934,119 @@ fn summary_of(state: &State) -> Result<Summary, Error> {
     Ok(out)
 }
 
+/// `summary_of`, with the texts that are in the archive.
+fn summed(state: &State, texts: &Texts) -> Result<Summary, Error> {
+    let mut out = summary_of(state)?;
+    for id in ids_in(state, ARCHIVED)? {
+        let Some((_, body)) = texts.get(&id) else {
+            return Err(Error::Damaged(id));
+        };
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice(out.mark.to_be_bytes().as_slice());
+        bytes.extend_from_slice(id.to_be_bytes().as_slice());
+        bytes.extend_from_slice(body.as_slice());
+        out.mark = crc32c(bytes.as_slice());
+    }
+    Ok(out)
+}
+
+/// The texts that the store says are in the archive: by id, the month whose file
+/// has it, and the text as it is stored.
+type Texts = BTreeMap<u64, (u64, Vec<u8>)>;
+
+/// Reads them, each from the file that the store names. What else is in the files
+/// is left out: a text that a crash left there, or that a purge isn't done with.
+#[unconfined]
+fn texts_of(dir: &str, state: &State) -> Result<Texts, Error> {
+    let mut out: Texts = BTreeMap::new();
+    for month in archive::months(dir)? {
+        for (id, bytes) in archive::read(dir, month)?.into_iter() {
+            if month_in(state, id)? == Some(month) {
+                if decode_body(bytes.as_slice()).is_none() {
+                    return Err(Error::Damaged(id));
+                }
+                out.insert(id, (month, bytes));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The logs that a current summary names and covers, so that they may go before
+/// their time.
+fn named_by_summaries(state: &State, heads: &[Head], now: u64) -> Result<Vec<u64>, Error> {
+    let mut out: Vec<u64> = Vec::new();
+    for summary in heads.iter() {
+        if summary.kind != Kind::Summary || !is_current(summary) {
+            continue;
+        }
+        match body_of(state, summary.id)? {
+            Some(body) => {
+                for &id in body.covers.iter() {
+                    if head_at(heads, id).is_some_and(|log| covers(summary, &log, now)) {
+                        out.push(id);
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// What may be forgotten now, all of it or only what this author wrote. `plan`
+/// knows only the heads, and by them a summary covers every log before it.
+fn may_go_now(state: &State, view: &View, author: &str, now: u64) -> Result<Vec<u64>, Error> {
+    let whose = view.names.number(author);
+    let named = named_by_summaries(state, view.heads.as_slice(), now)?;
+    let mut out: Vec<u64> = Vec::new();
+    for id in plan(view.heads.as_slice(), now) {
+        match head_at(view.heads.as_slice(), id) {
+            Some(head) => {
+                let its = author.is_empty() || head.author == whose;
+                if its && (!goes_early(&head, now) || named.binary_search(&id).is_ok()) {
+                    out.push(id);
+                }
+            }
+            None => {}
+        }
+    }
+    Ok(out)
+}
+
+/// The first record that doesn't fit the others, if there is one: a second
+/// holder of a key, one that something replaced that isn't there, or one that
+/// another says it replaced and that knows nothing of it. `links` has a record
+/// and what it replaced.
+fn misfit(heads: &[Head], links: &[(u64, u64)]) -> Option<u64> {
+    let mut holders: BTreeMap<(u64, u64), u64> = BTreeMap::new();
+    for head in heads.iter() {
+        if head.key != 0 && is_current(head) && holders.insert((head.scope, head.key), head.id).is_some() {
+            return Some(head.id);
+        }
+        if head.replaced_by != 0 && head_at(heads, head.replaced_by).is_none() {
+            return Some(head.id);
+        }
+    }
+    for &(id, old) in links.iter() {
+        if !head_at(heads, old).is_some_and(|head| head.replaced_by != 0) {
+            return Some(id);
+        }
+    }
+    None
+}
+
+/// A note that the user is asked to confirm, as it was shown.
+#[derive(Drop)]
+pub struct Asked {
+    pub note: Note,
+    /// What it would take the place of besides itself.
+    pub others: Vec<Note>,
+    draft: Draft,
+    replaces: Vec<u64>,
+}
+
 /// Pieces of a file: marks to know them by, one for each record.
 #[derive(Drop)]
 struct Arrival {
@@ -1093,7 +1236,9 @@ fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View) -
     for &id in ids.iter() {
         drop_row(&mut batch, writer.state(), PURGING, id)?;
     }
-    writer.commit(&batch).map_err(refusal)
+    writer.commit(&batch).map_err(refusal)?;
+    rules::publish(dir, writer.state(), view);
+    Ok(())
 }
 
 /// A store of records, as this process last read it.
@@ -1176,16 +1321,100 @@ impl Notes {
     /// Stores several records, all of them or none.
     #[unconfined]
     pub fn remember_all(&mut self, drafts: Vec<Draft>, now: u64) -> Result<Vec<Saved>, Error> {
-        Ok(self.keep(drafts, None, now)?.saved)
+        Ok(self.keep(drafts, None, None, now)?.saved)
+    }
+
+    /// A note of a session's as the user's own words, to be shown to the user
+    /// first. It has to hold now: what was replaced or put away since has to be
+    /// brought back before.
+    #[unconfined]
+    pub fn to_confirm(&self, id: u64, now: u64) -> Result<Asked, Error> {
+        let Some(note) = self.get(id)? else {
+            return Err(Error::NoSuchNote(id));
+        };
+        let head = note.head;
+        if head.place == Place::Purged {
+            return Err(Error::Denied(Why::Gone(id)));
+        }
+        if head.replaced_by != 0 {
+            return Err(Error::Denied(Why::Replaced { id, by: head.replaced_by }));
+        }
+        if head.place != Place::Here {
+            return Err(Error::Denied(Why::NotHere(id)));
+        }
+        if head.closed_at != 0 {
+            return Err(Error::Denied(Why::AlreadyClosed(id)));
+        }
+        let Some(mut body) = note.body.clone() else {
+            return Err(Error::Damaged(id));
+        };
+        body.replaces = vec![id];
+        body.disputes = Vec::new();
+        // What is shown above the code is the text. The one line for lists and
+        // the other words to find it by were the session's and are not shown, so
+        // they don't become the user's: the line is made of the text.
+        body.gist = gist_of(body.text.as_str());
+        body.also = Vec::new();
+        let mut draft = Draft::new(head.kind, USER, now, body);
+        draft.channel = Trust::User;
+        draft.scope = note.scope.clone();
+        draft.key = note.key.clone();
+        draft.to = note.to.clone();
+        let mut names = self.view.names.clone();
+        let _ = names.learn(USER);
+        let new = match self.store.state().next_id(HEADS).map_err(refusal)? {
+            Some(next) => if next > 0 { next as u64 } else { 1 },
+            None => return Err(Error::Full),
+        };
+        let head = head_of(&draft, Trust::User, new, &names);
+        let by = Writer { channel: Trust::User, author: head.author };
+        let replaces = match decide(by, &head, draft.body.replaces.as_slice(), &[], self.view.heads.as_slice()) {
+            Answer::Refused(why) => return Err(Error::Denied(why)),
+            Answer::Accepted { replaces, .. } => replaces,
+        };
+        let mut others: Vec<Note> = Vec::new();
+        for &other in replaces.iter() {
+            if other != id {
+                match self.get(other)? {
+                    Some(note) => others.push(note),
+                    None => {}
+                }
+            }
+        }
+        Ok(Asked { note, others, draft, replaces })
+    }
+
+    /// Stores what the user confirmed, if it is still what was shown and still
+    /// takes the place of the same notes. The store may have changed while the
+    /// question stood there.
+    #[unconfined]
+    pub fn confirm(&mut self, asked: &Asked, now: u64) -> Result<Saved, Error> {
+        let mut drafts: Vec<Draft> = Vec::new();
+        let mut draft = asked.draft.clone();
+        draft.recorded = now;
+        drafts.push(draft);
+        match self.keep(drafts, None, Some(asked), now)?.saved.pop() {
+            Some(saved) => Ok(saved),
+            None => Err(Error::Full),
+        }
     }
 
     /// Stores records, and of those that come from a file only the ones that
     /// didn't come from it before. All of them or none.
     #[unconfined]
-    fn keep(&mut self, drafts: Vec<Draft>, from: Option<&Arrival>, now: u64) -> Result<Kept, Error> {
+    fn keep(&mut self, drafts: Vec<Draft>, from: Option<&Arrival>, asked: Option<&Asked>, now: u64) -> Result<Kept, Error> {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
+        match asked {
+            Some(asked) => {
+                let id = asked.note.head.id;
+                if head_at(self.view.heads.as_slice(), id) != Some(asked.note.head) || body_of(writer.state(), id)? != asked.note.body {
+                    return Err(Error::Changed(id));
+                }
+            }
+            None => {}
+        }
         let mut id = match writer.state().next_id(HEADS).map_err(refusal)? {
             Some(next) => {
                 if next > 0 { next as u64 } else { 1 }
@@ -1249,6 +1478,14 @@ impl Notes {
             match answer {
                 Answer::Refused(why) => return Err(Error::Denied(why)),
                 Answer::Accepted { replaces, disputes } => {
+                    match asked {
+                        Some(asked) => {
+                            if asked.replaces != replaces {
+                                return Err(Error::Changed(asked.note.head.id));
+                            }
+                        }
+                        None => {}
+                    }
                     // With the holder of its key, a record may replace one more
                     // than it may name, and its text could not be read again.
                     if replaces.len() > MAX_LINKS {
@@ -1313,6 +1550,7 @@ impl Notes {
         if writer.log_bytes() > LONG_LOG {
             // The records are safe whether or not this works; the next write tries again.
             let _ = writer.checkpoint();
+            rules::still_holds(self.dir.as_str());
         }
         Ok(kept)
     }
@@ -1357,6 +1595,30 @@ impl Notes {
         self.view.index_again(writer.state(), &changed)
     }
 
+    /// Says of several records that they still hold, of all of them or of none.
+    #[unconfined]
+    pub fn check_all(&mut self, channel: Trust, author: &str, ids: &[u64], now: u64) -> Result<(), Error> {
+        let mut writer = self.store.write(patience()).map_err(refusal)?;
+        let news = writer.take_news();
+        self.view.follow(writer.state(), &news)?;
+        let by = asker(&self.view.names, channel, author);
+        for &id in ids.iter() {
+            may_check(by, self.view.heads.as_slice(), id).map_err(|why| Error::Denied(why))?;
+        }
+        finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
+        let mut batch = Batch::new();
+        for &id in ids.iter() {
+            put_check(&mut batch, id, now);
+        }
+        put_clock(&mut batch, writer.state(), now)?;
+        writer.commit(&batch).map_err(refusal)?;
+        for &id in ids.iter() {
+            self.view.checked.insert(id, now);
+        }
+        rules::publish(self.dir.as_str(), writer.state(), &self.view);
+        Ok(())
+    }
+
     /// What may be forgotten now, all of it or only what this author wrote.
     /// Refused if the clock can't be believed.
     #[unconfined]
@@ -1364,18 +1626,7 @@ impl Notes {
         if !clock_in(self.store.state())?.is_sound(now) {
             return Err(Error::Clock);
         }
-        let whose = self.view.names.number(author);
-        let mut out: Vec<u64> = Vec::new();
-        for id in plan(self.view.heads.as_slice(), now) {
-            let own = match head_at(self.view.heads.as_slice(), id) {
-                Some(head) => head.author == whose,
-                None => false,
-            };
-            if author.is_empty() || own {
-                out.push(id);
-            }
-        }
-        Ok(out)
+        may_go_now(self.store.state(), &self.view, author, now)
     }
 
     /// Puts away what may be forgotten: its texts go to the archive's file for
@@ -1390,18 +1641,7 @@ impl Notes {
         if !clock_in(writer.state())?.is_sound(now) {
             return Err(Error::Clock);
         }
-        let whose = self.view.names.number(author);
-        let mut ids: Vec<u64> = Vec::new();
-        for id in plan(self.view.heads.as_slice(), now) {
-            match head_at(self.view.heads.as_slice(), id) {
-                Some(head) => {
-                    if author.is_empty() || head.author == whose {
-                        ids.push(id);
-                    }
-                }
-                None => {}
-            }
-        }
+        let ids = may_go_now(writer.state(), &self.view, author, now)?;
         if ids.is_empty() {
             return Ok(ids);
         }
@@ -1427,6 +1667,16 @@ impl Notes {
         finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
         let by = asker(&self.view.names, channel, author);
         let heads = put_away(by, self.view.heads.as_slice(), id, now).map_err(|why| Error::Denied(why))?;
+        if !channel.is_user() {
+            // By the heads it may go. Whether that is so depends on the time,
+            // and for a log that is young on what a summary names.
+            if !clock_in(writer.state())?.is_sound(now) {
+                return Err(Error::Clock);
+            }
+            if may_go_now(writer.state(), &self.view, "", now)?.binary_search(&id).is_err() {
+                return Err(Error::Denied(Why::StillNeeded(id)));
+            }
+        }
         let mut batch = Batch::new();
         let (texts, changed) = move_texts(&mut batch, writer.state(), self.view.heads.as_slice(), heads.as_slice(), now)?;
         archive::add(self.dir.as_str(), archive::month_of(now), &texts)?;
@@ -1506,9 +1756,12 @@ impl Notes {
         let mut batch = Batch::new();
         put(&mut batch, BODIES, id, Value::Bytes(encode_body(&left)))?;
         drop_row(&mut batch, writer.state(), ARCHIVED, id)?;
+        // Who checked it had read the whole of it.
+        drop_check(&mut batch, writer.state(), id)?;
         put(&mut batch, PURGING, id, int(now).unwrap_or(Value::Int(0)))?;
         put_clock(&mut batch, writer.state(), now)?;
         writer.commit(&batch).map_err(refusal)?;
+        self.view.checked.remove(&id);
         // The index still has the words that were taken out.
         self.view.finder = None;
         finish_own_purge(self.dir.as_str(), &mut writer, &self.view)
@@ -1523,44 +1776,78 @@ impl Notes {
     /// Reads everything once, the archive too, and says what is there.
     #[unconfined]
     pub fn summary(&self) -> Result<Summary, Error> {
-        let out = summary_of(self.store.state())?;
-        let texts = self.archived_texts()?;
-        for id in ids_in(self.store.state(), ARCHIVED)? {
+        summed(self.store.state(), &texts_of(self.dir.as_str(), self.store.state())?)
+    }
+
+    /// A record that doesn't fit the others, if there is one, as in a store that
+    /// was made of the pages of two exports.
+    #[unconfined]
+    pub fn misfit(&mut self) -> Result<Option<u64>, Error> {
+        let texts = self.settled()?;
+        let mut links: Vec<(u64, u64)> = Vec::new();
+        for head in self.view.heads.iter() {
+            let body = match body_of(self.store.state(), head.id)? {
+                Some(body) => Some(body),
+                None => texts.get(&head.id).and_then(|(_, bytes)| decode_body(bytes.as_slice())),
+            };
+            for &old in body.map_or(Vec::new(), |body| body.replaces).iter() {
+                links.push((head.id, old));
+            }
+        }
+        Ok(misfit(self.view.heads.as_slice(), links.as_slice()))
+    }
+
+    /// Reads what is there now, and the texts of the archive that belong to it,
+    /// while nobody else has the store: no writer, and no restore. What this
+    /// process has in memory afterwards and these texts are of one moment.
+    #[unconfined]
+    fn settled(&mut self) -> Result<Texts, Error> {
+        let mut writer = self.store.write(patience()).map_err(refusal)?;
+        let news = writer.take_news();
+        self.view.follow(writer.state(), &news)?;
+        let texts = texts_of(self.dir.as_str(), writer.state())?;
+        for id in ids_in(writer.state(), ARCHIVED)? {
             if !texts.contains_key(&id) {
                 return Err(Error::Damaged(id));
             }
         }
-        Ok(out)
+        Ok(texts)
     }
 
     /// The texts of the archive, each from the file that the store names.
     #[unconfined]
     fn archived_texts(&self) -> Result<BTreeMap<u64, Body>, Error> {
         let mut out: BTreeMap<u64, Body> = BTreeMap::new();
-        for month in archive::months(self.dir.as_str())? {
-            for (id, bytes) in archive::read(self.dir.as_str(), month)?.iter() {
-                if month_in(self.store.state(), *id)? == Some(month) {
-                    match decode_body(bytes.as_slice()) {
-                        Some(body) => {
-                            out.insert(*id, body);
-                        }
-                        None => return Err(Error::Damaged(*id)),
-                    }
+        for (id, (_, bytes)) in texts_of(self.dir.as_str(), self.store.state())?.iter() {
+            match decode_body(bytes.as_slice()) {
+                Some(body) => {
+                    out.insert(*id, body);
                 }
+                None => return Err(Error::Damaged(*id)),
             }
         }
         Ok(out)
     }
 
-    /// Writes what was last read into a folder that has no store: a whole store
-    /// again, in one piece, whatever is written to this one meanwhile.
+    /// Writes the store as it stands into a folder that has none: a whole store
+    /// again, of one moment, whatever is written to this one meanwhile. Only the
+    /// texts go into its archive that its notes point to. Gives what `summary`
+    /// has to say of the copy.
     #[unconfined]
-    pub fn copy_to(&self, dir: &str) -> Result<(), Error> {
+    pub fn copy_to(&mut self, dir: &str) -> Result<Summary, Error> {
+        let texts = self.settled()?;
+        let out = summed(self.store.state(), &texts)?;
         private_folder(dir)?;
         self.store.copy_to(dir, patience()).map_err(refusal)?;
-        archive::copy(self.dir.as_str(), dir, ids_in(self.store.state(), PURGING)?.as_slice())?;
+        let mut by_month: BTreeMap<u64, Vec<(u64, Vec<u8>)>> = BTreeMap::new();
+        for (id, (month, bytes)) in texts.into_iter() {
+            by_month.entry(month).or_insert(Vec::new()).push((id, bytes));
+        }
+        for (&month, texts) in by_month.iter() {
+            archive::add(dir, month, texts)?;
+        }
         rules::publish(dir, self.store.state(), &self.view);
-        Ok(())
+        Ok(out)
     }
 
     /// What decisions know of every record, in order of ids.
@@ -1636,7 +1923,7 @@ impl Notes {
             }
         }
         for name in files_in(self.dir.as_str())? {
-            let own = !name.contains('/') && (name.starts_with("store.") || name.as_str() == "rules") || name.starts_with("archive/");
+            let own = !name.contains('/') && (name.starts_with("store.") || name.as_str() == "rules" || name.as_str() == "rules.at") || name.starts_with("archive/");
             if own {
                 continue;
             }
@@ -1756,8 +2043,10 @@ impl Notes {
     /// have at least half of its words. Each with the time up to which it is
     /// known to hold: the end of time, its last look if that is long ago, or
     /// none if its last look is still to come, as nobody knows how old it is.
+    /// Those that hold for a shorter time than up to `newest`, the newest log
+    /// among the hits, come before none, so they take no room either.
     #[unconfined]
-    fn states(&self, finder: &Finder, ask: &Ask) -> Result<Vec<(u64, u64)>, Error> {
+    fn states(&self, finder: &Finder, ask: &Ask, newest: u64) -> Result<Vec<(u64, u64)>, Error> {
         let mut out: Vec<(u64, u64)> = Vec::new();
         if ask.archived {
             return Ok(out);
@@ -1777,7 +2066,9 @@ impl Notes {
             let holds = ask.at == 0 || !is_stale(&head, note.checked, ask.at);
             let look = latest_look(head.recorded, note.checked);
             let until = if holds { u64::MAX } else if look > ask.at { 0 } else { look };
-            out.push((id, until));
+            if newest <= until {
+                out.push((id, until));
+            }
         }
         Ok(out)
     }
@@ -1788,14 +2079,16 @@ impl Notes {
     #[unconfined]
     fn ranked(&self, finder: &Finder, ask: &Ask) -> Result<Vec<u64>, Error> {
         let mut hits: Vec<(u64, u64)> = Vec::new();
+        let mut newest: u64 = 0;
         for id in finder.search(ask.query.as_str(), ask.limit, &self.view.among(ask, Which::Holding)) {
             let logged = match head_at(self.view.heads.as_slice(), id) {
                 Some(head) => if head.kind == Kind::Log { head.recorded.max(1) } else { 0 },
                 None => 0,
             };
             hits.push((id, logged));
+            newest = newest.max(logged);
         }
-        let mut ids = state_first(self.states(finder, ask)?.as_slice(), hits.as_slice(), ask.limit);
+        let mut ids = state_first(self.states(finder, ask, newest)?.as_slice(), hits.as_slice(), ask.limit);
         if ids.len() < ask.limit && !self.view.gone.is_empty() {
             let room = ask.limit.saturating_sub(ids.len());
             ids.extend(finder.search(ask.query.as_str(), room, &self.view.among(ask, Which::Gone)));

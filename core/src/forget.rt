@@ -69,9 +69,11 @@ fn is_summary(kind: Kind) -> bool
     }
 }
 
-/// Whether a summary covers a log: it is current, by the log's author and in
-/// the log's scope, was stored after the log, and is not from the future.
-fn covers(summary: &Head, log: &Head, now: u64) -> bool
+/// Whether a summary can cover a log: it is current, by the log's author and in
+/// the log's scope, was stored after the log, and is not from the future. The
+/// heads don't say which logs a summary names, so the store asks that too before
+/// it lets one go early (`goes_early`).
+pub fn covers(summary: &Head, log: &Head, now: u64) -> bool
     ensures { result ≡ specs.covers log.now now summary.now }
 {
     if !is_summary(summary.kind) {
@@ -161,6 +163,12 @@ pub fn may_leave(head: &Head, heads: &[Head], now: u64) -> bool
         return false;
     }
     table(head, heads, now)
+}
+
+/// Whether this is a log that isn't old enough to go by its age, so that only a
+/// summary that names it lets it go.
+pub fn goes_early(head: &Head, now: u64) -> bool {
+    head.kind == Kind::Log && !old(head.recorded, LOG_STAYS, now)
 }
 
 /// The ids of the heads that may leave now, in the order of the list.

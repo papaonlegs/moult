@@ -275,7 +275,7 @@ fn the_line(t: &mut Tally) {
         one.checked = THEN.saturating_add(100);
         t.check(!is_marked(&one, late.saturating_add(99)) && is_marked(&one, late.saturating_add(100)), "counted from the last check");
         one.checked = 1;
-        t.check(!is_marked(&one, late.saturating_sub(1)) && is_marked(&one, late), "or from its recording, if that was later");
+        t.check(!is_marked(&one, limit) && is_marked(&one, limit.saturating_add(1)), "also if the clock says that the check was before the recording");
         one.head.replaced_by = 30;
         t.check(!is_marked(&one, u64::MAX), "what was replaced says that, and not this");
     }

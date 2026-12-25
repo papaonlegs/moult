@@ -8,8 +8,8 @@ work: one program, one folder, no server, in plain
 [Rattle](https://github.com/anthropics/rattle).
 
 > **Status: experimental.** Parts of it are proved and much of it is tested
-> (below), but it has had no outside review and little real use. Keep the files
-> that you have now beside it.
+> (below), but it has had little real use, and the first outside review found
+> grave faults. Keep the files that you have now beside it.
 
 ## A first look
 
@@ -60,11 +60,12 @@ look alike.
 **What is true now** is written down as such, and not guessed from logs. Keep one
 status for each piece of work under a key, such as `pr/mill/7` or
 `session/heron`: its state, the next step, and who it waits for. The next one
-takes its place. `moult now pr` gives all below that key, without a search, and
-so does the tool `moult_get` with `now`. A search gives up to three statuses that
+takes its place. `moult now pr` gives all below that key, without a search. The
+tool `moult_get` with `now` gives the first 40 of them, and says if there are more. A search gives up to three statuses that
 have at least half of its words before any log line, and marks logs `[history]`.
 That goes for statuses under a key that sessions wrote themselves, and not for
 one whose time is over, or that may be out of date and is older than a log found.
+Such a one takes no room from another that holds.
 
 **Each session keeps its own status** under `session/` and its name, in the scope
 `shared`. The start hook gives it back, also after a compaction, and asks for a
@@ -73,10 +74,12 @@ hook has the summary say that this comes first.
 
 **Age** is part of the answer. A status says when it was last checked, or that
 nobody did since it was written. If you looked and it still holds, `moult checked
-pr/mill/7` says so without a new text; whoever may replace a note may do that,
-and you at a terminal for any. A day after the last look at a status, or 30 days
+pr/mill/7` says so without a new text, of several notes at once or of none;
+whoever may replace a note may do that, and you at a terminal for any. A check
+ends when a piece is cut out of the text. A day after the last look at a status, or 30 days
 after that at a fact or a pointer, the note is marked `[may be out of date, check
-its source]`.
+its source]`. So is one that is dated an hour or more ahead of the clock, and its
+age is given as `[a time to come]`.
 
 **Trust** comes from how a note arrived, never from what it says: `outside`
 (text by others), `agent`, `reported` (a session quotes you), or `user` (you, at
@@ -84,8 +87,9 @@ a terminal). A session can't replace, withdraw or purge what you wrote, and a te
 from outside can't be a rule. It can close a question that you put to it.
 
 **Forgetting** puts notes in an archive and can be undone. Only logs, replaced
-notes, closed promises and questions, and notes that a summary covers may go,
-each after a time. Rules, permissions given or refused, corrections, open
+notes, and closed promises and questions may go, each after a time. A log goes
+before its time if a later summary by the same author, in the same scope, names
+it in `--covers`, and for no other summary. Rules, permissions given or refused, corrections, open
 promises, and whatever quotes you never do, nor does an imported paragraph that
 nobody signed off. `moult purge` is the other thing: it destroys a text, in
 the store and its archive, for passwords and private data, and names the other
@@ -99,8 +103,12 @@ Stored text is shown between fences that it can't close, as data.
 rules word for word. In the room that they leave come its own open promises and
 questions and the rules that it reported, under a heading that says that you
 have not confirmed them. What other sessions wrote is only counted there, never
-quoted. At a prompt it is told what changed in your rules, and usually nothing.
-Before a tool call that fits a rule's trigger, it is given that rule.
+quoted. At a prompt it is told what changed in your rules, a word cut out of one
+too, and usually nothing. A rule that has no room is named by its number, and
+`moult status` says then that the session wasn't given all of them. Before a tool
+call that fits a rule's trigger, it is given that rule, unless its time is over.
+The hooks read one small file. If a writer was stopped before it wrote that file
+anew, they notice, and read the store.
 
 **Your files** stay as they are. `moult import` makes notes of the paragraphs of
 Markdown files, and of only what is new when they come again. A note whose
@@ -116,7 +124,10 @@ is refused until then. `moult doctor` says what can be read, and
 `moult doctor --into NEW_FOLDER` saves that as a whole store there. The notes in
 place stay as they are; only the small file `damaged`, which the hooks read, is
 written beside them. On a whole store it takes that file away, stores the notes
-that waited and writes the hooks' file of rules anew.
+that waited, in the order they came, and writes the hooks' file of rules anew. A
+note that waited isn't stored if its key has a newer one by then: it stays in the
+folder `queue`, and its key is named. If only a month of the archive is damaged,
+the rest can still be written to.
 
 ## What is proved, tested and assumed
 
@@ -132,27 +143,36 @@ are in [`core/specs/Lib.antt`](core/specs/Lib.antt).
   and close a question that is put to it. A session never replaces, withdraws or
   purges a record with your trust, and archives only what may be forgotten by now.
 - Such a change touches only records whose id was asked for, and never their id,
-  kind, trust, author, scope or key. A new record replaces exactly what its author
-  asked for and what holds its key.
+  kind, trust, author, scope or key. The list of what a new record replaces is
+  exactly what its author asked for and what holds its key.
 - A replaced record is never among the current ones, and archiving, restoring or
   purging never makes one current again.
 - What may be forgotten never includes a protected record, and forgetting leaves
-  the lists of obligations and of current knowledge as they were.
+  the lists of obligations and of current knowledge as they were. By this rule a
+  summary may cover every earlier log of its author in its scope; that it has to
+  name the log is asked besides, and tested.
 - What an import makes is a session's unsigned log, whatever the file says.
 - A text that is printed in a frame doesn't hold the fence around it.
-- Each line of a list is made of the record at its place, and is marked as
-  possibly out of date exactly from the limit of its kind on.
-- A briefing keeps to its budget. If your rules fit in it beside the headings and
-  600 bytes for the rest, all are shown; whatever isn't is counted as left out.
-- Whatever a session-start hook gives as your rules is the exact text of current
-  records with your trust.
+- What each line of a list is made of comes from the record at its place, and it
+  is marked as possibly out of date exactly from the limit of its kind on, or if
+  its last look is an hour or more ahead of the clock.
+- A briefing is no longer than its budget in bytes, or 600 if that is more. The
+  choice of what it shows has all your rules if they fit beside the headings and
+  600 bytes for the rest, and parts what is shown from what is left out.
+- Whatever a session-start hook gives as your words is the exact text of records
+  with your trust that are current in the list it was given.
+
+These are statements about values inside the program. That a request which is
+allowed is also carried out, that an open record gives way only to a note of its
+own scope, and that the printed text says what these values say is tested.
 
 **Tested, not proved:** that no id is given twice, on which "whose id was asked
 for" rests; that the files hold what these functions decided; that a
 crash loses nothing that was acknowledged; several writers; purging; backups;
 the hooks, tools and commands themselves; that a check is stored, and who may
 make one; that states come before logs; that what else a start hook quotes is
-the session's own; and that search ranks by BM25.
+the session's own; that the list a hook is given is the store's as it stands; that
+a copy is of one moment; and that search ranks by BM25.
 
 **Assumed:** the compiler and its prover; that the system keeps what it says it
 has written; and that nobody at the same Unix account sets out to deceive.
@@ -174,11 +194,18 @@ Nor does anything make a model treat a note as data; the frame only helps.
   hook may not find a session's own status until a newer Moult writes again.
 - An imported note is as old as the last change of its file, not of its
   paragraph. A file that is no longer imported, or is deleted, marks nothing.
+- Known and not mended yet: two restores into one folder at once can both fail,
+  and the old store stays. A fact that more than 64 notes ever disputed may show
+  no dispute. If two sessions import the same file, only you can sign it off. Two
+  large imports at once can pass the limit of 4 MB together. A paragraph that moved
+  within its file keeps the line where it first stood as its source. `moult doctor
+  --into` finds nothing if the very first write of a store is the damaged one, and
+  of a damaged month of the archive it saves only what stands before the damage.
 - One machine, one Unix account, a local disk with working file locks.
 - Search is by words. It doesn't know that "car" and "vehicle" are alike; give
   other words with `--also` or the tool's `also`.
 - Each command and each session's server reads the whole store at its start;
-  hooks don't. A server makes an index at its first search and keeps it in
+  hooks don't, unless their file is behind it. A server makes an index at its first search and keeps it in
   memory. With 4 MB of text that is 47 MB and about a second on a small server;
   after that a search takes a few milliseconds. `moult search` makes one for its
   one query.
@@ -204,11 +231,17 @@ Nor does anything make a model treat a note as data; the frame only helps.
 
 ## Backups
 
-`moult backup FOLDER` writes a consistent copy while others go on, reads it back
-and prints what is in it. Keep every file of that folder, the archive too.
+`moult backup FOLDER` writes a copy of one moment, reads it back and prints what
+is in it. Others wait while it reads the archive, and go on while it writes. If the
+store is replaced meanwhile, by a restore, it fails. The mark at the end of the
+line is of every note and every text, the archive's too. Keep every file of that
+folder.
 `moult restore FOLDER`, at a terminal, puts a backup or an export in the store's
 place and keeps what was there beside it. Ids that were given since the backup
-are not given again.
+are not given again: the file `store.ids` says how far they went, and a restore is
+refused if it can't be read. An export is put back only whole. Its pages name the
+export they belong to, and a page of another one is refused, as are notes of which
+two hold one key. `moult check` looks for that in a store.
 
 ## Building
 

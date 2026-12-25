@@ -745,14 +745,18 @@ holds_for Status = 86400
 holds_for Log = 0
 holds_for Summary = 0
 
+-- When somebody last looked at a record: at its check, or when it was recorded if there was none.
+abbrev pub last_look : (recorded checked : ℕ) → ℕ
+last_look recorded checked = cond (eqb checked 0) recorded checked
+
 -- A current record that nobody has recorded or checked within the time for which its kind is
 -- believed, or whose last look is an hour or more ahead of now.
 abbrev pub is_stale : Head → (checked now : ℕ) → Bool
 is_stale head checked now =
     not (eqb (holds_for head.kind) 0)
     && (is_current head
-        && (old (larger head.recorded checked) (holds_for head.kind) now
-            || old now 3600 (larger head.recorded checked)))
+        && (old (last_look head.recorded checked) (holds_for head.kind) now
+            || old now 3600 (last_look head.recorded checked)))
 
 -- A time to end at is set and has come.
 abbrev pub is_past : (until now : ℕ) → Bool

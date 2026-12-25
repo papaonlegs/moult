@@ -83,7 +83,7 @@ fn hooks(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(!has(start.as_str(), "close at noon") && has(start.as_str(), "not confirmed: #3\n"), "what another session reports comes as a number only");
     t.check(has(start.as_str(), "#4 promise: Oil the hinges.\n"), "and the session's own promise with its text");
     t.check(read_rules(dir)?.notes.iter().all(|n| n.body.is_some()), "the hooks' file has the text of what a hook may give");
-    t.check(seen(dir, "amber-otter").is_some_and(|s| s.at == TIME + 5 && s.ids.len() == 2), "it is written down what the session was told");
+    t.check(seen(dir, "amber-otter").is_some_and(|s| s.at == TIME + 5 && s.told.len() == 2 && s.named.is_empty()), "it is written down what the session was told");
 
     let late = notes.remember(users(Kind::Rule, "Whistle at the weir."), TIME + 10)?.id;
     let told = hook_prompt(dir, "amber-otter", "", TIME + 11);
@@ -137,9 +137,22 @@ fn hooks(t: &mut Tally, base: &str) -> Result<(), Error> {
     let file = path(dir, "/rules");
     let whole = fs::read(file.as_str()).unwrap_or(Vec::new());
     let _ = fs::remove_file(file.as_str());
-    t.check(has(hook_start(dir, "amber-otter", "", TIME).as_str(), "CAN'T BE READ"), "a store without its rules file is no store without rules");
+    let healed = |start: &str| has(start, "The user's rules") && !has(start, "CAN'T BE READ");
+    t.check(healed(hook_start(dir, "amber-otter", "", TIME).as_str()), "a store without its rules file is no store without rules");
     let _ = fs::write(file.as_str(), whole.get(0..whole.len().saturating_sub(3)).unwrap_or(&[]));
-    t.check(has(hook_start(dir, "amber-otter", "", TIME).as_str(), "CAN'T BE READ"), "nor is one with half of it");
+    t.check(healed(hook_start(dir, "amber-otter", "", TIME).as_str()), "nor is one with half of it");
+    t.check(fs::read(file.as_str()).is_ok_and(|now| now == whole), "and the hook has written it anew");
+    let log = path(dir, "/store.log");
+    let good = fs::read(log.as_str()).unwrap_or(Vec::new());
+    let mut bad = good.clone();
+    match bad.get_mut(20) {
+        Some(byte) => *byte ^= 4,
+        None => {}
+    }
+    let _ = fs::write(log.as_str(), bad.as_slice());
+    let _ = fs::remove_file(file.as_str());
+    t.check(has(hook_start(dir, "amber-otter", "", TIME).as_str(), "CAN'T BE READ"), "if the store can't be read either, that is said");
+    let _ = fs::write(log.as_str(), good.as_slice());
     notes.republish()?;
     t.check(fs::read(file.as_str()).unwrap_or(Vec::new()) == whole, "it is made again the same");
 

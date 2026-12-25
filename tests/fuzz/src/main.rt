@@ -506,7 +506,7 @@ fn make_good(base: &str) -> Result<Good, Error> {
         let sum = notes.summary()?;
         states.push((sum.notes, sum.mark));
     }
-    mark_seen(dir.as_str(), &Seen { session: String::from(ME), project: String::from("mill"), at: time, ids: vec![1, 2, 3] })?;
+    mark_seen(dir.as_str(), &Seen { session: String::from(ME), project: String::from("mill"), at: time, told: vec![(1, 7), (2, 0)], named: vec![(3, 0xffff_ffff)] })?;
     mark_look(dir.as_str(), ME, time)?;
     let files = files_in(dir.as_str());
     // What the snapshot alone holds: the store with an empty log.
@@ -665,6 +665,11 @@ fn cover_round(dice: &mut Dice, good: &Good) -> Found {
     }
 }
 
+#[unconfined]
+fn bytes_in(dir: &str, name: &str) -> Vec<u8> {
+    fs::read(joined(dir, name).as_str()).unwrap_or(Vec::new())
+}
+
 /// The hooks' file: with other bytes, or with one record changed and the
 /// checksums right again.
 #[unconfined]
@@ -681,6 +686,13 @@ fn rules_round(dice: &mut Dice, good: &Good) -> Found {
     };
     lay_out(good.work.as_str(), &with_file(&good.files, "rules", Some(&given)));
     let dir = good.work.as_str();
+    // Before a hook sees that the file isn't as it was written, and mends it. In
+    // half of the rounds the hooks take the store for damaged and go by the file.
+    let found = read_rules(dir);
+    let by_file = dice.chance(50);
+    if by_file {
+        let _ = fs::write(joined(dir, "damaged").as_str(), "".as_bytes());
+    }
     let start = hook_start(dir, ME, "mill", good.now);
     let prompt = hook_prompt(dir, ME, "mill", good.now);
     let _ = hook_compact(dir, ME, "mill");
@@ -688,7 +700,10 @@ fn rules_round(dice: &mut Dice, good: &Good) -> Found {
     if start.len() > 10000 || prompt.len() > 10000 || tool.len() > 20000 {
         return wrong(String::from("a hook prints more than it may"), given);
     }
-    match read_rules(dir) {
+    if !by_file && (!start.as_str().contains(USERS_OWN) || bytes_in(dir, "rules") != whole) {
+        return wrong(format!("the store is whole, and the hook at the start doesn't mend its file: {}", start), given);
+    }
+    match found {
         Ok(rules) => {
             if given == whole {
                 return fine(true, given);
@@ -707,7 +722,7 @@ fn rules_round(dice: &mut Dice, good: &Good) -> Found {
             fine(true, given)
         }
         Err(_) => {
-            if !start.as_str().contains("CAN'T BE READ") {
+            if by_file && !start.as_str().contains("CAN'T BE READ") {
                 return wrong(format!("the hooks' file can't be read, and the hook at the start says: {}", start), given);
             }
             fine(false, given)
@@ -1118,7 +1133,7 @@ fn same_folders(a: &str, b: &str) -> bool {
 
 /// A store out as Markdown, back, and out again: the same bytes.
 #[unconfined]
-fn comes_back(notes: &Notes, dir: &str) -> Option<String> {
+fn comes_back(notes: &mut Notes, dir: &str) -> Option<String> {
     let first = joined(dir, "out1");
     let second = joined(dir, "out2");
     let again = joined(dir, "again");
@@ -1126,7 +1141,7 @@ fn comes_back(notes: &Notes, dir: &str) -> Option<String> {
         Ok(_) => {}
         Err(why) => return Some(format!("the store can't be exported: {}", why.message())),
     }
-    let back = match Notes::read_export(first.as_str(), again.as_str()) {
+    let mut back = match Notes::read_export(first.as_str(), again.as_str()) {
         Ok(back) => back,
         Err(why) => return Some(format!("the store's own export can't be read back: {}", why.message())),
     };
@@ -1158,7 +1173,7 @@ fn export_round(dice: &mut Dice, good: &Good) -> Found {
     lay_out(from.as_str(), &with_file(&good.export, name, Some(&given)));
     let to = joined(good.work.as_str(), "store");
     match Notes::read_export(from.as_str(), to.as_str()) {
-        Ok(notes) => {
+        Ok(mut notes) => {
             match notes.summary() {
                 Ok(_) => {}
                 Err(why) => return wrong(format!("a store is made from the export and can't be read through: {}", why.message()), given),
@@ -1167,7 +1182,7 @@ fn export_round(dice: &mut Dice, good: &Good) -> Found {
                 Some(what) => return wrong(format!("a store is made from the export, and {}", what), given),
                 None => {}
             }
-            match comes_back(&notes, good.work.as_str()) {
+            match comes_back(&mut notes, good.work.as_str()) {
                 Some(what) => wrong(what, given),
                 None => fine(true, given),
             }
@@ -1246,7 +1261,7 @@ fn bring_round(dice: &mut Dice, good: &Good) -> Found {
     }
     if dice.chance(30) {
         let _ = notes.refresh();
-        match comes_back(&notes, joined(dir, "x").as_str()) {
+        match comes_back(&mut notes, joined(dir, "x").as_str()) {
             Some(what) => return wrong(what, given),
             None => {}
         }

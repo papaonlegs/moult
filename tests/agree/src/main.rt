@@ -1252,7 +1252,7 @@ fn sequence(seed: u64, number: u64, steps: u64, base: &str, tally: &mut Tally) -
         return Some(format!("the folder {} can't be made", dir));
     }
     let store = joined(dir.as_str(), "store");
-    let first = match Notes::create(store.as_str()) {
+    let mut first = match Notes::create(store.as_str()) {
         Ok(first) => first,
         Err(why) => return Some(format!("no store could be made in {}: {}", store, why.message())),
     };

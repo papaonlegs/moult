@@ -1,0 +1,483 @@
+//! What an outside review found on 25 December 2026: copies beside a restore,
+//! ids after a second one, notes that waited, hooks after a kill, summaries,
+//! changed rules, mixed exports, checks, clocks and stale statuses.
+
+use std::fs;
+
+use moult_core::{Body, Draft, Kind, Trust, without};
+use moult_store::{Act, Ask, Error, Notes, Told, hook_prompt, hook_start, rules_now, seen, was_told};
+
+use crate::{TIME, Tally, fresh, has, note};
+
+const DAY: u64 = 86400;
+
+fn path(dir: &str, name: &str) -> String {
+    let mut out = String::from(dir);
+    out.push_str(name);
+    out
+}
+
+fn status(author: &str, key: &str, text: &str, at: u64) -> Draft {
+    let mut out = Draft::new(Kind::Status, author, at, Body::new(text));
+    out.key = String::from(key);
+    out
+}
+
+fn rule(text: &str) -> Draft {
+    let mut out = Draft::new(Kind::Rule, "user", TIME, Body::new(text));
+    out.channel = Trust::User;
+    out
+}
+
+#[unconfined]
+fn text_of(notes: &Notes, id: u64) -> String {
+    match notes.get(id) {
+        Ok(Some(note)) => match note.body {
+            Some(body) => body.text,
+            None => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+/// The texts that stand under a key now.
+#[unconfined]
+fn under(notes: &Notes, key: &str) -> Result<Vec<String>, Error> {
+    let mut out: Vec<String> = Vec::new();
+    for note in notes.board(key, &[])? {
+        match note.body {
+            Some(body) => out.push(body.text),
+            None => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a text stands in these bytes.
+fn holds(bytes: &[u8], text: &str) -> bool {
+    bytes.windows(text.len().max(1)).any(|some| some == text.as_bytes())
+}
+
+fn is_only(found: &Vec<String>, text: &str) -> bool {
+    found.len() == 1 && found.iter().all(|one| one.as_str() == text)
+}
+
+/// A store with one note of its own in the archive.
+#[unconfined]
+fn archived(dir: &str, author: &str, text: &str) -> Result<Notes, Error> {
+    let mut notes = Notes::create(dir)?;
+    notes.remember(Draft::new(Kind::Log, author, TIME, Body::new(text)), TIME)?;
+    notes.archive(Trust::User, "user", 1, TIME + 60)?;
+    Ok(notes)
+}
+
+/// 1. A copy is of one store at one moment, whatever happens beside it.
+#[unconfined]
+fn copies(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-copy");
+    let one = path(dir.as_str(), "/one");
+    let mut first = archived(one.as_str(), "wren", "Pink tulips.")?;
+    let mut beside = Notes::open(one.as_str())?;
+    beside.remember(Draft::new(Kind::Log, "wren", TIME + 70, Body::new("Blue irises.")), TIME + 70)?;
+    beside.archive(Trust::User, "user", 2, TIME + 80)?;
+    let late = path(dir.as_str(), "/late");
+    first.copy_to(late.as_str())?;
+    let copy = Notes::open(late.as_str())?;
+    let whole = copy.heads().len() == 2 && text_of(&copy, 2).as_str() == "Blue irises.";
+    let mut lost = false;
+    for entry in fs::read_dir(path(late.as_str(), "/archive").as_str()).map_err(|why| Error::Io(why.kind()))? {
+        let bytes = fs::read(entry.map_err(|why| Error::Io(why.kind()))?.path()).unwrap_or(Vec::new());
+        lost = lost || (copy.heads().len() < 2 && holds(bytes.as_slice(), "Blue irises."));
+    }
+    t.check(whole && !lost, "a copy has every text that is in its archive as a note, also one put away since the store was read");
+
+    beside.purge(Trust::User, "user", 1, TIME + 90)?;
+    let purged = path(dir.as_str(), "/purged");
+    let done = first.copy_to(purged.as_str()).is_ok();
+    t.check(done && Notes::open(purged.as_str())?.summary().is_ok(), "a purge beside a copy leaves the copy whole");
+
+    // Another store takes the place of this one while it is copied or exported.
+    let two = path(dir.as_str(), "/two");
+    let mut second = archived(two.as_str(), "lark", "Yellow daffodils.")?;
+    let backup = path(dir.as_str(), "/backup");
+    second.copy_to(backup.as_str())?;
+    let three = path(dir.as_str(), "/three");
+    let mut third = archived(three.as_str(), "wren", "Pink tulips.")?;
+    let _ = Notes::put_back(backup.as_str(), three.as_str(), TIME + 100)?;
+    let mixed = path(dir.as_str(), "/mixed");
+    let said = third.copy_to(mixed.as_str());
+    let wrong = match Notes::open(mixed.as_str()) {
+        Ok(copy) => copy.get(1).is_ok_and(|note| note.is_some_and(|n| n.author.as_str() == "wren" && n.body.is_some_and(|b| b.text.as_str() == "Yellow daffodils."))),
+        Err(_) => false,
+    };
+    t.check(said.is_err() && !wrong, "a copy beside a restore is refused, and gives nobody another store's text");
+    let page = path(dir.as_str(), "/page");
+    t.check(third.write_export(page.as_str()).is_err(), "so is an export");
+    Ok(())
+}
+
+/// 2. An id is never given twice, also if the store that gave it can't be read.
+#[unconfined]
+fn ids(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-ids");
+    let store = path(dir.as_str(), "/store");
+    let backup = path(dir.as_str(), "/backup");
+    let mut notes = Notes::create(store.as_str())?;
+    notes.remember(note(Kind::Fact, "Before."), TIME)?;
+    notes.copy_to(backup.as_str())?;
+    let mut given: Vec<u64> = Vec::new();
+    for round in 1..4u64 {
+        let mut again = Notes::put_back(backup.as_str(), store.as_str(), TIME + round * 10)?;
+        given.push(again.remember(note(Kind::Fact, "After."), TIME + round * 10 + 1)?.id);
+        let snap = path(store.as_str(), "/store.snap");
+        let mut bytes = fs::read(snap.as_str()).unwrap_or(Vec::new());
+        match bytes.get_mut(20) {
+            Some(byte) => *byte ^= 4,
+            None => {}
+        }
+        let _ = fs::write(snap.as_str(), bytes.as_slice());
+        t.check(Notes::open(store.as_str()).is_err(), "control: the store that gave it can't be read");
+    }
+    let mut once = given.clone();
+    once.sort();
+    once.dedup();
+    t.check(once.len() == 3, "restoring the same backup again gives no id again");
+    let _ = fs::write(path(store.as_str(), "/store.ids").as_str(), "some\n".as_bytes());
+    t.check(Notes::put_back(backup.as_str(), store.as_str(), TIME + 90).is_err(), "nor is one given if it can't be read which were");
+    Ok(())
+}
+
+/// 3. Notes that waited take their place in time.
+#[unconfined]
+fn waiting(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-queue");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    notes.remember(status("wren", "farm", "Begun.", TIME), TIME)?;
+    Notes::queue(dir, &status("wren", "farm", "Waiting.", TIME + 10))?;
+    notes.remember(status("wren", "farm", "Completed.", TIME + 20), TIME + 20)?;
+    let _ = notes.replay(TIME + 30)?;
+    t.check(is_only(&under(&notes, "farm")?, "Completed."), "a note that waited doesn't take the place of a newer one");
+    let mut kept = false;
+    for entry in fs::read_dir(path(dir, "/queue").as_str()).map_err(|why| Error::Io(why.kind()))? {
+        let bytes = fs::read(entry.map_err(|why| Error::Io(why.kind()))?.path()).unwrap_or(Vec::new());
+        kept = kept || holds(bytes.as_slice(), "Waiting.");
+    }
+    t.check(kept, "it is kept for somebody to look at");
+    let count = notes.heads().len();
+    let _ = notes.replay(TIME + 31)?;
+    t.check(notes.heads().len() == count, "and isn't tried again");
+
+    // Both orders of two names, because their files' names are hashes of them.
+    for (first, then, key) in [("robin", "teal", "pond"), ("teal", "robin", "lake")] {
+        let mut early = status(first, key, "Before.", TIME + 40);
+        early.open = true;
+        let mut late = status(then, key, "After.", TIME + 41);
+        late.open = true;
+        Notes::queue(dir, &early)?;
+        Notes::queue(dir, &late)?;
+    }
+    let _ = notes.replay(TIME + 50)?;
+    t.check(is_only(&under(&notes, "pond")?, "After.") && is_only(&under(&notes, "lake")?, "After."), "notes of two sessions are stored in the order they came");
+
+    // A kill after the notes were stored and before the file was taken away.
+    Notes::queue(dir, &Draft::new(Kind::Log, "wren", TIME + 60, Body::new("Swept the barn.")))?;
+    let mut there: Vec<(String, Vec<u8>)> = Vec::new();
+    for entry in fs::read_dir(path(dir, "/queue").as_str()).map_err(|why| Error::Io(why.kind()))? {
+        let name = entry.map_err(|why| Error::Io(why.kind()))?.file_name();
+        match name.to_str() {
+            Some(name) => {
+                if name.ends_with(".log") {
+                    let file = path(path(dir, "/queue/").as_str(), name);
+                    there.push((file.clone(), fs::read(file.as_str()).unwrap_or(Vec::new())));
+                }
+            }
+            None => {}
+        }
+    }
+    let _ = notes.replay(TIME + 70)?;
+    let count = notes.heads().len();
+    for (file, bytes) in there.iter() {
+        let _ = fs::write(file.as_str(), bytes.as_slice());
+    }
+    let _ = notes.replay(TIME + 71)?;
+    t.check(!there.is_empty() && notes.heads().len() == count, "one that is stored already isn't stored a second time");
+    Ok(())
+}
+
+/// 4. The user confirms what was shown, or nothing.
+#[unconfined]
+fn confirming(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-confirm");
+    let mut notes = Notes::create(dir.as_str())?;
+    let mut beside = Notes::open(dir.as_str())?;
+    let ferns = notes.remember(status("wren", "ferns", "The scarlet ferns are dry.", TIME), TIME)?.id;
+    let asked = notes.to_confirm(ferns, TIME + 1)?;
+    beside.blank(Trust::Agent, "wren", ferns, "scarlet", TIME + 2)?;
+    t.check(notes.confirm(&asked, TIME + 3) == Err(Error::Changed(ferns)) && notes.heads().len() == 1, "a note that was cut while the question stood there isn't confirmed");
+    let asked = notes.to_confirm(ferns, TIME + 4)?;
+    beside.purge(Trust::Agent, "wren", ferns, TIME + 5)?;
+    t.check(notes.confirm(&asked, TIME + 6) == Err(Error::Changed(ferns)) && notes.heads().len() == 1, "nor one that was purged");
+
+    let first = notes.remember(status("wren", "road", "The road is open.", TIME + 10), TIME + 10)?.id;
+    notes.archive(Trust::User, "user", first, TIME + 11)?;
+    let second = notes.remember(status("lark", "road", "The road is flooded.", TIME + 12), TIME + 12)?.id;
+    t.check(notes.to_confirm(first, TIME + 13).is_err(), "one in the archive isn't confirmed while another holds its key");
+    let asked = notes.to_confirm(second, TIME + 14)?;
+    let mut late = status("lark", "road", "The road is dry again.", TIME + 15);
+    late.body.replaces.push(second);
+    beside.remember(late, TIME + 15)?;
+    t.check(notes.confirm(&asked, TIME + 16) == Err(Error::Changed(second)), "nor one that something took the place of");
+    let last = beside.heads().len() as u64;
+    let asked = notes.to_confirm(last, TIME + 17)?;
+    t.check(asked.others.is_empty() && notes.confirm(&asked, TIME + 18)?.replaced == vec![last], "control: one that is as it was shown is");
+    Ok(())
+}
+
+/// 5. A hook goes by what is stored, not by a file from before it.
+#[unconfined]
+fn killed(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-kill");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let mut lilies = Draft::new(Kind::Promise, "wren", TIME, Body::new("Count the lilies."));
+    lilies.open = false;
+    notes.remember(lilies, TIME)?;
+    let mut before: Vec<(String, Vec<u8>)> = Vec::new();
+    for name in ["/rules", "/rules.at"] {
+        match fs::read(path(dir, name).as_str()) {
+            Ok(bytes) => before.push((path(dir, name), bytes)),
+            Err(_) => {}
+        }
+    }
+    t.check(has(hook_start(dir, "wren", "", TIME + 1).as_str(), "Count the lilies"), "control: an open promise is shown at the start");
+    notes.change(Act::Close, Trust::Agent, "wren", 1, TIME + 2)?;
+    // As a kill leaves it between the commit and the hooks' file.
+    for (file, bytes) in before.iter() {
+        let _ = fs::write(file.as_str(), bytes.as_slice());
+    }
+    t.check(!has(hook_start(dir, "wren", "", TIME + 3).as_str(), "Count the lilies"), "a promise that is closed isn't shown as open, also after a kill");
+    notes.remember(rule("Water the ferns."), TIME + 4)?;
+    for (file, bytes) in before.iter() {
+        let _ = fs::write(file.as_str(), bytes.as_slice());
+    }
+    t.check(has(hook_prompt(dir, "wren", "", TIME + 5).as_str(), "Water the ferns."), "nor does a prompt miss a rule");
+    Ok(())
+}
+
+/// 6. A summary lets go of what it names, and of nothing else.
+#[unconfined]
+fn summaries(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-cover");
+    let mut notes = Notes::create(dir.as_str())?;
+    notes.remember(Draft::new(Kind::Log, "wren", TIME, Body::new("Walked the dog.")), TIME)?;
+    notes.remember(Draft::new(Kind::Log, "wren", TIME + 1, Body::new("Inspected the greenhouse.")), TIME + 1)?;
+    notes.remember(Draft::new(Kind::Summary, "wren", TIME + 2, Body::new("A day outside.")), TIME + 2)?;
+    t.check(notes.may_go("", TIME + 5)?.is_empty(), "a summary that names nothing lets nothing go");
+    let mut some = Draft::new(Kind::Summary, "wren", TIME + 3, Body::new("The dog was walked."));
+    some.body.covers.push(1);
+    notes.remember(some, TIME + 3)?;
+    t.check(notes.may_go("", TIME + 5)? == vec![1], "one that names a log lets that one go");
+    t.check(notes.archive(Trust::Agent, "wren", 2, TIME + 5).is_err(), "a session can't put another one away for it");
+    t.check(notes.forget("", TIME + 5)? == vec![1] && text_of(&notes, 2).as_str() == "Inspected the greenhouse.", "and forgetting leaves it");
+    let mut theirs = Draft::new(Kind::Summary, "lark", TIME + 6, Body::new("All was seen to."));
+    theirs.body.covers.push(2);
+    notes.remember(theirs, TIME + 6)?;
+    t.check(notes.may_go("", TIME + 9)?.is_empty(), "another session's summary lets nobody's log go, though it names it");
+    t.check(notes.may_go("", TIME + 8 * DAY)? == vec![2], "after a week a log goes by its age");
+    Ok(())
+}
+
+/// 7. A session is told of a rule whose words changed, and one that it was
+/// given only by its number doesn't count as told.
+#[unconfined]
+fn told(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-told");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    notes.remember(rule("Use lilac baskets."), TIME)?;
+    t.check(has(hook_start(dir, "wren", "", TIME + 1).as_str(), "Use lilac baskets."), "control: a rule is shown at the start");
+    t.check(hook_prompt(dir, "wren", "", TIME + 2).is_empty(), "control: a prompt says nothing if nothing changed");
+    notes.blank(Trust::User, "user", 1, "lilac", TIME + 3)?;
+    let said = hook_prompt(dir, "wren", "", TIME + 4);
+    t.check(has(said.as_str(), "[removed] baskets."), "the next prompt gives a rule anew if a piece was cut out of it");
+    t.check(hook_prompt(dir, "wren", "", TIME + 5).is_empty(), "once");
+    let mut long = String::from("Sweep every room of the mill.");
+    while long.len() < 6100 {
+        long.push_str(" And the next.");
+    }
+    let id = notes.remember(rule(long.as_str()), TIME + 6)?.id;
+    let said = hook_prompt(dir, "wren", "", TIME + 7);
+    t.check(!has(said.as_str(), "Sweep every room") && has(said.as_str(), "not shown here") && has(said.as_str(), "moult get ID"), "a rule that has no room is named, with how to read it");
+    let of = |dir: &str| rules_now(dir).ok().and_then(|rules| seen(dir, "wren").map(|seen| was_told(&rules, &seen)));
+    t.check(of(dir) == Some(Told::But(vec![id])), "and it doesn't count as told");
+    t.check(hook_prompt(dir, "wren", "", TIME + 8).is_empty(), "nor is it named again at every prompt");
+    let _ = hook_start(dir, "wren", "", TIME + 9);
+    t.check(of(dir) == Some(Told::But(vec![id])), "neither at the start");
+    Ok(())
+}
+
+/// 8. The pages of two exports don't make a store.
+#[unconfined]
+fn mixed(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-mixed");
+    let store = path(dir.as_str(), "/store");
+    let mut notes = Notes::create(store.as_str())?;
+    notes.remember(status("wren", "plot", "Dug.", TIME), TIME)?;
+    let mut many: Vec<Draft> = Vec::new();
+    for n in 0..999u64 {
+        many.push(Draft::new(Kind::Log, "wren", TIME + n, Body::new(format!("Row {} is sown.", n).as_str())));
+    }
+    notes.remember_all(many, TIME + 999)?;
+    let early = path(dir.as_str(), "/early");
+    notes.write_export(early.as_str())?;
+    notes.remember(status("wren", "plot", "Sown.", TIME + 1000), TIME + 1000)?;
+    let late = path(dir.as_str(), "/late");
+    notes.write_export(late.as_str())?;
+    t.check(Notes::read_export(late.as_str(), path(dir.as_str(), "/whole").as_str()).is_ok(), "control: a whole export can be read");
+    let page = "/notes-000001.md";
+    let bytes = fs::read(path(early.as_str(), page).as_str()).unwrap_or(Vec::new());
+    t.check(!bytes.is_empty() && fs::write(path(late.as_str(), page).as_str(), bytes.as_slice()).is_ok(), "control: a page is there");
+    let to = path(dir.as_str(), "/mixed");
+    t.check(Notes::read_export(late.as_str(), to.as_str()).is_err() && Notes::open(to.as_str()).is_err(), "the page of another export is refused");
+    // The same from a Moult that put no mark on its pages: the links tell.
+    for file in ["/about.md", page, "/notes-000002.md"] {
+        let there = path(late.as_str(), file);
+        let mut out = String::new();
+        for line in fs::read_to_string(there.as_str()).unwrap_or(String::new()).lines() {
+            if !line.starts_with("## # ") {
+                let bare = match line.find(",\"export\":") {
+                    Some(at) => match line.rfind(" -->") {
+                        Some(end) => format!("{}}}{}", line.get(..at).unwrap_or(""), line.get(end..).unwrap_or("")),
+                        None => String::from(line),
+                    },
+                    None => String::from(line),
+                };
+                out.push_str(bare.as_str());
+                out.push_str("\n");
+            }
+        }
+        let _ = fs::write(there.as_str(), out.as_bytes());
+    }
+    let to = path(dir.as_str(), "/older");
+    t.check(Notes::read_export(late.as_str(), to.as_str()).is_err(), "so it is if the pages say nothing of where they are from");
+    Ok(())
+}
+
+/// 11 and 12. A check goes with the text that was checked, and a time that is
+/// still to come is known as nobody's.
+#[unconfined]
+fn checks(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-checks");
+    let store = path(dir.as_str(), "/store");
+    let mut notes = Notes::create(store.as_str())?;
+    notes.remember(status("wren", "desk", "The assignment is done.", TIME), TIME)?;
+    notes.change(Act::Check, Trust::Agent, "wren", 1, TIME + 10)?;
+    t.check(notes.get(1)?.is_some_and(|n| n.checked == TIME + 10), "control: a check is kept");
+    notes.blank(Trust::Agent, "wren", 1, "assignment", TIME + 20)?;
+    let other = Notes::open(store.as_str())?;
+    t.check(notes.get(1)?.is_some_and(|n| n.checked == 0) && other.get(1)?.is_some_and(|n| n.checked == 0), "a check ends when a piece of the text is cut out");
+
+    notes.change(Act::Check, Trust::Agent, "wren", 1, TIME + 30)?;
+    notes.archive(Trust::User, "user", 1, TIME + 40)?;
+    let page = path(dir.as_str(), "/page");
+    notes.write_export(page.as_str())?;
+    let mut back = Notes::read_export(page.as_str(), path(dir.as_str(), "/back").as_str())?;
+    back.change(Act::Restore, Trust::User, "user", 1, TIME + 50)?;
+    t.check(back.get(1)?.is_some_and(|n| n.checked == TIME + 30), "an export keeps the check of a note in the archive");
+
+    let dir = fresh(base, "codex-clock");
+    let mut notes = Notes::create(dir.as_str())?;
+    let mut own = status("wren", "session/wren", "At the pond.", TIME + 2 * DAY);
+    own.scope = String::from("shared");
+    notes.remember(own, TIME + 2 * DAY)?;
+    let said = hook_start(dir.as_str(), "wren", "", TIME);
+    t.check(!has(said.as_str(), " 0s"), "a time that is still to come isn't shown as just now");
+    t.check(has(said.as_str(), "Your status is old"), "and a session is asked for its status then");
+    notes.change(Act::Check, Trust::Agent, "wren", 1, TIME + 60)?;
+    t.check(!has(hook_start(dir.as_str(), "wren", "", TIME + 61).as_str(), "[may be out of date"), "a new check counts, though the note is from the future");
+
+    let dir = fresh(base, "codex-jump");
+    let mut notes = Notes::create(dir.as_str())?;
+    notes.remember(Draft::new(Kind::Log, "wren", TIME, Body::new("Swept the barn.")), TIME)?;
+    notes.remember(Draft::new(Kind::Log, "wren", TIME + 60 * DAY, Body::new("Swept the mill.")), TIME + 60 * DAY)?;
+    t.check(notes.forget("", TIME + 60 * DAY) == Err(Error::Clock), "control: after a jump of the clock nothing is forgotten");
+    t.check(notes.archive(Trust::Agent, "wren", 1, TIME + 60 * DAY) == Err(Error::Clock), "nor does a session put a note away by its age");
+    Ok(())
+}
+
+/// 17. Statuses that may be out of date take no room from one that holds.
+#[unconfined]
+fn searched(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-search");
+    let mut notes = Notes::create(dir.as_str())?;
+    for (key, text) in [("a", "Cedar tree."), ("b", "A cedar tree."), ("c", "The cedar tree.")] {
+        notes.remember(status("wren", key, text, TIME), TIME)?;
+    }
+    notes.remember(Draft::new(Kind::Log, "wren", TIME + 2 * DAY, Body::new("Cedar tree.")), TIME + 2 * DAY)?;
+    let long = "Of all that grows on the slope behind the mill, the old cedar is the tree that was cut back last, by the two gardeners.";
+    let holds = notes.remember(status("wren", "d", long, TIME + 2 * DAY), TIME + 2 * DAY)?.id;
+    let mut ask = Ask::new("cedar tree", 5);
+    ask.at = TIME + 2 * DAY + 60;
+    let mut first: u64 = 0;
+    for found in notes.search(&ask)? {
+        if first == 0 && (found.head.id == holds || found.head.kind == Kind::Log) {
+            first = found.head.id;
+        }
+    }
+    t.check(first == holds, "a status that holds comes before a log, however many old ones match better");
+    Ok(())
+}
+
+/// What is cut out of a text is gone from the one line that was made of it.
+#[unconfined]
+fn cut(t: &mut Tally) {
+    let long = "The spare key lies under the third flower pot from the left, behind the shed that Aunt Hazel painted green last spring, and nobody else knows of it.";
+    let mut whole = String::from("Before. ");
+    whole.push_str(long);
+    let made = without(&Body::new(whole.as_str()), long);
+    t.check(made.is_some_and(|body| !has(body.gist.as_str(), "spare key") && !has(body.text.as_str(), "spare key")), "a text that is cut out isn't left in the line that was made of it");
+    let mut own = Body::new(whole.as_str());
+    own.gist = String::from("The spare key lies under the third flower pot");
+    let made = without(&own, long);
+    t.check(made.is_some_and(|body| !has(body.gist.as_str(), "spare key")), "nor in one of its own that is a piece of it");
+    let mut other = Body::new(whole.as_str());
+    other.gist = String::from("Where the things are");
+    t.check(without(&other, long).is_some_and(|body| body.gist.as_str() == "Where the things are"), "another line stays");
+}
+
+#[unconfined]
+fn run(t: &mut Tally, done: Result<(), Error>, label: &str) {
+    match done {
+        Ok(()) => {}
+        Err(why) => {
+            println!("{}: {}", label, why.message());
+            t.check(false, label);
+        }
+    }
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally, base: &str) {
+    let done = copies(t, base);
+    run(t, done, "copies beside other work run through");
+    let done = ids(t, base);
+    run(t, done, "ids after restores run through");
+    let done = waiting(t, base);
+    run(t, done, "notes that waited run through");
+    let done = confirming(t, base);
+    run(t, done, "confirming runs through");
+    let done = killed(t, base);
+    run(t, done, "hooks after a kill run through");
+    let done = summaries(t, base);
+    run(t, done, "summaries run through");
+    let done = told(t, base);
+    run(t, done, "what a session was told runs through");
+    let done = mixed(t, base);
+    run(t, done, "mixed exports run through");
+    let done = checks(t, base);
+    run(t, done, "checks and clocks run through");
+    let done = searched(t, base);
+    run(t, done, "stale statuses run through");
+    cut(t);
+}

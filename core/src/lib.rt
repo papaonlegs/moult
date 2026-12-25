@@ -34,16 +34,16 @@ pub use bytes::{decode_body, decode_head, encode_body, encode_head};
 pub use clock::Clock;
 pub use decide::{Answer, Why, decide, find, may_change};
 pub use draft::{Draft, Note, channel_of, check, head_of};
-pub use forget::{CLOSED_STAYS, LOG_STAYS, LORE_STAYS, STATUS_STAYS, forget, may_leave, old, plan, protected};
+pub use forget::{CLOSED_STAYS, LOG_STAYS, LORE_STAYS, STATUS_STAYS, covers, forget, goes_early, may_leave, old, plan, protected};
 pub use frame::{FENCE, push_framed};
 pub use head::{
     Head, Name, Origin, Place, Trust, Writer, closes, current, is_current, is_here, is_knowledge, is_lore, is_obligation,
     is_restriction, knowledge, obligations,
 };
-pub use hook::{HOOK_BUDGET, HOOK_CAP, IDS_ON_A_LINE, Label, Own, Part, Words, call_text, fires, hook, hook_parts, news, news_parts, open_items, print, tool_answer, users_ids};
+pub use hook::{HOOK_BUDGET, HOOK_CAP, IDS_ON_A_LINE, Label, Own, Part, Words, call_text, fires, hook, hook_parts, news, news_parts, open_items, print, shown_at_start, shown_in_news, tool_answer, users_ids};
 pub use moves::{accept, archive, close, purge, restore, sign, withdraw};
 pub use names::Names;
-pub use page::{Cover, Entry, page_cover, page_entry, read_cover, read_page};
+pub use page::{Cover, Entry, page_cover, page_entry, page_heading, read_cover, read_page};
 pub use record::{
     Body, KINDS, Kind, MAX_ALSO, MAX_GIST_CHARS, MAX_LINE_BYTES, MAX_LINKS, MAX_NAME_BYTES, MAX_QUOTE_BYTES, MAX_TEXT_BYTES,
     REMOVED, Refusal, USER, gist_of, is_name, without,
@@ -51,7 +51,7 @@ pub use record::{
 pub use secret::{clean, cleaned};
 pub use seek::{Among, Finder, fit, poor_fit, state_first};
 pub use show::{Line, age, full, is_expired, is_past, line, lines, safe};
-pub use state::{LORE_HOLDS, STATUS_HOLDS, beginnings, board, holds_for, is_stale, is_under, last_look, may_check, no_state};
+pub use state::{LORE_HOLDS, STATUS_HOLDS, beginnings, board, holds_for, is_ahead, is_stale, is_under, last_look, may_check, no_state};
 
 /// The number a store carries to say how its records are laid out.
 pub const FORMAT: u64 = 2;

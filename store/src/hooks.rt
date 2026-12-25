@@ -1,15 +1,17 @@
 //! What `moult hook` prints. A hook reads the rules file and its own session's
-//! mark, and never fails: if it has nothing to go by, it says that in capitals,
+//! mark, the store only if that file is behind it, and never fails: if it has nothing to go by, it says that in capitals,
 //! because an empty answer would read as "there are no rules".
 
 use std::fs;
 
 use moult_core::show::{decimal, is_expired};
 use moult_core::{
-    HOOK_BUDGET, HOOK_CAP, Label, Line, Note, call_text, fires, full, hook, is_name, last_look as latest_look, line, news, open_items, safe, tool_answer, users_ids,
+    HOOK_BUDGET, HOOK_CAP, Label, Line, Note, call_text, encode_body, fires, full, hook, is_ahead, is_name, last_look as latest_look, line, news,
+    open_items, safe, shown_at_start, shown_in_news, tool_answer, users_ids,
 };
+use rattle_journal::crc32c;
 
-use crate::rules::{OWN, Rules, Seen, mark_seen, mark_warned, read_rules, seen, was_warned};
+use crate::rules::{OWN, Rules, Seen, mark_seen, mark_warned, rules_now, seen, was_warned};
 use crate::Error;
 
 /// A session's own status is given whole up to so many bytes, and else its line.
@@ -41,6 +43,9 @@ const NOT_READ: &str =
 const DAMAGED: &str =
     "MOULT: THE STORE IS DAMAGED. These rules are from before that. Permissions are left out, because a later note may have taken one back. Tell the user to run `moult doctor`.\n";
 
+const BEHIND: &str =
+    "MOULT: THE STORE HAS CHANGED AND CAN'T BE READ JUST NOW. The user's rules may have changed too. Call moult_context before you rely on what you were told.\n";
+
 #[unconfined]
 fn trouble(dir: &str, why: &Error) -> String {
     if *why != Error::NoStore {
@@ -51,12 +56,60 @@ fn trouble(dir: &str, why: &Error) -> String {
     String::from(if fs::metadata(log.as_str()).is_ok() { NOT_READ } else { NOTHING_THERE })
 }
 
-#[unconfined]
-fn mark(dir: &str, session: &str, project: &str, ids: Vec<u64>, now: u64) {
-    if !session.is_empty() {
-        // Without the mark it is told the same again, which does no harm.
-        let _ = mark_seen(dir, &Seen { session: String::from(session), project: String::from(project), at: now, ids });
+/// What the user has said to this session, newest first: the id of each record,
+/// and a mark that is another one when its words are.
+fn said_now(notes: &[Note], scopes: &[String]) -> Vec<(u64, u32)> {
+    let ids = users_ids(notes, scopes);
+    let mut out: Vec<(u64, u32)> = Vec::new();
+    for note in notes {
+        if ids.contains(&note.head.id) {
+            out.push((note.head.id, note.body.as_ref().map_or(0, |body| crc32c(encode_body(body).as_slice()))));
+        }
     }
+    out
+}
+
+/// Writes down what a session was given: the words of those that are `shown` now
+/// or were told `before`, and only the ids of the others.
+#[unconfined]
+fn mark(dir: &str, session: &str, project: &str, now: u64, all: Vec<(u64, u32)>, shown: &[u64], before: &[(u64, u32)]) {
+    if session.is_empty() {
+        return;
+    }
+    let mut told: Vec<(u64, u32)> = Vec::new();
+    let mut named: Vec<(u64, u32)> = Vec::new();
+    for record in all {
+        if shown.contains(&record.0) || before.contains(&record) { told.push(record) } else { named.push(record) }
+    }
+    // Without the mark it is told the same again, which does no harm.
+    let _ = mark_seen(dir, &Seen { session: String::from(session), project: String::from(project), at: now, told, named });
+}
+
+/// Whether a session was told what the user says now.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub enum Told {
+    All,
+    /// All but the words of these, which didn't fit. It was given their ids.
+    But(Vec<u64>),
+    No,
+}
+
+pub fn was_told(rules: &Rules, seen: &Seen) -> Told {
+    let all = said_now(rules.notes.as_slice(), scopes_of(seen.session.as_str(), seen.project.as_str()).as_slice());
+    let mut only_named: Vec<u64> = Vec::new();
+    for record in all.iter() {
+        if seen.told.contains(record) {
+            continue;
+        }
+        if !seen.named.contains(record) {
+            return Told::No;
+        }
+        only_named.push(record.0);
+    }
+    if all.len() != seen.told.len().saturating_add(seen.named.len()) {
+        return Told::No;
+    }
+    if only_named.is_empty() { Told::All } else { Told::But(only_named) }
 }
 
 /// At the start of a session and after its context was compacted: the user's
@@ -64,18 +117,19 @@ fn mark(dir: &str, session: &str, project: &str, ids: Vec<u64>, now: u64) {
 /// ids of the rest.
 #[unconfined]
 pub fn hook_start(dir: &str, session: &str, project: &str, now: u64) -> String {
-    let rules = match read_rules(dir) {
+    let rules = match rules_now(dir) {
         Ok(rules) => rules,
         Err(why) => return trouble(dir, &why),
     };
     let scopes = scopes_of(session, project);
-    let mut out = String::from(if rules.damaged { DAMAGED } else { "" });
+    let mut out = String::from(if rules.damaged { DAMAGED } else if rules.behind { BEHIND } else { "" });
     out.push_str(hook(rules.notes.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET).as_str());
     if !session.is_empty() {
         mark_warned(dir, session, rules.damaged);
     }
     if !rules.damaged {
-        mark(dir, session, project, users_ids(rules.notes.as_slice(), scopes.as_slice()), now);
+        let shown = shown_at_start(rules.notes.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET);
+        mark(dir, session, project, now, said_now(rules.notes.as_slice(), scopes.as_slice()), shown.as_slice(), &[]);
         let status = status_part(&rules, session, now);
         if out.len().saturating_add(status.len()) <= HOOK_CAP {
             out.push_str(status.as_str());
@@ -134,7 +188,8 @@ fn status_part(rules: &Rules, session: &str, now: u64) -> String {
         out.push_str(line(&Line::of(note, now), now).as_str());
         out.push_str("It is long: moult_get has all of it.\n");
     }
-    if now >= latest_look(note.head.recorded, note.checked).saturating_add(STATUS_AGES) {
+    let look = latest_look(note.head.recorded, note.checked);
+    if now >= look.saturating_add(STATUS_AGES) || is_ahead(look, now) || is_expired(&note.body, now) {
         out.push_str("Your status is old. If it still holds, say so with moult_update and check, or write a new one: ");
         push_how(&mut out, session);
         out.push_str(".\n");
@@ -145,7 +200,7 @@ fn status_part(rules: &Rules, session: &str, now: u64) -> String {
 /// Before a compaction, for the instructions of whoever writes the summary.
 #[unconfined]
 pub fn hook_compact(dir: &str, session: &str, project: &str) -> String {
-    let rules = match read_rules(dir) {
+    let rules = match rules_now(dir) {
         Ok(rules) => rules,
         Err(_) => return String::new(),
     };
@@ -179,7 +234,7 @@ fn lapsed(note: &Note, since: u64, now: u64) -> bool {
 /// since this session was last told, or its time has run out since.
 #[unconfined]
 pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String {
-    let Rules { notes, damaged, .. } = match read_rules(dir) {
+    let Rules { notes, damaged, behind, .. } = match rules_now(dir) {
         Ok(rules) => rules,
         Err(why) => return trouble(dir, &why),
     };
@@ -195,42 +250,45 @@ pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String 
     if damaged {
         return String::new();
     }
+    if behind {
+        return String::from(BEHIND);
+    }
     let Some(before) = seen(dir, session) else {
         return hook_start(dir, session, project, now);
     };
     let scopes = scopes_of(session, project);
-    let ids = users_ids(notes.as_slice(), scopes.as_slice());
-    let mut over = false;
-    for note in notes.iter() {
-        if ids.contains(&note.head.id) && lapsed(note, before.at, now) {
-            over = true;
-        }
-    }
-    if ids == before.ids && !over {
-        return String::new();
-    }
+    let all = said_now(notes.as_slice(), scopes.as_slice());
     let mut gone: Vec<u64> = Vec::new();
-    for &id in before.ids.iter() {
-        if !ids.contains(&id) {
+    for &(id, _) in before.told.iter().chain(before.named.iter()) {
+        if !all.iter().any(|record| record.0 == id) {
             gone.push(id);
         }
     }
+    // New, or with other words than it was told, or over since then.
     let mut fresh: Vec<Note> = Vec::new();
     for note in notes {
-        if note.head.trust.is_user() && (!before.ids.contains(&note.head.id) || lapsed(&note, before.at, now)) {
-            fresh.push(note);
+        for record in all.iter() {
+            let known = before.told.contains(record) || before.named.contains(record);
+            if record.0 == note.head.id && (!known || lapsed(&note, before.at, now)) {
+                fresh.push(note.clone());
+            }
         }
     }
+    if fresh.is_empty() && gone.is_empty() {
+        return String::new();
+    }
     let out = news(fresh.as_slice(), gone.as_slice(), scopes.as_slice(), now, HOOK_BUDGET, Label::Changed);
-    mark(dir, session, project, ids, now);
+    let shown = shown_in_news(fresh.as_slice(), gone.as_slice(), scopes.as_slice(), now, HOOK_BUDGET, Label::Changed);
+    mark(dir, session, project, now, all, shown.as_slice(), before.told.as_slice());
     out
 }
 
 /// Before a tool call, whose description is `input`: the user's rules whose
-/// trigger fits it, in the form that Claude Code takes. It never blocks.
+/// trigger fits it and whose time isn't over, in the form that Claude Code takes.
+/// It never blocks.
 #[unconfined]
 pub fn hook_tool(dir: &str, session: &str, project: &str, input: &str, now: u64) -> String {
-    let Ok(rules) = read_rules(dir) else {
+    let Ok(rules) = rules_now(dir) else {
         return String::new();
     };
     let Some(call) = call_text(input) else {
@@ -238,7 +296,7 @@ pub fn hook_tool(dir: &str, session: &str, project: &str, input: &str, now: u64)
     };
     let mut fits: Vec<Note> = Vec::new();
     for note in rules.notes {
-        if fires(&note, call.as_str()) {
+        if fires(&note, call.as_str()) && !is_expired(&note.body, now) {
             fits.push(note);
         }
     }

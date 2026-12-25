@@ -38,11 +38,18 @@ pub fn holds_for(kind: Kind) -> u64
     }
 }
 
-/// When somebody last looked: when it was recorded, or checked after that.
+/// When somebody last looked: when it was checked, and if nobody did, when it was
+/// recorded. A check comes after its record, whatever the clock said at either.
 pub fn last_look(recorded: u64, checked: u64) -> u64
-    ensures { result ≡ specs.larger recorded checked }
+    ensures { result ≡ specs.last_look recorded checked }
 {
-    if recorded < checked { checked } else { recorded }
+    if checked == 0 { recorded } else { checked }
+}
+
+/// Whether a time is an hour or more ahead of now. Then a clock was wrong, and
+/// nobody knows how long ago it was.
+pub fn is_ahead(then: u64, now: u64) -> bool {
+    old(now, SLACK, then)
 }
 
 /// Whether a current record is past the time for which its kind is believed, or

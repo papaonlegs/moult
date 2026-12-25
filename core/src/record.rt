@@ -146,7 +146,17 @@ pub fn without(body: &Body, secret: &str) -> Option<Body> {
     for word in body.also.iter() {
         out.also.push(taken_out(word.as_str(), secret, MAX_NAME_BYTES, MAX_NAME_BYTES));
     }
-    if out == *body { None } else { Some(out) }
+    if out == *body {
+        return None;
+    }
+    // A line that was made of the text, or is a piece of what is taken out, would
+    // keep what the text loses.
+    let made = body.gist == gist_of(body.text.as_str());
+    if out.text != body.text && (made || secret.contains(body.gist.as_str())) {
+        let line = gist_of(out.text.as_str());
+        out.gist = if line.is_empty() { String::from(REMOVED_SHORT) } else { line };
+    }
+    Some(out)
 }
 
 /// Why a record can't be stored as it is written.

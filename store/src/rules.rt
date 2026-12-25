@@ -1,10 +1,12 @@
 //! What the hooks read: one small file with the user's rules word for word, the
 //! heads of what is open with the text of what a session wrote itself, and a mark for each session of what it was told.
 //!
-//! A hook runs at every prompt. It opens no store and takes no lock, so it
-//! can't wait for a writer, and it still answers when the store is damaged.
-//! Whoever writes to the store writes this file anew, under the store's lock,
-//! if anything in it has changed.
+//! A hook runs at every prompt. It opens no store and takes no lock as long as
+//! this file is from the store as it stands, so it doesn't wait for a writer, and
+//! it still answers when the store is damaged. Whoever writes to the store writes
+//! this file anew, under the store's lock, if anything in it has changed, and then
+//! which state of the store it is from. If that is another one than the store is
+//! in, the hook reads the store.
 
 use std::fs;
 use std::io;
@@ -12,13 +14,16 @@ use std::io;
 use moult_core::show::decimal;
 use moult_core::{Head, Kind, Note, Origin, Place, closes, decode_body, decode_head, encode_body, encode_head, is_current, is_restriction};
 use rattle_crypto::sha256;
-use rattle_journal::{Stopped, frame_all, read_from, scratch_name, sync_dir, write_atomically};
+use rattle_journal::{Stopped, crc32c, frame_all, read_first, read_from, scratch_name, sync_dir, write_atomically};
 use rattle_store::State;
 
 use crate::{Error, Notes, View, body_of, is_state, patience, refusal};
 
 const RULES: &str = "rules";
 const FORM: &str = "moult rules 2";
+/// Which state of the store the file is from. It has a file of its own, because
+/// a Moult that knows nothing of it reads the other one to its end.
+const AT: &str = "rules.at";
 const DAMAGED: &str = "damaged";
 const SEEN: &str = "seen";
 /// How the key of a session's own status begins. Its name follows.
@@ -107,8 +112,8 @@ fn beginning(count: usize) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// The bytes of the file for this state, newest record first.
-fn bytes_for(state: &State, view: &View) -> Result<Vec<u8>, Error> {
+/// The records of the file for this state, the newest first behind its beginning.
+fn records_for(state: &State, view: &View) -> Result<Vec<Vec<u8>>, Error> {
     let mut records: Vec<Vec<u8>> = Vec::new();
     records.push(beginning(view.heads.iter().filter(|head| is_told(head) || is_own_state(head, view)).count()));
     for head in view.heads.iter().rev() {
@@ -133,7 +138,7 @@ fn bytes_for(state: &State, view: &View) -> Result<Vec<u8>, Error> {
         }
         records.push(out);
     }
-    frame_all(&records).ok_or(Error::Full)
+    Ok(records)
 }
 
 /// Writes the file if it would say something else than it does. Whoever calls
@@ -143,18 +148,73 @@ fn bytes_for(state: &State, view: &View) -> Result<Vec<u8>, Error> {
 #[unconfined]
 pub(crate) fn publish(dir: &str, state: &State, view: &View) {
     let path = joined(dir, RULES);
-    let written = match bytes_for(state, view) {
+    let written = match records_for(state, view).and_then(|records| frame_all(&records).ok_or(Error::Full)) {
         Ok(bytes) => {
             let same = match fs::read(path.as_str()) {
                 Ok(there) => there == bytes,
                 Err(_) => false,
             };
-            same || write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), dir, bytes.as_slice()).is_ok()
+            let there = same || write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), dir, bytes.as_slice()).is_ok();
+            if there {
+                write_at(dir, bytes.as_slice());
+            }
+            there
         }
         Err(_) => false,
     };
     if !written {
         let _ = fs::remove_file(path.as_str());
+    }
+}
+
+/// What tells this state of the store and this file of rules from every other:
+/// the snapshot's first record, which is another one in every snapshot, how long
+/// the log behind it is, and a checksum of the rules.
+#[unconfined]
+fn state_of(dir: &str, rules: &[u8]) -> Option<String> {
+    let head = read_first(joined(dir, "store.snap").as_str()).ok()??;
+    let log = fs::metadata(joined(dir, "store.log").as_str()).ok()?.len();
+    Some(format!("{:08x} {} {:08x}\n", crc32c(head.as_slice()), log, crc32c(rules)))
+}
+
+/// Writes down which state the rules are from. Whoever calls this holds the
+/// store's lock. It isn't forced to the disk: if it is lost, or an old one is
+/// there after a power cut, the hooks read the store instead.
+#[unconfined]
+fn write_at(dir: &str, rules: &[u8]) {
+    let path = joined(dir, AT);
+    let Some(text) = state_of(dir, rules) else {
+        let _ = fs::remove_file(path.as_str());
+        return;
+    };
+    if fs::read_to_string(path.as_str()).is_ok_and(|there| there == text) {
+        return;
+    }
+    let scratch = scratch_name(path.as_str());
+    let done = fs::write(scratch.as_str(), text.as_bytes()).is_ok() && fs::rename(scratch.as_str(), path.as_str()).is_ok();
+    if !done {
+        let _ = fs::remove_file(path.as_str());
+    }
+}
+
+/// After a new snapshot of the same records: the rules are the same, and the
+/// state that they are from has another mark.
+#[unconfined]
+pub(crate) fn still_holds(dir: &str) {
+    match fs::read(joined(dir, RULES).as_str()) {
+        Ok(rules) => write_at(dir, rules.as_slice()),
+        Err(_) => {}
+    }
+}
+
+/// Whether the file of rules is from the store as it stands. It isn't if a
+/// writer was stopped between a commit and the file, is there right now, or is an
+/// older Moult.
+#[unconfined]
+fn is_of_now(dir: &str) -> bool {
+    match (fs::read_to_string(joined(dir, AT).as_str()), fs::read(joined(dir, RULES).as_str())) {
+        (Ok(at), Ok(rules)) => state_of(dir, rules.as_slice()).is_some_and(|now| now == at),
+        _ => false,
     }
 }
 
@@ -193,6 +253,8 @@ pub struct Rules {
     /// Somebody found the store damaged. Permissions are left out then, because
     /// one of them may have been taken back in what can't be read.
     pub damaged: bool,
+    /// The store has changed since and can't be read just now.
+    pub behind: bool,
 }
 
 /// Reads the file. It is an error if there is none, or if any of it is wrong.
@@ -208,13 +270,16 @@ pub fn read_rules(dir: &str) -> Result<Rules, Error> {
         Stopped::Corrupt => return Err(Error::NotRead),
         Stopped::TooLong => return Err(Error::NotRead),
     }
-    let damaged = fs::metadata(joined(dir, DAMAGED).as_str()).is_ok();
+    rules_in(&log.records, fs::metadata(joined(dir, DAMAGED).as_str()).is_ok())
+}
+
+fn rules_in(records: &Vec<Vec<u8>>, damaged: bool) -> Result<Rules, Error> {
     let mut notes: Vec<Note> = Vec::new();
     let mut states: Vec<Note> = Vec::new();
     let mut first = true;
-    for bytes in log.records.iter() {
+    for bytes in records.iter() {
         if first {
-            if *bytes != beginning(log.records.len().saturating_sub(1)) {
+            if *bytes != beginning(records.len().saturating_sub(1)) {
                 return Err(Error::NotRead);
             }
             first = false;
@@ -233,7 +298,32 @@ pub fn read_rules(dir: &str) -> Result<Rules, Error> {
             notes.push(note);
         }
     }
-    if first { Err(Error::NotRead) } else { Ok(Rules { notes, states, damaged }) }
+    if first { Err(Error::NotRead) } else { Ok(Rules { notes, states, damaged, behind: false }) }
+}
+
+/// The rules as the store has them now. The file is enough if it is from the
+/// store as it stands, and then nothing is opened and nobody waited for.
+/// Otherwise the store is read, and the file written anew. If that can't be done
+/// either, the file is all there is, and `behind` says so.
+#[unconfined]
+pub fn rules_now(dir: &str) -> Result<Rules, Error> {
+    // Looked at before the file is read, so that a file that is changed in
+    // between is a newer one.
+    if fs::metadata(joined(dir, DAMAGED).as_str()).is_ok() || is_of_now(dir) {
+        return read_rules(dir);
+    }
+    match Notes::open(dir) {
+        Ok(mut notes) => {
+            let _ = notes.republish();
+            return rules_in(&records_for(notes.store.state(), &notes.view)?, false);
+        }
+        Err(Error::Busy) => {}
+        // This leaves word if the store is damaged.
+        Err(_) => drop(Notes::open_anyway(dir)),
+    }
+    let mut rules = read_rules(dir)?;
+    rules.behind = !rules.damaged;
+    Ok(rules)
 }
 
 /// What a session was last told of the user's records, and when.
@@ -242,7 +332,11 @@ pub struct Seen {
     pub session: String,
     pub project: String,
     pub at: u64,
-    pub ids: Vec<u64>,
+    /// The records whose words it was given: their ids, each with a mark of
+    /// what it said.
+    pub told: Vec<(u64, u32)>,
+    /// Those that didn't fit, so that it was given no more than their ids.
+    pub named: Vec<(u64, u32)>,
 }
 
 /// The file of a session. Its name is a hash, because a session's name may be
@@ -267,7 +361,8 @@ fn write_mark(dir: &str, path: &str, text: &str) -> Result<(), Error> {
     write_atomically(path, scratch_name(path).as_str(), folder.as_str(), text.as_bytes()).map_err(io_error)
 }
 
-/// Three lines (session, project, time) and then the ids, one on each.
+/// Three lines (session, project, time) and then one for each record: its id and
+/// the mark of its words, and a `-` if only the id was given.
 #[unconfined]
 pub fn mark_seen(dir: &str, seen: &Seen) -> Result<(), Error> {
     let mut out = String::from(seen.session.as_str());
@@ -276,9 +371,11 @@ pub fn mark_seen(dir: &str, seen: &Seen) -> Result<(), Error> {
     out.push_str("\n");
     out.push_str(decimal(seen.at).as_str());
     out.push_str("\n");
-    for &id in seen.ids.iter() {
-        out.push_str(decimal(id).as_str());
-        out.push_str("\n");
+    for &(id, mark) in seen.told.iter() {
+        out.push_str(format!("{} {:08x}\n", id, mark).as_str());
+    }
+    for &(id, mark) in seen.named.iter() {
+        out.push_str(format!("{} {:08x} -\n", id, mark).as_str());
     }
     write_mark(dir, mark_file(dir, seen.session.as_str(), ".told").as_str(), out.as_str())
 }
@@ -288,11 +385,20 @@ fn read_seen(text: &str) -> Option<Seen> {
     let session = String::from(lines.next()?);
     let project = String::from(lines.next()?);
     let at = lines.next()?.parse::<u64>().ok()?;
-    let mut ids: Vec<u64> = Vec::new();
+    let mut told: Vec<(u64, u32)> = Vec::new();
+    let mut named: Vec<(u64, u32)> = Vec::new();
+    // A line of an older Moult has only the id, and then it isn't known what the
+    // record said, so the session is told once more.
     for line in lines {
-        ids.push(line.parse::<u64>().ok()?);
+        let (line, whole) = match line.strip_suffix(" -") {
+            Some(line) => (line, false),
+            None => (line, true),
+        };
+        let (id, mark) = line.split_once(' ')?;
+        let record = (id.parse::<u64>().ok()?, u32::from_str_radix(mark, 16).ok()?);
+        if whole { told.push(record) } else { named.push(record) }
     }
-    Some(Seen { session, project, at, ids })
+    Some(Seen { session, project, at, told, named })
 }
 
 /// What this session was last told, if anything.

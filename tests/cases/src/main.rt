@@ -7,6 +7,7 @@
 #![targets("x86_64-linux")]
 
 mod carry_cases;
+mod codex_cases;
 mod core_cases;
 mod damage_cases;
 mod forget_cases;
@@ -92,6 +93,7 @@ fn main() -> u8 {
     review_cases::all(&mut t, base.as_str());
     trial_cases::all(&mut t, base.as_str());
     now_cases::all(&mut t, base.as_str());
+    codex_cases::all(&mut t, base.as_str());
     if t.failed.is_empty() {
         println!("\nPASS: {} cases", t.passes);
         0

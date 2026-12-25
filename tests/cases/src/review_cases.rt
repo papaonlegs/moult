@@ -138,7 +138,7 @@ fn purging(t: &mut Tally, base: &str) -> Result<(), Error> {
     // Everything but the text that is damaged can be saved.
     let to = path(dir, "-saved");
     let _ = fs::remove_dir_all(to.as_str());
-    let notes = Notes::open_anyway(dir)?;
+    let mut notes = Notes::open_anyway(dir)?;
     let saved = notes.salvage(to.as_str()).is_ok();
     let whole = match Notes::open(to.as_str()) {
         Ok(mut notes) => notes.heads().len() == 2 && notes.summary().is_ok() && notes.remember(note(Kind::Fact, "Moss."), TIME + 9 * DAY).is_ok(),
@@ -210,7 +210,7 @@ fn publishing(t: &mut Tally, base: &str) -> Result<(), Error> {
     let _ = fs::create_dir_all(path(dir, "/rules.new/x").as_str());
     notes.change(moult_store::Act::Withdraw, Trust::User, "user", id, TIME + 1)?;
     let start = hook_start(dir, "quiet-heron", "", TIME + 1);
-    t.check(!has(start.as_str(), "move the kettle") && has(start.as_str(), "MOULT"), "control: a rule that no longer holds isn't shown if the hooks' file can't be written, and they say so");
+    t.check(!start.is_empty() && !has(start.as_str(), "move the kettle") && !has(start.as_str(), "MOULT"), "a rule that no longer holds isn't shown if the hooks' file can't be written, because they read the store then");
     Ok(())
 }
 
@@ -510,7 +510,7 @@ fn third_look(t: &mut Tally, base: &str) -> Result<(), Error> {
         None => {}
     }
     let _ = fs::write(path(dir, "/store.log").as_str(), bytes.as_slice());
-    let notes = Notes::open_anyway(dir)?;
+    let mut notes = Notes::open_anyway(dir)?;
     t.check(notes.is_damaged() && text_of(&notes, 1).starts_with("Painted"), "control: what can be read of the store is from before the purges");
     let to = path(dir, "-saved");
     let _ = fs::remove_dir_all(to.as_str());
@@ -603,7 +603,7 @@ fn third_look(t: &mut Tally, base: &str) -> Result<(), Error> {
     let store = path(dir.as_str(), "/store");
     let store = store.as_str();
     let backup = path(dir.as_str(), "/backup");
-    let (notes, _) = archived(store)?;
+    let (mut notes, _) = archived(store)?;
     notes.copy_to(backup.as_str())?;
     drop(notes);
     // The copy's folder is there already, with something in the way of the archive.

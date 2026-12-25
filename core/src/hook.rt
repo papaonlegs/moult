@@ -539,6 +539,15 @@ pub fn hook(notes: &[Note], me: &str, scopes: &[String], now: u64, budget: usize
     String::new()
 }
 
+/// The ids of the user's records whose words `hook` gives. Of the others that
+/// are in reach it names the number at most.
+pub fn shown_at_start(notes: &[Note], me: &str, scopes: &[String], now: u64, budget: usize) -> Vec<u64> {
+    if print(hook_parts(notes, me, scopes, now, budget).as_slice()).len() > HOOK_CAP {
+        return Vec::new();
+    }
+    ids_of(users_choice(notes, me, scopes, now, budget).shown.as_slice())
+}
+
 /// Whether a record is a rule of the user's whose trigger fits a call: every
 /// word of the trigger stands somewhere in it, in capitals or not.
 pub fn fires(note: &Note, call: &str) -> bool {
@@ -560,19 +569,35 @@ pub fn fires(note: &Note, call: &str) -> bool {
     some
 }
 
+/// Which of these records of the user's `news_parts` gives word for word.
+fn news_choice(fresh: &[Note], scopes: &[String], now: u64, budget: usize, why: Label) -> Chosen {
+    let cap = if budget < HOOK_CAP { budget } else { HOOK_CAP };
+    let words = Label::FromUser.text().len().saturating_add(Label::Call.text().len()).saturating_add(why.text().len());
+    let taken = LEFT_OUT_ROOM.saturating_mul(2).saturating_add(words);
+    choose(users_items(fresh, scopes, now).as_slice(), cap.saturating_sub(taken))
+}
+
+/// The ids of the user's records whose words `news` gives.
+pub fn shown_in_news(fresh: &[Note], gone: &[u64], scopes: &[String], now: u64, budget: usize, why: Label) -> Vec<u64> {
+    if news(fresh, gone, scopes, now, budget, why).is_empty() {
+        return Vec::new();
+    }
+    ids_of(news_choice(fresh, scopes, now, budget, why).shown.as_slice())
+}
+
 /// Some records of the user's, word for word, as many as fit whole; a line
-/// that names those that don't; a line with the ids of what no longer holds;
-/// and `why` as the last line.
+/// that names those that don't; a line with the ids of what no longer holds; if
+/// one didn't fit, how to read it; and `why` as the last line.
 pub fn news_parts(fresh: &[Note], gone: &[u64], scopes: &[String], now: u64, budget: usize, why: Label) -> Vec<Part>
     ensures { specs.Each (specs.UsersOwn fresh.now) (specs.words_of result) }
 {
-    let items = users_items(fresh, scopes, now);
-    let cap = if budget < HOOK_CAP { budget } else { HOOK_CAP };
-    let taken = LEFT_OUT_ROOM.saturating_mul(2).saturating_add(Label::FromUser.text().len()).saturating_add(why.text().len());
-    let chosen = choose(items.as_slice(), cap.saturating_sub(taken));
+    let chosen = news_choice(fresh, scopes, now, budget, why);
     let mut out = said_parts(fresh, scopes, now, chosen.shown.as_slice());
     add_ids(&mut out, Label::NotShown, ids_of(chosen.left.as_slice()).as_slice());
     add_ids(&mut out, Label::NoLonger, gone);
+    if !chosen.left.is_empty() {
+        fixed(&mut out, Label::Call);
+    }
     fixed(&mut out, why);
     out
 }

@@ -85,6 +85,12 @@ check "checked says that it is still true, by its key" says "is checked" "$moult
 check "or by its number" says "is checked" "$moult" checked "$("$moult" now pr/mill/7 | grep -o '^#[0-9]*')"
 check "and shows what it vouched for" says "waits for the miller" "$moult" checked pr/mill/7
 check "with a stroke at the end too" says "is checked" "$moult" checked pr/mill/7/
+"$moult" remember --kind status --key pr/shed "Without a stroke." >/dev/null; "$moult" remember --kind status --key pr/shed/ "Another one, with a stroke." >/dev/null
+check "unless something stands under just that" says "Another one, with a stroke." "$moult" checked pr/shed/
+MOULT_SESSION=miller "$moult" remember --kind log "Ground the rye." >/dev/null; log=$("$moult" search rye | grep -o '^#[0-9]*' | head -1)
+"$moult" remember --kind status --key flour/sacks "Waits for the flour." >/dev/null
+"$moult" checked flour/sacks "$log" >/dev/null 2>&1 </dev/null
+check "of several, all are checked or none" says "not checked since" "$moult" now flour/sacks
 "$moult" remember --kind status --key gate/state --scope project:barn "The barn gate is shut." >/dev/null
 "$moult" remember --kind status --key gate/state --scope project:mill "The mill gate is open." >/dev/null
 check "a key of two scopes vouches for neither" bash -c "! '$moult' checked gate/state 2>'$dir/err' && grep -q 'project:barn' '$dir/err' && grep -q 'project:mill' '$dir/err'"

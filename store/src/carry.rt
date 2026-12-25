@@ -4,18 +4,18 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 
-use moult_core::{Cover, Draft, Entry, Head, Origin, Place, Trust, brought, check, known_by, page_cover, page_entry, pieces, read_cover, read_page};
+use moult_core::{Cover, Draft, Entry, Head, Origin, Place, Trust, brought, check, known_by, page_cover, page_entry, page_heading, pieces, read_cover, read_page};
 use moult_core::show::decimal;
-use rattle_crypto::hmac_sha256;
-use rattle_journal::sync_dir;
+use rattle_crypto::{hmac_sha256, sha256};
+use rattle_journal::{scratch_name, sync_dir, write_atomically};
 use rattle_store::{Batch, State, Store, Value, key1};
 
 use crate::archive;
 use crate::{
-    ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, clock_in, head_at, put_check,
-    imports, int, int_in, month_in, patience, put, put_import, private_folder, refusal, schema,
+    ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, Texts, clock_in, head_at, put_check,
+    imports, int, int_in, misfit, month_in, patience, put, put_import, private_folder, refusal, schema,
 };
-use moult_core::{encode_body, encode_head};
+use moult_core::{decode_body, encode_body, encode_head};
 
 /// So many records stand in one file of an export.
 const PAGE: usize = 1000;
@@ -219,7 +219,7 @@ impl Notes {
         if self.live_bytes()?.saturating_add(text.len() as u64) > LIVE_BYTES && !self.has_all(&arrival)? {
             return Err(Error::TooMuch);
         }
-        let kept = self.keep(drafts, Some(&arrival), now)?;
+        let kept = self.keep(drafts, Some(&arrival), None, now)?;
         let added = kept.saved.len() as u64;
         Ok(Brought { added, known: all.saturating_sub(added), gone: kept.gone })
     }
@@ -329,7 +329,7 @@ impl Notes {
 
     /// Writes every record as Markdown into a new folder.
     #[unconfined]
-    pub fn write_export(&self, dir: &str) -> Result<u64, Error> {
+    pub fn write_export(&mut self, dir: &str) -> Result<u64, Error> {
         if !is_free(dir)? {
             return Err(Error::NotEmpty);
         }
@@ -337,8 +337,9 @@ impl Notes {
         if !is_free(unfinished.as_str())? {
             return Err(Error::NotEmpty);
         }
+        let texts = self.settled()?;
         private_folder(unfinished.as_str())?;
-        let notes = match self.write_pages(unfinished.as_str()) {
+        let notes = match self.write_pages(unfinished.as_str(), &texts) {
             Ok(notes) => notes,
             Err(why) => {
                 // Nothing stays of what isn't finished, or the place would be taken for the next try.
@@ -352,22 +353,23 @@ impl Notes {
 
     /// The pages of an export and the page about it, into a folder that is there.
     #[unconfined]
-    fn write_pages(&self, unfinished: &str) -> Result<u64, Error> {
+    fn write_pages(&self, unfinished: &str, texts: &Texts) -> Result<u64, Error> {
         let state = self.store.state();
-        let texts = self.archived_texts()?;
         let disputes = disputes(state)?;
         let mut sources = imports(state)?.into_iter();
         let mut source = sources.next();
+        let mut pages: Vec<String> = Vec::new();
         let mut page = String::new();
         let mut on_page: usize = 0;
-        let mut number: usize = 1;
         for head in self.view.heads.iter() {
             let mut note = self.view.note(state, head)?;
             note.disputed_by = Vec::new();
+            // Also of one in the archive, where it isn't shown.
+            note.checked = self.view.checked.get(&head.id).copied().unwrap_or(0);
             let month = month_in(state, head.id)?.unwrap_or(0);
             if note.body.is_none() && head.place == Place::Archived {
                 note.body = match texts.get(&head.id) {
-                    Some(body) => Some(body.clone()),
+                    Some((_, bytes)) => Some(decode_body(bytes.as_slice()).ok_or(Error::Damaged(head.id))?),
                     None => return Err(Error::Damaged(head.id)),
                 };
             }
@@ -396,14 +398,26 @@ impl Notes {
             page.push_str(page_entry(&entry).as_str());
             on_page = on_page.saturating_add(1);
             if on_page == PAGE {
-                write_new(joined(unfinished, page_name(number).as_str()).as_str(), page.as_str())?;
+                pages.push(page);
                 page = String::new();
                 on_page = 0;
-                number = number.saturating_add(1);
             }
         }
         if on_page > 0 {
-            write_new(joined(unfinished, page_name(number).as_str()).as_str(), page.as_str())?;
+            pages.push(page);
+        }
+        // Every page says which export it belongs to: a mark made of all of them,
+        // so the same notes give the same export.
+        let mut all: Vec<u8> = Vec::new();
+        for page in pages.iter() {
+            all.extend_from_slice(page.as_bytes());
+        }
+        let export = hex(sha256(all.as_slice()).get(..8).unwrap_or(&[]));
+        for (at, page) in pages.iter().enumerate() {
+            let number = at.saturating_add(1);
+            let mut text = page_heading(number, export.as_str());
+            text.push_str(page.as_str());
+            write_new(joined(unfinished, page_name(number).as_str()).as_str(), text.as_str())?;
         }
         let clock = clock_in(state)?;
         let notes = self.view.heads.len() as u64;
@@ -411,7 +425,7 @@ impl Notes {
             Some(next) => if next > 0 { (next as u64).saturating_sub(1) } else { 0 },
             None => 0x7fff_ffff_ffff_ffff,
         };
-        let cover = Cover { notes, last_id, salt: hex(salt(state)?.as_slice()), last: clock.last, jumped: clock.jumped };
+        let cover = Cover { notes, last_id, salt: hex(salt(state)?.as_slice()), last: clock.last, jumped: clock.jumped, export };
         write_new(joined(unfinished, "about.md").as_str(), page_cover(&cover).as_str())?;
         Ok(notes)
     }
@@ -466,8 +480,13 @@ impl Notes {
         let mut last: u64 = 0;
         let mut count: u64 = 0;
         let mut number: usize = 1;
+        let mut heads: Vec<Head> = Vec::new();
+        let mut links: Vec<(u64, u64)> = Vec::new();
         while count < cover.notes {
             let page = fs::read_to_string(joined(from, page_name(number).as_str()).as_str()).map_err(io_error)?;
+            if !cover.export.is_empty() && !page.starts_with(page_heading(number, cover.export.as_str()).trim_end()) {
+                return Err(Error::Mixed(last.saturating_add(1)));
+            }
             number = number.saturating_add(1);
             let Some(entries) = read_page(page.as_str()) else {
                 return Err(Error::BadExport(last));
@@ -496,8 +515,12 @@ impl Notes {
                 head.key = names.number(entry.note.key.as_str());
                 head.to = names.number(entry.note.to.as_str());
                 put(&mut batch, HEADS, id, Value::Bytes(encode_head(&head)))?;
+                heads.push(head);
                 match &entry.note.body {
                     Some(body) => {
+                        for &old in body.replaces.iter() {
+                            links.push((id, old));
+                        }
                         let bytes = encode_body(body);
                         size = size.saturating_add(bytes.len());
                         if entry.month > 0 {
@@ -539,6 +562,9 @@ impl Notes {
         if count != cover.notes {
             return Err(Error::BadExport(last));
         }
+        if let Some(id) = misfit(heads.as_slice(), links.as_slice()) {
+            return Err(Error::Mixed(id));
+        }
         writer.commit(&batch).map_err(refusal)?;
         let last_id = if cover.last_id > 0x7fff_ffff_ffff_ffff { 0x7fff_ffff_ffff_ffff } else { cover.last_id as i64 };
         writer.raise_ids(HEADS, last_id).map_err(refusal)
@@ -552,8 +578,8 @@ impl Notes {
     /// same backup is put back a second time.
     #[unconfined]
     pub fn put_back(from: &str, dir: &str, now: u64) -> Result<Notes, Error> {
-        let backup = Notes::open(from)?;
-        let _ = backup.summary()?;
+        let mut backup = Notes::open(from)?;
+        let first = backup.summary()?.next;
         // The next id of the store that is in the way, as far as it can be read:
         // it may have been put back from this same backup before, and has given
         // ids since that the backup knows nothing of.
@@ -561,6 +587,8 @@ impl Notes {
         let free = is_free(dir)?;
         if !free {
             given = next_there(dir);
+            let unread = given == 0;
+            let mut before: u64 = 0;
             // An earlier restore may have been cut short, so that the store that
             // was here last is one of those that were put aside.
             for entry in fs::read_dir(dir).map_err(io_error)? {
@@ -568,9 +596,20 @@ impl Notes {
                     Some(name) => {
                         if name.starts_with("replaced-") {
                             given = given.max(next_there(joined(dir, name).as_str()));
+                            before = before.saturating_add(1);
                         }
                     }
                     None => {}
+                }
+            }
+            match reserved(dir)? {
+                Some(up_to) => given = given.max(up_to),
+                // An older Moult didn't write down what it skipped. Each time
+                // it was no more than this.
+                None => {
+                    if unread {
+                        given = given.max(first.saturating_add(SKIPPED.saturating_mul(before)));
+                    }
                 }
             }
         }
@@ -583,7 +622,7 @@ impl Notes {
         // Whatever stops it from here on, the copy doesn't stay behind: the
         // backup is still where it was.
         match backup.copy_to(ready.as_str()) {
-            Ok(()) => {}
+            Ok(_) => {}
             Err(why) => {
                 let _ = fs::remove_dir_all(ready.as_str());
                 return Err(why);
@@ -617,6 +656,9 @@ impl Notes {
             if to < 0x7fff_ffff_ffff_ffff {
                 writer.raise_ids(HEADS, to as i64).map_err(refusal)?;
             }
+            // Written down before the store is in place, so that a later restore
+            // knows of it also when it can't read this store any more.
+            reserve(dir, to)?;
         }
         // The log first on the way out and last on the way in: a store without
         // its log is taken for damage, so nobody takes half of one for a whole.
@@ -662,6 +704,35 @@ impl Notes {
         }
         Ok(())
     }
+}
+
+/// In the folder of a store that a restore put there: the number from which on
+/// that store gives ids. The next restore begins far behind it. It stays when the
+/// store itself is moved out of the way.
+const IDS: &str = "store.ids";
+
+/// What stands in that file, or `None` if there is none.
+#[unconfined]
+fn reserved(dir: &str) -> Result<Option<u64>, Error> {
+    match fs::read_to_string(joined(dir, IDS).as_str()) {
+        Ok(text) => match text.strip_suffix("\n").and_then(|digits| digits.parse::<u64>().ok()) {
+            Some(up_to) => Ok(Some(up_to)),
+            None => Err(Error::BadIds),
+        },
+        Err(why) => match why.kind() {
+            io::ErrorKind::NotFound => Ok(None),
+            io::ErrorKind::InvalidData => Err(Error::BadIds),
+            other => Err(Error::Io(other)),
+        },
+    }
+}
+
+#[unconfined]
+fn reserve(dir: &str, up_to: u64) -> Result<(), Error> {
+    let path = joined(dir, IDS);
+    let mut text = decimal(up_to);
+    text.push_str("\n");
+    write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), dir, text.as_bytes()).map_err(io_error)
 }
 
 /// The mark of a folder into which a store is being moved out of the way.
