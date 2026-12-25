@@ -155,6 +155,7 @@ if [ -n "${2:-}" ]; then
     check "control: it gives them" says "nests by" "$moult" search --words sluice
     check "what a purge names doesn't include the vocabulary" says_not "meaning/" "$moult" purge "$("$moult" list --limit 1 | grep -o '^#[0-9]*' | tr -d '#')"
     check "the state says how often what meaning found was read" says "times a note was found by meaning only: 0 shown to an agent, 0 then read" "$moult" status
+    check "and how often what it brought to the front was" says "times a note came into the first five through meaning: 0 shown to an agent, 0 then read" "$moult" status
     "$moult" remember --kind fact "The option --words is for words alone." >/dev/null
     check "after -- an option's name is the query" bash -c "'$moult' search --limit 5 -- --words | grep -q 'is for words alone'"
     check "and it doesn't turn the option on" says "[by meaning]" "$moult" search --limit 5 -- --words

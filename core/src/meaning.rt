@@ -8,6 +8,9 @@ use crate::record::Body;
 /// So many places at the front of a joined list belong to the list by words.
 pub const FIRST: usize = 4;
 
+/// So many results at the front of a list are the ones that are read.
+pub const TOP: usize = 5;
+
 /// So many of the nearest records go into the list by meaning.
 pub const NEAREST: usize = 50;
 
@@ -81,6 +84,24 @@ pub fn join(words: &[u64], meaning: &[u64], limit: usize) -> Vec<u64>
         }
         if out.len() == before {
             return out;
+        }
+    }
+    out
+}
+
+/// The ids that meaning brought to the front: those among the first five of the
+/// list that is shown that aren't among the first five by words. They may well
+/// stand further down in the list by words.
+pub fn raised(words: &[u64], shown: &[u64]) -> Vec<u64>
+    ensures only { specs.Each (specs.Raised words.now shown.now) result }
+    ensures all { (id : _) → specs.Raised words.now shown.now id → specs.In id result }
+{
+    let before = front(words, TOP);
+    let first = front(shown, TOP);
+    let mut out: Vec<u64> = Vec::new();
+    for &id in first.as_slice() {
+        if !named(before.as_slice(), id) {
+            out.push(id);
         }
     }
     out

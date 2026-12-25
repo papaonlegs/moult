@@ -13,9 +13,10 @@
 //!                        was made from, and the row
 //!   lock                 held by whoever changes one of the others
 //!   found                how often a note that only meaning found was shown to
-//!                        an agent, and how often it was then read, each counted
-//!                        once for a note and a server; it has a lock of its own,
-//!                        on the file itself
+//!                        an agent, and how often it was then read; and the same
+//!                        for a note that meaning brought into the first five.
+//!                        Each is counted once for a note and a server. The file
+//!                        has a lock of its own, on itself
 //!
 //! The numbers can always be made again, so nothing depends on them: no copy of
 //! the store has them, and a file that is damaged or for another model or store
@@ -61,8 +62,8 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::time::{Duration, Instant};
 
-use moult_core::{Note, asks_meaning, join, share, to_embed};
-use moult_core::{Finder, NEAREST};
+use moult_core::{Note, asks_meaning, join, raised, share, to_embed};
+use moult_core::{Finder, NEAREST, TOP};
 use rattle_crypto::{hmac_sha256, sha256};
 use rattle_encoder::file::HEAD;
 use rattle_encoder::{Loader, Model, Pooling, Tensors, convert, cosines, pack, to_bytes};
@@ -401,29 +402,46 @@ pub fn left_in(dir: &str, ids: &[u64]) -> Result<(bool, bool), Error> {
     Ok((there, !half && log.stopped == Stopped::Clean))
 }
 
-/// How often a server showed its agent a note that only meaning found, and how
-/// often the agent then read it. A server counts a note once. What isn't there, or isn't two numbers, counts as none.
+/// How often a server showed its agent a note, and how often the agent then
+/// read it. A server counts a note once.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Counts {
+    /// One that has none of the query's words.
+    pub shown: u64,
+    pub read: u64,
+    /// One that stood among the first five, and wouldn't by its words alone.
+    pub raised: u64,
+    pub raised_read: u64,
+}
+
+/// The counts of all servers so far. What isn't there, or isn't two or four
+/// numbers, counts as none.
 #[unconfined]
-pub fn found_so_far(dir: &str) -> (u64, u64) {
+pub fn found_so_far(dir: &str) -> Counts {
     counts_in(fs::read(file(dir, "found").as_str()).unwrap_or(Vec::new()).as_slice())
 }
 
-fn counts_in(bytes: &[u8]) -> (u64, u64) {
-    let text = std::str::from_utf8(bytes).unwrap_or("");
-    match text.trim().split_once(" ") {
-        Some((shown, read)) => match (shown.parse::<u64>(), read.parse::<u64>()) {
-            (Ok(shown), Ok(read)) => (shown, read),
-            _ => (0, 0),
-        },
-        None => (0, 0),
+/// Two numbers are from before the notes that were raised were counted.
+fn counts_in(bytes: &[u8]) -> Counts {
+    let mut found: Vec<u64> = Vec::new();
+    for word in std::str::from_utf8(bytes).unwrap_or("").split_whitespace() {
+        match word.parse::<u64>() {
+            Ok(n) => found.push(n),
+            Err(_) => return Counts { shown: 0, read: 0, raised: 0, raised_read: 0 },
+        }
+    }
+    match found.as_slice() {
+        &[shown, read] => Counts { shown, read, raised: 0, raised_read: 0 },
+        &[shown, read, raised, raised_read] => Counts { shown, read, raised, raised_read },
+        _ => Counts { shown: 0, read: 0, raised: 0, raised_read: 0 },
     }
 }
 
-/// Adds to the two counts, and says whether it could. It waits for nobody but
+/// Adds to the counts, and says whether it could. It waits for nobody but
 /// another that counts, and for that one only a moment: whoever is told no adds
 /// the same the next time. Without a model there is nothing to count.
 #[unconfined]
-pub fn count_found(dir: &str, shown: u64, read: u64) -> bool {
+pub fn count_found(dir: &str, more: &Counts) -> bool {
     if fs::metadata(file(dir, "model").as_str()).is_err() {
         return true;
     }
@@ -441,12 +459,18 @@ pub fn count_found(dir: &str, shown: u64, read: u64) -> bool {
     if counts.read_to_end(&mut bytes).is_err() || counts.seek(SeekFrom::Start(0)).is_err() {
         return false;
     }
-    let (before, known) = counts_in(bytes.as_slice());
-    let mut out = decimal(before.saturating_add(shown));
-    out.push_str(" ");
-    out.push_str(decimal(known.saturating_add(read)).as_str());
+    let before = counts_in(bytes.as_slice());
+    let mut out = decimal(before.shown.saturating_add(more.shown));
+    for n in [
+        before.read.saturating_add(more.read),
+        before.raised.saturating_add(more.raised),
+        before.raised_read.saturating_add(more.raised_read),
+    ] {
+        out.push_str(" ");
+        out.push_str(decimal(n).as_str());
+    }
     out.push_str("\n");
-    // Neither number ever gets shorter, so one write replaces what was there.
+    // No number ever gets shorter, so one write replaces what was there.
     counts.write_all(out.as_bytes()).is_ok() && counts.set_len(out.len() as u64).is_ok()
 }
 
@@ -582,6 +606,8 @@ pub struct Found {
     pub notes: Vec<Note>,
     /// Those of them that don't match the query's words.
     pub meant: Vec<u64>,
+    /// Those among the first five of them that wouldn't be there by words alone.
+    pub raised: Vec<u64>,
     /// Whether other records match its words.
     pub more: bool,
     /// What the user should know about search by meaning, or nothing.
@@ -925,10 +951,10 @@ impl Notes {
             let mut notes = if once { self.search_once(&ask)? } else { self.search(&ask)? };
             let more = notes.len() > limit;
             notes.truncate(limit);
-            return Ok(Found { notes, meant: Vec::new(), more, notice });
+            return Ok(Found { notes, meant: Vec::new(), raised: Vec::new(), more, notice });
         }
         let words = self.by_words(ask, self.view.heads.len(), once)?;
-        let mut out = Found { notes: Vec::new(), meant: Vec::new(), more: false, notice };
+        let mut out = Found { notes: Vec::new(), meant: Vec::new(), raised: Vec::new(), more: false, notice };
         let mut shown: usize = 0;
         for id in join(words.as_slice(), near.as_slice(), ask.limit) {
             let has_words = words.contains(&id);
@@ -947,6 +973,11 @@ impl Notes {
             }
         }
         out.more = shown < words.len();
+        let mut first: Vec<u64> = Vec::new();
+        for note in out.notes.iter().take(TOP) {
+            first.push(note.head.id);
+        }
+        out.raised = raised(words.as_slice(), first.as_slice());
         Ok(out)
     }
 

@@ -6,9 +6,9 @@ use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::time::{Duration, Instant};
 
-use moult_core::{Body, Kind, Origin, Trust, asks_meaning, by_meaning, encode_body, join, share, to_embed};
+use moult_core::{Body, Kind, Origin, Trust, asks_meaning, by_meaning, encode_body, join, raised, share, to_embed};
 use moult_mcp::Moult;
-use moult_store::{Act, Ask, Error, Found, Notes, Published, Standing, found_so_far};
+use moult_store::{Act, Ask, Counts, Error, Found, Notes, Published, Standing};
 use rattle_encoder::{Model, Pooling, Shape, cosines, from_bytes, made_up, pack};
 use rattle_journal::{frame_all, read_log, sync_dir};
 use rattle_store::{Batch, Store, TableDef, Value, column, key1};
@@ -824,6 +824,119 @@ fn held_up(t: &mut Tally, base: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// The counts of what only meaning found: shown, and read.
+#[unconfined]
+fn found_so_far(dir: &str) -> (u64, u64) {
+    let counts = moult_store::found_so_far(dir);
+    (counts.shown, counts.read)
+}
+
+/// Those of what meaning brought into the first five.
+#[unconfined]
+fn raised_so_far(dir: &str) -> (u64, u64) {
+    let counts = moult_store::found_so_far(dir);
+    (counts.raised, counts.raised_read)
+}
+
+fn call(ids: &[u64]) -> String {
+    format!("{{\"ids\":{:?}}}", ids)
+}
+
+/// Notes that meaning brought into the first five, also those that the words
+/// have further down.
+#[unconfined]
+fn brought(t: &mut Tally, base: &str) -> Result<(), Error> {
+    t.check(raised(&[1, 2, 3, 4, 5, 6, 7], &[1, 2, 3, 4, 7, 5]) == vec![7], "one that the words have in the seventh place is raised to the fifth");
+    t.check(raised(&[1, 2, 3, 4, 5, 6], &[1, 2, 3, 4, 9, 5]) == vec![9], "so is one that they don't have");
+    t.check(raised(&[1, 2, 3, 4, 5, 6], &[1, 2, 3, 4, 5, 9]).is_empty(), "one in the sixth place isn't, and neither is one that has its place by words");
+    t.check(raised(&[1, 2], &[1, 2, 8, 9, 7, 6]) == vec![8, 9, 7], "with few by words there can be several");
+    t.check(raised(&[1, 2, 3], &[]).is_empty() && raised(&[], &[4]) == vec![4], "nothing is raised in an empty list, and all is over an empty one");
+
+    let (dir, mut notes) = stocked(base, "meaning-brought")?;
+    let dir = dir.as_str();
+    for n in 0..8u64 {
+        notes.remember(note(Kind::Fact, format!("The kettle number {} stands on shelf {}.", n, n.wrapping_mul(7) % 5).as_str()), TIME)?;
+    }
+    notes.update_meaning()?;
+    // The first question for which a note with the word comes up from below.
+    let mut query = String::new();
+    let mut up: u64 = 0;
+    for more in ["", " harbor", " cellar", " winch", " shelf", " lantern", " boat", " copper", " mill"] {
+        let asked = format!("kettle{}", more);
+        let by_words = notes.search(&Ask::new(asked.as_str(), 50))?;
+        let mut before: Vec<u64> = Vec::new();
+        for note in by_words.iter() {
+            before.push(note.head.id);
+        }
+        let found = notes.find(&Ask::new(asked.as_str(), 10), false)?;
+        let mut want: Vec<u64> = Vec::new();
+        for id in ids(&found).iter().take(5) {
+            if !before.iter().take(5).any(|other| other == id) {
+                want.push(*id);
+            }
+        }
+        t.check(found.raised == want, "a search names those of its first five that the words alone wouldn't have there");
+        for id in want.iter() {
+            if before.contains(id) && query.is_empty() {
+                query = asked.clone();
+                up = *id;
+            }
+        }
+    }
+    t.check(!query.is_empty(), "control: for one question such a note has a word of it, and isn't marked");
+    let Some(mut peer) = Peer::open(Moult::new(dir, Some(String::from("quiet-heron")), None)) else {
+        t.check(false, "the server can be made");
+        return Ok(());
+    };
+    peer.call("moult_get", call(&[up]).as_str());
+    let answer = peer.call("moult_search", format!("{{\"query\":\"{}\"}}", query).as_str());
+    let line = answer.lines().find(|line| line.starts_with(format!("#{} ", up).as_str())).unwrap_or("").to_string();
+    let shown = notes.find(&Ask::new(query.as_str(), 10), false)?.raised.len() as u64;
+    t.check(!line.is_empty() && !has(line.as_str(), "meaning"), "the answer shows it as any other");
+    t.check(shown > 0 && raised_so_far(dir) == (shown, 0), "but it is counted as brought to the front, and not as read before");
+    let meant = found_so_far(dir);
+    peer.call("moult_get", call(&[up]).as_str());
+    peer.call("moult_get", call(&[up]).as_str());
+    t.check(raised_so_far(dir) == (shown, 1) && found_so_far(dir) == meant, "read later it counts once, and only there");
+    peer.call("moult_search", format!("{{\"query\":\"{}\"}}", query).as_str());
+    t.check(raised_so_far(dir) == (shown, 1), "shown again it doesn't count again");
+    peer.call("moult_search", format!("{{\"query\":\"{}\",\"words\":true}}", query).as_str());
+    t.check(raised_so_far(dir) == (shown, 1), "nor does anything in a search by words");
+
+    let Some(mut other) = Peer::open(Moult::new(dir, Some(String::from("amber-otter")), None)) else {
+        t.check(false, "the server can be made");
+        return Ok(());
+    };
+    let brief = other.call("moult_context", format!("{{\"task\":\"{}\"}}", query).as_str());
+    t.check(has(brief.as_str(), format!("\n#{} ", up).as_str()) && raised_so_far(dir) == (shown.saturating_mul(2), 1), "a briefing counts them too");
+    other.call("moult_get", call(&[up]).as_str());
+    t.check(raised_so_far(dir) == (shown.saturating_mul(2), 2), "and they are read from there");
+
+    // In the briefing of a third the same notes are news, and there without a search.
+    let news = Moult::new(dir, Some(String::from("birch-wren")), None);
+    let looked = moult_store::mark_look(dir, "birch-wren", 0);
+    let Some(mut third) = Peer::open(news) else {
+        t.check(false, "the server can be made");
+        return Ok(());
+    };
+    let brief = third.call("moult_context", format!("{{\"task\":\"{}\",\"budget\":10000}}", query).as_str());
+    t.check(looked.is_ok() && has(brief.as_str(), format!("\n#{} ", up).as_str()) && has(brief.as_str(), "hits 0/0.") && raised_so_far(dir) == (shown.saturating_mul(2), 2), "one that a briefing has as news isn't counted");
+
+    let counts = path(dir, "/meaning/found");
+    let _ = fs::write(counts.as_str(), b"12 3\n");
+    t.check(moult_store::found_so_far(dir) == (Counts { shown: 12, read: 3, raised: 0, raised_read: 0 }), "a file from before has two counts, and the new ones are 0");
+    let Some(mut fourth) = Peer::open(Moult::new(dir, Some(String::from("cedar-finch")), None)) else {
+        t.check(false, "the server can be made");
+        return Ok(());
+    };
+    fourth.call("moult_search", format!("{{\"query\":\"{}\"}}", query).as_str());
+    let now = moult_store::found_so_far(dir);
+    t.check(now.shown >= 12 && now.read == 3 && now.raised == shown, "and goes on with four");
+    notes.remove_meaning()?;
+    t.check(moult_store::found_so_far(dir) == (Counts { shown: 0, read: 0, raised: 0, raised_read: 0 }), "taking the model away takes them all");
+    Ok(())
+}
+
 /// What agents were shown and read, for whoever decides about the model.
 #[unconfined]
 fn counted(t: &mut Tally, base: &str) -> Result<(), Error> {
@@ -872,14 +985,14 @@ fn counted(t: &mut Tally, base: &str) -> Result<(), Error> {
     peer.call("moult_get", "{\"ids\":[6]}");
     t.check(found_so_far(dir) == (6, 2), "and the next call adds what is missing");
     let mut right = true;
-    for bytes in ["", "x", "1", "9 9 9", "-1 4", "99999999999999999999999 1"] {
+    for bytes in ["", "x", "1", "9 9 9", "-1 4", "99999999999999999999999 1", "1 2 3", "1 2 3 x", "1 2 3 4 5"] {
         let _ = fs::write(counts.as_str(), bytes.as_bytes());
         right = right && found_so_far(dir) == (0, 0);
     }
-    t.check(right, "a file that isn't two counts counts as none");
+    t.check(right, "a file that isn't two or four counts counts as none");
     let three = found.meant.get(2).copied().unwrap_or(0);
     let answer = peer.call("moult_get", format!("{{\"ids\":[{}]}}", three).as_str());
-    t.check(has(answer.as_str(), format!("#{} ", three).as_str()) && fs::read(counts.as_str()).is_ok_and(|now| now == b"0 1\n"), "and is written anew");
+    t.check(has(answer.as_str(), format!("#{} ", three).as_str()) && fs::read(counts.as_str()).is_ok_and(|now| now == b"0 1 0 1\n"), "and is written anew");
     let _ = fs::remove_file(counts.as_str());
     let _ = fs::create_dir_all(counts.as_str());
     let answer = other.call("moult_search", "{\"query\":\"kettle\",\"limit\":9}");
@@ -1418,6 +1531,8 @@ pub fn all(t: &mut Tally, base: &str) {
     let done = held_short(t, base);
     told(t, done);
     let done = held_up(t, base);
+    told(t, done);
+    let done = brought(t, base);
     told(t, done);
     let done = counted(t, base);
     told(t, done);

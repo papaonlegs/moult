@@ -830,3 +830,15 @@ Joined words meaning limit list =
     × Each (Either words meaning) list
     × (Once words → Once list)
     × StartsWith (front limit (front 4 words)) list
+
+-- `raised words shown` promises that its ids are those, all of them and no others, that are
+-- among the first five that are shown, and not among the first five by words.
+abbrev pub Raised : (words shown : List ℕ) → ℕ → Type 0
+Raised words shown id = In id (front 5 shown) × ¬ In id (front 5 words)
+
+-- What holds after each id: `left` are those of the first five that it hasn't looked at.
+abbrev pub RaisedSoFar : (words shown out left : List ℕ) → Type 0
+RaisedSoFar words shown out left =
+    Each (Raised words shown) out
+    × ((id : ℕ) → In id left → In id (front 5 shown))
+    × ((id : ℕ) → Raised words shown id → In id out ⊎ In id left)

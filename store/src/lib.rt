@@ -25,7 +25,7 @@ mod rules;
 pub use carry::{Brought, LIVE_BYTES, Source};
 pub use damage::{Replayed, Salvaged};
 pub use hooks::{hook_compact, hook_prompt, hook_start, hook_tool, scopes_of};
-pub use meaning::{Found, Published, Standing, Updated, count_found, found_so_far};
+pub use meaning::{Counts, Found, Published, Standing, Updated, count_found, found_so_far};
 pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, read_rules, seen};
 
 use std::collections::BTreeMap;

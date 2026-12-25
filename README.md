@@ -121,10 +121,12 @@ models that we tried helped. So it is optional, and nothing depends on it.
   the store's format is the same. It doesn't know of the numbers, so it finishes a
   purge without taking them out of `meaning/`. The mark keeps them from being
   used, but they are in the file until they are taken out as above.
-- `moult status` says how many times a note that only meaning found was shown to
-  an agent, and how many times the agent then read it with `moult_get`. Each
-  server counts a note once, so one that two sessions were shown counts twice.
-  That is for you, to see whether the model is of any use here.
+- `moult status` has two counts, each of how many times a note was shown to an
+  agent and how many times the agent then read it with `moult_get`. The first is
+  of notes that share no word with the query. The second is of notes that stood
+  among the first five results and wouldn't by words alone: judge the model by
+  this one, because most notes that meaning brings to the front do share a word.
+  Each server counts a note once, so one that two sessions were shown counts twice.
 - Of texts by others, at most every fifth note that meaning finds is one.
 - A model or numbers that are damaged cost one line of notice; the words answer.
 

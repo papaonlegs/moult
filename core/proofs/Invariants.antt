@@ -7,11 +7,11 @@ from Rattle.moult_core.crate.given {𝓁} use
     decide-decide-given, decide-find-given, forget-covered-given, forget-forget-given,
     forget-plan-given, head-current-given, brief-add_class-given, brief-fill-given, frame-longest-given, frame-push_fence-given, hook-add_ids-given, hook-said_parts-given, show-lines-given, moves-with_change-given, head-knowledge-given,
     head-obligations-given, decide-has-given, moves-sign-given,
-    meaning-named-given, meaning-front-given, meaning-take_turn-given, meaning-join-given
+    meaning-named-given, meaning-front-given, meaning-take_turn-given, meaning-join-given, meaning-raised-given
 from Prim.Native.Nat use ℕ
 from Rattle.moult_core.specs use
     Allowed, Each, Lasting, Matched, Spared, covered, current, find, fits, knowledge, leaves, misses, obligations,
-    of_class, pick, plan, copies, runs, tick, In, LineOf, Paired, UsersOwn, words_of, KeyHolder, Signable, Those, holds, made, front, Joined
+    of_class, pick, plan, copies, runs, tick, In, LineOf, Paired, UsersOwn, words_of, KeyHolder, Signable, Those, holds, made, front, Joined, RaisedSoFar
 from Rattle.moult_core.types use draft-Note as Note, head-Head as Head
 from std.Logic use ◌⊎◌
 from std.Bool use true
@@ -192,4 +192,10 @@ meaning-take_turn = record {
 abbrev pub meaning-join : meaning-join-given
 meaning-join = record {
   loop-out = λ now. Joined now.args.words.now now.args.meaning.now now.args.limit now.out;
+}
+
+-- What is raised so far, and which of the first five are left to look at.
+abbrev pub meaning-raised : meaning-raised-given
+meaning-raised = record {
+  loop-id = λ now. RaisedSoFar now.args.words.now now.args.shown.now now.out now.id-iterator;
 }

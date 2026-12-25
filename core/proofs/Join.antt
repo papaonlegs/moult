@@ -1,8 +1,9 @@
 -- The front of a list, and what the list by words alone promises when it is the whole answer.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.moult_core.crate.proofs.Lists use each-push, each-weaken
-from Rattle.moult_core.specs use Each, Either, Grew, In, Joined, Once, StartsWith, front
+from Rattle.moult_core.crate.proofs.Budget use in-left
+from Rattle.moult_core.crate.proofs.Lists use each-push, each-weaken, in-last
+from Rattle.moult_core.specs use Each, Either, Grew, In, Joined, Once, Raised, RaisedSoFar, StartsWith, front
 from native.List use length, lengths
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -155,3 +156,43 @@ joined-turn words meaning ids before after limit long known is way so_far =
   where
     fits : (list : List ℕ) (id : ℕ) → long < limit → long ≡ length list → length (list ++ [ id ]) ≤ limit
     fits list id room is = omega lengths
+
+-- ---- What meaning brought to the front
+
+-- An id that isn't among the first five by words is added.
+pub raised-push : (words shown out next left rest : List ℕ) (id : ℕ)
+    → left ≡ id ∷ rest
+    → ¬ In id (front 5 words)
+    → next ≡ out ++ [ id ]
+    → RaisedSoFar words shown out left
+    → RaisedSoFar words shown next rest
+raised-push words shown out next left rest id step fresh grew so_far =
+    let (only, within, all) = so_far in
+    subst (λ list. RaisedSoFar words shown list rest) (sym grew)
+      (each-push (Raised words shown) out id only (within id (subst (In id) (sym step) (inl refl)), fresh),
+       (λ x later. within x (subst (In x) (sym step) (inr later))),
+       (λ x here. elim (all x here) [
+          | inl there ↦ inl (in-left x out [ id ] there)
+          | inr waits ↦ elim (subst (In x) step waits) [
+              | inl same ↦ inl (subst (λ y. In y (out ++ [ id ])) same (in-last out id))
+              | inr later ↦ inr later
+            ]
+        ]))
+
+-- One that is among them is passed over.
+pub raised-skip : (words shown out left rest : List ℕ) (id : ℕ)
+    → left ≡ id ∷ rest
+    → In id (front 5 words)
+    → RaisedSoFar words shown out left
+    → RaisedSoFar words shown out rest
+raised-skip words shown out left rest id step known so_far =
+    let (only, within, all) = so_far in
+    (only,
+     (λ x later. within x (subst (In x) (sym step) (inr later))),
+     (λ x here. elim (all x here) [
+        | inl there ↦ inl there
+        | inr waits ↦ elim (subst (In x) step waits) [
+            | inl same ↦ absurd (here.1 (subst (λ y. In y (front 5 words)) same known))
+            | inr later ↦ inr later
+          ]
+      ]))

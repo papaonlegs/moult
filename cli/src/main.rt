@@ -883,16 +883,22 @@ an older one opens the store as before, but doesn't know of the numbers that are
 They are not used, but they stay in the file until a search that uses the model, or `moult meaning update`, takes them out.\n\
 `moult meaning update` makes the numbers of the notes.\n";
 
-/// How often what only meaning found was of use, for whoever decides whether to
-/// keep the model.
+/// How often what meaning found was of use, for whoever decides whether to keep
+/// the model.
 #[unconfined]
 fn use_of_it(dir: &str) -> String {
-    let (shown, read) = found_so_far(dir);
-    let mut out = String::from("times a note was found by meaning only: ");
-    out.push_str(decimal(shown).as_str());
-    out.push_str(" shown to an agent, ");
-    out.push_str(decimal(read).as_str());
-    out.push_str(" then read");
+    let counts = found_so_far(dir);
+    let mut out = String::new();
+    for (what, shown, read) in [
+        ("times a note was found by meaning only: ", counts.shown, counts.read),
+        ("\ntimes a note came into the first five through meaning: ", counts.raised, counts.raised_read),
+    ] {
+        out.push_str(what);
+        out.push_str(decimal(shown).as_str());
+        out.push_str(" shown to an agent, ");
+        out.push_str(decimal(read).as_str());
+        out.push_str(" then read");
+    }
     out
 }
 

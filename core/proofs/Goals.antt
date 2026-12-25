@@ -8,7 +8,7 @@ from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
 from Rattle.moult_core.crate.proofs.Budget use in-left
 from Rattle.moult_core.crate.proofs.Join use
     front-end, front-from, front-full, front-once, front-starts, front-step, joined-first,
-    joined-turn
+    joined-turn, raised-push, raised-skip
 from Rattle.moult_core.crate.proofs.Leaving use
     covered-end, covered-here, covered-past, leaves-unseen, left-spared, left-unseen, plan-free,
     spared-same, spared-then
@@ -21,7 +21,7 @@ from Rattle.moult_core.crate.proofs.Moves use
 from Rattle.moult_core.crate.proofs.Who use find-end, find-here, find-in, find-past
 from Rattle.moult_core.crate.proofs.Views use current-stands
 from Rattle.moult_core.specs use
-    Allowed, Each, Either, Grew, In, KeyHolder, Kept, KeptButOrigin, Lasting, Matched, Once, One, Signable, Spared, Stands,
+    Allowed, Each, Either, Grew, In, KeyHolder, Kept, KeptButOrigin, Lasting, Matched, Once, One, RaisedSoFar, Signable, Spared, Stands,
     StartsWith, Those, Unprotected, current, front, holds, is_current, is_knowledge, is_obligation, knowledge, leaves, made, moved,
     obligations, plan, retired, shut, signed
 from Rattle.moult_core.types use Archived, Here, Purged, head-Head as Head
@@ -565,3 +565,25 @@ meaning-join-loop-out-preserved known =
           | inr way ↦ inr way.out-is
         ])
         known.loop-out.invariant)
+
+pub meaning-raised-loop-id-preserved : needs.meaning-raised-loop-id-preserved-goal {𝓁}
+meaning-raised-loop-id-preserved known =
+    let words = known.args.words.now in
+    let shown = known.args.shown.now in
+    let before = known.as_slice-2.ensures.value ∙ known.front-before.ensures.value in
+    let step = rw known.in-Some.is at known.next.ensures.value.lower in
+    elim known.if-not-named.branch [
+      | inl way ↦
+          raised-push words shown known.loop-id.out known.if-not-named.out known.loop-id.id-iterator
+            known.borrow-next.new known.in-Some.field-0.now step
+            (λ here. known.named.ensures.not_there way.if-not-named.is
+              (subst (In known.in-Some.field-0.now) (sym before) here))
+            (way.out-is ∙ way.push.ensures.value) known.loop-id.invariant
+      | inr way ↦
+          subst (λ list. RaisedSoFar words shown list known.borrow-next.new) (sym way.out-is)
+            (raised-skip words shown known.loop-id.out known.loop-id.id-iterator known.borrow-next.new
+              known.in-Some.field-0.now step
+              (subst (In known.in-Some.field-0.now) before
+                (known.named.ensures.there way.if-not-named.is))
+              known.loop-id.invariant)
+    ]
