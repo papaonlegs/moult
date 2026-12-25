@@ -596,6 +596,7 @@ fn third_look(t: &mut Tally, base: &str) -> Result<(), Error> {
         }
     }
     t.check(between == 1 && anywhere(half.as_str(), "Written after the backup."), "it gets a folder of its own, and the old one keeps its notes");
+    t.check(fs::metadata(path(half.as_str(), "/moving-out").as_str()).is_err(), "and the old folder's mark is gone, so no later restore takes it for an unfinished move");
 
     // A restore that can't make its copy leaves none.
     let dir = fresh(base, "review-nocopy");

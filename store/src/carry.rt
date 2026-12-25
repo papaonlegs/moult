@@ -687,6 +687,13 @@ fn half_moved(dir: &str) -> Result<Option<String>, Error> {
                     // in here, and moving it in would write over the old log.
                     if moved || !has("store.log") {
                         marked = Some(there);
+                    } else {
+                        // Its mark is of no use any more, and would be in the
+                        // way: if the restore that comes now is stopped too,
+                        // two folders would be marked, and the newer store's
+                        // parts could go into this one.
+                        let _ = fs::remove_file(joined(there.as_str(), MOVING).as_str());
+                        let _ = sync_dir(there.as_str());
                     }
                 } else if moved && has("store.log") && !has("store.snap") && !has("archive") {
                     found = Some(there);
