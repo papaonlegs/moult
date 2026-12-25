@@ -59,6 +59,9 @@ pub struct Note {
     /// Since when the paragraph that it was made of is no longer in its file,
     /// or 0. Never of a record with the user's trust.
     pub gone: u64,
+    /// When somebody last said that it still holds, or 0 if nobody did since it
+    /// was recorded. Only of a current record.
+    pub checked: u64,
 }
 
 fn takes_key(kind: Kind) -> bool {

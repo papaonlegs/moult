@@ -13,6 +13,7 @@ mod forget_cases;
 mod hook_cases;
 mod hostile_cases;
 mod mcp_cases;
+mod now_cases;
 mod red_cases;
 mod review_cases;
 mod store_cases;
@@ -90,6 +91,7 @@ fn main() -> u8 {
     red_cases::all(&mut t, base.as_str());
     review_cases::all(&mut t, base.as_str());
     trial_cases::all(&mut t, base.as_str());
+    now_cases::all(&mut t, base.as_str());
     if t.failed.is_empty() {
         println!("\nPASS: {} cases", t.passes);
         0

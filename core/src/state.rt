@@ -1,0 +1,130 @@
+//! What is true now: how long a note may be believed without a new look, who
+//! may say that it still holds, and the board of current state by key.
+
+use crate::decide::{Why, find, may_change};
+use crate::draft::Note;
+use crate::forget::old;
+use crate::frame::push_framed;
+use crate::head::{Head, Writer, is_current, is_here, is_lore};
+use crate::record::Kind;
+use crate::show::{full, keyed_line, push_safe};
+
+/// A status may be out of date a day after somebody last looked.
+pub const STATUS_HOLDS: u64 = 86400;
+/// A fact or a pointer after 30 days.
+pub const LORE_HOLDS: u64 = 2592000;
+
+/// Up to so many notes a board gives whole, and of more a line for each.
+const WHOLE: usize = 3;
+
+/// How many seconds after the last look a note of this kind may be out of date,
+/// or 0 if only a new note ends it.
+pub fn holds_for(kind: Kind) -> u64
+    ensures { result ≡ specs.holds_for kind }
+{
+    match kind {
+        Kind::Rule => 0,
+        Kind::Permission => 0,
+        Kind::Promise => 0,
+        Kind::Question => 0,
+        Kind::Correction => 0,
+        Kind::Decision => 0,
+        Kind::Fact => LORE_HOLDS,
+        Kind::Pointer => LORE_HOLDS,
+        Kind::Status => STATUS_HOLDS,
+        Kind::Log => 0,
+        Kind::Summary => 0,
+    }
+}
+
+/// When somebody last looked: when it was recorded, or checked after that.
+pub fn last_look(recorded: u64, checked: u64) -> u64
+    ensures { result ≡ specs.larger recorded checked }
+{
+    if recorded < checked { checked } else { recorded }
+}
+
+/// Whether a current record is past the time for which its kind is believed.
+pub fn is_stale(head: &Head, checked: u64, now: u64) -> bool
+    ensures { result ≡ specs.is_stale head.now checked now }
+{
+    let limit = holds_for(head.kind);
+    if limit == 0 {
+        return false;
+    }
+    if !is_current(head) {
+        return false;
+    }
+    old(last_look(head.recorded, checked), limit, now)
+}
+
+/// Whether this writer may say that a record still holds: whoever may replace
+/// it. It has to be current, and something that can be looked up.
+pub fn may_check(writer: Writer, heads: &[Head], id: u64) -> Result<(), Why> {
+    let head = match find(heads, id) {
+        Some(head) => head,
+        None => return Err(Why::NoSuchId(id)),
+    };
+    if !is_lore(head.kind) {
+        return Err(Why::NotCheckable(id));
+    }
+    if head.replaced_by != 0 {
+        return Err(Why::Replaced { id: id, by: head.replaced_by });
+    }
+    if !is_here(head.place) {
+        return Err(Why::NotHere(id));
+    }
+    if !may_change(writer, &head) {
+        return Err(Why::NotYours(id));
+    }
+    Ok(())
+}
+
+/// Whether a key is this one or lies below it. Keys are names between strokes,
+/// so `pr/1` is above `pr/1/review` and has nothing to do with `pr/19`. Every
+/// key is below the empty one.
+pub fn is_under(key: &str, above: &str) -> bool {
+    let above = above.strip_suffix("/").unwrap_or(above);
+    if above.is_empty() {
+        return true;
+    }
+    match key.strip_prefix(above) {
+        Some(rest) => rest.is_empty() || rest.starts_with("/"),
+        None => false,
+    }
+}
+
+/// How these keys begin, each once.
+pub fn beginnings(keys: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for key in keys.iter() {
+        let first = String::from(key.as_str().split('/').next().unwrap_or(""));
+        if !first.is_empty() && !out.contains(&first) {
+            out.push(first);
+        }
+    }
+    out
+}
+
+/// The board: a few notes whole, or many with a line for each.
+pub fn board(notes: &[Note], now: u64) -> String {
+    let mut out = String::new();
+    for note in notes.iter() {
+        let text = if notes.len() <= WHOLE { full(note, now) } else { keyed_line(note, now) };
+        out.push_str(text.as_str());
+    }
+    out
+}
+
+/// What to say if nothing is on the board under a key.
+pub fn no_state(keys: &[String]) -> String {
+    let mut out = String::from("Nothing stands under this key now.");
+    let begin = beginnings(keys);
+    if !begin.is_empty() {
+        out.push_str(" Keys begin with:\n");
+        let mut inside = String::new();
+        push_safe(&mut inside, begin.join(" ").as_str(), false);
+        push_framed(&mut out, inside.as_str());
+    }
+    out
+}

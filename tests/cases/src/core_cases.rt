@@ -300,6 +300,7 @@ fn shown() -> Note {
         body: Some(some_body()),
         disputed_by: Vec::new(),
         gone: 0,
+        checked: 0,
     }
 }
 

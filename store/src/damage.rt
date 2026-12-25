@@ -118,6 +118,7 @@ fn waiting(draft: &Draft) -> Vec<u8> {
         body: Some(draft.body.clone()),
         disputed_by: Vec::new(),
         gone: 0,
+        checked: 0,
     };
     let entry = Entry { note, disputes: draft.body.disputes.clone(), month: 0, file: String::new(), mark: String::new(), gone: 0 };
     page_entry(&entry).as_bytes().to_vec()
@@ -437,6 +438,7 @@ impl Notes {
                     body: Some(body),
                     disputed_by: Vec::new(),
                     gone: 0,
+                    checked: 0,
                 };
                 notes.push_str(page_entry(&Entry { note, disputes: Vec::new(), month: 0, file: String::new(), mark: String::new(), gone: 0 }).as_str());
                 count = count.saturating_add(1);

@@ -81,7 +81,7 @@ fn read_note(bytes: &[u8]) -> Option<Note> {
     let to = take_text(&mut from)?;
     let body = take_part(&mut from)?;
     let body = if body.is_empty() { None } else { Some(decode_body(body.as_slice())?) };
-    Some(Note { head, author, scope, key: String::new(), to, body, disputed_by: Vec::new(), gone: 0 })
+    Some(Note { head, author, scope, key: String::new(), to, body, disputed_by: Vec::new(), gone: 0, checked: 0 })
 }
 
 /// How the file begins: its form and how many records follow, so that one that

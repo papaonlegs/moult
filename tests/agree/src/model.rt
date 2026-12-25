@@ -43,6 +43,8 @@ pub struct Rec {
     pub piece: String,
     /// Since when the file no longer has it, or 0.
     pub gone: u64,
+    /// When somebody last said that it still holds, or 0.
+    pub checked: u64,
 }
 
 /// Who asks.
@@ -478,6 +480,7 @@ impl Model {
             heading: String::new(),
             piece: String::new(),
             gone: 0,
+            checked: 0,
         });
         self.next = id.saturating_add(1);
         self.ever = self.ever.max(id);
@@ -534,6 +537,38 @@ impl Model {
         let at = self.place(id);
         match self.recs.get_mut(at) {
             Some(rec) => rec.closed_at = now.max(1),
+            None => {}
+        }
+        self.tick(now);
+        Ok(())
+    }
+
+    /// Somebody looked, and it still holds.
+    pub fn check(&mut self, who: &Who, id: u64, now: u64) -> Result<(), No> {
+        let mut why: Vec<Why> = Vec::new();
+        match self.rec(id) {
+            None => why.push(Why::NoSuchId(id)),
+            Some(rec) => {
+                if rec.kind != Kind::Status && rec.kind != Kind::Fact && rec.kind != Kind::Pointer && rec.kind != Kind::Decision {
+                    why.push(Why::NotCheckable(id));
+                }
+                if rec.replaced_by != 0 {
+                    why.push(Why::Replaced { id, by: rec.replaced_by });
+                }
+                if rec.place != Place::Here {
+                    why.push(Why::NotHere(id));
+                }
+                if !self.may_change(who, rec) {
+                    why.push(Why::NotYours(id));
+                }
+            }
+        }
+        if !why.is_empty() {
+            return Err(No::Denied(why));
+        }
+        let at = self.place(id);
+        match self.recs.get_mut(at) {
+            Some(rec) => rec.checked = now,
             None => {}
         }
         self.tick(now);

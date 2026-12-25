@@ -103,6 +103,7 @@ fn label(step: &Step) -> &'static str {
             Act::Close => "close",
             Act::Withdraw => "withdraw",
             Act::Restore => "restore",
+            Act::Check => "check",
         },
         Step::Forget(_) => "forget",
         Step::Archive(_, _) => "archive",
@@ -152,6 +153,7 @@ fn id_for(dice: &mut Dice, model: &Model, act: Act) -> u64 {
             Act::Close => model::stays_open(rec.kind) && rec.closed_at == 0 && rec.replaced_by == 0,
             Act::Restore => rec.place == Place::Archived,
             Act::Withdraw => false,
+            Act::Check => (rec.kind == Kind::Status || rec.kind == Kind::Fact || rec.kind == Kind::Pointer) && rec.replaced_by == 0 && rec.place == Place::Here,
         };
         if fits {
             fit.push(rec.id);
@@ -471,9 +473,10 @@ fn any_step(dice: &mut Dice, model: &Model, now: u64, serial: &mut u64, kept: bo
         }
         Step::Notes(drafts)
     } else if roll < 52 {
-        let act = match dice.below(3) {
+        let act = match dice.below(4) {
             0 => Act::Close,
             1 => Act::Withdraw,
+            2 => Act::Check,
             _ => Act::Restore,
         };
         let id = id_for(dice, model, act);
@@ -644,6 +647,7 @@ fn act(notes: &mut Notes, model: &mut Model, step: &Step, now: u64) -> Verdict {
                 Act::Close => model.close(who, *id, now),
                 Act::Withdraw => model.withdraw(who, *id, now),
                 Act::Restore => model.restore(who, *id, now),
+                Act::Check => model.check(who, *id, now),
             };
             verdict(got, done(want))
         }
@@ -792,6 +796,24 @@ fn search_differs(model: &Model, notes: &mut Notes, dice: &mut Dice) -> Result<O
         }
         late = gone;
     }
+    // States come before logs, up to three of them.
+    let mut early: u32 = 0;
+    let mut log = false;
+    for &id in got.iter() {
+        match model.rec(id) {
+            Some(rec) => {
+                if rec.kind == Kind::Log && since_gone(rec) == 0 {
+                    log = true;
+                } else if is_state(rec) && !ask.archived {
+                    if log && early < 3 {
+                        return Ok(Some(format!("a search for {} gives {:?}, where the state #{} comes after a log", word, got, id)));
+                    }
+                    early = early.saturating_add(1);
+                }
+            }
+            None => {}
+        }
+    }
     ask.limit = (dice.below(4) as usize).saturating_add(1);
     let mut few: Vec<u64> = Vec::new();
     for note in notes.search(&ask)?.iter() {
@@ -800,6 +822,45 @@ fn search_differs(model: &Model, notes: &mut Notes, dice: &mut Dice) -> Result<O
     got.truncate(ask.limit);
     if few != got {
         return Ok(Some(format!("the first {} hits for {} are {:?}, and among all hits they are {:?}", ask.limit, word, few, got)));
+    }
+    Ok(None)
+}
+
+fn holds_now(rec: &Rec) -> bool {
+    rec.place == Place::Here && rec.replaced_by == 0 && !(model::stays_open(rec.kind) && rec.closed_at != 0)
+}
+
+/// Whether a record is the present state of something.
+fn is_state(rec: &Rec) -> bool {
+    holds_now(rec) && rec.kind == Kind::Status && !rec.key.is_empty() && !rec.imported && rec.trust != Trust::Outside
+}
+
+/// Compares what stands under a key, or under all of them.
+#[unconfined]
+fn boards(model: &Model, notes: &Notes, dice: &mut Dice) -> Result<Option<String>, Error> {
+    let mut key = String::new();
+    if dice.chance(60) {
+        match model.rec(dice.below(model.next.saturating_add(1))) {
+            Some(rec) => key = rec.key.clone(),
+            None => {}
+        }
+    }
+    let mut want: Vec<(String, u64)> = Vec::new();
+    for rec in model.recs.iter() {
+        let mut above = key.clone();
+        above.push_str("/");
+        let under = key.is_empty() || rec.key == key || rec.key.as_str().starts_with(above.as_str());
+        if holds_now(rec) && !rec.key.is_empty() && since_gone(rec) == 0 && under {
+            want.push((rec.key.clone(), rec.id));
+        }
+    }
+    want.sort();
+    let mut got: Vec<(String, u64)> = Vec::new();
+    for note in notes.board(key.as_str(), &[])? {
+        got.push((note.key.clone(), note.head.id));
+    }
+    if got != want {
+        return Ok(Some(format!("under the key {:?} stand {:?} in the store and {:?} in the model", key, got, want)));
     }
     Ok(None)
 }
@@ -835,9 +896,16 @@ fn looked(model: &Model, notes: &mut Notes, dir: &str, now: u64, dice: &mut Dice
         if note.disputed_by != disputed {
             return Ok(Some(format!("#{} is disputed by {:?} in the store and by {:?} in the model", rec.id, note.disputed_by, disputed)));
         }
+        if note.checked != (if holds_now(rec) { rec.checked } else { 0 }) {
+            return Ok(Some(format!("#{} was checked at {} in the store and at {} in the model", rec.id, note.checked, rec.checked)));
+        }
         if note.gone != since_gone(rec) {
             return Ok(Some(format!("#{} is gone from its file since {} in the store and since {} in the model", rec.id, note.gone, since_gone(rec))));
         }
+    }
+    match boards(model, notes, dice)? {
+        Some(why) => return Ok(Some(why)),
+        None => {}
     }
     if notes.get(model.next)?.is_some() {
         return Ok(Some(format!("the store has a note #{} that was never written", model.next)));

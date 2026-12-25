@@ -725,6 +725,33 @@ abbrev pub gist_in : Option Body → List ℕ
 gist_in none = []
 gist_in (some body) = body.gist
 
+-- Where a record says that it comes from, or nothing if its text is gone.
+abbrev pub source_in : Option Body → List ℕ
+source_in none = []
+source_in (some body) = body.source
+
+-- How many seconds after the last look a note of this kind may be out of date. 0 is never: only a
+-- new note ends it.
+abbrev pub holds_for : Kind → ℕ
+holds_for Rule = 0
+holds_for Permission = 0
+holds_for Promise = 0
+holds_for Question = 0
+holds_for Correction = 0
+holds_for Decision = 0
+holds_for Fact = 2592000
+holds_for Pointer = 2592000
+holds_for Status = 86400
+holds_for Log = 0
+holds_for Summary = 0
+
+-- A current record that nobody has recorded or checked within the time for which its kind is
+-- believed.
+abbrev pub is_stale : Head → (checked now : ℕ) → Bool
+is_stale head checked now =
+    not (eqb (holds_for head.kind) 0)
+    && (is_current head && old (larger head.recorded checked) (holds_for head.kind) now)
+
 -- A time to end at is set and has come.
 abbrev pub is_past : (until now : ℕ) → Bool
 is_past until now = not (eqb until 0) && leb until now
@@ -736,7 +763,8 @@ is_expired (some body) now = is_past body.until now
 
 -- A line holds what the record holds: its head (with the id, the kind, the trust, the time it was
 -- recorded and where it came from), its author and its gist. And it says whether the record's
--- time is over, and since when it is gone from its file.
+-- time is over, since when it is gone from its file, where it comes from, when it was last checked,
+-- and whether it may be out of date for that.
 abbrev pub LineOf : Note → (now : ℕ) → Line → Type 0
 LineOf note now line =
     (line.head ≡ note.head)
@@ -744,6 +772,9 @@ LineOf note now line =
     × (line.gist ≡ gist_in note.body)
     × (line.expired ≡ is_expired note.body now)
     × (line.gone ≡ note.gone)
+    × (line.source ≡ source_in note.body)
+    × (line.checked ≡ note.checked)
+    × (line.stale ≡ is_stale note.head note.checked now)
 
 -- ---- What a hook prints
 --

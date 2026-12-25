@@ -154,6 +154,7 @@ pub fn page_entry(entry: &Entry) -> String {
     m.number("replaced_by", head.replaced_by);
     m.number("replaced_at", head.replaced_at);
     m.number("closed_at", head.closed_at);
+    m.number("checked", entry.note.checked);
     m.text("place", place_name(head.place));
     m.number("month", entry.month);
     m.flag("open", head.open);
@@ -422,6 +423,7 @@ fn entry_at<'a>(line: &str, rest: &'a str) -> Option<(Entry, &'a str)> {
                 body,
                 disputed_by: Vec::new(),
                 gone: 0,
+                checked: number_at(&json, "checked")?,
             },
             disputes: numbers_at(&json, "disputes")?,
             month: number_at(&json, "month")?,

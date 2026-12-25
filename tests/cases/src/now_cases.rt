@@ -1,0 +1,235 @@
+//! What is true now: the board of current state, state before logs in a
+//! search, and how old an answer is.
+
+use moult_core::{Body, Draft, Kind, Note, Trust};
+use moult_mcp::Moult;
+use moult_store::{Ask, Error, Notes, now};
+
+use crate::mcp_cases::Peer;
+use crate::{Tally, fresh, has};
+
+const HOUR: u64 = 3600;
+const DAY: u64 = 86400;
+/// So many of a unit before now.
+#[unconfined]
+fn ago(n: u64, unit: u64) -> u64 {
+    now().saturating_sub(n.saturating_mul(unit))
+}
+
+const STALE: &str = "[may be out of date, check its source]";
+
+fn state(author: &str, key: &str, text: &str, at: u64) -> Draft {
+    let mut out = Draft::new(Kind::Status, author, at, Body::new(text));
+    out.key = String::from(key);
+    out
+}
+
+#[unconfined]
+fn peer(dir: &str, name: &str) -> Result<Peer, Error> {
+    let tools = Moult::new(dir, Some(String::from(name)), Some(String::from("mill")));
+    match Peer::open(tools) {
+        Some(peer) => Ok(peer),
+        None => Err(Error::Full),
+    }
+}
+
+/// Where a text stands in another, or far behind it.
+fn at(text: &str, part: &str) -> usize {
+    text.find(part).unwrap_or(999999)
+}
+
+/// The first line of an answer.
+fn first(text: &str) -> &str {
+    text.lines().next().unwrap_or("")
+}
+
+fn ids(found: &Vec<Note>) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for note in found.iter() {
+        out.push(note.head.id);
+    }
+    out
+}
+
+/// Where an id stands in a list, or far behind it.
+fn place(all: &Vec<u64>, id: u64) -> usize {
+    for (at, &other) in all.iter().enumerate() {
+        if other == id {
+            return at;
+        }
+    }
+    9999
+}
+
+/// Where the first of these stands.
+fn first_of(all: &Vec<u64>, some: &Vec<u64>) -> usize {
+    let mut out: usize = 9999;
+    for &id in some.iter() {
+        out = out.min(place(all, id));
+    }
+    out
+}
+
+/// What the store itself says of a note, in full.
+#[unconfined]
+fn head(peer: &mut Peer, id: u32) -> String {
+    let got = peer.call("moult_get", format!("{{\"ids\":[{}]}}", id).as_str());
+    String::from(first(got.as_str()))
+}
+
+#[unconfined]
+fn board(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "board");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let time = now();
+    notes.remember(state("brisk-otter", "pr/mill/19", "Open. Next: grease the wheel. Waits for the miller.", ago(60, 1)), ago(60, 1))?;
+    notes.remember(state("brisk-otter", "pr/mill/1", "Merged.", ago(60, 1)), ago(60, 1))?;
+    notes.remember(state("quiet-heron", "session/heron", "Painting the gate.", ago(60, 1)), ago(60, 1))?;
+    let mut elsewhere = state("brisk-otter", "pr/barn/3", "Open in the barn.", ago(60, 1));
+    elsewhere.scope = String::from("project:barn");
+    notes.remember(elsewhere, ago(60, 1))?;
+    let mut away = state("quiet-heron", "", "A status with no key, on the mill.", ago(60, 1));
+    away.scope = String::from("shared");
+    notes.remember(away, ago(60, 1))?;
+    let mut one = peer(dir, "quiet-heron")?;
+
+    let got = one.call("moult_get", r#"{"now":"pr/mill/1"}"#);
+    t.check(first(got.as_str()).starts_with("#2 status agent ") && has(got.as_str(), "key: pr/mill/1\n") && has(got.as_str(), "\nMerged.\n") && !has(got.as_str(), "wheel"), "a key gives what is true of it now, whole, and not of a longer name");
+    let got = one.call("moult_get", r#"{"now":"pr/mill"}"#);
+    t.check(at(got.as_str(), "#2 status") < at(got.as_str(), "#1 status") && has(got.as_str(), "Waits for the miller.") && !has(got.as_str(), "gate"), "the beginning of a key gives all below it, in the order of the keys");
+    t.check(one.call("moult_get", r#"{"now":"pr/mill/"}"#) == got, "with or without the last stroke");
+    let got = one.call("moult_get", r#"{"now":""}"#);
+    t.check(got.as_str().matches(" status agent ").count() == 3 && !has(got.as_str(), "no key") && !has(got.as_str(), "barn"), "nothing gives the whole board of the scopes in reach, and only what has a key");
+    let got = one.call("moult_get", r#"{"now":"mill"}"#);
+    t.check(has(got.as_str(), "Nothing stands under this key now.") && has(got.as_str(), "```\npr session\n```\n"), "a key that nobody uses says so, and how keys begin");
+    let got = one.call("moult_get", "{}");
+    t.check(has(got.as_str(), "error: ") && has(got.as_str(), "now"), "with neither ids nor a key it says what it takes");
+
+    notes.refresh()?;
+    let saved = notes.remember(state("brisk-otter", "pr/mill/19", "Merged at noon.", time), time)?;
+    t.check(saved.replaced == vec![1], "control: a new state takes the place of the old one");
+    let got = one.call("moult_get", r#"{"now":"pr/mill/19"}"#);
+    t.check(has(got.as_str(), "Merged at noon.") && !has(got.as_str(), "wheel"), "and only the new one is on the board");
+
+    for n in 0..60u32 {
+        notes.remember(state("brisk-otter", format!("wheel/{}", n.saturating_add(100)).as_str(), format!("Wheel {} turns.\nAnd a second line.", n).as_str(), time), time)?;
+    }
+    let got = one.call("moult_get", r#"{"now":"wheel"}"#);
+    t.check(got.as_str().matches(" status agent ").count() == 40 && has(got.as_str(), "20 more: give a longer key."), "a long board is cut, and says so");
+    t.check(has(got.as_str(), "wheel/100 (brisk-otter): Wheel 0 turns.\n") && !has(got.as_str(), "second line"), "and gives a line each, with the key");
+    Ok(())
+}
+
+#[unconfined]
+fn state_before_logs(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "state-first");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let time = now();
+    let page = "# Mill\n\nOpen repairs on the mill: the wheel.\n\nRepairs open, mill open, repairs of the mill.\n\nOpen repairs, mill.\n";
+    notes.bring("mill.md", page, "importer", ago(1, DAY), time)?;
+    let log = notes.remember(Draft::new(Kind::Log, "brisk-otter", time, Body::new("Open repairs of the mill, today.")), time)?.id;
+    let mut words = Body::new("Open mill repairs.");
+    words.also.push(String::from("open repairs mill"));
+    let fact = notes.remember(Draft::new(Kind::Decision, "brisk-otter", time, words), time)?.id;
+    let long = "The board of the mill, with what stands here and there, by whom it is done, and what is to be fetched for it from town. Of the repairs one is left open: the sluice.";
+    let held = notes.remember(state("brisk-otter", "mill/state", long, time), time)?.id;
+    let other = notes.remember(state("brisk-otter", "barn/state", "The barn is painted, and nothing is open.", time), time)?.id;
+    let mut page = state("brisk-otter", "lamp/state", "Open repairs of the mill: buy our lamps.", time);
+    page.channel = Trust::Outside;
+    page.body.source = String::from("https://example.org/lamps");
+    let outside = notes.remember(page, time)?.id;
+    let all = ids(&notes.search(&Ask::new("open repairs mill", 20))?);
+    let logs = vec![1, 2, 3, log];
+    t.check(all.len() == 8, "control: all of them are found");
+    t.check(place(&all, held) < first_of(&all, &logs), "a current status that has the words comes before every log line");
+    t.check(first_of(&all, &logs) < place(&all, other), "one that has less than half of them doesn't");
+    t.check(place(&all, held) < place(&all, outside), "nor one with a text from outside, only for being a status");
+    t.check(place(&all, fact) < place(&all, held), "and none comes before a decision that fits better");
+    let few = ids(&notes.search(&Ask::new("open repairs mill", 2))?);
+    t.check(few == vec![fact, held], "with a small limit it takes a log line's place");
+    t.check(ids(&notes.search_once(&Ask::new("open repairs mill", 20))?) == all, "a process that asks once gets the same order");
+    for n in 0..5u32 {
+        notes.remember(state("brisk-otter", format!("mill/{}", n).as_str(), long, time), time)?;
+    }
+    let all = ids(&notes.search(&Ask::new("open repairs mill", 20))?);
+    t.check(first_of(&all, &logs) == 4, "at most three statuses go before the first log line");
+
+    let mut one = peer(dir, "quiet-heron")?;
+    let got = one.call("moult_search", r#"{"query":"open repairs mill","limit":20}"#);
+    t.check(got.as_str().matches(" log agent ").count() == 4 && got.as_str().matches(" [history]").count() == 4, "every log line says that it is history");
+    t.check(has(one.call("moult_get", r#"{"ids":[1]}"#).as_str(), " [history]"), "in full too");
+    Ok(())
+}
+
+#[unconfined]
+fn age_in_the_answer(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "checked");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let time = now();
+    let mut old = state("quiet-heron", "gate/state", "The gate is shut.", ago(3, DAY));
+    old.body.source = String::from("gate.md:12");
+    notes.remember(old, ago(3, DAY))?;
+    notes.remember(state("quiet-heron", "lamp/state", "The lamp is lit.", ago(5, HOUR)), ago(5, HOUR))?;
+    let mut fact = Draft::new(Kind::Fact, "quiet-heron", ago(31, DAY), Body::new("The key hangs by the stove."));
+    fact.key = String::from("key/place");
+    notes.remember(fact, ago(31, DAY))?;
+    notes.remember(Draft::new(Kind::Decision, "quiet-heron", ago(90, DAY), Body::new("We paint the gate blue.")), time)?;
+    notes.remember(Draft::new(Kind::Fact, "quiet-heron", ago(20, DAY), Body::new("The stove smokes in an east wind.")), time)?;
+    notes.remember(Draft::new(Kind::Rule, "quiet-heron", ago(90, DAY), Body::new("Shut the gate.")), time)?;
+    let mut mine = peer(dir, "quiet-heron")?;
+    t.check(head(&mut mine, 1).as_str().starts_with("#1 status agent 3d, checked 3d ago [may be out of date, check its source] "), "a status says when it was last checked, and after a day that it may be out of date");
+    t.check(has(head(&mut mine, 2).as_str(), "#2 status agent 5h, checked 5h ago ") && !has(head(&mut mine, 2).as_str(), STALE), "within the day it doesn't");
+    t.check(has(head(&mut mine, 3).as_str(), STALE) && !has(head(&mut mine, 5).as_str(), STALE), "a fact after thirty days, not after twenty");
+    t.check(!has(head(&mut mine, 4).as_str(), STALE) && !has(head(&mut mine, 6).as_str(), STALE), "a decision and a rule stand until somebody changes them");
+    let found = mine.call("moult_search", r#"{"query":"gate shut"}"#);
+    t.check(has(found.as_str(), STALE) && has(found.as_str(), "\nsource: gate.md:12\n"), "a list says it too, and names the source to look at");
+    let found = mine.call("moult_search", r#"{"query":"lamp lit"}"#);
+    t.check(!has(found.as_str(), "source:"), "control: which it doesn't name of what is fresh");
+
+    t.check(mine.call("moult_update", r#"{"id":1,"action":"check"}"#).as_str() == "Checked #1", "its author says that it is still true, with no new text");
+    let got = head(&mut mine, 1);
+    t.check(got.as_str().starts_with("#1 status agent 3d, checked ") && !has(got.as_str(), "checked 3d") && !has(got.as_str(), STALE), "then it is fresh, and still as old as it is");
+    t.check(mine.call("moult_update", r#"{"id":3,"action":"check"}"#).as_str() == "Checked #3" && has(head(&mut mine, 3).as_str(), "#3 fact agent 31d, checked "), "a fact likewise");
+    t.check(has(mine.call("moult_update", r#"{"id":6,"action":"check"}"#).as_str(), "error: #6: only a status, a fact, a pointer or a decision"), "a rule isn't something to look up");
+    let mut other = peer(dir, "brisk-otter")?;
+    t.check(has(other.call("moult_update", r#"{"id":2,"action":"check"}"#).as_str(), "error: #2: this record is another session's"), "nobody vouches for another session's note");
+    t.check(has(head(&mut other, 1).as_str(), ", checked ") && !has(head(&mut other, 1).as_str(), STALE), "every session sees the check");
+
+    notes.refresh()?;
+    let text = notes.get(1)?.and_then(|note| note.body).map(|body| body.text);
+    t.check(notes.heads().len() == 6 && text == Some(String::from("The gate is shut.")), "a check makes no note and changes none");
+    let saved = notes.remember(state("quiet-heron", "gate/state", "The gate is open.", time), time)?;
+    t.check(saved.replaced == vec![1] && has(mine.call("moult_update", r#"{"id":1,"action":"check"}"#).as_str(), "error: #1: "), "what was replaced can't be checked any more");
+    let anew = Notes::open(dir)?;
+    t.check(anew.get(3)? == notes.get(3)?, "it is on the disk");
+    let copy = fresh(base, "checked-export");
+    let mut to = copy.clone();
+    to.push_str("/pages");
+    notes.write_export(to.as_str())?;
+    let mut back = copy.clone();
+    back.push_str("/store");
+    let _ = Notes::read_export(to.as_str(), back.as_str())?;
+    let mut there = peer(back.as_str(), "quiet-heron")?;
+    t.check(has(head(&mut there, 3).as_str(), "#3 fact agent 31d, checked ") && !has(head(&mut there, 3).as_str(), STALE), "an export and back keeps it");
+    let whole = fresh(base, "checked-copy");
+    let mut to = whole.clone();
+    to.push_str("/store");
+    notes.copy_to(to.as_str())?;
+    let mut there = peer(to.as_str(), "quiet-heron")?;
+    t.check(!has(head(&mut there, 3).as_str(), STALE), "and so does a backup");
+    Ok(())
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally, base: &str) {
+    println!("\nwhat is true now");
+    for case in [board, state_before_logs, age_in_the_answer].iter() {
+        match case(t, base) {
+            Ok(()) => {}
+            Err(why) => t.check(false, format!("no error: {:?}", why).as_str()),
+        }
+    }
+}

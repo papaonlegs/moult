@@ -77,6 +77,12 @@ check "and nothing found is said too" says "no note matches" "$moult" search zep
 check "--help after a command gives the help" bash -c "'$moult' remember --help 2>/dev/null | grep -q 'moult remember --kind K TEXT'"
 check "and so does -h" bash -c "'$moult' search -h 2>/dev/null | grep -q 'moult search QUERY'"
 check "but not as a text after --" bash -c "'$moult' remember --kind log -- --help | grep -q '^#'"
+"$moult" remember --kind status --key pr/mill/7 --source mill.md "Open, waits for the miller." >/dev/null
+check "now gives what stands under a key" says "Open, waits for the miller." "$moult" now pr/mill
+check "and says how keys begin if nothing does" says "pr" "$moult" now barn
+check "checked says that it is still true, by its key" says "is checked" "$moult" checked pr/mill/7
+check "or by its number" says "is checked" "$moult" checked "$("$moult" now pr/mill/7 | grep -o '^#[0-9]*')"
+check "and refuses a key that nobody has" bash -c "! '$moult' checked pr/mill/8 2>/dev/null"
 check "a refused note says only why" bash -c "! '$moult' rule 'Knock.' --key gate 2>&1 </dev/null | grep -q 'stored as reported'"
 check "status names what was written as the user" says "Pushing to main" "$moult" status
 check "a hook gives the user's words" says "Pushing to main" "$moult" hook start

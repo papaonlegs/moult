@@ -32,6 +32,8 @@ pub enum Why {
     KindDiffers(u64),
     /// A current record of the scope holds the key, and the writer may not replace it.
     KeyHeld(u64),
+    /// Only what can be looked up is checked again.
+    NotCheckable(u64),
     /// Only a promise or a question is closed.
     NotClosable(u64),
     AlreadyClosed(u64),
@@ -63,6 +65,7 @@ impl Why {
             Why::TrustLower(_) => "this record is trusted more than what would replace it",
             Why::KindDiffers(_) => "a rule or a permission is replaced only by one of its own kind, unless the user does it",
             Why::KeyHeld(_) => "a current record holds this key, and it can't be replaced by this writer; file a dispute instead",
+            Why::NotCheckable(_) => "only a status, a fact, a pointer or a decision can be checked again",
             Why::NotClosable(_) => "only a promise or a question is closed",
             Why::AlreadyClosed(_) => "this record is closed already",
             Why::NeedsUser(_) => "only the user may do this",
@@ -90,6 +93,7 @@ impl Why {
             Why::TrustLower(id) => id,
             Why::KindDiffers(id) => id,
             Why::KeyHeld(id) => id,
+            Why::NotCheckable(id) => id,
             Why::NotClosable(id) => id,
             Why::AlreadyClosed(id) => id,
             Why::NeedsUser(id) => id,

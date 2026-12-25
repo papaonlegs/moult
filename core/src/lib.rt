@@ -26,6 +26,7 @@ pub mod record;
 pub mod secret;
 pub mod seek;
 pub mod show;
+pub mod state;
 
 pub use bring::{Piece, brought, known_by, pieces};
 pub use brief::{CLASSES, CONTEXT_LEAST, Chosen, Class, IDS_NAMED, Item, choose, class_of, context, counts_line};
@@ -48,8 +49,9 @@ pub use record::{
     REMOVED, Refusal, USER, gist_of, without,
 };
 pub use secret::{clean, cleaned};
-pub use seek::{Among, Finder, poor_fit};
+pub use seek::{Among, Finder, fit, poor_fit, state_first};
 pub use show::{Line, age, full, is_expired, is_past, line, lines, safe};
+pub use state::{LORE_HOLDS, STATUS_HOLDS, beginnings, board, holds_for, is_stale, is_under, last_look, may_check, no_state};
 
 /// The number a store carries to say how its records are laid out.
 pub const FORMAT: u64 = 2;

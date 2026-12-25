@@ -136,24 +136,40 @@ fn words_in(words: &Vec<String>, found: &Vec<Term>) -> u64 {
     n
 }
 
-/// What to say of the notes that a search gave if none of them has every word
-/// that was searched for: how many words those are, and how many the best has.
-/// It has no full stop. Empty if one has them all, or if there are no notes.
-pub fn poor_fit(query: &str, notes: &[Note]) -> String {
+/// The different words that a search with this query looks for.
+fn words_of(query: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     for want in wants(query) {
         if want.required && !words.contains(&want.text) {
             words.push(want.text);
         }
     }
-    let all = words.len() as u64;
+    words
+}
+
+fn had_by(words: &Vec<String>, note: &Note) -> u64 {
     let only = Some(words.clone());
+    match &note.body {
+        Some(body) => words_in(words, &record_terms(body, note.key.as_str(), note.head.trust.is_outside(), &only)),
+        None => 0,
+    }
+}
+
+/// How many different words of a query a note has, and how many there are.
+pub fn fit(query: &str, note: &Note) -> (u64, u64) {
+    let words = words_of(query);
+    (had_by(&words, note), words.len() as u64)
+}
+
+/// What to say of the notes that a search gave if none of them has every word
+/// that was searched for: how many words those are, and how many the best has.
+/// It has no full stop. Empty if one has them all, or if there are no notes.
+pub fn poor_fit(query: &str, notes: &[Note]) -> String {
+    let words = words_of(query);
+    let all = words.len() as u64;
     let mut best: u64 = 0;
     for note in notes.iter() {
-        let has = match &note.body {
-            Some(body) => words_in(&words, &record_terms(body, note.key.as_str(), note.head.trust.is_outside(), &only)),
-            None => 0,
-        };
+        let has = had_by(&words, note);
         if has > best {
             best = has;
         }
@@ -165,6 +181,27 @@ pub fn poor_fit(query: &str, notes: &[Note]) -> String {
         out.push_str(" words searched for; the best has ");
         out.push_str(decimal(best).as_str());
     }
+    out
+}
+
+/// The hits with the states put before the first log among them, at most
+/// `limit`. A hit is an id and whether it is a log. What stands before every
+/// log already keeps its place, and without a log nothing changes.
+pub fn state_first(states: &[u64], hits: &[(u64, bool)], limit: usize) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for &(id, is_log) in hits.iter() {
+        if is_log {
+            for &state in states.iter() {
+                if !out.contains(&state) {
+                    out.push(state);
+                }
+            }
+        }
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out.truncate(limit);
     out
 }
 

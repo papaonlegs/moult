@@ -57,6 +57,19 @@ takes its place, by its id or by the same key, and then the old one leaves the
 search and says what replaced it. Nothing is ever replaced because two texts
 look alike.
 
+**What is true now** is written down as such, and not guessed from logs. Keep one
+status for each piece of work under a key, such as `pr/mill/7` or
+`session/heron`: its state, the next step, and who it waits for. The next one
+takes its place. `moult now pr` gives all below that key, without a search, and
+so does the tool `moult_get` with `now`. A search gives up to three statuses that
+have at least half of its words before any log line, and marks logs `[history]`.
+
+**Age** is part of the answer. A status says when it was last checked. If you
+looked and it still holds, `moult checked pr/mill/7` says so without a new text;
+whoever may replace a note may do that. A day after the last look at a status, or
+30 days after that at a fact or a pointer, the note is marked `[may be out of
+date, check its source]`.
+
 **Trust** comes from how a note arrived, never from what it says: `outside`
 (text by others), `agent`, `reported` (a session quotes you), or `user` (you, at
 a terminal). A session can't replace, withdraw or purge what you wrote, and a text
@@ -119,7 +132,8 @@ are in [`core/specs/Lib.antt`](core/specs/Lib.antt).
   the lists of obligations and of current knowledge as they were.
 - What an import makes is a session's unsigned log, whatever the file says.
 - A text that is printed in a frame doesn't hold the fence around it.
-- Each line of a list is made of the record at its place.
+- Each line of a list is made of the record at its place, and is marked as
+  possibly out of date exactly from the limit of its kind on.
 - A briefing keeps to its budget. If your rules fit in it beside the headings and
   600 bytes for the rest, all are shown; whatever isn't is counted as left out.
 - Whatever a session-start hook gives as your rules is the exact text of current
@@ -128,7 +142,8 @@ are in [`core/specs/Lib.antt`](core/specs/Lib.antt).
 **Tested, not proved:** that no id is given twice, on which "whose id was asked
 for" rests; that the files hold what these functions decided; that a
 crash loses nothing that was acknowledged; several writers; purging; backups;
-the hooks, tools and commands themselves; that what else a start hook quotes is
+the hooks, tools and commands themselves; that a check is stored, and who may
+make one; that states come before logs; that what else a start hook quotes is
 the session's own; and that search ranks by BM25.
 
 **Assumed:** the compiler and its prover; that the system keeps what it says it
@@ -144,6 +159,10 @@ Nor does anything make a model treat a note as data; the frame only helps.
   noting a promise, it reads that promise again after a compaction. The heading
   says that you have not confirmed it, which helps and doesn't bind. A note that
   is marked as from outside is never quoted there.
+- A status is as true as its last check was careful. Moult knows only that
+  somebody said so, and when.
+- Moult 0.1.2 and older read the same store, but don't show when a note was
+  checked, and an export that they write loses it.
 - An imported note is as old as the last change of its file, not of its
   paragraph. A file that is no longer imported, or is deleted, marks nothing.
 - One machine, one Unix account, a local disk with working file locks.

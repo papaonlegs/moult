@@ -34,15 +34,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moult_core::show::decimal;
 use moult_core::{
-    Among, Answer, Body, Clock, Draft, FORMAT, Finder, Head, Kind, MAX_LINKS, Names, Note, Place, Refusal, Trust, USER, Why, Writer, accept,
-    archive as put_away, channel_of, check, clean, close, decide, decode_body, decode_head, encode_body, encode_head, forget, head_of,
-    is_current, is_here, plan, purge, restore, sign, withdraw, without,
+    Among, Answer, Body, Clock, Draft, FORMAT, Finder, Head, Kind, MAX_LINKS, Names, Note, Origin, Place, Refusal, Trust, USER, Why, Writer, accept,
+    archive as put_away, channel_of, fit, check, clean, close, decide, decode_body, decode_head, encode_body, encode_head, forget, head_of,
+    is_current, is_here, is_under, may_check, plan, state_first, purge, restore, sign, withdraw, without,
 };
 use rattle_journal::crc32c;
 use rattle_store::{Batch, Column, Effect, Refreshed, State, Store, StoreError, TableDef, Value, column, encode_effects, key1};
 use rattle_words::{likeness, trigrams};
 
-const ABOUT: usize = 0; // name INT key, value INT
+const ABOUT: usize = 0; // name INT key, value INT; at -id: when that record was last checked
 const HEADS: usize = 1; // id INT key, head BYTES
 const BODIES: usize = 2; // id INT key, body BYTES
 const NAMES: usize = 3; // number INT key, name TEXT
@@ -66,6 +66,10 @@ const LONG_LOG: usize = 1024 * 1024;
 
 /// From this likeness on, of 1000, a writer is told about a record.
 const ALIKE: u32 = 500;
+
+/// So many states may come before the logs of a search, of so many that are looked at.
+const STATES_FIRST: usize = 3;
+const STATES_LOOKED_AT: usize = 8;
 
 /// Why the store said no.
 #[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
@@ -367,6 +371,38 @@ fn put_clock(batch: &mut Batch, state: &State, now: u64) -> Result<(), Error> {
     put(batch, ABOUT, JUMP_ROW as u64, int(clock.jumped).unwrap_or(Value::Int(0)))
 }
 
+/// Notes when a record was last checked. An older Moult that reads the same
+/// store doesn't look at these rows and leaves them alone.
+fn put_check(batch: &mut Batch, id: u64, time: u64) {
+    let (Some(Value::Int(id)), Some(time)) = (int(id), int(time)) else {
+        return;
+    };
+    let mut row: Vec<Value> = Vec::new();
+    row.push(Value::Int(id.saturating_neg()));
+    row.push(time);
+    batch.put(ABOUT, row);
+}
+
+/// Of a row of `ABOUT`: which record was checked, and when.
+fn check_in(fields: &Vec<Value>) -> Option<(u64, u64)> {
+    match fields.get(0) {
+        Some(Value::Int(at)) => if *at < 0 { Some((at.saturating_neg() as u64, int_in(fields, 1))) } else { None },
+        _ => None,
+    }
+}
+
+/// Forgets when a record was checked, once another takes its place.
+fn drop_check(batch: &mut Batch, state: &State, id: u64) -> Result<(), Error> {
+    let Some(Value::Int(id)) = int(id) else {
+        return Ok(());
+    };
+    let key = key1(&Value::Int(id.saturating_neg()));
+    if state.contains(ABOUT, key.as_slice()).map_err(refusal)? {
+        batch.delete(ABOUT, key);
+    }
+    Ok(())
+}
+
 /// Takes a row out, if it is there.
 fn drop_row(batch: &mut Batch, state: &State, table: usize, id: u64) -> Result<(), Error> {
     let Some(key) = int(id) else {
@@ -494,14 +530,17 @@ struct View {
     names: Names,
     /// Records whose paragraph is no longer in its file, and since when.
     gone: BTreeMap<u64, u64>,
+    /// When a record was last checked, if it was. Those of records that are
+    /// no longer current may be left over here, and are not looked at.
+    checked: BTreeMap<u64, u64>,
     /// `None` until the first search.
     finder: Option<Finder>,
 }
 
 impl View {
     fn read(state: &State) -> Result<View, Error> {
-        let mut view = View { heads: Vec::new(), names: Names::new(), gone: BTreeMap::new(), finder: None };
-        for &table in [NAMES, HEADS].iter() {
+        let mut view = View { heads: Vec::new(), names: Names::new(), gone: BTreeMap::new(), checked: BTreeMap::new(), finder: None };
+        for &table in [NAMES, HEADS, ABOUT].iter() {
             let mut rows = Rows::of(table);
             for _ in 0..state.count(table).map_err(refusal)? {
                 let some = rows.next(state)?;
@@ -511,6 +550,8 @@ impl View {
                 for row in some.iter() {
                     if table == NAMES {
                         view.take_name(&row.fields)?;
+                    } else if table == ABOUT {
+                        view.take_check(&row.fields);
                     } else {
                         view.heads.push(head_in(&row.fields)?);
                     }
@@ -538,6 +579,15 @@ impl View {
             return 0;
         }
         self.gone.get(&head.id).copied().unwrap_or(0)
+    }
+
+    fn take_check(&mut self, fields: &Vec<Value>) {
+        match check_in(fields) {
+            Some((id, time)) => {
+                self.checked.insert(id, time);
+            }
+            None => {}
+        }
     }
 
     /// Names come in order, so each gets the number that its row says.
@@ -593,6 +643,8 @@ impl View {
                         self.take_head(head);
                     } else if *table == IMPORTS {
                         self.take_gone(int_in(&row.fields, 0), int_in(&row.fields, 3));
+                    } else if *table == ABOUT {
+                        self.take_check(&row.fields);
                     }
                 }
                 Effect::Remove(_, _) => {}
@@ -690,6 +742,7 @@ impl View {
             body: body_of(state, head.id)?,
             disputed_by: self.disputes_of(state, head)?,
             gone: self.gone_since(head),
+            checked: if is_current(head) { self.checked.get(&head.id).copied().unwrap_or(0) } else { 0 },
         })
     }
 
@@ -711,6 +764,7 @@ impl View {
                     Which::All => true,
                     Which::Gone => self.gone_since(head) != 0,
                     Which::Holding => self.gone_since(head) == 0,
+                    Which::State => is_state(head),
                 };
             if fits {
                 out.add(head.id);
@@ -720,12 +774,20 @@ impl View {
     }
 }
 
+/// Whether a record is the present state of something: a status under a key,
+/// written here, and not somebody else's text.
+fn is_state(head: &Head) -> bool {
+    is_current(head) && head.kind == Kind::Status && head.key != 0 && head.origin == Origin::Written && !head.trust.is_outside()
+}
+
 /// Of the records that fit a search, those that are asked for.
 #[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
 enum Which {
     All,
     Holding,
     Gone,
+    /// The current states that sessions keep under a key.
+    State,
 }
 
 /// A search. Empty lists and an empty author let everything through.
@@ -765,6 +827,8 @@ pub enum Act {
     Withdraw,
     /// Back from the archive.
     Restore,
+    /// Somebody looked, and it still holds. It changes nothing of the record.
+    Check,
 }
 
 /// What is in a store, in few enough words to compare it with a copy.
@@ -1193,6 +1257,9 @@ impl Notes {
                             None => return Err(Error::Full),
                         }
                     }
+                    for &old in replaces.iter() {
+                        drop_check(&mut batch, writer.state(), old)?;
+                    }
                     draft.body.replaces = replaces.clone();
                     put(&mut batch, BODIES, id, Value::Bytes(encode_body(&draft.body)))?;
                     if replaces.is_empty() {
@@ -1258,6 +1325,7 @@ impl Notes {
             Act::Close => close(by, self.view.heads.as_slice(), id, now),
             Act::Withdraw => withdraw(by, self.view.heads.as_slice(), id, now),
             Act::Restore => restore(by, self.view.heads.as_slice(), id),
+            Act::Check => may_check(by, self.view.heads.as_slice(), id).map(|_| self.view.heads.clone()),
         };
         let heads = answer.map_err(|why| Error::Denied(why))?;
         finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
@@ -1269,10 +1337,19 @@ impl Notes {
             }
             drop_row(&mut batch, writer.state(), ARCHIVED, id)?;
         }
+        if act == Act::Check {
+            put_check(&mut batch, id, now);
+        }
+        if act == Act::Withdraw {
+            drop_check(&mut batch, writer.state(), id)?;
+        }
         put_clock(&mut batch, writer.state(), now)?;
         let changed = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
         writer.commit(&batch).map_err(refusal)?;
         self.view.heads = heads;
+        if act == Act::Check {
+            self.view.checked.insert(id, now);
+        }
         rules::publish(self.dir.as_str(), writer.state(), &self.view);
         self.view.index_again(writer.state(), &changed)
     }
@@ -1645,20 +1722,77 @@ impl Notes {
         self.found(&self.view.filled(Finder::once(ask.query.as_str()), self.store.state())?, ask)
     }
 
-    /// The best hits among what holds, and only in the room that they leave the
-    /// best of what is gone from its file.
-    fn ranked(&self, finder: &Finder, ask: &Ask) -> Vec<u64> {
-        let mut ids = finder.search(ask.query.as_str(), ask.limit, &self.view.among(ask, Which::Holding));
+    /// What stands under a key now, and under every key below it, in the order
+    /// of the keys: the current records in these scopes, or in all of them if
+    /// none is named.
+    #[unconfined]
+    pub fn board(&self, key: &str, scopes: &[String]) -> Result<Vec<Note>, Error> {
+        let mut found: Vec<(String, u64)> = Vec::new();
+        for head in self.view.heads.iter() {
+            if head.key == 0 || !is_current(head) || self.view.gone_since(head) != 0 {
+                continue;
+            }
+            let own = self.view.names.text(head.key);
+            let scope = self.view.names.text(head.scope);
+            if is_under(own, key) && (scopes.is_empty() || scopes.iter().any(|one| one.as_str() == scope)) {
+                found.push((String::from(own), head.id));
+            }
+        }
+        found.sort();
+        let mut out: Vec<Note> = Vec::new();
+        for (_, id) in found.iter() {
+            match self.get(*id)? {
+                Some(note) => out.push(note),
+                None => {}
+            }
+        }
+        Ok(out)
+    }
+
+    /// The states that come before the logs of a search: the best of those that
+    /// have at least half of its words.
+    #[unconfined]
+    fn states(&self, finder: &Finder, ask: &Ask) -> Result<Vec<u64>, Error> {
+        let mut out: Vec<u64> = Vec::new();
+        if ask.archived {
+            return Ok(out);
+        }
+        for id in finder.search(ask.query.as_str(), STATES_LOOKED_AT, &self.view.among(ask, Which::State)) {
+            let Some(head) = head_at(self.view.heads.as_slice(), id) else {
+                continue;
+            };
+            let (has, of) = fit(ask.query.as_str(), &self.view.note(self.store.state(), &head)?);
+            if out.len() < STATES_FIRST && has.saturating_mul(2) >= of {
+                out.push(id);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The best hits among what holds, with the present state of things before
+    /// the logs, and only in the room that they leave the best of what is gone
+    /// from its file.
+    #[unconfined]
+    fn ranked(&self, finder: &Finder, ask: &Ask) -> Result<Vec<u64>, Error> {
+        let mut hits: Vec<(u64, bool)> = Vec::new();
+        for id in finder.search(ask.query.as_str(), ask.limit, &self.view.among(ask, Which::Holding)) {
+            let is_log = match head_at(self.view.heads.as_slice(), id) {
+                Some(head) => head.kind == Kind::Log,
+                None => false,
+            };
+            hits.push((id, is_log));
+        }
+        let mut ids = state_first(self.states(finder, ask)?.as_slice(), hits.as_slice(), ask.limit);
         if ids.len() < ask.limit && !self.view.gone.is_empty() {
             let room = ask.limit.saturating_sub(ids.len());
             ids.extend(finder.search(ask.query.as_str(), room, &self.view.among(ask, Which::Gone)));
         }
-        ids
+        Ok(ids)
     }
 
     #[unconfined]
     fn found(&self, finder: &Finder, ask: &Ask) -> Result<Vec<Note>, Error> {
-        let ids = self.ranked(finder, ask);
+        let ids = self.ranked(finder, ask)?;
         let mut out: Vec<Note> = Vec::new();
         for id in ids {
             match self.get(id)? {
@@ -1692,7 +1826,7 @@ impl Notes {
             }
         }
         let mut out: Vec<Note> = Vec::new();
-        for id in self.ranked(&finder, ask) {
+        for id in self.ranked(&finder, ask)? {
             match self.get(id)? {
                 Some(note) => out.push(note),
                 None => {}
