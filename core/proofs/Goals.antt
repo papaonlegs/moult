@@ -6,6 +6,9 @@ use Rattle.moult_core.crate.needs as needs
 from Prim.Native.Nat use ℕ
 from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
 from Rattle.moult_core.crate.proofs.Budget use in-left
+from Rattle.moult_core.crate.proofs.Join use
+    front-end, front-from, front-full, front-once, front-starts, front-step, joined-first,
+    joined-turn
 from Rattle.moult_core.crate.proofs.Leaving use
     covered-end, covered-here, covered-past, leaves-unseen, left-spared, left-unseen, plan-free,
     spared-same, spared-then
@@ -18,8 +21,8 @@ from Rattle.moult_core.crate.proofs.Moves use
 from Rattle.moult_core.crate.proofs.Who use find-end, find-here, find-in, find-past
 from Rattle.moult_core.crate.proofs.Views use current-stands
 from Rattle.moult_core.specs use
-    Allowed, Each, In, KeyHolder, Kept, KeptButOrigin, Lasting, Matched, One, Signable, Spared, Stands, Those,
-    Unprotected, current, holds, is_current, is_knowledge, is_obligation, knowledge, leaves, made, moved,
+    Allowed, Each, Either, Grew, In, KeyHolder, Kept, KeptButOrigin, Lasting, Matched, Once, One, Signable, Spared, Stands,
+    StartsWith, Those, Unprotected, current, front, holds, is_current, is_knowledge, is_obligation, knowledge, leaves, made, moved,
     obligations, plan, retired, shut, signed
 from Rattle.moult_core.types use Archived, Here, Purged, head-Head as Head
 from std.Bool use true
@@ -500,3 +503,65 @@ forget-forget-returns-clause-spared known =
     subst (λ list. Matched Spared known.args.heads.now list) (append-nil known.loop-head.out)
       (subst (λ list. Matched Spared known.args.heads.now (known.loop-head.out ++ list))
         (rw known.in-None.is at known.next.ensures.value.lower).0 known.loop-head.invariant.2)
+
+-- ---- Search by meaning: the front of a list, and the list by words when there is no other
+
+pub meaning-front-loop-id-preserved : needs.meaning-front-loop-id-preserved-goal {𝓁}
+meaning-front-loop-id-preserved known =
+    front-step known.loop-id.out known.borrow-push.new known.loop-id.id-iterator known.borrow-next.new _
+      known.in-Some.field-0.now known.loop-id.room known.room.result
+      (rw known.in-Some.is at known.next.ensures.value.lower) known.if-room-eq0.is known.room.is
+      known.push.ensures.value known.loop-id.invariant
+
+pub meaning-front-returns-then-room-eq0 : needs.meaning-front-returns-then-room-eq0-goal {𝓁}
+meaning-front-returns-then-room-eq0 known =
+    front-full known.loop-id.out known.loop-id.id-iterator _ known.loop-id.room known.if-room-eq0.is
+      known.loop-id.invariant
+
+pub meaning-front-returns : needs.meaning-front-returns-goal {𝓁}
+meaning-front-returns known =
+    front-end known.loop-id.out known.loop-id.id-iterator _ known.loop-id.room
+      (rw known.in-None.is at known.next.ensures.value.lower).0 known.loop-id.invariant
+
+pub meaning-join-returns-then-len-eq0-clause-from : needs.meaning-join-returns-then-len-eq0-clause-from-goal {𝓁}
+meaning-join-returns-then-len-eq0-clause-from known =
+    subst (λ list. Each (Either known.args.words.now known.args.meaning.now) list) (sym known.front.ensures.value)
+      (front-from known.args.limit known.args.words.now known.args.meaning.now)
+
+pub meaning-join-returns-then-len-eq0-clause-once : needs.meaning-join-returns-then-len-eq0-clause-once-goal {𝓁}
+meaning-join-returns-then-len-eq0-clause-once known = λ once.
+    subst Once (sym known.front.ensures.value) (front-once known.args.limit known.args.words.now once)
+
+pub meaning-join-returns-then-len-eq0-clause-first : needs.meaning-join-returns-then-len-eq0-clause-first-goal {𝓁}
+meaning-join-returns-then-len-eq0-clause-first known =
+    subst (StartsWith (front known.args.limit (front 4 known.args.words.now))) (sym known.front.ensures.value)
+      (front-starts known.args.limit 4 known.args.words.now)
+
+pub meaning-join-loop-out-init : needs.meaning-join-loop-out-init-goal {𝓁}
+meaning-join-loop-out-init known =
+    joined-first known.args.words.now known.args.meaning.now known.as_slice.result.now known.front-out.result
+      known.args.limit (known.as_slice.ensures.value ∙ known.front-four.ensures.value)
+      known.front-out.ensures.value
+
+pub meaning-join-loop-out-preserved : needs.meaning-join-loop-out-preserved-goal {𝓁}
+meaning-join-loop-out-preserved known =
+    let words = known.args.words.now in
+    let meaning = known.args.meaning.now in
+    joined-turn words meaning words known.if-len-limit.out known.if-len-limit-2.out known.args.limit
+      known.len-3.result (λ _ here. inl here) known.len-3.ensures.value
+      (elim known.if-len-limit-2.branch [
+        | inl way ↦
+            inl (way.if-len-limit-2.is,
+                 subst (Grew words known.if-len-limit.out) (sym way.out-is)
+                   way.take_turn-then-len-limit.ensures.value)
+        | inr way ↦ inr way.out-is
+      ])
+      (joined-turn words meaning meaning known.loop-out.out known.if-len-limit.out known.args.limit
+        known.len-2.result (λ _ here. inr here) known.len-2.ensures.value
+        (elim known.if-len-limit.branch [
+          | inl way ↦
+              inl (way.if-len-limit.is,
+                   subst (Grew meaning known.loop-out.out) (sym way.out-is) way.take_turn.ensures.value)
+          | inr way ↦ inr way.out-is
+        ])
+        known.loop-out.invariant)

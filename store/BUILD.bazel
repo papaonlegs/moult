@@ -8,9 +8,11 @@ rattle_library(
         "//core:moult_core",
         "@rattle//library/std",
         "@rattle_crypto//:rattle_crypto",
+        "@rattle_encoder//:rattle_encoder",
         "@rattle_journal//:rattle_journal",
         "@rattle_store//:rattle_store",
         "@rattle_time//:rattle_time",
+        "@rattle_wordpiece//:rattle_wordpiece",
         "@rattle_words//:rattle_words",
     ],
 )

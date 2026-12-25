@@ -7,8 +7,10 @@ rattle_binary(
         "//mcp:moult_mcp",
         "//store:moult_store",
         "@rattle//library/std",
+        "@rattle_encoder//:rattle_encoder",
         "@rattle_journal//:rattle_journal",
         "@rattle_mcp//core:mcp_core",
         "@rattle_mcp//io:mcp_io",
+        "@rattle_wordpiece//:rattle_wordpiece",
     ],
 )

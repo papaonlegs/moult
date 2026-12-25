@@ -1,0 +1,199 @@
+//! Search by meaning, as far as it is decided and not computed: how the list by
+//! meaning joins the list by words, which queries are asked by words alone, and
+//! which text of a record is turned into numbers.
+
+use crate::head::Origin;
+use crate::record::Body;
+
+/// So many places at the front of a joined list belong to the list by words.
+pub const FIRST: usize = 4;
+
+/// So many of the nearest records go into the list by meaning.
+pub const NEAREST: usize = 50;
+
+/// Of so many places in the list by meaning, one may be somebody else's text.
+const OTHERS: usize = 5;
+
+/// Whether the list has this id.
+fn named(ids: &[u64], id: u64) -> bool
+    ensures there { (result ≡ true) → specs.In id ids.now }
+    ensures not_there { (result ≡ false) → ¬ specs.In id ids.now }
+{
+    for &other in ids {
+        if other == id {
+            return true;
+        }
+    }
+    false
+}
+
+/// The first `count` ids of a list, or all of them if there are fewer.
+fn front(ids: &[u64], count: usize) -> Vec<u64>
+    ensures { result ≡ specs.front count ids.now }
+{
+    let mut out: Vec<u64> = Vec::new();
+    let mut room = count;
+    for &id in ids {
+        if room == 0 {
+            return out;
+        }
+        room -= 1;
+        out.push(id);
+    }
+    out
+}
+
+/// Adds the first id of a list that isn't there yet, if it has one.
+fn take_turn(out: &mut Vec<u64>, ids: &[u64])
+    ensures { specs.Grew ids.now out.old out.new }
+{
+    for &id in ids {
+        if !named(out.as_slice(), id) {
+            out.push(id);
+            return;
+        }
+    }
+}
+
+/// The list by words and the list by meaning as one, at most `limit` long. The
+/// first four places are the first four by words, in their order. Then the two
+/// take turns: the nearest by meaning that isn't there yet, then the next by
+/// words. When one list has no more, the other goes on.
+pub fn join(words: &[u64], meaning: &[u64], limit: usize) -> Vec<u64>
+    ensures within { length result ≤ limit }
+    ensures from { specs.Each (specs.Either words.now meaning.now) result }
+    ensures once { specs.Once words.now → specs.Once result }
+    ensures first { specs.StartsWith (specs.front limit (specs.front types.meaning-FIRST words.now)) result }
+    ensures alone { (meaning.now ≡ []) → (result ≡ specs.front limit words.now) }
+{
+    if meaning.len() == 0 {
+        return front(words, limit);
+    }
+    let four = front(words, FIRST);
+    let mut out = front(four.as_slice(), limit);
+    for _ in 0..limit {
+        let before = out.len();
+        if out.len() < limit {
+            take_turn(&mut out, meaning);
+        }
+        if out.len() < limit {
+            take_turn(&mut out, words);
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
+    out
+}
+
+/// The list by meaning: the ids of the nearest records, nearest first, at most
+/// `most`. A record that is somebody else's text is marked, and of the first
+/// `n` places at most every fifth, counted up, is such a one. A text can be
+/// written to sit close to many questions, and this keeps the answers from
+/// filling up with such texts. The words of a record can still find it.
+pub fn share(near: &[(u64, bool)], most: usize) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    let mut others: usize = 0;
+    for (id, outside) in near {
+        if out.len() >= most {
+            return out;
+        }
+        if *outside {
+            if others.saturating_mul(OTHERS) > out.len() {
+                continue;
+            }
+            others = others.saturating_add(1);
+        }
+        out.push(*id);
+    }
+    out
+}
+
+/// Whether a query is a question whose meaning can be compared. One that is
+/// blank is none, and neither is one that names what it wants: an id such as
+/// `#12`, or a name or phrase in quotes.
+pub fn asks_meaning(query: &str) -> bool {
+    let query = query.trim();
+    if query.is_empty() {
+        return false;
+    }
+    match query.strip_prefix("#") {
+        Some(digits) => {
+            if !digits.is_empty() && is_number(digits) {
+                return false;
+            }
+        }
+        None => {}
+    }
+    match query.strip_prefix("\"") {
+        Some(rest) => match rest.strip_suffix("\"") {
+            Some(inside) => inside.contains("\""),
+            None => true,
+        },
+        None => true,
+    }
+}
+
+fn is_number(text: &str) -> bool {
+    for &byte in text.as_bytes().iter() {
+        if byte < 48 || byte > 57 {
+            return false;
+        }
+    }
+    true
+}
+
+/// A file's name without the lines that stand behind it, as in `notes.md:3-7`.
+fn without_lines(place: &str) -> &str {
+    match place.rsplit_once(":") {
+        Some((file, lines)) => {
+            let (from, to) = lines.split_once("-").unwrap_or((lines, "0"));
+            if from.is_empty() || to.is_empty() || !is_number(from) || !is_number(to) { place } else { file }
+        }
+        None => place,
+    }
+}
+
+/// The text of a record whose numbers say what it is about. Of a part of a
+/// file that is the file's name and the headings above it, on a line of their
+/// own, and then the part. Of any other record it is the one line for lists, if
+/// that says something else than the text, and the text.
+pub fn to_embed(origin: Origin, body: &Body) -> String {
+    let mut out = String::new();
+    match origin {
+        Origin::Imported { signed: _ } => {
+            let (place, heading) = body.source.as_str().split_once(" > ").unwrap_or((body.source.as_str(), ""));
+            out.push_str(without_lines(place));
+            if !heading.is_empty() {
+                out.push_str(" > ");
+                out.push_str(heading);
+            }
+        }
+        Origin::Written => {
+            if body.gist != body.text {
+                out.push_str(body.gist.as_str());
+            }
+        }
+    }
+    if !out.is_empty() {
+        out.push_str("\n");
+    }
+    out.push_str(body.text.as_str());
+    out
+}
+
+/// A record as a list shows it, marked as one that was found by its meaning
+/// only: it may share no word with the query. The mark goes to the end of the
+/// first line, which holds nothing that was stored as text.
+pub fn by_meaning(line: &str) -> String {
+    let mut out = String::new();
+    match line.split_once("\n") {
+        Some((facts, rest)) => {
+            out.push_str(facts);
+            out.push_str(" [by meaning]\n");
+            out.push_str(rest);
+        }
+        None => out.push_str(line),
+    }
+    out
+}

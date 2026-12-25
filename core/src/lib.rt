@@ -19,6 +19,7 @@ pub mod forget;
 pub mod frame;
 pub mod head;
 pub mod hook;
+pub mod meaning;
 pub mod moves;
 pub mod names;
 pub mod page;
@@ -40,6 +41,7 @@ pub use head::{
     is_restriction, knowledge, obligations,
 };
 pub use hook::{HOOK_BUDGET, HOOK_CAP, IDS_ON_A_LINE, Label, Part, Words, call_text, fires, hook, hook_parts, news, news_parts, open_items, print, tool_answer, users_ids};
+pub use meaning::{FIRST, NEAREST, asks_meaning, by_meaning, join, share, to_embed};
 pub use moves::{accept, archive, close, purge, restore, sign, withdraw};
 pub use names::Names;
 pub use page::{Cover, Entry, page_cover, page_entry, read_cover, read_page};

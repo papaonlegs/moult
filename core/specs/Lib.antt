@@ -16,6 +16,7 @@ from Rattle.moult_core.types use
 from Rattle.core.specs.Traits.Cmp use nat_cmp
 from Rattle.std.specs.Collections.BTree use is_some, lookup
 from native.Bool use eqb, leb, ltb
+from native.List use length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
@@ -788,3 +789,44 @@ words_of (part ∷ rest) = word_of part ++ words_of rest
 abbrev pub Grown : Note → (before after : List Words) → Type 0
 Grown note before after =
     (after ≡ before) ⊎ ((words : Words) × Says note words × (after ≡ before ++ [ words ]))
+
+-- ---- Search by meaning, joined with search by words
+--
+-- `join words meaning limit` promises:
+--   within: at most `limit` ids
+--   from:   each of them is one of the two lists'
+--   once:   none twice, if the list by words has none twice
+--   first:  it starts with the first four by words (or as many as there are and the limit lets)
+--   alone:  with an empty list by meaning it is the list by words, cut to the limit
+
+-- The first `count` elements of a list, or all of them if there are fewer.
+abbrev pub front : {A : Type 0} → (count : ℕ) → List A → List A
+front zero list = []
+front (suc count) [] = []
+front (suc count) (x ∷ rest) = x ∷ front count rest
+
+-- The list starts with these elements.
+abbrev pub StartsWith : (start list : List ℕ) → Type 0
+StartsWith start list = (rest : List ℕ) × (list ≡ start ++ rest)
+
+-- No id stands in the list twice.
+abbrev pub Once : List ℕ → Type 0
+Once [] = Unit {0}
+Once (id ∷ rest) = ¬ In id rest × Once rest
+
+-- The id is in one of the two lists.
+abbrev pub Either : (one other : List ℕ) → ℕ → Type 0
+Either one other id = In id one ⊎ In id other
+
+-- The list is as it was, or an id of `ids` that wasn't there stands at its end.
+abbrev pub Grew : (ids before after : List ℕ) → Type 0
+Grew ids before after =
+    (after ≡ before) ⊎ ((id : ℕ) × In id ids × ¬ In id before × (after ≡ before ++ [ id ]))
+
+-- What holds of the joined list after each turn.
+abbrev pub Joined : (words meaning : List ℕ) (limit : ℕ) (list : List ℕ) → Type 0
+Joined words meaning limit list =
+    (length list ≤ limit)
+    × Each (Either words meaning) list
+    × (Once words → Once list)
+    × StartsWith (front limit (front 4 words)) list

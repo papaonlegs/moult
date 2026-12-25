@@ -7,6 +7,7 @@ mod Leaving
 mod Moves
 mod Budget
 mod Fence
+mod Join
 mod Parts
 pub mod Goals
 pub mod Shown

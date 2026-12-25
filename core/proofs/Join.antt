@@ -1,0 +1,157 @@
+-- The front of a list, and what the list by words alone promises when it is the whole answer.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.moult_core.crate.proofs.Lists use each-push, each-weaken
+from Rattle.moult_core.specs use Each, Either, Grew, In, Joined, Once, StartsWith, front
+from native.List use length, lengths
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The loop that takes the front
+
+pub front-full : (out left whole : List ℕ) (room : ℕ)
+    → room ≡ 0
+    → out ++ front room left ≡ whole
+    → out ≡ whole
+front-full out left whole room none so_far =
+    sym (append-nil out) ∙ ap (λ n. out ++ front n left) (sym none) ∙ so_far
+
+-- One more is taken, and there is room for one less.
+pub front-step : (out next_out left rest whole : List ℕ) (x room next_room : ℕ)
+    → left ≡ x ∷ rest
+    → ¬ (room ≡ 0)
+    → next_room ≡ room - 1
+    → next_out ≡ out ++ [ x ]
+    → out ++ front room left ≡ whole
+    → next_out ++ front next_room rest ≡ whole
+front-step out next_out left rest whole x zero next_room step some_room less grew so_far = absurd (some_room refl)
+front-step out next_out left rest whole x (suc room) next_room step some_room less grew so_far =
+    let same : next_room ≡ room = less ∙ omega in
+    ap (λ list. list ++ front next_room rest) grew
+    ∙ ap (λ n. (out ++ [ x ]) ++ front n rest) same
+    ∙ append_assoc out [ x ] (front room rest)
+    ∙ ap (λ list. out ++ front (suc room) list) (sym step)
+    ∙ so_far
+
+front-nil : (room : ℕ) → front {A = ℕ} room [] ≡ []
+front-nil zero = refl
+front-nil (suc room) = refl
+
+pub front-end : (out left whole : List ℕ) (room : ℕ)
+    → left ≡ []
+    → out ++ front room left ≡ whole
+    → out ≡ whole
+front-end out left whole room empty so_far =
+    sym (append-nil out)
+    ∙ ap (λ list. out ++ list) (sym (front-nil room))
+    ∙ ap (λ list. out ++ front room list) (sym empty)
+    ∙ so_far
+
+-- ---- What holds of the front of a list
+
+front-in : (count : ℕ) (list : List ℕ) (x : ℕ) → In x (front count list) → In x list
+front-in zero list x never = absurd never
+front-in (suc count) [] x never = absurd never
+front-in (suc count) (first ∷ rest) x here =
+    elim here [
+      | inl same ↦ inl same
+      | inr later ↦ inr (front-in count rest x later)
+    ]
+
+front-each : (P : ℕ → Type 0) (count : ℕ) (list : List ℕ) → Each P list → Each P (front count list)
+front-each P zero list _ = tt
+front-each P (suc count) [] _ = tt
+front-each P (suc count) (x ∷ rest) (here, there) = (here, front-each P count rest there)
+
+each-in : (list : List ℕ) → Each (λ x. In x list) list
+each-in [] = tt
+each-in (x ∷ rest) =
+    (inl refl, each-weaken (λ y. In y rest) (λ y. In y (x ∷ rest)) (λ _ later. inr later) rest (each-in rest))
+
+pub front-from : (count : ℕ) (words meaning : List ℕ) → Each (Either words meaning) (front count words)
+front-from count words meaning =
+    front-each (Either words meaning) count words
+      (each-weaken (λ x. In x words) (Either words meaning) (λ _ here. inl here) words (each-in words))
+
+pub front-once : (count : ℕ) (list : List ℕ) → Once list → Once (front count list)
+front-once zero list _ = tt
+front-once (suc count) [] _ = tt
+front-once (suc count) (x ∷ rest) (new, others) =
+    ((λ again. new (front-in count rest x again)), front-once count rest others)
+
+-- The front of a front is where the longer front starts.
+pub front-starts : (count four : ℕ) (list : List ℕ)
+    → StartsWith (front count (front four list)) (front count list)
+front-starts zero four list = ([], refl)
+front-starts (suc count) zero list = (front (suc count) list, refl)
+front-starts (suc count) (suc four) [] = ([], refl)
+front-starts (suc count) (suc four) (x ∷ rest) =
+    let step = front-starts count four rest in
+    (step.0, ap (λ list. x ∷ list) step.1)
+
+front-short : (count : ℕ) (list : List ℕ) → length (front count list) ≤ count
+front-short zero list = omega
+front-short (suc count) [] = omega
+front-short (suc count) (x ∷ rest) = let less = front-short count rest in omega
+
+-- What the join starts with.
+pub joined-first : (words meaning four out : List ℕ) (limit : ℕ)
+    → four ≡ front 4 words
+    → out ≡ front limit four
+    → Joined words meaning limit out
+joined-first words meaning four out limit is_four is_out =
+    subst (Joined words meaning limit) (sym (is_out ∙ ap (λ list. front limit list) is_four))
+      (front-short limit (front 4 words),
+       front-each (Either words meaning) limit (front 4 words) (front-from 4 words meaning),
+       (λ once. front-once limit (front 4 words) (front-once 4 words once)),
+       ([], sym (append-nil (front limit (front 4 words)))))
+
+-- ---- One turn of the join
+
+once-push : (list : List ℕ) (id : ℕ) → Once list → ¬ In id list → Once (list ++ [ id ])
+once-push [] id _ _ = ((λ never. never), tt)
+once-push (x ∷ rest) id (new, others) fresh =
+    ((λ again. new-of again), once-push rest id others (λ later. fresh (inr later)))
+  where
+    apart : (list : List ℕ) → In x (list ++ [ id ]) → In x list ⊎ (id ≡ x)
+    apart [] here = elim here [
+      | inl same ↦ inr same
+      | inr never ↦ absurd never
+    ]
+    apart (y ∷ more) here = elim here [
+      | inl same ↦ inl (inl same)
+      | inr later ↦ elim (apart more later) [
+          | inl there ↦ inl (inr there)
+          | inr same ↦ inr same
+        ]
+    ]
+    new-of : ¬ In x (rest ++ [ id ])
+    new-of again = elim (apart rest again) [
+      | inl there ↦ new there
+      | inr same ↦ fresh (inl (sym same))
+    ]
+
+-- What holds before a turn holds after it, whichever list's turn it is.
+pub joined-turn : (words meaning ids before after : List ℕ) (limit long : ℕ)
+    → ((x : ℕ) → In x ids → Either words meaning x)
+    → long ≡ length before
+    → ((long < limit) × Grew ids before after) ⊎ (after ≡ before)
+    → Joined words meaning limit before
+    → Joined words meaning limit after
+joined-turn words meaning ids before after limit long known is way so_far =
+    elim way [
+      | inr same ↦ subst (Joined words meaning limit) (sym same) so_far
+      | inl (room, inl same) ↦ subst (Joined words meaning limit) (sym same) so_far
+      | inl (room, inr (id, there, fresh, grew)) ↦
+          let (short, from, once, (rest, starts)) = so_far in
+          subst (Joined words meaning limit) (sym grew)
+            (fits before id room is,
+             each-push (Either words meaning) before id from (known id there),
+             (λ all. once-push before id (once all) fresh),
+             (rest ++ [ id ],
+              ap (λ list. list ++ [ id ]) starts ∙ append_assoc (front limit (front 4 words)) rest [ id ]))
+    ]
+  where
+    fits : (list : List ℕ) (id : ℕ) → long < limit → long ≡ length list → length (list ++ [ id ]) ≤ limit
+    fits list id room is = omega lengths

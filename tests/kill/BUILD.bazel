@@ -6,5 +6,8 @@ rattle_binary(
         "//core:moult_core",
         "//store:moult_store",
         "@rattle//library/std",
+        "@rattle_encoder//:rattle_encoder",
+        "@rattle_journal//:rattle_journal",
+        "@rattle_wordpiece//:rattle_wordpiece",
     ],
 )
