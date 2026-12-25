@@ -996,8 +996,20 @@ fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View) -
     }
     rules::publish(dir, writer.state(), view);
     rules::sweep(dir)?;
-    meaning::drop_all(dir, writer.state(), &ids)?;
-    archive::drop_all(dir, &ids)?;
+    // Everything that can be done is done, whatever fails: the numbers made
+    // of the texts, every month that can be read, and the store's own log.
+    let numbers = meaning::drop_all(dir, writer.state(), &ids);
+    // A month that is damaged keeps the purge open, but not the texts in the
+    // store's own log: those go with a new snapshot all the same.
+    match archive::drop_all(dir, &ids) {
+        Ok(()) => {}
+        Err(Error::DamagedArchive(month)) => {
+            writer.checkpoint().map_err(refusal)?;
+            return Err(Error::DamagedArchive(month));
+        }
+        Err(why) => return Err(why),
+    }
+    numbers?;
     writer.checkpoint().map_err(refusal)?;
     let mut batch = Batch::new();
     for &id in ids.iter() {
@@ -1231,7 +1243,7 @@ impl Notes {
             Act::Restore => restore(by, self.view.heads.as_slice(), id),
         };
         let heads = answer.map_err(|why| Error::Denied(why))?;
-        finish_purge(self.dir.as_str(), &mut writer, &self.view)?;
+        finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
         let mut batch = Batch::new();
         if act == Act::Restore && body_of(writer.state(), id)?.is_none() {
             match archived_body(self.dir.as_str(), writer.state(), id)? {
@@ -1277,7 +1289,7 @@ impl Notes {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
-        finish_purge(self.dir.as_str(), &mut writer, &self.view)?;
+        finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
         if !clock_in(writer.state())?.is_sound(now) {
             return Err(Error::Clock);
         }
@@ -1315,7 +1327,7 @@ impl Notes {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
-        finish_purge(self.dir.as_str(), &mut writer, &self.view)?;
+        finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
         let by = asker(&self.view.names, channel, author);
         let heads = put_away(by, self.view.heads.as_slice(), id, now).map_err(|why| Error::Denied(why))?;
         let mut batch = Batch::new();
@@ -1334,7 +1346,7 @@ impl Notes {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
-        finish_purge(self.dir.as_str(), &mut writer, &self.view)?;
+        finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
         let by = asker(&self.view.names, channel, author);
         let heads = sign(by, self.view.heads.as_slice(), ids.as_slice()).map_err(|why| Error::Denied(why))?;
         let mut batch = Batch::new();
@@ -1512,8 +1524,13 @@ impl Notes {
             return Ok((ids, files));
         }
         for head in self.view.heads.iter() {
-            let Some(note) = self.get(head.id)? else {
-                continue;
+            // A note whose month of the archive can't be read is no reason to
+            // say nothing about the others; `left_behind` names that file.
+            let note = match self.get(head.id) {
+                Ok(Some(note)) => note,
+                Ok(None) => continue,
+                Err(Error::DamagedArchive(_)) => continue,
+                Err(why) => return Err(why),
             };
             let named = [&note.author, &note.scope, &note.key, &note.to].iter().any(|name| name.contains(what));
             if named || note.body.is_some_and(|body| without(&body, what).is_some()) {
@@ -1527,12 +1544,47 @@ impl Notes {
             if own {
                 continue;
             }
-            let bytes = fs::read(joined(self.dir.as_str(), name.as_str()).as_str()).map_err(io_error)?;
-            if bytes.windows(what.len().max(1)).any(|some| some == what.as_bytes()) {
+            let path = joined(self.dir.as_str(), name.as_str());
+            let bytes = fs::read(path.as_str()).map_err(io_error)?;
+            // A note that waits in the queue has its quote, its source and its
+            // other words written in a way that these bytes don't show.
+            let waits = name.starts_with("queue/") && damage::waits_with(path.as_str(), what);
+            if waits || bytes.windows(what.len().max(1)).any(|some| some == what.as_bytes()) {
                 files.push(name);
             }
         }
         Ok((ids, files))
+    }
+
+    /// For a purge that isn't finished: the store's own files that still have
+    /// the longest line of `text`, and the archive's files that can't be read
+    /// and so may have it. A purge that is finished leaves neither, unless
+    /// another note has the same line.
+    #[unconfined]
+    pub fn left_behind(&self, text: &str) -> Result<(Vec<String>, Vec<String>), Error> {
+        let mut what = "";
+        for line in text.lines() {
+            if line.trim().len() > what.len() {
+                what = line.trim();
+            }
+        }
+        let mut holding: Vec<String> = Vec::new();
+        let mut unread: Vec<String> = Vec::new();
+        for name in files_in(self.dir.as_str())? {
+            let month = name.starts_with("archive/");
+            let own = !name.contains('/') && (name.as_str() == "store.log" || name.as_str() == "store.snap" || name.as_str() == "rules");
+            if !month && !own {
+                continue;
+            }
+            let path = joined(self.dir.as_str(), name.as_str());
+            let bytes = fs::read(path.as_str()).map_err(io_error)?;
+            if !what.is_empty() && bytes.windows(what.len()).any(|some| some == what.as_bytes()) {
+                holding.push(name);
+            } else if month && !archive::reads(path.as_str()) {
+                unread.push(name);
+            }
+        }
+        Ok((holding, unread))
     }
 
     /// The records that a search without words would choose from, newest first,

@@ -160,4 +160,15 @@ if [ -n "${2:-}" ]; then
     check "it can be taken away" says "words only" "$moult" meaning remove
     check "and then it is off" says_not "meaning" "$moult" status
 fi
+# A purge that can't finish, because a month of the archive is damaged, still says where the text may be.
+export MOULT_DIR=$dir/months
+"$moult" init >/dev/null
+"$moult" remember --kind log "Painted the harbor gate cobalt." >/dev/null
+"$moult" remember --kind fact "The cellar word is marzipan." >/dev/null
+at_terminal right "$moult" archive 1
+month=$(ls "$MOULT_DIR"/archive/*.log | head -1)
+printf 'x' | dd of="$month" bs=1 seek=20 conv=notrunc 2>/dev/null
+at_terminal right "$moult" purge 2
+check "control: that purge isn't done everywhere" grep -q "NOT DONE EVERYWHERE" "$dir/out"
+check "and it names the file of the archive that can't be read" grep -q "MAY STILL BE THERE.*archive/" "$dir/out"
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi

@@ -44,17 +44,20 @@ fn anywhere(dir: &str, what: &str) -> bool {
         let name = entry.file_name();
         let mut inner = path(dir, "/");
         inner.push_str(name.to_str().unwrap_or(""));
+        // Asked, not found out by a failed read: reading a folder need not fail.
+        if fs::metadata(inner.as_str()).is_ok_and(|about| about.is_dir()) {
+            if anywhere(inner.as_str(), what) {
+                return true;
+            }
+            continue;
+        }
         match fs::read(inner.as_str()) {
             Ok(bytes) => {
                 if bytes.windows(what.len().max(1)).any(|some| some == what.as_bytes()) {
                     return true;
                 }
             }
-            Err(_) => {
-                if anywhere(inner.as_str(), what) {
-                    return true;
-                }
-            }
+            Err(_) => {}
         }
     }
     false

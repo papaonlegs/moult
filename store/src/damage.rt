@@ -6,7 +6,7 @@
 use std::fs;
 use std::io;
 
-use moult_core::{Place, clean, decode_body, Draft, Entry, Kind, Note, Trust, head_of, page_entry, read_page, Names};
+use moult_core::{Place, clean, decode_body, Draft, Entry, Kind, Note, Trust, head_of, page_entry, read_page, without, Names};
 use rattle_journal::{Stopped, append_all, crc32c, frame_all, lock_exclusive, read_log, scratch_name, sync_dir, truncate_to, write_atomically};
 use rattle_store::{Batch, Effect, Store, Value, decode_batch};
 
@@ -46,6 +46,9 @@ pub struct Salvaged {
     /// Forgotten notes whose text can't be read any more. The new store has them
     /// as purged.
     pub lost: Vec<u64>,
+    /// Notes that were purged, whole or of a piece, after the damage. The new
+    /// store has them as purged, without their text.
+    pub purged: Vec<u64>,
 }
 
 /// A name for a file that has to get out of the way, which no file has.
@@ -139,6 +142,31 @@ fn waited(bytes: &Vec<u8>) -> Option<Draft> {
         origin: head.origin,
         body: entry.note.body?,
     })
+}
+
+/// Whether a note in this file of the queue has `what` in its text, in what
+/// it quotes, in its source, or among its other words.
+#[unconfined]
+pub(crate) fn waits_with(path: &str, what: &str) -> bool {
+    let Ok(log) = read_log(path) else {
+        return false;
+    };
+    for bytes in log.records.iter() {
+        let Ok(text) = String::from_utf8(bytes.clone()) else {
+            continue;
+        };
+        let Some(entries) = read_page(text.as_str()) else {
+            continue;
+        };
+        for entry in entries.iter() {
+            let note = &entry.note;
+            let named = [&note.author, &note.scope, &note.key, &note.to].iter().any(|name| name.contains(what));
+            if named || note.body.as_ref().is_some_and(|body| without(body, what).is_some()) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Writes a file of the queue anew, in place of what is there. `beside` is a file
@@ -314,14 +342,47 @@ impl Notes {
     #[unconfined]
     pub fn salvage(&self, dir: &str) -> Result<Salvaged, Error> {
         private_folder(dir)?;
+        // A purge that stands after the damage is no part of what could be
+        // read, so this store still has its text. It was the user's or the
+        // author's wish all the same, and nothing made here may carry the text:
+        // for each such note, the last batch that purged it or a piece of it.
+        let later = self.later()?;
+        let mut purged_at: Vec<(u64, usize)> = Vec::new();
+        for (at, effects) in later.iter().enumerate() {
+            for effect in effects.iter() {
+                match effect {
+                    Effect::Set(table, row) => {
+                        if *table == PURGING {
+                            let id = int_in(&row.fields, 0);
+                            purged_at.retain(|(other, _)| *other != id);
+                            purged_at.push((id, at));
+                        }
+                    }
+                    Effect::Remove(_, _) => {}
+                }
+            }
+        }
+        let mut gone = ids_in(self.store.state(), PURGING)?;
+        for (id, _) in purged_at.iter() {
+            if !gone.contains(id) {
+                gone.push(*id);
+            }
+        }
         self.store.copy_to(dir, patience()).map_err(refusal)?;
-        archive::copy_readable(self.dir.as_str(), dir, ids_in(self.store.state(), PURGING)?.as_slice())?;
-        let lost = Notes::open(dir)?.give_up()?;
+        archive::copy_readable(self.dir.as_str(), dir, gone.as_slice())?;
+        let (purged, lost) = {
+            let mut saved = Notes::open(dir)?;
+            let purged = saved.take_out(purged_at.iter().map(|(id, _)| *id).collect::<Vec<u64>>().as_slice())?;
+            let lost = saved.give_up()?;
+            // The hooks of whoever points at this folder read the rules there.
+            saved.republish()?;
+            (purged, lost)
+        };
         let mut names: Vec<(u64, String)> = Vec::new();
         let mut notes = String::new();
         let mut count: u64 = 0;
         let mut changed: Vec<u64> = Vec::new();
-        for effects in self.later()? {
+        for (at, effects) in later.into_iter().enumerate() {
             let mut heads: Vec<moult_core::Head> = Vec::new();
             let mut bodies: Vec<(u64, moult_core::Body)> = Vec::new();
             for effect in effects.iter() {
@@ -356,7 +417,14 @@ impl Notes {
                 }
             }
             for (id, body) in bodies.into_iter() {
-                let Some(head) = heads.iter().find(|head| head.id == id).copied() else {
+                // What a note said before it was purged, or before a piece
+                // of it was, is not written down again.
+                if purged_at.iter().any(|(other, when)| *other == id && at < *when) {
+                    continue;
+                }
+                // A note of which a piece was cut out has a new text and its old head.
+                let known = heads.iter().find(|head| head.id == id).or(self.view.heads.iter().find(|head| head.id == id));
+                let Some(head) = known.copied() else {
                     continue;
                 };
                 let note = Note {
@@ -389,7 +457,38 @@ impl Notes {
             fs::write(path.as_str(), page.as_bytes()).map_err(io_error)?;
             fs::File::open(path.as_str()).map_err(io_error)?.sync_all().map_err(io_error)?;
         }
-        Ok(Salvaged { later: count, changed, lost })
+        Ok(Salvaged { later: count, changed, lost, purged })
+    }
+
+    /// Makes notes purged that were purged in a part of the log that can't be
+    /// read in order, and takes their texts out of this store's own files.
+    /// Gives those that are here.
+    #[unconfined]
+    fn take_out(&mut self, ids: &[u64]) -> Result<Vec<u64>, Error> {
+        let mut heads = self.view.heads.clone();
+        let mut out: Vec<u64> = Vec::new();
+        for head in heads.iter_mut() {
+            if ids.contains(&head.id) {
+                head.place = Place::Purged;
+                out.push(head.id);
+            }
+        }
+        if out.is_empty() {
+            return Ok(out);
+        }
+        let mut writer = self.store.write(patience()).map_err(refusal)?;
+        let mut batch = Batch::new();
+        let _ = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
+        for &id in out.iter() {
+            drop_row(&mut batch, writer.state(), BODIES, id)?;
+            drop_row(&mut batch, writer.state(), ARCHIVED, id)?;
+        }
+        writer.commit(&batch).map_err(refusal)?;
+        // The copy's snapshot and log still had the texts.
+        writer.checkpoint().map_err(refusal)?;
+        self.view.heads = heads;
+        self.view.finder = None;
+        Ok(out)
     }
 
     /// Counts the forgotten notes whose text is in no file as purged, so that
