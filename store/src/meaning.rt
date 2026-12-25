@@ -1,0 +1,821 @@
+//! Search by meaning: a small language model turns a text into a row of numbers,
+//! and texts that mean the same have rows that point the same way. It is there
+//! only if somebody installed a model, and without one nothing changes.
+//!
+//! What it keeps is in `meaning/`, in the store's folder:
+//!
+//!   model, vocab, name   the model, the words it knows, and what it is called
+//!   numbers              a log of records: one that says for which model and
+//!                        which store the numbers are, then one for each record
+//!                        of the store: its id and its row
+//!   lock                 held by whoever changes one of the others
+//!
+//! The numbers can always be made again, so nothing depends on them: no copy of
+//! the store has them, and a file that is damaged or for another model or store
+//! is made anew. But they give away what a text was about, so a text that is
+//! purged has to leave them too, whoever adds numbers at that moment.
+//!
+//! WHO WAITS FOR WHOM. There are two locks, the store's (S) and `meaning/lock`
+//! (M). Whoever purges has S for itself, commits, and then waits for M, up to
+//! five seconds. Whoever adds numbers takes M first, without waiting, and then
+//! has to read the store, for which it needs S. Each could wait for the other,
+//! so the one that adds waits for S only a twentieth of a second, and then gives
+//! M back. It holds M from before it reads the store until its rows are written.
+//! In every order in which a purge, or a `blank`, and an addition can meet:
+//!
+//! 1. The purge is committed before the other reads the store. While its id is
+//!    in PURGING no row is made for it. When it no longer is, the record has no
+//!    text, or after a `blank` the text without the secret, and the row is made
+//!    from that.
+//! 2. It is committed after the other has read the store. The row may be made
+//!    from the old text, but M is held until it is written. The purge waits for
+//!    M, so it finds the row and takes it out.
+//! 3. The one that adds is killed. Its lock goes with it. A torn end of the
+//!    file counts as something that must go, and so does a half written new file.
+//! 4. The one that purges is killed before the row is out. The id is still in
+//!    PURGING, and the next write finishes that before it does anything else. The
+//!    next addition takes the row out as well, and no search looks at it.
+//! 5. The one that adds is stopped while it has M. The purge gives up after five
+//!    seconds and says that it is unfinished, as with a file of the archive.
+//! 6. Another store is put in the place of this one. The numbers say which store
+//!    they are for, and a store that was put back counts as another one. Rows
+//!    that were still added for the old one are thrown away with their file.
+//! 7. Another model is put in the place of this one, which needs M too. Whoever
+//!    adds looks after it has M whether the model is still the one it has read.
+
+use std::collections::BTreeSet;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Read};
+use std::time::{Duration, Instant};
+
+use moult_core::{Note, asks_meaning, join, share, to_embed};
+use moult_core::{Finder, NEAREST};
+use rattle_crypto::{hmac_sha256, sha256};
+use rattle_encoder::file::HEAD;
+use rattle_encoder::{Loader, Model, Pooling, Tensors, convert, cosines, pack, to_bytes};
+use rattle_journal::{Stopped, append_all, frame_all, read_log, scratch_name, sync_dir, truncate_to, write_atomically};
+use rattle_store::State;
+use rattle_wordpiece::Vocabulary;
+
+use crate::{Ask, COPY_ROW, Error, Notes, PURGING, about, body_of, head_at, ids_in, io_error, is_searched, joined, patience, private_folder};
+
+/// Of a text this many pieces are looked at, and of a question so many.
+const TEXT_PIECES: usize = 128;
+const QUESTION_PIECES: usize = 64;
+
+/// A search makes the numbers of up to so many records that have none.
+const FEW: usize = 8;
+/// `moult meaning update` makes so many between two looks at the store.
+const MANY: usize = 16;
+/// After this time no other text is begun. One takes up to 50 ms.
+const LONG_MS: u64 = 150;
+/// How long whoever adds numbers waits for the store.
+const SHORT_MS: u64 = 50;
+/// Between two tries to get a lock.
+const PAUSE_MS: u64 = 5;
+
+/// What the first record of the numbers' file starts with.
+const MAGIC: [u8; 16] = *b"moult numbers 1\n";
+/// Then come four bytes for the width, the model's mark and the store's.
+const FRONT: usize = 84;
+
+const DAMAGED_MODEL: &str = "Search by meaning is off: the model in `meaning` is damaged. `moult meaning install` puts it there again.";
+const DAMAGED_NUMBERS: &str = "By words only this time: the numbers for search by meaning were damaged. What can't be read of them is made again.";
+const OTHER_NUMBERS: &str = "By words only this time: the numbers for search by meaning were for another model or another store. They are made again.";
+const NEW_MODEL: &str = "By words only this time: the model for search by meaning is being changed.";
+const NO_NUMBERS: &str = "By words only this time: the numbers for search by meaning can't be read.";
+const NOT_WRITTEN: &str = "The numbers for search by meaning can't be written.";
+
+fn folder(dir: &str) -> String {
+    joined(dir, "meaning")
+}
+
+fn file(dir: &str, name: &str) -> String {
+    joined(folder(dir).as_str(), name)
+}
+
+/// What a store is called in the numbers' file. It is made from the store's
+/// salt, without giving it away, and from a number that changes when a backup
+/// takes the store's place.
+fn mark_of(state: &State) -> Result<[u8; 32], Error> {
+    let salt = crate::carry::salt(state)?;
+    Ok(hmac_sha256(salt.as_slice(), about(state, COPY_ROW)?.unwrap_or(0).to_be_bytes().as_slice()))
+}
+
+/// What a model is called there: its head has the sums of all the rest.
+fn name_of(head: &[u8], vocabulary: &[u8]) -> [u8; 32] {
+    let mut both: Vec<u8> = Vec::new();
+    both.extend_from_slice(head);
+    both.extend_from_slice(vocabulary);
+    sha256(both.as_slice())
+}
+
+fn front_of(width: usize, model: &[u8; 32], store: &[u8; 32]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(MAGIC.as_slice());
+    out.extend_from_slice(u32::try_from(width).unwrap_or(0).to_be_bytes().as_slice());
+    out.extend_from_slice(model.as_slice());
+    out.extend_from_slice(store.as_slice());
+    out
+}
+
+/// Rows of numbers, each with the id of its record.
+#[derive(Drop)]
+struct Numbers {
+    width: usize,
+    ids: Vec<u64>,
+    rows: Vec<i8>,
+}
+
+impl Numbers {
+    fn new(width: usize) -> Numbers {
+        Numbers { width, ids: Vec::new(), rows: Vec::new() }
+    }
+
+    /// Adds a record of the file, or says that it isn't one.
+    fn read(&mut self, record: &[u8]) -> bool {
+        let Some((id, row)) = record.split_at_checked(8) else {
+            return false;
+        };
+        if row.len() != self.width {
+            return false;
+        }
+        let mut n: u64 = 0;
+        for &byte in id.iter() {
+            n = (n << 8) | (byte as u64);
+        }
+        self.ids.push(n);
+        for &byte in row.iter() {
+            self.rows.push(byte.cast_signed());
+        }
+        true
+    }
+
+    fn records(&self) -> Vec<Vec<u8>> {
+        let mut out: Vec<Vec<u8>> = Vec::new();
+        for (at, id) in self.ids.iter().enumerate() {
+            let mut record: Vec<u8> = Vec::new();
+            record.extend_from_slice(id.to_be_bytes().as_slice());
+            let from = at.saturating_mul(self.width);
+            for &n in self.rows.get(from..from.saturating_add(self.width)).unwrap_or(&[]).iter() {
+                record.push(n.cast_unsigned());
+            }
+            out.push(record);
+        }
+        out
+    }
+
+    /// Without the rows of these records.
+    fn without(&self, gone: &BTreeSet<u64>) -> Numbers {
+        let mut out = Numbers::new(self.width);
+        for (at, id) in self.ids.iter().enumerate() {
+            if !gone.contains(id) {
+                let from = at.saturating_mul(self.width);
+                out.ids.push(*id);
+                out.rows.extend_from_slice(self.rows.get(from..from.saturating_add(self.width)).unwrap_or(&[]));
+            }
+        }
+        out
+    }
+
+    fn add_all(&mut self, more: &Numbers) {
+        self.ids.extend_from_slice(more.ids.as_slice());
+        self.rows.extend_from_slice(more.rows.as_slice());
+    }
+}
+
+/// How the numbers' file was found.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+enum Health {
+    /// Whole, or not there.
+    Sound,
+    /// Its end is missing. So it looks while somebody writes, and after a crash.
+    Torn,
+    Damaged,
+    /// For another model or another store.
+    Foreign,
+}
+
+/// What can be read of the numbers for this model and this store, and up to
+/// which byte.
+#[unconfined]
+fn read_numbers(dir: &str, width: usize, front: &[u8]) -> Result<(Numbers, Health, usize), Error> {
+    let log = read_log(file(dir, "numbers").as_str()).map_err(io_error)?;
+    let mut health = match log.stopped {
+        Stopped::Clean => Health::Sound,
+        Stopped::TornTail => Health::Torn,
+        _ => Health::Damaged,
+    };
+    let mut out = Numbers::new(width);
+    for (at, record) in log.records.iter().enumerate() {
+        if at == 0 {
+            if record.as_slice() != front {
+                let known = record.len() == FRONT && record.as_slice().starts_with(MAGIC.as_slice());
+                return Ok((out, if known { Health::Foreign } else { Health::Damaged }, 0));
+            }
+        } else if !out.read(record.as_slice()) {
+            health = Health::Damaged;
+            break;
+        }
+    }
+    Ok((out, health, log.good_bytes))
+}
+
+/// Writes the file anew, with these rows only.
+#[unconfined]
+fn write_numbers(dir: &str, front: &[u8], numbers: &Numbers) -> Result<(), Error> {
+    let mut records: Vec<Vec<u8>> = vec![front.to_vec()];
+    records.append(&mut numbers.records());
+    let Some(bytes) = frame_all(&records) else {
+        return Err(Error::Io(io::ErrorKind::InvalidData));
+    };
+    let path = file(dir, "numbers");
+    write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), folder(dir).as_str(), bytes.as_slice()).map_err(io_error)
+}
+
+/// Takes `meaning/lock`, or gives `None` if somebody has it for this long. The
+/// file that comes back is the lock.
+#[unconfined]
+fn hold(dir: &str, wait: Duration) -> Result<Option<File>, Error> {
+    let lock = OpenOptions::new().read(true).write(true).create(true).open(file(dir, "lock").as_str()).map_err(io_error)?;
+    let started = Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(Some(lock)),
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(why)) => return Err(io_error(why)),
+        }
+        if started.elapsed() >= wait {
+            return Ok(None);
+        }
+        let _ = std::thread::try_sleep(Duration::from_millis(PAUSE_MS));
+    }
+}
+
+/// Deletes a file, if it is there.
+#[unconfined]
+fn delete(path: &str) -> Result<(), Error> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(why) => if why.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(io_error(why)) },
+    }
+}
+
+/// Takes the rows of these records out of the numbers. Whoever calls it has the
+/// store's lock, and has committed that the texts are gone. A file that is for
+/// another store or can't be read goes as a whole, because what stands in it may
+/// be made from one of the texts.
+#[unconfined]
+pub fn drop_all(dir: &str, state: &State, ids: &Vec<u64>) -> Result<(), Error> {
+    match fs::metadata(folder(dir).as_str()) {
+        Ok(_) => {}
+        Err(why) => return if why.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(io_error(why)) },
+    }
+    let Some(_held) = hold(dir, patience())? else {
+        return Err(Error::Io(io::ErrorKind::TimedOut));
+    };
+    let path = file(dir, "numbers");
+    delete(scratch_name(path.as_str()).as_str())?;
+    let log = read_log(path.as_str()).map_err(io_error)?;
+    let Some(front) = log.records.first() else {
+        delete(path.as_str())?;
+        return sync_dir(folder(dir).as_str()).map_err(io_error);
+    };
+    let width = match front.as_slice().get(16..20) {
+        Some(&[a, b, c, d]) => u32::from_be_bytes([a, b, c, d]) as usize,
+        _ => 0,
+    };
+    let mark = mark_of(state)?;
+    let ours = front.len() == FRONT && front.as_slice().starts_with(MAGIC.as_slice()) && front.as_slice().ends_with(mark.as_slice());
+    let mut numbers = Numbers::new(width);
+    let mut whole = ours && log.stopped == Stopped::Clean;
+    let mut found = false;
+    for record in log.records.iter().skip(1) {
+        whole = whole && numbers.read(record.as_slice());
+    }
+    for id in numbers.ids.iter() {
+        found = found || ids.contains(id);
+    }
+    if !whole {
+        delete(path.as_str())?;
+        return sync_dir(folder(dir).as_str()).map_err(io_error);
+    }
+    if !found {
+        return Ok(());
+    }
+    let mut gone: BTreeSet<u64> = BTreeSet::new();
+    for &id in ids.iter() {
+        gone.insert(id);
+    }
+    write_numbers(dir, front.as_slice(), &numbers.without(&gone))
+}
+
+/// A model that was read, with the words it knows.
+#[derive(Drop)]
+struct Loaded {
+    model: Model,
+    vocabulary: Vocabulary,
+    name: [u8; 32],
+}
+
+impl Loaded {
+    fn row(&self, text: &str, most: usize) -> Vec<i8> {
+        pack(self.model.encode(self.vocabulary.encode(text, most).as_slice()).as_slice())
+    }
+}
+
+/// What is in `meaning` of a model.
+#[derive(Drop)]
+enum Installed {
+    Nothing,
+    Damaged,
+    There(Loaded),
+}
+
+/// The first bytes of the model and all of the vocabulary, with the file to go
+/// on reading the model from, or `None` if there is no model.
+#[unconfined]
+fn head_there(dir: &str) -> io::Result<Option<(File, [u8; HEAD], Vec<u8>)>> {
+    let mut model = match File::open(file(dir, "model").as_str()) {
+        Ok(model) => model,
+        Err(why) => return if why.kind() == io::ErrorKind::NotFound { Ok(None) } else { Err(why) },
+    };
+    let mut head = [0u8; HEAD];
+    model.read_exact(&mut head)?;
+    Ok(Some((model, head, fs::read(file(dir, "vocab").as_str())?)))
+}
+
+/// Reads the model a piece at a time, straight to where it stays.
+#[unconfined]
+fn load(dir: &str) -> Installed {
+    let (mut from, head, words) = match head_there(dir) {
+        Ok(Some(there)) => there,
+        Ok(None) => return Installed::Nothing,
+        Err(_) => return Installed::Damaged,
+    };
+    let Ok(mut loader) = Loader::new(head.as_slice()) else {
+        return Installed::Damaged;
+    };
+    if from.metadata().map_or(0, |about| about.len()) != loader.length() {
+        return Installed::Damaged;
+    }
+    let mut block: Vec<u8> = Vec::new();
+    while loader.wants() > 0 {
+        block.resize(loader.wants(), 0);
+        if from.read_exact(block.as_mut_slice()).is_err() || loader.feed(block.as_slice()).is_err() {
+            return Installed::Damaged;
+        }
+    }
+    let (Ok(model), Ok(text)) = (loader.finish(), std::str::from_utf8(words.as_slice())) else {
+        return Installed::Damaged;
+    };
+    let Ok(vocabulary) = Vocabulary::from_text(text) else {
+        return Installed::Damaged;
+    };
+    if vocabulary.len() > model.shape().vocabulary {
+        return Installed::Damaged;
+    }
+    Installed::There(Loaded { model, vocabulary, name: name_of(head.as_slice(), words.as_slice()) })
+}
+
+/// What came of a look after the numbers.
+#[derive(Drop)]
+struct Tended {
+    /// Every row there is, or `None` if they are of no use this time.
+    numbers: Option<Numbers>,
+    /// What the user should know, or nothing.
+    notice: &'static str,
+    /// Whether somebody else had one of the locks, so that nothing was changed.
+    busy: bool,
+    /// Why something couldn't be written.
+    failed: Option<Error>,
+    added: u64,
+    dropped: u64,
+    /// How many records have no row yet.
+    left: u64,
+}
+
+impl Tended {
+    fn new() -> Tended {
+        Tended { numbers: None, notice: "", busy: false, failed: None, added: 0, dropped: 0, left: 0 }
+    }
+}
+
+/// The model of a published file, and what its files must be to be that.
+#[derive(Drop, Clone, Copy)]
+pub struct Published<'a> {
+    /// What people call it.
+    pub name: &'a str,
+    /// The SHA-256 of `model.safetensors` and of `vocab.txt`, in lower case.
+    pub model: &'a str,
+    pub vocab: &'a str,
+    /// `num_attention_heads` in its `config.json`.
+    pub heads: usize,
+}
+
+/// What a search gave.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Found {
+    /// The best first.
+    pub notes: Vec<Note>,
+    /// Those of them that don't match the query's words.
+    pub meant: Vec<u64>,
+    /// Whether other records match its words.
+    pub more: bool,
+    /// What the user should know about search by meaning, or nothing.
+    pub notice: String,
+}
+
+/// How search by meaning stands.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub enum Standing {
+    /// No model is installed.
+    Off,
+    /// One is, but it can't be used.
+    Damaged,
+    On { name: String, missing: u64 },
+}
+
+/// What `update_meaning` did.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Updated {
+    pub added: u64,
+    pub dropped: u64,
+    /// How many records have numbers now.
+    pub all: u64,
+}
+
+impl Notes {
+    /// Whether a search may look at this record, and its text isn't on its way out.
+    fn has_row(&self, id: u64, purging: &[u64]) -> bool {
+        match head_at(self.view.heads.as_slice(), id) {
+            Some(head) => is_searched(&head) && !purging.contains(&id),
+            None => false,
+        }
+    }
+
+    /// The numbers as they are, for whoever may not change them.
+    #[unconfined]
+    fn only_read(&self, with: &Loaded) -> Result<Tended, Error> {
+        let mut out = Tended::new();
+        out.busy = true;
+        let front = front_of(with.model.shape().hidden, &with.name, &mark_of(self.store.state())?);
+        match read_numbers(self.dir.as_str(), with.model.shape().hidden, front.as_slice()) {
+            Ok((numbers, health, _)) => match health {
+                Health::Damaged => out.notice = DAMAGED_NUMBERS,
+                Health::Foreign => out.notice = OTHER_NUMBERS,
+                _ => out.numbers = Some(numbers),
+            },
+            Err(_) => out.notice = NO_NUMBERS,
+        }
+        Ok(out)
+    }
+
+    /// Looks after the numbers, unless somebody else is at it: takes out what
+    /// mustn't be there, and with `tidy` also what no search needs, mends or
+    /// throws away a file that isn't in order, and makes the numbers of up to
+    /// `most` records, the newest first. An error means that the store itself
+    /// couldn't be followed.
+    #[unconfined]
+    fn tend(&mut self, with: &Loaded, most: usize, tidy: bool) -> Result<Tended, Error> {
+        let Ok(Some(held)) = hold(self.dir.as_str(), Duration::ZERO) else {
+            return self.only_read(with);
+        };
+        // After this no purge that is committed can have been missed: it is in
+        // what was read, or it waits for `held`.
+        match self.store.refresh(Duration::from_millis(SHORT_MS)) {
+            Ok(news) => self.view.follow(self.store.state(), &news)?,
+            Err(_) => {
+                drop(held);
+                return self.only_read(with);
+            }
+        }
+        let mut out = Tended::new();
+        let dir = self.dir.as_str();
+        match head_there(dir) {
+            Ok(Some((_, head, words))) if name_of(head.as_slice(), words.as_slice()) == with.name => {}
+            _ => {
+                out.notice = NEW_MODEL;
+                return Ok(out);
+            }
+        }
+        let width = with.model.shape().hidden;
+        let front = front_of(width, &with.name, &mark_of(self.store.state())?);
+        let Ok((mut numbers, health, good)) = read_numbers(dir, width, front.as_slice()) else {
+            out.notice = NO_NUMBERS;
+            return Ok(out);
+        };
+        let purging = ids_in(self.store.state(), PURGING)?;
+        let mut gone: BTreeSet<u64> = BTreeSet::new();
+        let mut known: BTreeSet<u64> = BTreeSet::new();
+        for &id in numbers.ids.iter() {
+            let dead = match head_at(self.view.heads.as_slice(), id) {
+                Some(head) => head.place == moult_core::Place::Purged || purging.contains(&id),
+                None => true,
+            };
+            if dead || tidy && !self.has_row(id, purging.as_slice()) {
+                gone.insert(id);
+            } else {
+                known.insert(id);
+            }
+        }
+        if !gone.is_empty() {
+            numbers = numbers.without(&gone);
+            out.dropped = gone.len() as u64;
+        }
+        if health != Health::Sound {
+            // What is good of it stays, and the next look goes on from there.
+            out.notice = if health == Health::Foreign { OTHER_NUMBERS } else { DAMAGED_NUMBERS };
+            match write_numbers(dir, front.as_slice(), &numbers) {
+                Ok(()) => {}
+                Err(why) => out.failed = Some(why),
+            }
+            return Ok(out);
+        }
+        let started = Instant::now();
+        let mut new = Numbers::new(width);
+        for head in self.view.heads.iter().rev() {
+            if known.contains(&head.id) || !self.has_row(head.id, purging.as_slice()) {
+                continue;
+            }
+            if new.ids.len() >= most || started.elapsed() >= Duration::from_millis(LONG_MS) {
+                out.left = out.left.saturating_add(1);
+                continue;
+            }
+            match body_of(self.store.state(), head.id)? {
+                Some(body) => {
+                    new.ids.push(head.id);
+                    new.rows.append(&mut with.row(to_embed(head.origin, &body).as_str(), TEXT_PIECES));
+                }
+                None => {}
+            }
+        }
+        out.added = new.ids.len() as u64;
+        let start = known.is_empty() || !gone.is_empty();
+        let records = if start { Vec::new() } else { new.records() };
+        numbers.add_all(&new);
+        if out.added > 0 || out.dropped > 0 {
+            let path = file(dir, "numbers");
+            let written = if start {
+                write_numbers(dir, front.as_slice(), &numbers)
+            } else {
+                append_all(path.as_str(), &records).map_err(|why| {
+                    let _ = truncate_to(path.as_str(), good);
+                    io_error(why)
+                })
+            };
+            match written {
+                Ok(()) => {}
+                Err(why) => {
+                    out.failed = Some(why);
+                    out.notice = NOT_WRITTEN;
+                }
+            }
+        }
+        out.numbers = Some(numbers);
+        Ok(out)
+    }
+
+    /// The records nearest to a query by meaning, nearest first, and what the
+    /// user should know. No model, no records.
+    #[unconfined]
+    fn near(&mut self, ask: &Ask) -> Result<(Vec<u64>, String), Error> {
+        let mut near: Vec<(f32, u64)> = Vec::new();
+        let mut notice = String::new();
+        {
+            let with = match load(self.dir.as_str()) {
+                Installed::Nothing => return Ok((Vec::new(), notice)),
+                Installed::Damaged => return Ok((Vec::new(), String::from(DAMAGED_MODEL))),
+                Installed::There(with) => with,
+            };
+            let question = with.row(ask.query.as_str(), QUESTION_PIECES);
+            let tended = self.tend(&with, FEW, false)?;
+            notice.push_str(tended.notice);
+            if tended.left > 0 && notice.is_empty() {
+                notice = crate::with_number("Notes that search by meaning doesn't know yet: ", tended.left);
+                notice.push_str(". `moult meaning update` changes that.");
+            }
+            let Some(numbers) = tended.numbers else {
+                return Ok((Vec::new(), notice));
+            };
+            let fits = self.view.among(ask);
+            let purging = ids_in(self.store.state(), PURGING)?;
+            let all = cosines(question.as_slice(), numbers.rows.as_slice(), numbers.width, numbers.ids.len());
+            for (at, &id) in numbers.ids.iter().enumerate() {
+                if fits.has(id) && self.has_row(id, purging.as_slice()) {
+                    near.push((all.get(at).copied().unwrap_or(0.0f32), id));
+                }
+            }
+        }
+        near.sort_by(|one, other| other.0.total_cmp(&one.0).then(other.1.cmp(&one.1)));
+        let mut marked: Vec<(u64, bool)> = Vec::new();
+        for (_, id) in near.iter() {
+            marked.push((*id, head_at(self.view.heads.as_slice(), *id).is_some_and(|head| head.trust.is_outside())));
+        }
+        Ok((share(marked.as_slice(), NEAREST), notice))
+    }
+
+    /// The records that a query's words find, best first.
+    #[unconfined]
+    fn by_words(&mut self, ask: &Ask, limit: usize, once: bool) -> Result<Vec<u64>, Error> {
+        if once {
+            let finder = self.view.filled(Finder::once(ask.query.as_str()), self.store.state())?;
+            return Ok(finder.search(ask.query.as_str(), limit, &self.view.among(ask)));
+        }
+        self.view.with_finder(self.store.state())?;
+        match &self.view.finder {
+            Some(finder) => Ok(finder.search(ask.query.as_str(), limit, &self.view.among(ask))),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// A search by words, and by meaning too if a model is installed and the
+    /// query is a question that has one. Nothing that goes wrong with the second
+    /// takes away from the first. `once` is for a process that asks only once.
+    #[unconfined]
+    pub fn find(&mut self, ask: &Ask, once: bool) -> Result<Found, Error> {
+        let mut near: Vec<u64> = Vec::new();
+        let mut notice = String::new();
+        if !ask.words && !ask.archived && !self.damaged && asks_meaning(ask.query.as_str()) {
+            (near, notice) = self.near(ask)?;
+        }
+        if near.is_empty() {
+            // One more than is shown, to know whether there is more.
+            let mut ask = ask.clone();
+            let limit = ask.limit;
+            ask.limit = limit.saturating_add(1);
+            let mut notes = if once { self.search_once(&ask)? } else { self.search(&ask)? };
+            let more = notes.len() > limit;
+            notes.truncate(limit);
+            return Ok(Found { notes, meant: Vec::new(), more, notice });
+        }
+        let words = self.by_words(ask, self.view.heads.len(), once)?;
+        let mut out = Found { notes: Vec::new(), meant: Vec::new(), more: false, notice };
+        let mut shown: usize = 0;
+        for id in join(words.as_slice(), near.as_slice(), ask.limit) {
+            if words.contains(&id) {
+                shown = shown.saturating_add(1);
+            } else {
+                out.meant.push(id);
+            }
+            match self.get(id)? {
+                Some(note) => out.notes.push(note),
+                None => {}
+            }
+        }
+        out.more = shown < words.len();
+        Ok(out)
+    }
+
+    /// Makes the numbers of every record that has none, and takes those out that
+    /// no search needs. Others can write to the store meanwhile.
+    #[unconfined]
+    pub fn update_meaning(&mut self) -> Result<Updated, Error> {
+        if self.damaged {
+            return Err(Error::Damage);
+        }
+        let with = match load(self.dir.as_str()) {
+            Installed::Nothing => return Err(Error::NoModel),
+            Installed::Damaged => return Err(Error::BadModel),
+            Installed::There(with) => with,
+        };
+        let mut out = Updated { added: 0, dropped: 0, all: 0 };
+        let mut waited = Instant::now();
+        loop {
+            let tended = self.tend(&with, MANY, true)?;
+            if tended.busy {
+                if waited.elapsed() >= patience() {
+                    return Err(Error::Busy);
+                }
+                // Longer than whoever waits for the lock sleeps, so that it gets it.
+                let _ = std::thread::try_sleep(Duration::from_millis(PAUSE_MS.saturating_mul(4)));
+                continue;
+            }
+            waited = Instant::now();
+            match tended.failed {
+                Some(why) => return Err(why),
+                None => {}
+            }
+            out.added = out.added.saturating_add(tended.added);
+            out.dropped = out.dropped.saturating_add(tended.dropped);
+            if tended.notice == NEW_MODEL {
+                return Err(Error::Busy);
+            }
+            if tended.notice == NO_NUMBERS {
+                return Err(Error::Io(io::ErrorKind::InvalidData));
+            }
+            match tended.numbers {
+                Some(numbers) => {
+                    if tended.left == 0 {
+                        out.all = numbers.ids.len() as u64;
+                        return Ok(out);
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Puts a model beside the store, made from its published files. They have to
+    /// be the very ones that are expected.
+    #[unconfined]
+    pub fn install_meaning(&self, model: &str, vocab: &str, expected: &Published) -> Result<(), Error> {
+        let bytes = fs::read(model).map_err(io_error)?;
+        if crate::carry::hex(sha256(bytes.as_slice()).as_slice()).as_str() != expected.model {
+            return Err(Error::OtherFile { model: true });
+        }
+        let words = fs::read(vocab).map_err(io_error)?;
+        if crate::carry::hex(sha256(words.as_slice()).as_slice()).as_str() != expected.vocab {
+            return Err(Error::OtherFile { model: false });
+        }
+        let made = {
+            let Ok(tensors) = Tensors::read(bytes.as_slice()) else {
+                return Err(Error::BadModel);
+            };
+            let Ok(made) = convert(&tensors, expected.heads, Pooling::Mean, true) else {
+                return Err(Error::BadModel);
+            };
+            made
+        };
+        let known = std::str::from_utf8(words.as_slice()).ok().and_then(|text| Vocabulary::from_text(text).ok());
+        if !known.is_some_and(|known| known.len() <= made.shape().vocabulary) {
+            return Err(Error::BadModel);
+        }
+        let dir = self.dir.as_str();
+        private_folder(folder(dir).as_str())?;
+        sync_dir(dir).map_err(io_error)?;
+        let Some(_held) = hold(dir, patience())? else {
+            return Err(Error::Busy);
+        };
+        // The model goes first and comes last, so what a crash leaves is no
+        // model, and never one with the words of another.
+        delete(file(dir, "model").as_str())?;
+        sync_dir(folder(dir).as_str()).map_err(io_error)?;
+        let parts = [("vocab", words), ("name", expected.name.as_bytes().to_vec()), ("model", to_bytes(&made))];
+        for (name, bytes) in parts.iter() {
+            let path = file(dir, *name);
+            write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), folder(dir).as_str(), bytes.as_slice()).map_err(io_error)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the model and the numbers away. The lock stays, for whoever waits
+    /// for it.
+    #[unconfined]
+    pub fn remove_meaning(&self) -> Result<(), Error> {
+        let dir = self.dir.as_str();
+        if fs::metadata(folder(dir).as_str()).is_err() {
+            return Ok(());
+        }
+        let Some(_held) = hold(dir, patience())? else {
+            return Err(Error::Busy);
+        };
+        for &name in ["model", "vocab", "name", "numbers"].iter() {
+            let path = file(dir, name);
+            delete(path.as_str())?;
+            delete(scratch_name(path.as_str()).as_str())?;
+        }
+        sync_dir(folder(dir).as_str()).map_err(io_error)
+    }
+
+    /// Whether there is a model, and how many records have no numbers. It looks
+    /// at the model's head and length, and doesn't read the rest.
+    #[unconfined]
+    pub fn meaning(&self) -> Result<Standing, Error> {
+        let dir = self.dir.as_str();
+        let (from, head, words) = match head_there(dir) {
+            Ok(Some(there)) => there,
+            Ok(None) => return Ok(Standing::Off),
+            Err(_) => return Ok(Standing::Damaged),
+        };
+        let Ok(loader) = Loader::new(head.as_slice()) else {
+            return Ok(Standing::Damaged);
+        };
+        if from.metadata().map_or(0, |about| about.len()) != loader.length() {
+            return Ok(Standing::Damaged);
+        }
+        // Where the head has the width: see `rattle_encoder::file`.
+        let width = match head.as_slice().get(20..24) {
+            Some(&[a, b, c, d]) => u32::from_le_bytes([a, b, c, d]) as usize,
+            _ => 0,
+        };
+        let front = front_of(width, &name_of(head.as_slice(), words.as_slice()), &mark_of(self.store.state())?);
+        let mut known: BTreeSet<u64> = BTreeSet::new();
+        match read_numbers(dir, width, front.as_slice()) {
+            Ok((numbers, _, _)) => {
+                for &id in numbers.ids.iter() {
+                    known.insert(id);
+                }
+            }
+            Err(_) => {}
+        }
+        let mut missing: u64 = 0;
+        for head in self.view.heads.iter() {
+            if is_searched(head) && !known.contains(&head.id) {
+                missing = missing.saturating_add(1);
+            }
+        }
+        let name = fs::read(file(dir, "name").as_str()).ok().and_then(|bytes| String::from_utf8(bytes).ok());
+        Ok(Standing::On { name: name.unwrap_or(String::from("a model without a name")), missing })
+    }
+}

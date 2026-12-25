@@ -12,8 +12,8 @@ use rattle_store::{Batch, State, Store, Value, key1};
 
 use crate::archive;
 use crate::{
-    ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, clock_in, head_at,
-    imports, int, int_in, month_in, patience, put, put_import, private_folder, refusal, schema,
+    ABOUT, ARCHIVED, Arrival, BODIES, COPY_ROW, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, clock_in, head_at,
+    imports, int, int_in, month_in, patience, put, put_import, private_folder, random, refusal, schema,
 };
 use moult_core::{encode_body, encode_head};
 
@@ -58,7 +58,7 @@ fn is_waiting(head: &Head) -> bool {
     head.origin == Origin::Imported { signed: false } && head.place == Place::Here
 }
 
-fn salt(state: &State) -> Result<Vec<u8>, Error> {
+pub(crate) fn salt(state: &State) -> Result<Vec<u8>, Error> {
     match state.get(SALT, key1(&Value::Int(1)).as_slice()).map_err(refusal)? {
         Some(fields) => match fields.get(1) {
             Some(Value::Bytes(salt)) => Ok(salt.clone()),
@@ -96,7 +96,7 @@ fn is_file_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 256
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     let mut out = String::new();
     for &byte in bytes.iter() {
         out.push_str(format!("{:02x}", byte).as_str());
@@ -608,6 +608,15 @@ impl Notes {
             if to < 0x7fff_ffff_ffff_ffff {
                 writer.raise_ids(HEADS, to as i64).map_err(refusal)?;
             }
+            // What was made from the texts of the store that was there before
+            // isn't about the records of this one, whatever their ids say.
+            let mut other: u64 = 0;
+            for &byte in random()?.iter().take(8) {
+                other = (other << 8) | (byte as u64);
+            }
+            let mut batch = Batch::new();
+            put(&mut batch, ABOUT, COPY_ROW as u64, int(other >> 1).unwrap_or(Value::Int(1)))?;
+            writer.commit(&batch).map_err(refusal)?;
         }
         // The log first on the way out and last on the way in: a store without
         // its log is taken for damage, so nobody takes half of one for a whole.
