@@ -4,7 +4,9 @@
 //!
 //! What it keeps is in `meaning/`, in the store's folder:
 //!
-//!   model, vocab, name   the model, the words it knows, and what it is called
+//!   model, vocab         the model, and the words it knows
+//!   name                 what it is called, and on a second line a checksum of
+//!                        the two, so that they are known to belong together
 //!   numbers              a log of records: one that says for which model and
 //!                        which store the numbers are, then one for each record
 //!                        of the store: its id and its row
@@ -332,50 +334,69 @@ enum Installed {
     There(Loaded),
 }
 
-/// The first bytes of the model and all of the vocabulary, with the file to go
-/// on reading the model from, or `None` if there is no model.
+/// The start of a model that is there: its first bytes and its vocabulary.
+#[derive(Drop)]
+struct Start {
+    /// To go on reading the model from.
+    rest: File,
+    head: [u8; HEAD],
+    words: String,
+    called: String,
+    name: [u8; 32],
+}
+
+/// Looks at the model without reading all of it. `None` if there is none, and
+/// an error if it can't be read or isn't the one that belongs to the vocabulary.
 #[unconfined]
-fn head_there(dir: &str) -> io::Result<Option<(File, [u8; HEAD], Vec<u8>)>> {
-    let mut model = match File::open(file(dir, "model").as_str()) {
+fn start_there(dir: &str) -> io::Result<Option<Start>> {
+    let mut rest = match File::open(file(dir, "model").as_str()) {
         Ok(model) => model,
         Err(why) => return if why.kind() == io::ErrorKind::NotFound { Ok(None) } else { Err(why) },
     };
     let mut head = [0u8; HEAD];
-    model.read_exact(&mut head)?;
-    Ok(Some((model, head, fs::read(file(dir, "vocab").as_str())?)))
+    rest.read_exact(&mut head)?;
+    let words = fs::read_to_string(file(dir, "vocab").as_str())?;
+    let name = name_of(head.as_slice(), words.as_bytes());
+    let both = fs::read_to_string(file(dir, "name").as_str())?;
+    match both.as_str().split_once("\n") {
+        Some((called, sum)) if sum == crate::carry::hex(name.as_slice()).as_str() => {
+            Ok(Some(Start { rest, head, words, called: String::from(called), name }))
+        }
+        _ => Err(io::Error::from(io::ErrorKind::InvalidData)),
+    }
 }
 
 /// Reads the model a piece at a time, straight to where it stays.
 #[unconfined]
 fn load(dir: &str) -> Installed {
-    let (mut from, head, words) = match head_there(dir) {
-        Ok(Some(there)) => there,
+    let mut start = match start_there(dir) {
+        Ok(Some(start)) => start,
         Ok(None) => return Installed::Nothing,
         Err(_) => return Installed::Damaged,
     };
-    let Ok(mut loader) = Loader::new(head.as_slice()) else {
+    let Ok(mut loader) = Loader::new(start.head.as_slice()) else {
         return Installed::Damaged;
     };
-    if from.metadata().map_or(0, |about| about.len()) != loader.length() {
+    if start.rest.metadata().map_or(0, |about| about.len()) != loader.length() {
         return Installed::Damaged;
     }
     let mut block: Vec<u8> = Vec::new();
     while loader.wants() > 0 {
         block.resize(loader.wants(), 0);
-        if from.read_exact(block.as_mut_slice()).is_err() || loader.feed(block.as_slice()).is_err() {
+        if start.rest.read_exact(block.as_mut_slice()).is_err() || loader.feed(block.as_slice()).is_err() {
             return Installed::Damaged;
         }
     }
-    let (Ok(model), Ok(text)) = (loader.finish(), std::str::from_utf8(words.as_slice())) else {
+    let Ok(model) = loader.finish() else {
         return Installed::Damaged;
     };
-    let Ok(vocabulary) = Vocabulary::from_text(text) else {
+    let Ok(vocabulary) = Vocabulary::from_text(start.words.as_str()) else {
         return Installed::Damaged;
     };
     if vocabulary.len() > model.shape().vocabulary {
         return Installed::Damaged;
     }
-    Installed::There(Loaded { model, vocabulary, name: name_of(head.as_slice(), words.as_slice()) })
+    Installed::There(Loaded { model, vocabulary, name: start.name })
 }
 
 /// What came of a look after the numbers.
@@ -492,8 +513,8 @@ impl Notes {
         }
         let mut out = Tended::new();
         let dir = self.dir.as_str();
-        match head_there(dir) {
-            Ok(Some((_, head, words))) if name_of(head.as_slice(), words.as_slice()) == with.name => {}
+        match start_there(dir) {
+            Ok(Some(start)) if start.name == with.name => {}
             _ => {
                 out.notice = NEW_MODEL;
                 return Ok(out);
@@ -637,7 +658,12 @@ impl Notes {
         let mut near: Vec<u64> = Vec::new();
         let mut notice = String::new();
         if !ask.words && !ask.archived && !self.damaged && asks_meaning(ask.query.as_str()) {
-            (near, notice) = self.near(ask)?;
+            let found = self.near(ask);
+            if fs::metadata(file(self.dir.as_str(), "model").as_str()).is_ok() {
+                // A server lives on, and would keep the model's 20 MB for later.
+                std::alloc::release_kept();
+            }
+            (near, notice) = found?;
         }
         if near.is_empty() {
             // One more than is shown, to know whether there is more.
@@ -737,10 +763,24 @@ impl Notes {
             };
             made
         };
-        let known = std::str::from_utf8(words.as_slice()).ok().and_then(|text| Vocabulary::from_text(text).ok());
-        if !known.is_some_and(|known| known.len() <= made.shape().vocabulary) {
+        match String::from_utf8(words) {
+            Ok(words) => self.place_meaning(expected.name, &made, words.as_str()),
+            Err(_) => Err(Error::BadModel),
+        }
+    }
+
+    /// Puts a model that is ready beside the store, and the words it knows, in
+    /// the place of what is there. Its name is one line.
+    #[unconfined]
+    pub fn place_meaning(&self, name: &str, model: &Model, words: &str) -> Result<(), Error> {
+        let known = Vocabulary::from_text(words).map_or(false, |known| known.len() <= model.shape().vocabulary);
+        let bytes = to_bytes(model);
+        if !known || name.contains("\n") {
             return Err(Error::BadModel);
         }
+        let mut called = String::from(name);
+        called.push_str("\n");
+        called.push_str(crate::carry::hex(name_of(bytes.get(..HEAD).unwrap_or(&[]), words.as_bytes()).as_slice()).as_str());
         let dir = self.dir.as_str();
         private_folder(folder(dir).as_str())?;
         sync_dir(dir).map_err(io_error)?;
@@ -751,10 +791,9 @@ impl Notes {
         // model, and never one with the words of another.
         delete(file(dir, "model").as_str())?;
         sync_dir(folder(dir).as_str()).map_err(io_error)?;
-        let parts = [("vocab", words), ("name", expected.name.as_bytes().to_vec()), ("model", to_bytes(&made))];
-        for (name, bytes) in parts.iter() {
-            let path = file(dir, *name);
-            write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), folder(dir).as_str(), bytes.as_slice()).map_err(io_error)?;
+        for (name, bytes) in [("vocab", words.as_bytes()), ("name", called.as_bytes()), ("model", bytes.as_slice())] {
+            let path = file(dir, name);
+            write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), folder(dir).as_str(), bytes).map_err(io_error)?;
         }
         Ok(())
     }
@@ -783,23 +822,23 @@ impl Notes {
     #[unconfined]
     pub fn meaning(&self) -> Result<Standing, Error> {
         let dir = self.dir.as_str();
-        let (from, head, words) = match head_there(dir) {
-            Ok(Some(there)) => there,
+        let start = match start_there(dir) {
+            Ok(Some(start)) => start,
             Ok(None) => return Ok(Standing::Off),
             Err(_) => return Ok(Standing::Damaged),
         };
-        let Ok(loader) = Loader::new(head.as_slice()) else {
+        let Ok(loader) = Loader::new(start.head.as_slice()) else {
             return Ok(Standing::Damaged);
         };
-        if from.metadata().map_or(0, |about| about.len()) != loader.length() {
+        if start.rest.metadata().map_or(0, |about| about.len()) != loader.length() {
             return Ok(Standing::Damaged);
         }
         // Where the head has the width: see `rattle_encoder::file`.
-        let width = match head.as_slice().get(20..24) {
+        let width = match start.head.as_slice().get(20..24) {
             Some(&[a, b, c, d]) => u32::from_le_bytes([a, b, c, d]) as usize,
             _ => 0,
         };
-        let front = front_of(width, &name_of(head.as_slice(), words.as_slice()), &mark_of(self.store.state())?);
+        let front = front_of(width, &start.name, &mark_of(self.store.state())?);
         let mut known: BTreeSet<u64> = BTreeSet::new();
         match read_numbers(dir, width, front.as_slice()) {
             Ok((numbers, _, _)) => {
@@ -815,7 +854,6 @@ impl Notes {
                 missing = missing.saturating_add(1);
             }
         }
-        let name = fs::read(file(dir, "name").as_str()).ok().and_then(|bytes| String::from_utf8(bytes).ok());
-        Ok(Standing::On { name: name.unwrap_or(String::from("a model without a name")), missing })
+        Ok(Standing::On { name: start.called, missing })
     }
 }

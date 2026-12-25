@@ -83,6 +83,36 @@ top. New notes from their tools wait on disk for the repair; every other change
 is refused until then. `moult doctor` saves what can be read into a new folder,
 and changes nothing in place.
 
+## Search by meaning, if you want it
+
+Search goes by words. With a small language model beside the store it also finds
+notes that say the same in other words:
+
+```sh
+moult meaning install model.safetensors vocab.txt   # the files of bge-micro-v2
+moult meaning update                                # the numbers of every note
+moult meaning remove                                # by words only again
+```
+
+**It may not be worth it.** On our 40 exam questions no model joined with word
+search beat word search alone. On the 60 questions that we tuned it on, all twelve
+models that we tried helped. So it is optional, and nothing depends on it.
+
+- The first four places are always the first four by words. After them the two
+  lists take turns, and a note that only meaning found is marked `[by meaning]`.
+- `--words`, or `"words":true` in the tool, asks for words alone. So does an id, a
+  phrase in quotes, and a search in the archive. Hooks never use the model.
+- Each search reads the model (18 MB) and gives the memory back. While it has it,
+  it also makes the numbers of up to eight notes that have none.
+- The numbers are in `meaning/`, in the store's folder. They tell something of
+  what a text was about, so a purge takes them out before it says that it is
+  done. Backups and exports leave the folder out.
+- Of texts by others, at most every fifth note that meaning finds is one.
+- A model or numbers that are damaged cost one line of notice; the words answer.
+
+This version can't install the model yet: the checksum of its vocabulary isn't
+written into the program.
+
 ## What is proved, tested and assumed
 
 `core/` holds every decision, as pure functions over a list of records.
@@ -108,13 +138,17 @@ are in [`core/specs/Lib.antt`](core/specs/Lib.antt).
 - Each line of a list is made of the record at its place.
 - A briefing keeps to its budget. If your rules fit in it beside the headings and
   600 bytes for the rest, all are shown; whatever isn't is counted as left out.
+- Of the list by words and the list by meaning, joined: each id comes from one of
+  them, none comes twice, it starts with the first four by words, and with an empty
+  list by meaning it is the list by words.
 - The only words of records that a session-start hook prints are the exact texts
   of current records with your trust.
 
 **Tested, not proved:** that no id is given twice, on which "whose id was asked
-for" rests; that the files hold what these functions decided; that a
-crash loses nothing that was acknowledged; several writers; purging; backups;
-the hooks, tools and commands themselves; and that search ranks by BM25.
+for" rests; that the files hold what these functions decided; that a crash loses
+nothing that was acknowledged; several writers; purging; backups; search by
+meaning, with a tiny made-up model; the hooks, tools and commands themselves; and
+that search ranks by BM25.
 
 **Assumed:** the compiler and its prover; that the system keeps what it says it
 has written; and that nobody at the same Unix account sets out to deceive.
@@ -126,8 +160,8 @@ Nor does anything make a model treat a note as data; the frame only helps.
 ## Limits
 
 - One machine, one Unix account, a local disk with working file locks.
-- Search is by words. It doesn't know that "car" and "vehicle" are alike; give
-  other words with `--also` or the tool's `also`.
+- Search by words doesn't know that "car" and "vehicle" are alike; give other
+  words with `--also` or the tool's `also`, or see search by meaning.
 - Each process reads the whole store at its start and keeps an index in memory.
   With 4 MB of text that is 47 MB and about a second on a small server; after
   that a search takes a few milliseconds. Imports stop at 4 MB in reach.

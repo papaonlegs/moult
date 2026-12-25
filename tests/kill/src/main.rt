@@ -3,6 +3,8 @@
 //!
 //!   kill write STORE NAME STEPS     does STEPS random things; one line on
 //!                                   standard output before and after each
+//!   kill model STORE                puts a made-up model for search by meaning there
+//!   kill update STORE STEPS         makes the numbers for it, STEPS times
 //!   kill check STORE LOGS...        reads those lines and compares
 //!
 //! A line `did` comes after the store has answered, so whatever it says has to
@@ -15,8 +17,11 @@ use std::fs;
 use std::io::{self, Write};
 
 use moult_core::show::decimal;
-use moult_core::{Body, Draft, Kind, Place, Trust};
+use moult_core::{Body, Draft, Kind, Place, Trust, to_embed};
 use moult_store::{Act, Ask, Error, Notes, now};
+use rattle_encoder::{Model, Pooling, Shape, made_up, pack};
+use rattle_journal::{Stopped, read_log};
+use rattle_wordpiece::Vocabulary;
 
 const DAY: u64 = 86400;
 
@@ -118,7 +123,7 @@ fn write(dir: &str, name: &str, steps: u64) -> bool {
         } else if what == 6 {
             let mut ask = Ask::new("harbor", 20);
             ask.archived = dice.below(2) == 0;
-            match notes.search(&ask) {
+            match notes.find(&ask, false) {
                 Ok(_) => {}
                 Err(why) => if bad("search", &why) { return false; },
             }
@@ -136,6 +141,96 @@ fn write(dir: &str, name: &str, steps: u64) -> bool {
         }
     }
     true
+}
+
+/// A vocabulary of letters and digits, of which every word can be put together.
+fn words() -> String {
+    let mut out = String::from("[PAD]\n[UNK]\n[CLS]\n[SEP]\n-\n.\n");
+    for front in ["", "##"] {
+        for letter in "abcdefghijklmnopqrstuvwxyz0123456789".chars() {
+            out.push_str(front);
+            out.push(letter);
+            out.push_str("\n");
+        }
+    }
+    out
+}
+
+fn model() -> Option<Model> {
+    let shape = Shape { hidden: 32, heads: 4, inner: 64, layers: 2, vocabulary: 80, positions: 128, small: true, pooling: Pooling::Mean };
+    made_up(shape, 5).ok()
+}
+
+/// Makes numbers beside the others until it is killed. They may keep it waiting.
+#[unconfined]
+fn update(dir: &str, steps: u64) -> bool {
+    let mut notes = match Notes::open(dir) {
+        Ok(notes) => notes,
+        Err(why) => return !bad("open", &why),
+    };
+    for _ in 0..steps {
+        match notes.update_meaning() {
+            Ok(_) => {}
+            Err(why) => if bad("update", &why) { return false; },
+        }
+        let _ = std::thread::try_sleep(std::time::Duration::from_millis(2));
+    }
+    true
+}
+
+/// Compares every row of numbers with one that is made here from the note's
+/// present text. Gives how many there are, and how many are wrong: also one
+/// whose note was purged. Then an update has to bring the rest.
+#[unconfined]
+fn rows_wrong(dir: &str, notes: &mut Notes) -> Result<(u64, u64), Error> {
+    let (Some(model), Ok(known)) = (model(), Vocabulary::from_text(words().as_str())) else {
+        return Ok((0, 1));
+    };
+    let mut path = String::from(dir);
+    path.push_str("/meaning/numbers");
+    let mut out = (0u64, 0u64);
+    for after in [false, true] {
+        if after {
+            let done = notes.update_meaning()?;
+            if done.all == 0 {
+                out.1 = out.1.saturating_add(1);
+            }
+        }
+        let Ok(log) = read_log(path.as_str()) else {
+            return Ok((out.0, out.1.saturating_add(1)));
+        };
+        if after && log.stopped != Stopped::Clean {
+            out.1 = out.1.saturating_add(1);
+        }
+        for record in log.records.iter().skip(1) {
+            let Some((front, row)) = record.as_slice().split_at_checked(8) else {
+                continue;
+            };
+            let mut id: u64 = 0;
+            for &byte in front.iter() {
+                id = (id << 8) | (byte as u64);
+            }
+            let mut want: Vec<u8> = Vec::new();
+            match notes.get(id)? {
+                Some(note) => match &note.body {
+                    Some(body) => {
+                        let text = to_embed(note.head.origin, body);
+                        for &n in pack(model.encode(known.encode(text.as_str(), 128).as_slice()).as_slice()).iter() {
+                            want.push(n.cast_unsigned());
+                        }
+                    }
+                    None => {}
+                },
+                None => {}
+            }
+            out.0 = out.0.saturating_add(1);
+            if want.as_slice() != row {
+                out.1 = out.1.saturating_add(1);
+                println!("numbers that aren't those of the text: #{}", id);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Whether a file under this folder holds one of these texts.
@@ -234,6 +329,15 @@ fn check(dir: &str, logs: &Vec<String>) -> Result<bool, Error> {
         }
     }
     let left = held(dir, &purged);
+    // The logs of a run without a model have no numbers to compare.
+    let mut rows = (0u64, 0u64);
+    let mut model = String::from(dir);
+    model.push_str("/meaning/model");
+    let meant = fs::metadata(model.as_str()).is_ok();
+    if meant {
+        rows = rows_wrong(dir, &mut notes)?;
+        println!("{} rows of numbers, {} of them wrong", rows.0, rows.1);
+    }
     // That the search for texts finds those that have to be there.
     let mut kept: BTreeMap<String, u64> = BTreeMap::new();
     for (name, id, n) in said.iter() {
@@ -255,7 +359,7 @@ fn check(dir: &str, logs: &Vec<String>) -> Result<bool, Error> {
     if archived == 0 || purged.is_empty() || !seen {
         println!("the run shows too little: nothing archived, nothing purged, or the texts that are kept were not found");
     }
-    Ok(wrong == 0 && left.is_empty() && archived > 0 && !purged.is_empty() && seen)
+    Ok(wrong == 0 && rows.1 == 0 && (rows.0 > 0) == meant && left.is_empty() && archived > 0 && !purged.is_empty() && seen)
 }
 
 #[unconfined]
@@ -269,6 +373,13 @@ fn main() -> u8 {
         write(part(1), part(2), part(3).parse::<u64>().unwrap_or(0))
     } else if part(0) == "init" {
         Notes::create(part(1)).is_ok()
+    } else if part(0) == "model" {
+        match (Notes::open(part(1)), model()) {
+            (Ok(notes), Some(model)) => notes.place_meaning("made-up", &model, words().as_str()).is_ok(),
+            _ => false,
+        }
+    } else if part(0) == "update" {
+        update(part(1), part(2).parse::<u64>().unwrap_or(0))
     } else if part(0) == "check" {
         let logs: Vec<String> = args.iter().skip(2).cloned().collect();
         match check(part(1), &logs) {

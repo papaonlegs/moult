@@ -30,7 +30,8 @@ use moult_store::{
     Act, Ask, Error, Notes, Seen, all_seen, hook_compact, hook_prompt, hook_start, hook_tool, last_look, mark_look, mark_seen, now,
     read_rules, seen,
 };
-use rattle_journal::{frame_all, frame_batch};
+use rattle_encoder::{Pooling, Shape, made_up};
+use rattle_journal::{Stopped, frame_all, frame_batch, read_log};
 
 const DAY: u64 = 86400;
 /// A round that takes longer than this many milliseconds is a failure.
@@ -40,8 +41,9 @@ const SESSIONS_OWN: &str = "agentsonly77";
 const USERS_OWN: &str = "usersrule";
 const ME: &str = "amber-otter";
 
-const READERS: [&str; 13] =
-    ["head", "body", "page", "cover", "rules", "marks", "queue", "archive", "store", "export", "bring", "tools", "tool hook"];
+const READERS: [&str; 14] = [
+    "head", "body", "page", "cover", "rules", "marks", "queue", "archive", "store", "export", "bring", "tools", "numbers", "tool hook",
+];
 
 const START: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fuzz","version":"1"}}}"#;
 const READY: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
@@ -419,6 +421,34 @@ struct Good {
     export: Vec<(String, Vec<u8>)>,
     queue: Vec<u8>,
     queue_name: String,
+    /// The store again, with a made-up model for search by meaning.
+    meant: Vec<(String, Vec<u8>)>,
+}
+
+/// A vocabulary of letters and digits, of which every word can be put together.
+fn words() -> String {
+    let mut out = String::from("[PAD]\n[UNK]\n[CLS]\n[SEP]\n-\n.\n");
+    for front in ["", "##"] {
+        for letter in "abcdefghijklmnopqrstuvwxyz0123456789".chars() {
+            out.push_str(front);
+            out.push(letter);
+            out.push_str("\n");
+        }
+    }
+    out
+}
+
+/// Puts a model into the store in `dir` and makes the numbers of all its notes.
+#[unconfined]
+fn with_model(dir: &str) -> Result<(), Error> {
+    let shape = Shape { hidden: 16, heads: 2, inner: 32, layers: 1, vocabulary: 80, positions: 128, small: true, pooling: Pooling::Mean };
+    let Ok(model) = made_up(shape, 5) else {
+        return Err(Error::BadModel);
+    };
+    let mut notes = Notes::open(dir)?;
+    notes.place_meaning("made-up", &model, words().as_str())?;
+    let _ = notes.update_meaning()?;
+    Ok(())
 }
 
 fn draft(kind: Kind, author: &str, channel: Trust, text: &str, at: u64) -> Draft {
@@ -521,6 +551,9 @@ fn make_good(base: &str) -> Result<Good, Error> {
     }
     let out = joined(base, "good-export");
     let _ = notes.write_export(out.as_str())?;
+    lay_out(work.as_str(), &files);
+    with_model(work.as_str())?;
+    let meant = files_in(work.as_str());
     let waits = joined(base, "waiting");
     let _ = fs::create_dir_all(waits.as_str());
     Notes::queue(waits.as_str(), &draft(Kind::Fact, ME, Trust::Agent, "The buoy is adrift.", time))?;
@@ -556,6 +589,7 @@ fn make_good(base: &str) -> Result<Good, Error> {
         export: files_in(out.as_str()),
         queue,
         queue_name,
+        meant,
     })
 }
 
@@ -825,6 +859,91 @@ fn queue_round(dice: &mut Dice, good: &Good) -> Found {
             Some(what) => wrong(what, given),
             None => fine(false, given),
         },
+    }
+}
+
+/// The ids that have a row in the file of numbers, and whether all of it is in order.
+#[unconfined]
+fn rows_in(dir: &str) -> (Vec<u64>, bool) {
+    let mut out: Vec<u64> = Vec::new();
+    let Ok(log) = read_log(joined(dir, "meaning/numbers").as_str()) else {
+        return (out, false);
+    };
+    for record in log.records.iter().skip(1) {
+        let mut id: u64 = 0;
+        for &byte in record.iter().take(8) {
+            id = (id << 8) | (byte as u64);
+        }
+        out.push(id);
+    }
+    (out, log.stopped == Stopped::Clean)
+}
+
+/// One of the files of search by meaning, with other bytes. Whatever they are, a
+/// search gives what the words find, a purge takes the note's row out, and an
+/// update brings everything in order, or says that the model is damaged.
+#[unconfined]
+fn numbers_round(dice: &mut Dice, good: &Good) -> Found {
+    let name = ["meaning/numbers", "meaning/numbers", "meaning/numbers", "meaning/model", "meaning/vocab", "meaning/name"]
+        .get(dice.place(6))
+        .copied()
+        .unwrap_or("meaning/numbers");
+    let bytes = bytes_of(&good.meant, name);
+    let framed = name == "meaning/numbers" && dice.chance(40);
+    let given = if framed { one_record_changed(dice, bytes.as_slice()) } else { change(dice, bytes.as_slice()).bytes };
+    lay_out(good.work.as_str(), &with_file(&good.meant, name, Some(&given)));
+    let dir = good.work.as_str();
+    let mut notes = match Notes::open(dir) {
+        Ok(notes) => notes,
+        Err(why) => return wrong(format!("the store doesn't open: {}", why.message()), given),
+    };
+    let ask = Ask::new("weir", 50);
+    let words = notes.search(&ask).unwrap_or(Vec::new());
+    if words.is_empty() {
+        return wrong(String::from("control: the words find nothing"), given);
+    }
+    let _ = notes.meaning();
+    let mut meant = false;
+    for turn in 0..2u64 {
+        let found = match notes.find(&ask, turn == 0) {
+            Ok(found) => found,
+            Err(why) => return wrong(format!("a search fails over {}: {}", name, why.message()), given),
+        };
+        if found.notes.len() < words.len() {
+            return wrong(format!("with {} changed, a search finds less than the words do", name), given);
+        }
+        if found.meant.is_empty() && found.notes != words {
+            return wrong(format!("with {} changed, a search by words alone finds something else", name), given);
+        }
+        if found.meant.is_empty() && turn == 1 && found.notice.is_empty() {
+            return wrong(format!("with {} changed, search by meaning stays off and nothing says so", name), given);
+        }
+        let mut ids: Vec<u64> = Vec::new();
+        for note in found.notes.iter() {
+            if ids.contains(&note.head.id) || note.head.place != Place::Here || note.head.replaced_by != 0 || note.body.is_none() {
+                return wrong(format!("#{} comes twice, or shouldn't come at all", note.head.id), given);
+            }
+            ids.push(note.head.id);
+        }
+        meant = !found.meant.is_empty();
+    }
+    match notes.purge(Trust::User, "user", 4, good.now) {
+        Ok(()) => {}
+        Err(why) => return wrong(format!("a purge fails over {}: {}", name, why.message()), given),
+    }
+    if rows_in(dir).0.contains(&4) {
+        return wrong(format!("with {} changed, a purge leaves the numbers of its text", name), given);
+    }
+    match notes.update_meaning() {
+        Ok(done) => {
+            let (ids, whole) = rows_in(dir);
+            if !whole || ids.len() as u64 != done.all || ids.contains(&4) || !meant {
+                return wrong(format!("after an update the numbers aren't in order: {:?}", ids), given);
+            }
+            fine(true, given)
+        }
+        Err(Error::BadModel) => if meant { wrong(String::from("a damaged model was used"), given) } else { fine(false, given) },
+        Err(why) => wrong(format!("an update fails: {}", why.message()), given),
     }
 }
 
@@ -1645,6 +1764,7 @@ fn main() -> u8 {
             9 => export_round(&mut dice, &good),
             10 => bring_round(&mut dice, &good),
             11 => tools_round(&mut dice, &good, &made),
+            12 => numbers_round(&mut dice, &good),
             _ => tool_hook_round(&mut dice, &good),
         };
         let took = millis().saturating_sub(start);

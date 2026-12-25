@@ -88,24 +88,35 @@ pub fn join(words: &[u64], meaning: &[u64], limit: usize) -> Vec<u64>
 
 /// The list by meaning: the ids of the nearest records, nearest first, at most
 /// `most`. A record that is somebody else's text is marked, and of the first
-/// `n` places at most every fifth, counted up, is such a one. A text can be
-/// written to sit close to many questions, and this keeps the answers from
-/// filling up with such texts. The words of a record can still find it.
+/// `n` places at most every fifth, counted up, is such a one; the others of them
+/// wait until there is a place for them. A text can be written to sit close to
+/// many questions, and this keeps the answers from filling up with such texts.
+/// The words of a record can still find it.
 pub fn share(near: &[(u64, bool)], most: usize) -> Vec<u64> {
     let mut out: Vec<u64> = Vec::new();
+    let mut waiting: Vec<u64> = Vec::new();
     let mut others: usize = 0;
     for (id, outside) in near {
-        if out.len() >= most {
-            return out;
-        }
         if *outside {
-            if others.saturating_mul(OTHERS) > out.len() {
-                continue;
-            }
-            others = others.saturating_add(1);
+            waiting.push(*id);
+        } else {
+            out.push(*id);
         }
-        out.push(*id);
+        if others.saturating_mul(OTHERS) <= out.len() {
+            // Whoever waits is nearer than all that come later.
+            match waiting.get(others) {
+                Some(next) => {
+                    out.push(*next);
+                    others = others.saturating_add(1);
+                }
+                None => {}
+            }
+        }
+        if out.len() >= most {
+            break;
+        }
     }
+    out.truncate(most);
     out
 }
 

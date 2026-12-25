@@ -134,4 +134,30 @@ theirs=$("$moult" list --kind rule --limit 1 | grep -o '^#[0-9]*' | tr -d '#')
 at_terminal right "$moult" confirm "$theirs"
 check "control: the note is confirmed" has $((theirs + 1)) "#$((theirs + 1)) rule user "
 check "a confirmed note has no line that the user wasn't shown" listed "copper pan" "Never lift the copper pan."
+# Search by meaning, with a made-up model if the program that makes one is given.
+says_not() { local what=$1; shift; ! "$@" 2>&1 | grep -qF -- "$what"; }
+"$moult" remember --kind fact "The heron nests by the sluice." >/dev/null
+check "without a model the state is by words" says "search: by words" "$moult" status
+check "and only by words" says_not "and meaning" "$moult" status
+check "there is nothing to update" says "no model for search by meaning" "$moult" meaning update
+check "a model isn't installed while nobody knows what its vocabulary has to be" says "installs none" "$moult" meaning install /dev/null /dev/null
+check "a word too many is refused" says "meaning takes" "$moult" meaning update now
+if [ -n "${2:-}" ]; then
+    kill=$(realpath "$2")
+    "$kill" model "$MOULT_DIR"
+    check "with one, the state says how many notes have no numbers" bash -c "'$moult' status | grep -q '^search: by words and meaning (made-up, [1-9][0-9]* notes without numbers)'"
+    check "an update makes them" says " 0 dropped, " "$moult" meaning update
+    check "and then none is missing" says "(made-up, 0 notes without numbers)" "$moult" status
+    check "a note without the word is found and marked" says "[by meaning]" "$moult" search sluice --limit 5
+    check "one with the word isn't" bash -c "'$moult' search sluice --limit 5 | head -1 | grep '^#' | grep -vq 'by meaning'"
+    check "asked for words, a search gives only these" says_not "[by meaning]" "$moult" search --words sluice
+    check "control: it gives them" says "nests by" "$moult" search --words sluice
+    check "what a purge names doesn't include the vocabulary" says_not "meaning/" "$moult" purge "$("$moult" list --limit 1 | grep -o '^#[0-9]*' | tr -d '#')"
+    printf x >>"$MOULT_DIR/meaning/model"
+    check "a damaged model is said, beside the answer and not in it" bash -c "'$moult' search kettle 2>&1 >/dev/null | grep -q 'by meaning is off'"
+    check "and in the state" says "is damaged" "$moult" status
+    check "a hook doesn't say so" says_not "by meaning" "$moult" hook start
+    check "it can be taken away" says "words only" "$moult" meaning remove
+    check "and then it is off" says_not "meaning" "$moult" status
+fi
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi

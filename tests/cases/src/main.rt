@@ -2,7 +2,8 @@
 //! any fails.
 //!
 //! It writes under the folder in its first argument, or else in TEST_TMPDIR
-//! (which Bazel sets), or else /tmp. Every note in here is made up.
+//! (which Bazel sets), or else /tmp. With a second argument it only prints times
+//! and memory of search by meaning. Every note in here is made up.
 
 #![targets("x86_64-linux")]
 
@@ -13,6 +14,7 @@ mod forget_cases;
 mod hook_cases;
 mod hostile_cases;
 mod mcp_cases;
+mod meaning_cases;
 mod red_cases;
 mod review_cases;
 mod store_cases;
@@ -75,6 +77,9 @@ fn main() -> u8 {
         },
     };
     let mut t = Tally { failed: Vec::new(), passes: 0 };
+    if arguments.next().is_some() {
+        return if meaning_cases::measured(&mut t, base.as_str()).is_ok() && t.failed.is_empty() { 0 } else { 1 };
+    }
     core_cases::records(&mut t);
     core_cases::limits(&mut t);
     core_cases::finding(&mut t);
@@ -88,6 +93,7 @@ fn main() -> u8 {
     hostile_cases::all(&mut t, base.as_str());
     red_cases::all(&mut t, base.as_str());
     review_cases::all(&mut t, base.as_str());
+    meaning_cases::all(&mut t, base.as_str());
     if t.failed.is_empty() {
         println!("\nPASS: {} cases", t.passes);
         0

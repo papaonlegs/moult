@@ -11,9 +11,9 @@ use std::io::{self, Read, Write};
 
 use args::{Args, number};
 use moult_core::show::{date, decimal, safe};
-use moult_core::{Body, Draft, Kind, Line, Note, Trust, USER, age, full, gist_of, line, users_ids};
+use moult_core::{Body, Draft, Kind, Line, Note, Trust, USER, age, by_meaning, full, gist_of, line, users_ids};
 use moult_store::{
-    Act, Ask, Brought, Error, Notes, all_seen, hook_compact, hook_prompt, hook_start, hook_tool, busy, now, read_rules, scopes_of,
+    Act, Ask, Brought, Error, Notes, Published, Standing, all_seen, hook_compact, hook_prompt, hook_start, hook_tool, busy, now, read_rules, scopes_of,
 };
 use sample::Dice;
 use terminal::{Consent, ask};
@@ -24,7 +24,8 @@ const USAGE: &str = "moult: notes that agents share
   moult remember --kind K TEXT     store a note
   moult search QUERY               list the best matches; --limit N, 10 if left out;
                                    --archived yes looks among forgotten ones,
-                                   --author S and --kind K among those only
+                                   --author S and --kind K among those only;
+                                   --words doesn't look for what is meant
   moult list                       the newest notes, with the same options;
                                    --from TEXT for those whose source has it, such
                                    as an imported file's name
@@ -49,6 +50,12 @@ const USAGE: &str = "moult: notes that agents share
                                    whether anything needs a person
   moult hook start|compact|prompt|tool
                                    what Claude Code's hooks print into a session
+  moult meaning install MODEL VOCAB
+                                   let searches also find what means the same, with
+                                   a language model: the files model.safetensors and
+                                   vocab.txt of bge-micro-v2
+  moult meaning update             make the numbers this needs for every note
+  moult meaning remove             search by words only again
   moult check                      read everything, and say what is there
   moult backup FOLDER              write a copy into a new folder
   moult mcp                        serve the tools on standard input and output
@@ -84,6 +91,18 @@ The store is the folder in --dir, or else in MOULT_DIR. The author of a note is
 MOULT_SESSION, or \"terminal\" if that isn't set. The kinds: rule, permission,
 promise, question, correction, decision, fact, pointer, status, log, summary.
 ";
+
+/// The checksum of a file that nobody has compared yet. Nothing is installed
+/// while a model has one like this.
+const TO_BE_FILLED: &str = "TO BE FILLED";
+
+/// The model for search by meaning: TaylorAI/bge-micro-v2, 384 numbers for a text.
+const MODEL: Published<'static> = Published {
+    name: "bge-micro-v2",
+    model: "792472b64c3ca1c725e55f6a9d2a58143d4ce6b3ffde05bf55bc8427cb3733c8",
+    vocab: TO_BE_FILLED,
+    heads: 12,
+};
 
 /// Why a command stopped.
 #[derive(Drop)]
@@ -814,6 +833,61 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
 /// How many of the user's own notes `status` lists.
 const LISTED: usize = 10;
 
+/// What a search looks at.
+#[unconfined]
+fn standing(notes: &Notes) -> Result<String, Stop> {
+    Ok(match notes.meaning().map_err(failed)? {
+        Standing::Off => String::from("by words"),
+        Standing::Damaged => String::from("by words; the model for search by meaning is damaged (`moult meaning install`)"),
+        Standing::On { name, missing } => {
+            let mut out = String::from("by words and meaning (");
+            out.push_str(safe(name.as_str(), false).as_str());
+            out.push_str(", ");
+            out.push_str(decimal(missing).as_str());
+            out.push_str(if missing == 1 { " note without numbers)" } else { " notes without numbers)" });
+            out
+        }
+    })
+}
+
+/// Search by meaning: the model, and the numbers that it makes of the notes.
+#[unconfined]
+fn meaning(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let what = args.rest.first().map_or("", |what| what.as_str());
+    if what == "install" && args.rest.len() == 3 {
+        if MODEL.vocab == TO_BE_FILLED {
+            return Err(Stop::Failed(String::from(
+                "this version of Moult doesn't know yet what the vocabulary of its model has to be, so it installs none",
+            )));
+        }
+        let (model, vocab) = match args.rest.as_slice() {
+            [_, model, vocab] => (model.as_str(), vocab.as_str()),
+            _ => return Err(usage("meaning install takes two files")),
+        };
+        open(&args)?.install_meaning(model, vocab, &MODEL).map_err(failed)?;
+        say("installed; `moult meaning update` makes the numbers of the notes\n");
+        return Ok(());
+    }
+    if what == "update" && args.rest.len() == 1 {
+        let done = open(&args)?.update_meaning().map_err(failed)?;
+        let mut out = decimal(done.added);
+        out.push_str(" added, ");
+        out.push_str(decimal(done.dropped).as_str());
+        out.push_str(" dropped, ");
+        out.push_str(decimal(done.all).as_str());
+        out.push_str(" notes have numbers\n");
+        say(out.as_str());
+        return Ok(());
+    }
+    if what == "remove" && args.rest.len() == 1 {
+        open(&args)?.remove_meaning().map_err(failed)?;
+        say("removed; searches go by words only\n");
+        return Ok(());
+    }
+    Err(usage("meaning takes `install MODEL VOCAB`, `update` or `remove`"))
+}
+
 #[unconfined]
 fn status(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
@@ -825,6 +899,8 @@ fn status(given: Vec<String>) -> Result<(), Stop> {
     let mut notes = open(&args)?;
     notes.republish().map_err(failed)?;
     let mut out = notes.summary().map_err(failed)?.line();
+    out.push_str("\nsearch: ");
+    out.push_str(standing(&notes)?.as_str());
     out.push_str("\n\nWritten with your authority, latest first:\n");
     let mut listed: usize = 0;
     let mut all: usize = 0;
@@ -943,12 +1019,25 @@ fn say_lines(notes: &[Note]) {
 
 #[unconfined]
 fn search(given: Vec<String>) -> Result<(), Stop> {
+    let mut given = given;
+    let all = given.len();
+    given.retain(|word| word.as_str() != "--words");
+    let words = given.len() < all;
     let args = Args::read(given, &["--dir", "--limit", "--archived", "--author", "--kind"]).map_err(Stop::Usage)?;
     let Some(query) = args.only() else {
         return Err(usage("search takes one query; put it in quotes"));
     };
-    let ask = asked(&args, query)?;
-    say_lines(open(&args)?.search_once(&ask).map_err(failed)?.as_slice());
+    let mut ask = asked(&args, query)?;
+    ask.words = words;
+    let found = open(&args)?.find(&ask, true).map_err(failed)?;
+    if !found.notice.is_empty() {
+        complain(found.notice.as_str());
+    }
+    let time = now();
+    for note in found.notes.iter() {
+        let one = line(&Line::of(note, time), time);
+        say(if found.meant.contains(&note.head.id) { by_meaning(one.as_str()) } else { one }.as_str());
+    }
     Ok(())
 }
 
@@ -1090,6 +1179,7 @@ fn run() -> Result<(), Stop> {
         "sign" => sign(rest),
         "status" => status(rest),
         "hook" => hook(rest),
+        "meaning" => meaning(rest),
         "check" => check(rest),
         "backup" => backup(rest),
         "mcp" => mcp(rest),
