@@ -504,8 +504,10 @@ fn purging(t: &mut Tally, base: &str) -> Result<(), Error> {
 
     // What a crash leaves half written.
     let _ = fs::write(scratch.as_str(), b"half of a file");
+    let id = notes.remember(note(Kind::Fact, "Nobody made numbers of this."), TIME)?.id;
+    notes.purge(Trust::Agent, "amber-otter", id, TIME)?;
+    t.check(fs::metadata(scratch.as_str()).is_err() && !with_rows(dir).is_empty(), "a half written file goes with a purge, also of a note that has no numbers");
     notes.purge(Trust::Agent, "amber-otter", 7, TIME)?;
-    t.check(fs::metadata(scratch.as_str()).is_err(), "a half written file goes with a purge");
     let old = row(7, TEXTS[7], 128);
     let mut bytes = fs::read(numbers(dir).as_str()).unwrap_or(Vec::new());
     let half = bytes.len().saturating_sub(20);
@@ -544,7 +546,9 @@ fn at_once(t: &mut Tally, base: &str) -> Result<(), Error> {
     // One that read the store before a purge, and has numbers to make after it.
     let mut early = Notes::open(dir)?;
     notes.purge(Trust::Agent, "amber-otter", 2, TIME)?;
+    let late = notes.remember(note(Kind::Fact, "Gulls nest on the crane."), TIME)?.id;
     let done = early.update_meaning()?;
+    t.check(with_rows(dir).contains(&late), "an update knows what was written since the store was opened");
     t.check(done.added > 0 && !with_rows(dir).contains(&2) && !row_is_there(dir, row(7, TEXTS[1], 128).as_slice()), "whoever read the store before a purge makes no numbers of its text after it");
 
     // One thread makes numbers for as long as another writes, purges and blanks.
