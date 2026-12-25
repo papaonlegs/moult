@@ -267,6 +267,7 @@ impl Moult {
         let limit: usize = if limit == 0 { 10 } else if limit <= 50 { limit as usize } else { 50 };
         // One more than is shown, to know whether there is more.
         let mut ask = Ask::new(text_of(arguments, "query"), limit.saturating_add(1));
+        ask.at = now();
         if !is_set(arguments, "everywhere") {
             ask.scopes = self.scopes();
         }
@@ -315,6 +316,7 @@ impl Moult {
         // A token is about four bytes.
         let budget = if given >= 200 && given <= 10000 { (given as usize).saturating_mul(4) } else { 6000 };
         let mut ask = Ask::new(text_of(arguments, "task"), 10);
+        ask.at = now();
         ask.scopes = scopes.clone();
         let (mut notes, mut out) = self.readable()?;
         let since = last_look(self.dir.as_str(), session.as_str(), time);
@@ -335,7 +337,10 @@ impl Moult {
     fn get(&mut self, arguments: &Json) -> Result<String, String> {
         let (notes, mut out) = self.readable()?;
         match arguments.get("ids") {
-            Some(Json::Array(ids)) => {
+            Some(Json::Array(ids)) if !ids.is_empty() => {
+                if arguments.get("now").is_some() {
+                    return Err(String::from("give ids, or now with a key, and not both"));
+                }
                 if ids.len() > 20 {
                     return Err(String::from("at most 20 ids in one call"));
                 }
@@ -366,7 +371,8 @@ impl Moult {
             for note in notes.board("", scopes.as_slice()).map_err(|why| why.message())? {
                 keys.push(note.key);
             }
-            return Ok(no_state(keys.as_slice()));
+            let everywhere = notes.board(key, &[]).map_err(|why| why.message())?;
+            return Ok(no_state(key, keys.as_slice(), everywhere.len()));
         }
         let more = found.len().saturating_sub(BOARD);
         found.truncate(BOARD);

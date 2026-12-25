@@ -23,7 +23,8 @@ at_terminal() { # right|wrong|nothing, command...
     exec 9>"$in"
     for _ in $(seq 100); do grep -q "to agree:" "$out" && break; kill -0 $job 2>/dev/null || break; sleep 0.05; done
     local code; code=$(grep -o 'Type [0-9]*' "$out" | tail -1 | cut -d' ' -f2)
-    case $how in
+    # A command that asked for nothing has ended, and nobody reads what is typed.
+    kill -0 $job 2>/dev/null && case $how in
         right) echo "$code" >&9 ;;
         wrong) echo "0000" >&9 ;;
         nothing) echo >&9 ;;
@@ -82,6 +83,21 @@ check "now gives what stands under a key" says "Open, waits for the miller." "$m
 check "and says how keys begin if nothing does" says "pr" "$moult" now barn
 check "checked says that it is still true, by its key" says "is checked" "$moult" checked pr/mill/7
 check "or by its number" says "is checked" "$moult" checked "$("$moult" now pr/mill/7 | grep -o '^#[0-9]*')"
+check "and shows what it vouched for" says "waits for the miller" "$moult" checked pr/mill/7
+check "with a stroke at the end too" says "is checked" "$moult" checked pr/mill/7/
+"$moult" remember --kind status --key gate/state --scope project:barn "The barn gate is shut." >/dev/null
+"$moult" remember --kind status --key gate/state --scope project:mill "The mill gate is open." >/dev/null
+check "a key of two scopes vouches for neither" bash -c "! '$moult' checked gate/state 2>'$dir/err' && grep -q 'project:barn' '$dir/err' && grep -q 'project:mill' '$dir/err'"
+mill=$("$moult" now pr/mill/7 | grep -o '^#[0-9]*' | tr -d '#')
+"$moult" remember --kind status --key "$mill" "Pier $mill is closed." >/dev/null
+check "a number that is also a key has to say which it is" bash -c "! '$moult' checked $mill 2>/dev/null"
+"$moult" remember --kind fact --key well/depth "The well is nine feet deep." >/dev/null
+well=$("$moult" now well/depth | grep -o '^#[0-9]*' | tr -d '#')
+at_terminal right "$moult" confirm "$well"
+well=$("$moult" now well/depth | grep -o '^#[0-9]*' | tr -d '#')
+check "control: a session can't vouch for the user's note" bash -c "! '$moult' checked '#$well' </dev/null 2>/dev/null"
+at_terminal right "$moult" checked "'#$well'"
+check "the user can" has "$well" "checked 0s ago"
 check "and refuses a key that nobody has" bash -c "! '$moult' checked pr/mill/8 2>/dev/null"
 check "a refused note says only why" bash -c "! '$moult' rule 'Knock.' --key gate 2>&1 </dev/null | grep -q 'stored as reported'"
 check "status names what was written as the user" says "Pushing to main" "$moult" status

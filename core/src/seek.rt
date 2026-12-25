@@ -185,14 +185,20 @@ pub fn poor_fit(query: &str, notes: &[Note]) -> String {
 }
 
 /// The hits with the states put before the first log among them, at most
-/// `limit`. A hit is an id and whether it is a log. What stands before every
-/// log already keeps its place, and without a log nothing changes.
-pub fn state_first(states: &[u64], hits: &[(u64, bool)], limit: usize) -> Vec<u64> {
+/// `limit`. A hit is an id, and of a log the time it was recorded, or else 0. A
+/// state is an id and the time up to which it is known to hold: it goes before no
+/// log if one of them is newer than that. What stands before every log already
+/// keeps its place, and without a log nothing changes.
+pub fn state_first(states: &[(u64, u64)], hits: &[(u64, u64)], limit: usize) -> Vec<u64> {
+    let mut newest: u64 = 0;
+    for &(_, logged) in hits.iter() {
+        newest = if newest < logged { logged } else { newest };
+    }
     let mut out: Vec<u64> = Vec::new();
-    for &(id, is_log) in hits.iter() {
-        if is_log {
-            for &state in states.iter() {
-                if !out.contains(&state) {
+    for &(id, logged) in hits.iter() {
+        if logged != 0 {
+            for &(state, until) in states.iter() {
+                if newest <= until && !out.contains(&state) {
                     out.push(state);
                 }
             }

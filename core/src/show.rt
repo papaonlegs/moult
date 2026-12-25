@@ -13,7 +13,7 @@ use crate::draft::Note;
 use crate::frame::push_framed;
 use crate::head::{Head, Origin, Place, closes, is_current};
 use crate::record::{Body, Kind, is_control};
-use crate::state::{is_stale, last_look};
+use crate::state::is_stale;
 
 /// The decimal digits of `n`.
 pub fn decimal(n: u64) -> String {
@@ -267,11 +267,13 @@ fn push_facts(out: &mut String, line: &Line, now: u64) {
     out.push_str(head.trust.name());
     out.push_str(" ");
     out.push_str(age(now, head.recorded).as_str());
-    // A status says it always, because what it says changes.
-    if is_current(head) && (head.kind == Kind::Status || line.checked > head.recorded) {
+    if is_current(head) && line.checked != 0 {
         out.push_str(", checked ");
-        out.push_str(age(now, last_look(head.recorded, line.checked)).as_str());
+        out.push_str(age(now, line.checked).as_str());
         out.push_str(" ago");
+    } else if is_current(head) && head.kind == Kind::Status {
+        // What a status says changes, so it says this too.
+        out.push_str(", not checked since");
     }
     push_marks(out, line);
 }
@@ -301,17 +303,22 @@ fn push_gist(inside: &mut String, line: &Line) {
     }
 }
 
-/// A record for the board: as in a list, with its key before its author.
+/// A record for the board: as in a list, below its key, and its scope if that
+/// isn't the shared one. Each has a line of its own, so none can pass for another.
 pub(crate) fn keyed_line(note: &Note, now: u64) -> String {
     let line = Line::of(note, now);
     let mut out = String::new();
     push_facts(&mut out, &line, now);
     out.push_str("\n");
     let mut inside = String::new();
+    inside.push_str("key: ");
     push_safe(&mut inside, note.key.as_str(), false);
-    inside.push_str(" (");
+    if note.scope.as_str() != "shared" {
+        inside.push_str("\nscope: ");
+        push_safe(&mut inside, note.scope.as_str(), false);
+    }
+    inside.push_str("\n");
     push_safe(&mut inside, line.author.as_str(), false);
-    inside.push_str(")");
     push_gist(&mut inside, &line);
     push_framed(&mut out, inside.as_str());
     out

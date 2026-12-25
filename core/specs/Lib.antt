@@ -746,11 +746,13 @@ holds_for Log = 0
 holds_for Summary = 0
 
 -- A current record that nobody has recorded or checked within the time for which its kind is
--- believed.
+-- believed, or whose last look is an hour or more ahead of now.
 abbrev pub is_stale : Head → (checked now : ℕ) → Bool
 is_stale head checked now =
     not (eqb (holds_for head.kind) 0)
-    && (is_current head && old (larger head.recorded checked) (holds_for head.kind) now)
+    && (is_current head
+        && (old (larger head.recorded checked) (holds_for head.kind) now
+            || old now 3600 (larger head.recorded checked)))
 
 -- A time to end at is set and has come.
 abbrev pub is_past : (until now : ℕ) → Bool

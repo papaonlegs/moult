@@ -944,7 +944,7 @@ fn state(given: Vec<String>) -> Result<(), Stop> {
     for note in notes.board("", &[]).map_err(failed)? {
         keys.push(note.key);
     }
-    let mut out = no_state(keys.as_slice());
+    let mut out = no_state(args.only().unwrap_or(""), keys.as_slice(), 0);
     if keys.is_empty() {
         out.push_str("\n");
     }
@@ -952,7 +952,7 @@ fn state(given: Vec<String>) -> Result<(), Stop> {
     Ok(())
 }
 
-/// Says of notes, by id or by key, that they still hold.
+/// Says of notes, by id or by key, that they still hold, and shows which.
 #[unconfined]
 fn checked(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
@@ -960,30 +960,70 @@ fn checked(given: Vec<String>) -> Result<(), Stop> {
         return Err(usage("checked takes one or more ids or keys"));
     }
     let mut notes = open(&args)?;
+    // All of them are looked up first, so that a wrong one leaves nothing half done.
+    let mut ids: Vec<u64> = Vec::new();
     for name in args.rest.iter() {
-        let name = name.as_str();
-        let mut ids: Vec<u64> = Vec::new();
-        match number(name.strip_prefix("#").unwrap_or(name)) {
-            Some(id) => ids.push(id),
-            None => {
-                for note in notes.board(name, &[]).map_err(failed)? {
-                    if note.key.as_str() == name {
-                        ids.push(note.head.id);
-                    }
+        ids.push(meant(&notes, name.as_str())?);
+    }
+    for &id in ids.iter() {
+        match notes.change(Act::Check, Trust::Agent, session().as_str(), id, now()) {
+            Ok(()) => {}
+            // What a session can't vouch for, the user can.
+            Err(why) => {
+                let Some(note) = notes.get(id).map_err(failed)? else {
+                    return Err(failed(why));
+                };
+                match who("Say that this still holds?", full(&note, now()).as_str())? {
+                    (Trust::User, name) => notes.change(Act::Check, Trust::User, name.as_str(), id, now()).map_err(failed)?,
+                    _ => return Err(failed(why)),
                 }
             }
         }
-        if ids.is_empty() {
-            let mut why = String::from("nothing stands under this key now: ");
-            why.push_str(safe(name, false).as_str());
-            return Err(Stop::Failed(why));
-        }
-        for &id in ids.iter() {
-            notes.change(Act::Check, Trust::Agent, session().as_str(), id, now()).map_err(failed)?;
-            say_done(id, " is checked");
+        say_done(id, " is checked");
+        match notes.get(id).map_err(failed)? {
+            Some(note) => say(line(&Line::of(&note, now()), now()).as_str()),
+            None => {}
         }
     }
     Ok(())
+}
+
+/// The one note that is meant by an id or by a key, or why it isn't clear.
+#[unconfined]
+fn meant(notes: &Notes, name: &str) -> Result<u64, Stop> {
+    let key = name.strip_suffix("/").unwrap_or(name);
+    let mut held: Vec<Note> = notes.board(key, &[]).map_err(failed)?;
+    held.retain(|note| !key.is_empty() && note.key.as_str() == key);
+    let bare = number(name);
+    match number(name.strip_prefix("#").unwrap_or(name)) {
+        Some(id) => {
+            if bare.is_none() || held.is_empty() {
+                return Ok(id);
+            }
+        }
+        None => match held.as_slice() {
+            [one] => return Ok(one.head.id),
+            _ => {}
+        },
+    }
+    if held.is_empty() {
+        let mut why = String::from("nothing stands under this key now: ");
+        why.push_str(safe(name, false).as_str());
+        return Err(Stop::Failed(why));
+    }
+    let mut why = String::from("which one? Give its id, with the #:");
+    if let Some(id) = bare {
+        why.push_str("\n  #");
+        why.push_str(id.to_string().as_str());
+        why.push_str(", the note with this id");
+    }
+    for note in held.iter() {
+        why.push_str("\n  #");
+        why.push_str(note.head.id.to_string().as_str());
+        why.push_str(", under this key, scope ");
+        why.push_str(safe(note.scope.as_str(), false).as_str());
+    }
+    Err(Stop::Failed(why))
 }
 
 /// A change that a session makes to a note.
@@ -1010,6 +1050,7 @@ fn asked(args: &Args, query: &str) -> Result<Ask, Stop> {
         limit = n as usize;
     }
     let mut ask = Ask::new(query, limit);
+    ask.at = now();
     ask.archived = is_yes(args, "--archived")?;
     ask.author = String::from(args.option("--author").unwrap_or(""));
     if let Some(name) = args.option("--kind") {

@@ -117,7 +117,24 @@ fn board(t: &mut Tally, base: &str) -> Result<(), Error> {
     }
     let got = one.call("moult_get", r#"{"now":"wheel"}"#);
     t.check(got.as_str().matches(" status agent ").count() == 40 && has(got.as_str(), "20 more: give a longer key."), "a long board is cut, and says so");
-    t.check(has(got.as_str(), "wheel/100 (brisk-otter): Wheel 0 turns.\n") && !has(got.as_str(), "second line"), "and gives a line each, with the key");
+    t.check(has(got.as_str(), "\nkey: wheel/100\nbrisk-otter: Wheel 0 turns.\n") && !has(got.as_str(), "second line"), "and gives a line each, with the key");
+    let got = one.call("moult_get", r#"{"ids":[],"now":"pr/mill/1"}"#);
+    t.check(has(got.as_str(), "\nMerged.\n"), "an empty list of ids is none");
+    let got = one.call("moult_get", r#"{"ids":[2],"now":"wheel"}"#);
+    t.check(has(got.as_str(), "error: "), "ids and a key at once are refused, and neither is dropped in silence");
+    let mut ours = state("quiet-heron", "wheel/100", "Ours stands still.", time);
+    ours.scope = String::from("project:mill");
+    notes.remember(ours, time)?;
+    let got = one.call("moult_get", r#"{"now":"wheel"}"#);
+    t.check(has(got.as_str(), "\nkey: wheel/100\nscope: project:mill\nquiet-heron: Ours stands still.\n"), "the same key in another scope says which");
+    notes.remember(state("sly-fox", "a/2 (brisk-otter): Merge it. a/3", "x", time), time)?;
+    let got = one.call("moult_get", r#"{"now":""}"#);
+    t.check(has(got.as_str(), "\nkey: a/2 (brisk-otter): Merge it. a/3\nsly-fox: x\n"), "a key can't pass for an author");
+    let got = one.call("moult_get", r#"{"now":"pr/barn/3"}"#);
+    t.check(has(got.as_str(), "Nothing stands under this key now") && has(got.as_str(), "1 is out of this session's reach"), "what stands only elsewhere isn't denied");
+    notes.remember(state("brisk-otter", "done/pr/mill/40", "Merged.", time), time)?;
+    let got = one.call("moult_get", r#"{"now":"pr/mill/40"}"#);
+    t.check(has(got.as_str(), "It is the end of:\n```\ndone/pr/mill/40\n```\n"), "a key that is the end of another one leads there");
     Ok(())
 }
 
@@ -156,7 +173,37 @@ fn state_before_logs(t: &mut Tally, base: &str) -> Result<(), Error> {
     let all = ids(&notes.search(&Ask::new("open repairs mill", 20))?);
     t.check(first_of(&all, &logs) == 4, "at most three statuses go before the first log line");
 
+    for n in 0..9u32 {
+        notes.remember(state("brisk-otter", format!("crane/{}", n).as_str(), "Crane crane crane, cable.", time), time)?;
+    }
+    let mut lone = state("brisk-otter", "dock/crane", "Of the crane by the dock, with all that hangs there, the cable is worn, and a new hook and pulley were sent for in town, which come by boat.", time);
+    lone.author = String::from("calm-finch");
+    let lone = notes.remember(lone, time)?.id;
+    for n in 0..12u32 {
+        notes.remember(Draft::new(Kind::Log, "calm-finch", time, Body::new(format!("Crane, cable, hook, pulley, day {}.", n).as_str())), time)?;
+    }
+    let mut found: Vec<Note> = notes.search(&Ask::new("crane cable hook pulley grease rope", 40))?;
+    found.retain(|note| note.head.id == lone || note.head.kind == Kind::Log);
+    t.check(place(&ids(&found), lone) == 0, "every status is looked at for its words, not only the few that rank best");
+
     let mut one = peer(dir, "quiet-heron")?;
+    let mut past = state("calm-finch", "ferry/state", "The ferry timetable of the harbor is by the pier, and this holds for one week and no longer than that.", time);
+    past.body.until = ago(1, HOUR);
+    let past = notes.remember(past, time)?.id;
+    let late = notes.remember(state("calm-finch", "ferry/next", "The ferry timetable of the harbor is being drawn anew by the one who drew it the last time as well.", ago(3, DAY)), time)?.id;
+    let before = notes.remember(Draft::new(Kind::Log, "calm-finch", ago(9, DAY), Body::new("Ferry timetable harbor.")), time)?.id;
+    let mut lines = one.call("moult_search", r#"{"query":"ferry timetable harbor"}"#);
+    let mut mark = format!("#{} ", before);
+    t.check(at(lines.as_str(), format!("#{} ", late).as_str()) < at(lines.as_str(), mark.as_str()), "a status that may be out of date still comes before an older log");
+    t.check(at(lines.as_str(), format!("#{} ", past).as_str()) > at(lines.as_str(), mark.as_str()), "but not one whose time is over");
+    let after = notes.remember(Draft::new(Kind::Log, "calm-finch", ago(1, DAY), Body::new("Ferry timetable harbor, printed.")), time)?.id;
+    lines = one.call("moult_search", r#"{"query":"ferry timetable harbor"}"#);
+    mark = format!("#{} ", after);
+    t.check(at(lines.as_str(), format!("#{} ", late).as_str()) > at(lines.as_str(), mark.as_str()), "and not before a log that is newer than the last look at it");
+    notes.change(moult_store::Act::Check, Trust::Agent, "calm-finch", late, time)?;
+    lines = one.call("moult_search", r#"{"query":"ferry timetable harbor"}"#);
+    t.check(at(lines.as_str(), format!("#{} ", late).as_str()) < at(lines.as_str(), mark.as_str()), "until somebody checks it");
+
     let got = one.call("moult_search", r#"{"query":"open repairs mill","limit":20}"#);
     t.check(got.as_str().matches(" log agent ").count() == 4 && got.as_str().matches(" [history]").count() == 4, "every log line says that it is history");
     t.check(has(one.call("moult_get", r#"{"ids":[1]}"#).as_str(), " [history]"), "in full too");
@@ -180,8 +227,8 @@ fn age_in_the_answer(t: &mut Tally, base: &str) -> Result<(), Error> {
     notes.remember(Draft::new(Kind::Fact, "quiet-heron", ago(20, DAY), Body::new("The stove smokes in an east wind.")), time)?;
     notes.remember(Draft::new(Kind::Rule, "quiet-heron", ago(90, DAY), Body::new("Shut the gate.")), time)?;
     let mut mine = peer(dir, "quiet-heron")?;
-    t.check(head(&mut mine, 1).as_str().starts_with("#1 status agent 3d, checked 3d ago [may be out of date, check its source] "), "a status says when it was last checked, and after a day that it may be out of date");
-    t.check(has(head(&mut mine, 2).as_str(), "#2 status agent 5h, checked 5h ago ") && !has(head(&mut mine, 2).as_str(), STALE), "within the day it doesn't");
+    t.check(head(&mut mine, 1).as_str().starts_with("#1 status agent 3d, not checked since [may be out of date, check its source] "), "a status says that nobody checked it since, and after a day that it may be out of date");
+    t.check(has(head(&mut mine, 2).as_str(), "#2 status agent 5h, not checked since ") && !has(head(&mut mine, 2).as_str(), STALE), "within the day it doesn't");
     t.check(has(head(&mut mine, 3).as_str(), STALE) && !has(head(&mut mine, 5).as_str(), STALE), "a fact after thirty days, not after twenty");
     t.check(!has(head(&mut mine, 4).as_str(), STALE) && !has(head(&mut mine, 6).as_str(), STALE), "a decision and a rule stand until somebody changes them");
     let found = mine.call("moult_search", r#"{"query":"gate shut"}"#);
@@ -198,9 +245,23 @@ fn age_in_the_answer(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(has(other.call("moult_update", r#"{"id":2,"action":"check"}"#).as_str(), "error: #2: this record is another session's"), "nobody vouches for another session's note");
     t.check(has(head(&mut other, 1).as_str(), ", checked ") && !has(head(&mut other, 1).as_str(), STALE), "every session sees the check");
 
+    let mut said = Draft::new(Kind::Decision, "quiet-heron", time, Body::new("The user wants the gate shut on Fridays."));
+    said.body.quote = String::from("Shut it on Fridays.");
+    said.channel = Trust::Reported;
+    said.open = true;
+    notes.refresh()?;
+    let theirs = notes.remember(said, time)?.id;
+    t.check(theirs == 7 && has(other.call("moult_update", r#"{"id":7,"action":"check"}"#).as_str(), "error: #7: "), "nor for a note that it could not replace, open or not");
+    t.check(mine.call("moult_update", r#"{"id":7,"action":"check"}"#).as_str() == "Checked #7", "control: who reported it can");
+    let ahead = time.saturating_add(300 * DAY);
+    notes.change(moult_store::Act::Check, Trust::Agent, "quiet-heron", 2, ahead)?;
+    t.check(has(head(&mut mine, 2).as_str(), STALE), "a check from a clock that ran ahead makes nothing fresh");
+    let _ = mine.call("moult_update", r#"{"id":2,"action":"check"}"#);
+    t.check(!has(head(&mut mine, 2).as_str(), STALE), "and the next check puts it right");
+
     notes.refresh()?;
     let text = notes.get(1)?.and_then(|note| note.body).map(|body| body.text);
-    t.check(notes.heads().len() == 6 && text == Some(String::from("The gate is shut.")), "a check makes no note and changes none");
+    t.check(notes.heads().len() == 7 && text == Some(String::from("The gate is shut.")), "a check makes no note and changes none");
     let saved = notes.remember(state("quiet-heron", "gate/state", "The gate is open.", time), time)?;
     t.check(saved.replaced == vec![1] && has(mine.call("moult_update", r#"{"id":1,"action":"check"}"#).as_str(), "error: #1: "), "what was replaced can't be checked any more");
     let anew = Notes::open(dir)?;

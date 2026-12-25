@@ -63,10 +63,13 @@ status for each piece of work under a key, such as `pr/mill/7` or
 takes its place. `moult now pr` gives all below that key, without a search, and
 so does the tool `moult_get` with `now`. A search gives up to three statuses that
 have at least half of its words before any log line, and marks logs `[history]`.
+That goes for statuses under a key that sessions wrote themselves, and not for
+one whose time is over, or that may be out of date and is older than a log found.
 
-**Age** is part of the answer. A status says when it was last checked. If you
+**Age** is part of the answer. A status says when it was last checked, or that
+nobody did since it was written. If you
 looked and it still holds, `moult checked pr/mill/7` says so without a new text;
-whoever may replace a note may do that. A day after the last look at a status, or
+whoever may replace a note may do that, you at a terminal for any. A day after the last look at a status, or
 30 days after that at a fact or a pointer, the note is marked `[may be out of
 date, check its source]`.
 

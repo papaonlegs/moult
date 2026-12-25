@@ -561,6 +561,9 @@ impl Model {
                 if !self.may_change(who, rec) {
                     why.push(Why::NotYours(id));
                 }
+                if who.name != rec.author && !self.keeps_trust(who, who.channel, rec) {
+                    why.push(Why::TrustLower(id));
+                }
             }
         }
         if !why.is_empty() {

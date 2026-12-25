@@ -1,13 +1,14 @@
 //! What is true now: how long a note may be believed without a new look, who
 //! may say that it still holds, and the board of current state by key.
 
-use crate::decide::{Why, find, may_change};
+use crate::clock::SLACK;
+use crate::decide::{Why, find, keeps_trust, may_change};
 use crate::draft::Note;
 use crate::forget::old;
 use crate::frame::push_framed;
 use crate::head::{Head, Writer, is_current, is_here, is_lore};
 use crate::record::Kind;
-use crate::show::{full, keyed_line, push_safe};
+use crate::show::{decimal, full, keyed_line, push_safe};
 
 /// A status may be out of date a day after somebody last looked.
 pub const STATUS_HOLDS: u64 = 86400;
@@ -44,7 +45,9 @@ pub fn last_look(recorded: u64, checked: u64) -> u64
     if recorded < checked { checked } else { recorded }
 }
 
-/// Whether a current record is past the time for which its kind is believed.
+/// Whether a current record is past the time for which its kind is believed, or
+/// its last look is an hour or more ahead of now: then a clock was wrong, and
+/// nobody knows how old it is.
 pub fn is_stale(head: &Head, checked: u64, now: u64) -> bool
     ensures { result ≡ specs.is_stale head.now checked now }
 {
@@ -55,7 +58,11 @@ pub fn is_stale(head: &Head, checked: u64, now: u64) -> bool
     if !is_current(head) {
         return false;
     }
-    old(last_look(head.recorded, checked), limit, now)
+    let look = last_look(head.recorded, checked);
+    if old(look, limit, now) {
+        return true;
+    }
+    old(now, SLACK, look)
 }
 
 /// Whether this writer may say that a record still holds: whoever may replace
@@ -76,6 +83,10 @@ pub fn may_check(writer: Writer, heads: &[Head], id: u64) -> Result<(), Why> {
     }
     if !may_change(writer, &head) {
         return Err(Why::NotYours(id));
+    }
+    // Its author could record it anew with the same words of the user.
+    if writer.author != head.author && !keeps_trust(writer, writer.channel, &head) {
+        return Err(Why::TrustLower(id));
     }
     Ok(())
 }
@@ -116,9 +127,32 @@ pub fn board(notes: &[Note], now: u64) -> String {
     out
 }
 
-/// What to say if nothing is on the board under a key.
-pub fn no_state(keys: &[String]) -> String {
+/// What to say if nothing is on the board under a key: which of the keys in
+/// reach end with it, and else how they begin; and how many records stand under
+/// it `elsewhere`, where this session doesn't look.
+pub fn no_state(asked: &str, keys: &[String], elsewhere: usize) -> String {
     let mut out = String::from("Nothing stands under this key now.");
+    if elsewhere > 0 {
+        out.push_str(" Of other projects or sessions' own notes, ");
+        out.push_str(decimal(elsewhere as u64).as_str());
+        out.push_str(" is out of this session's reach: moult_search with everywhere finds it.");
+    }
+    let mut end = String::from("/");
+    end.push_str(asked.strip_suffix("/").unwrap_or(asked));
+    let mut longer = String::new();
+    for key in keys.iter() {
+        if end.len() > 1 && key.as_str().ends_with(end.as_str()) {
+            if !longer.is_empty() {
+                longer.push_str("\n");
+            }
+            push_safe(&mut longer, key.as_str(), false);
+        }
+    }
+    if !longer.is_empty() {
+        out.push_str(" It is the end of:\n");
+        push_framed(&mut out, longer.as_str());
+        return out;
+    }
     let begin = beginnings(keys);
     if !begin.is_empty() {
         out.push_str(" Keys begin with:\n");
