@@ -66,10 +66,10 @@ have at least half of its words before any log line, and marks logs `[history]`.
 That goes for statuses under a key that sessions wrote themselves, and not for
 one whose time is over, or that may be out of date and is older than a log found.
 
-**Each session keeps its own status** under `session/` and its name. The start
-hook gives it back, also after a compaction, and asks for a new one if there is
-none or nobody looked at it for four hours. The compaction hook has the summary
-say that this comes first.
+**Each session keeps its own status** under `session/` and its name, in the scope
+`shared`. The start hook gives it back, also after a compaction, and asks for a
+new one if there is none or nobody looked at it for four hours. The compaction
+hook has the summary say that this comes first.
 
 **Age** is part of the answer. A status says when it was last checked, or that
 nobody did since it was written. If you looked and it still holds, `moult checked

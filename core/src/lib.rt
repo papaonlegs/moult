@@ -46,7 +46,7 @@ pub use names::Names;
 pub use page::{Cover, Entry, page_cover, page_entry, read_cover, read_page};
 pub use record::{
     Body, KINDS, Kind, MAX_ALSO, MAX_GIST_CHARS, MAX_LINE_BYTES, MAX_LINKS, MAX_NAME_BYTES, MAX_QUOTE_BYTES, MAX_TEXT_BYTES,
-    REMOVED, Refusal, USER, gist_of, without,
+    REMOVED, Refusal, USER, gist_of, is_name, without,
 };
 pub use secret::{clean, cleaned};
 pub use seek::{Among, Finder, fit, poor_fit, state_first};

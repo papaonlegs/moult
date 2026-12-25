@@ -1754,7 +1754,8 @@ impl Notes {
 
     /// The states that come before the logs of a search: the best of those that
     /// have at least half of its words. Each with the time up to which it is
-    /// known to hold: the end of time, or its last look if that is long ago.
+    /// known to hold: the end of time, its last look if that is long ago, or
+    /// none if its last look is still to come, as nobody knows how old it is.
     #[unconfined]
     fn states(&self, finder: &Finder, ask: &Ask) -> Result<Vec<(u64, u64)>, Error> {
         let mut out: Vec<(u64, u64)> = Vec::new();
@@ -1774,7 +1775,9 @@ impl Notes {
                 continue;
             }
             let holds = ask.at == 0 || !is_stale(&head, note.checked, ask.at);
-            out.push((id, if holds { u64::MAX } else { latest_look(head.recorded, note.checked) }));
+            let look = latest_look(head.recorded, note.checked);
+            let until = if holds { u64::MAX } else if look > ask.at { 0 } else { look };
+            out.push((id, until));
         }
         Ok(out)
     }

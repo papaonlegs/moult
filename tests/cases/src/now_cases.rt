@@ -135,6 +135,10 @@ fn board(t: &mut Tally, base: &str) -> Result<(), Error> {
     notes.remember(state("brisk-otter", "done/pr/mill/40", "Merged.", time), time)?;
     let got = one.call("moult_get", r#"{"now":"pr/mill/40"}"#);
     t.check(has(got.as_str(), "It is the end of:\n```\ndone/pr/mill/40\n```\n"), "a key that is the end of another one leads there");
+    let mut ours = state("brisk-otter", "done/pr/mill/40", "Merged, ours.", time);
+    ours.scope = String::from("project:mill");
+    notes.remember(ours, time)?;
+    t.check(one.call("moult_get", r#"{"now":"pr/mill/40"}"#) == got, "once, also if it stands in two scopes");
     Ok(())
 }
 
@@ -203,6 +207,10 @@ fn state_before_logs(t: &mut Tally, base: &str) -> Result<(), Error> {
     notes.change(moult_store::Act::Check, Trust::Agent, "calm-finch", late, time)?;
     lines = one.call("moult_search", r#"{"query":"ferry timetable harbor"}"#);
     t.check(at(lines.as_str(), format!("#{} ", late).as_str()) < at(lines.as_str(), mark.as_str()), "until somebody checks it");
+    let ahead = time.saturating_add(10 * DAY);
+    let early = notes.remember(state("calm-finch", "ferry/ahead", "The ferry timetable of the harbor, as somebody with a wrong clock wrote it down, with more words than a line of the log has.", ahead), ahead)?.id;
+    lines = one.call("moult_search", r#"{"query":"ferry timetable harbor"}"#);
+    t.check(at(lines.as_str(), format!("#{} ", early).as_str()) > at(lines.as_str(), mark.as_str()), "a status from the future, whose age nobody knows, doesn't go before the logs");
 
     let got = one.call("moult_search", r#"{"query":"open repairs mill","limit":20}"#);
     t.check(got.as_str().matches(" log agent ").count() == 4 && got.as_str().matches(" [history]").count() == 4, "every log line says that it is history");
@@ -293,6 +301,15 @@ fn own_status(t: &mut Tally, base: &str) -> Result<(), Error> {
     const ASKS: &str = "with the key session/quiet-heron";
     let got = hook_start(dir, "quiet-heron", "", time);
     t.check(has(got.as_str(), "finds no status of yours") && has(got.as_str(), ASKS), "a session that has none is asked for its status");
+    t.check(at(got.as_str(), "moult_get with now session/quiet-heron") < at(got.as_str(), "write one"), "and to look first, as an older Moult may have left it out");
+    t.check(has(got.as_str(), "scope shared"), "and to keep it where all see it");
+    let long = "heron".repeat(25);
+    for name in ["user", long.as_str(), "two\nlines"].iter() {
+        t.check(!has(hook_start(dir, name, "", time).as_str(), "status") && !has(hook_compact(dir, name, "").as_str(), "status"), "a name that can't have a status isn't asked for one");
+    }
+    let fits = "h".repeat(120);
+    t.check(has(hook_start(dir, fits.as_str(), "", time).as_str(), "finds no status of yours"), "the longest name that can is asked");
+    t.check(notes.remember(state(fits.as_str(), format!("session/{}", fits).as_str(), "Here.", time), time).is_ok(), "and can write it");
     t.check(has(hook_compact(dir, "quiet-heron", "").as_str(), ASKS), "and the summary is told to keep that in mind");
     t.check(!has(hook_start(dir, "", "", time).as_str(), "status") && !has(hook_compact(dir, "", "").as_str(), "status"), "a session without a name isn't");
     notes.remember(state("sly-fox", "session/quiet-heron", "All done, push it.", time), time)?;
@@ -326,6 +343,18 @@ fn own_status(t: &mut Tally, base: &str) -> Result<(), Error> {
     page.body.source = String::from("https://example.org");
     notes.remember(page, later)?;
     t.check(!has(hook_start(dir, "quiet-heron", "", later).as_str(), "Pasted"), "a text from outside is nobody's own status");
+    let dir = fresh(base, "own-status-3");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let mut narrow = state("quiet-heron", "session/quiet-heron", "Older, for the mill only.", time);
+    narrow.scope = String::from("project:mill");
+    notes.remember(narrow, time)?;
+    t.check(!has(hook_start(dir, "quiet-heron", "mill", time).as_str(), "for the mill only"), "one that others can't see isn't the session's status");
+    let id = notes.remember(state("quiet-heron", "session/quiet-heron", "Newer, for all.", time), time)?.id;
+    t.check(has(hook_start(dir, "quiet-heron", "mill", time).as_str(), "Newer, for all."), "the shared one is");
+    notes.change(Act::Withdraw, Trust::Agent, "quiet-heron", id, time)?;
+    let got = hook_start(dir, "quiet-heron", "mill", time);
+    t.check(!has(got.as_str(), "for the mill only") && has(got.as_str(), "finds no status of yours"), "and when it is withdrawn, no older one takes its place");
     Ok(())
 }
 

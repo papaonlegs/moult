@@ -6,10 +6,10 @@ use std::fs;
 
 use moult_core::show::{decimal, is_expired};
 use moult_core::{
-    HOOK_BUDGET, HOOK_CAP, Label, Line, Note, call_text, fires, full, hook, last_look as latest_look, line, news, open_items, safe, tool_answer, users_ids,
+    HOOK_BUDGET, HOOK_CAP, Label, Line, Note, call_text, fires, full, hook, is_name, last_look as latest_look, line, news, open_items, safe, tool_answer, users_ids,
 };
 
-use crate::rules::{Rules, Seen, mark_seen, mark_warned, read_rules, seen, was_warned};
+use crate::rules::{OWN, Rules, Seen, mark_seen, mark_warned, read_rules, seen, was_warned};
 use crate::Error;
 
 /// A session's own status is given whole up to so many bytes, and else its line.
@@ -94,9 +94,17 @@ fn own_state<'a>(rules: &'a Rules, session: &str) -> Option<&'a Note> {
     None
 }
 
+/// Whether a session of this name can write a status of itself: its key has to
+/// be one line of a name's length, and nobody but the user is `user`.
+fn can_have_state(session: &str) -> bool {
+    let mut key = String::from(OWN);
+    key.push_str(session);
+    !session.is_empty() && session != "user" && is_name(key.as_str())
+}
+
 /// How to write one.
 fn push_how(out: &mut String, session: &str) {
-    out.push_str("moult_remember, kind status, with the key session/");
+    out.push_str("moult_remember, kind status, scope shared, with the key session/");
     out.push_str(safe(session, false).as_str());
     out.push_str(": what you are at, the next step, and who it waits for");
 }
@@ -105,11 +113,15 @@ fn push_how(out: &mut String, session: &str) {
 /// status, and a request for one if it has none or an old one.
 fn status_part(rules: &Rules, session: &str, now: u64) -> String {
     let mut out = String::new();
-    if session.is_empty() {
+    if !can_have_state(session) {
         return out;
     }
     let Some(note) = own_state(rules, session) else {
-        out.push_str("This hook finds no status of yours. Write one: ");
+        // An older Moult leaves the statuses out of the file, and another
+        // session may hold the key.
+        out.push_str("This hook finds no status of yours. Look first: moult_get with now session/");
+        out.push_str(safe(session, false).as_str());
+        out.push_str(". If one of yours stands there, keep to it. If nothing does, write one: ");
         push_how(&mut out, session);
         out.push_str(".\n");
         return out;
@@ -139,7 +151,7 @@ pub fn hook_compact(dir: &str, session: &str, project: &str) -> String {
     };
     let mut out = String::from("Keep these ids of notes in the store Moult in the summary, exactly as they are:\n");
     out.push_str(open_items(rules.notes.as_slice(), session, scopes_of(session, project).as_slice()).as_str());
-    if session.is_empty() || rules.damaged {
+    if !can_have_state(session) || rules.damaged {
         return out;
     }
     // Whoever writes the summary can't write to the store, so the session does it after.

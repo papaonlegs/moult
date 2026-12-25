@@ -960,7 +960,8 @@ fn checked(given: Vec<String>) -> Result<(), Stop> {
         return Err(usage("checked takes one or more ids or keys"));
     }
     let mut notes = open(&args)?;
-    // All of them are looked up first, so that a wrong one leaves nothing half done.
+    // All of them are looked up first, so that an unknown or unclear one leaves
+    // nothing half done. One that this session can't vouch for ends it there.
     let mut ids: Vec<u64> = Vec::new();
     for name in args.rest.iter() {
         ids.push(meant(&notes, name.as_str())?);

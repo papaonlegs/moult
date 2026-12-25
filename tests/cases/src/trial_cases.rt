@@ -4,7 +4,7 @@
 
 use std::fs;
 
-use moult_core::{Body, Draft, HOOK_BUDGET, Kind, Line, Trust, full, line};
+use moult_core::{Body, Draft, HOOK_BUDGET, HOOK_CAP, Kind, Line, Trust, full, line};
 use moult_store::{Act, Ask, Error, Notes, hook_compact, hook_prompt, hook_start, read_rules};
 
 use crate::hook_cases::{anywhere, by, path, users};
@@ -212,7 +212,10 @@ fn start_in_budget(t: &mut Tally, base: &str) -> Result<(), Error> {
     notes.remember_all(drafts, TIME)?;
     let start = hook_start(dir, "amber-otter", "", TIME + 1);
     let shown = start.as_str().matches(" promise: Promise ").count();
-    t.check(start.len() <= HOOK_BUDGET && shown > 5 && shown < 40, "of forty long promises as many as fit are given with their text");
+    // The status, or the request for one, comes after the notes and has its own room.
+    let notes_end = start.as_str().find("This hook finds no status").unwrap_or(usize::MAX);
+    t.check(notes_end <= HOOK_BUDGET && shown > 5 && shown < 40, "of forty long promises as many as fit are given with their text");
+    t.check(start.len() <= HOOK_CAP, "and with what follows it stays under what a hook may print");
     t.check(has(start.as_str(), "Open promises of yours: #") && has(start.as_str(), " and more, "), "the others are numbers, and counted");
     t.check(has(start.as_str(), "#40 promise: Promise 39 "), "the newest come first");
     let mut rules: Vec<Draft> = Vec::new();

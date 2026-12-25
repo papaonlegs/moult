@@ -42,9 +42,10 @@ fn io_error(why: io::Error) -> Error {
 }
 
 /// Whether a record is the status that a session keeps of itself: its own, under
-/// the key `session/` and its name.
+/// the key `session/` and its name, where all sessions see it. A key is held
+/// once in each scope, so any other scope could give a second one.
 fn is_own_state(head: &Head, view: &View) -> bool {
-    is_state(head) && view.names.text(head.key).strip_prefix(OWN) == Some(view.names.text(head.author))
+    is_state(head) && view.names.text(head.scope) == "shared" && view.names.text(head.key).strip_prefix(OWN) == Some(view.names.text(head.author))
 }
 
 /// Whether the file has a record: what the user said, what is open, and what

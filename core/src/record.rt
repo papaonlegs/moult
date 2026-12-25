@@ -214,7 +214,7 @@ pub(crate) fn is_line(text: &str, most: usize) -> bool {
 }
 
 /// One line of 1 to 128 bytes.
-pub(crate) fn is_name(text: &str) -> bool {
+pub fn is_name(text: &str) -> bool {
     !text.is_empty() && is_line(text, MAX_NAME_BYTES)
 }
 

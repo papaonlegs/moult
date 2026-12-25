@@ -140,8 +140,11 @@ pub fn no_state(asked: &str, keys: &[String], elsewhere: usize) -> String {
     let mut end = String::from("/");
     end.push_str(asked.strip_suffix("/").unwrap_or(asked));
     let mut longer = String::new();
+    let mut last = "";
     for key in keys.iter() {
-        if end.len() > 1 && key.as_str().ends_with(end.as_str()) {
+        // In the order of the keys, one that stands in two scopes comes twice.
+        if end.len() > 1 && key.as_str().ends_with(end.as_str()) && key.as_str() != last {
+            last = key.as_str();
             if !longer.is_empty() {
                 longer.push_str("\n");
             }
