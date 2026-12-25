@@ -442,6 +442,29 @@ fn third_look(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(unfinished(error(notes.forget("user", TIME + 400 * DAY))), "and forgetting");
     t.check(unfinished(error(notes.sign(Trust::User, "user", &vec![3], TIME + 49 * DAY))), "and signing");
 
+    // Two months again, and the earlier one can't be written anew, though it
+    // isn't damaged: the later one and the store's log are cleaned all the same.
+    let dir = fresh(base, "review-blocked-month");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    notes.remember(note(Kind::Log, "Painted the harbor gate cobalt this morning."), TIME)?;
+    notes.remember(note(Kind::Log, "Tarred the slipway before the rain."), TIME)?;
+    notes.archive(Trust::User, "user", 1, TIME + 8 * DAY)?;
+    notes.archive(Trust::User, "user", 2, TIME + 48 * DAY)?;
+    let mut months = files(path(dir, "/archive").as_str(), ".log");
+    months.sort();
+    let first = months.first().cloned().unwrap_or(String::new());
+    let block = rattle_journal::scratch_name(first.as_str());
+    let _ = fs::create_dir_all(path(block.as_str(), "/x").as_str());
+    t.check(months.len() == 2 && anywhere(path(dir, "/archive").as_str(), "Tarred the slipway"), "control: the text is in the later of two months");
+    let refused = error(notes.purge(Trust::User, "user", 2, TIME + 49 * DAY)).is_some();
+    t.check(refused && notes.is_purging()?, "control: a month that can't be written anew keeps a purge open");
+    t.check(!anywhere(path(dir, "/archive").as_str(), "Tarred the slipway"), "a month that can't be written anew doesn't keep a purged text in the file of another");
+    t.check(!anywhere(dir, "Tarred the slipway"), "nor does the store's own log keep it, or any other file");
+    let _ = fs::remove_dir_all(block.as_str());
+    notes.remember(note(Kind::Fact, "The tide table is new."), TIME + 49 * DAY)?;
+    t.check(!notes.is_purging()? && anywhere(dir, "Painted the harbor") && !anywhere(dir, "Tarred the slipway"), "and the next write finishes it, with the other texts still there");
+
     // A text that waits in the queue with a quote in it is found by a purge.
     let dir = fresh(base, "review-quoted");
     let dir = dir.as_str();

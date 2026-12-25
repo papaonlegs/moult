@@ -998,9 +998,9 @@ fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View, o
     }
     rules::publish(dir, writer.state(), view);
     // Everything that can be done is done, whatever fails: the hooks' files, the
-    // numbers made of the texts, every month that can be read, and the store's
-    // own log, which a new snapshot replaces. The first failure keeps the purge
-    // open. A damaged month comes before the others, because it doesn't mend.
+    // numbers made of the texts, every month that can be written anew, and the
+    // store's own log, which a new snapshot replaces. The first failure keeps the
+    // purge open. A damaged month comes before the others, because it doesn't mend.
     let swept = rules::sweep(dir);
     let numbers = meaning::drop_all(dir, writer.state(), &ids, own);
     let months = archive::drop_all(dir, &ids);

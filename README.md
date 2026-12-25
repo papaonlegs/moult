@@ -128,9 +128,6 @@ models that we tried helped. So it is optional, and nothing depends on it.
 - Of texts by others, at most every fifth note that meaning finds is one.
 - A model or numbers that are damaged cost one line of notice; the words answer.
 
-This version can't install the model yet: the checksum of its vocabulary isn't
-written into the program.
-
 ## What is proved, tested and assumed
 
 `core/` holds every decision, as pure functions over a list of records.

@@ -93,15 +93,13 @@ MOULT_SESSION, or \"terminal\" if that isn't set. The kinds: rule, permission,
 promise, question, correction, decision, fact, pointer, status, log, summary.
 ";
 
-/// The checksum of a file that nobody has compared yet. Nothing is installed
-/// while a model has one like this.
-const TO_BE_FILLED: &str = "TO BE FILLED";
-
 /// The model for search by meaning: TaylorAI/bge-micro-v2, 384 numbers for a text.
+/// Its files at revision 3edf6d7de0faa426b09780416fe61009f26ae589 of
+/// huggingface.co/TaylorAI/bge-micro-v2, sizes and checksums as fetched on 25 December 2026.
 const MODEL: Published<'static> = Published {
     name: "bge-micro-v2",
     model: "792472b64c3ca1c725e55f6a9d2a58143d4ce6b3ffde05bf55bc8427cb3733c8",
-    vocab: TO_BE_FILLED,
+    vocab: "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
     model_size: 34785664,
     vocab_size: 231508,
     heads: 12,
@@ -904,11 +902,6 @@ fn meaning(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
     let what = args.rest.first().map_or("", |what| what.as_str());
     if what == "install" && args.rest.len() == 3 {
-        if MODEL.vocab == TO_BE_FILLED {
-            return Err(Stop::Failed(String::from(
-                "this version of Moult doesn't know yet what the vocabulary of its model has to be, so it installs none",
-            )));
-        }
         let (model, vocab) = match args.rest.as_slice() {
             [_, model, vocab] => (model.as_str(), vocab.as_str()),
             _ => return Err(usage("meaning install takes two files")),

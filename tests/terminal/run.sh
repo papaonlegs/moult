@@ -140,7 +140,8 @@ says_not() { local what=$1; shift; ! "$@" 2>&1 | grep -qF -- "$what"; }
 check "without a model the state is by words" says "search: by words" "$moult" status
 check "and only by words" says_not "and meaning" "$moult" status
 check "there is nothing to update" says "no model for search by meaning" "$moult" meaning update
-check "a model isn't installed while nobody knows what its vocabulary has to be" says "installs none" "$moult" meaning install /dev/null /dev/null
+check "a file that isn't the published model isn't installed" says "this isn't the published model" "$moult" meaning install /dev/null /dev/null
+check "and the state stays by words" says "search: by words" "$moult" status
 check "a word too many is refused" says "meaning takes" "$moult" meaning update now
 if [ -n "${2:-}" ]; then
     kill=$(realpath "$2")
