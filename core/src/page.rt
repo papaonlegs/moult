@@ -421,6 +421,7 @@ fn entry_at<'a>(line: &str, rest: &'a str) -> Option<(Entry, &'a str)> {
                 to: text_at(&json, "to")?,
                 body,
                 disputed_by: Vec::new(),
+                gone: 0,
             },
             disputes: numbers_at(&json, "disputes")?,
             month: number_at(&json, "month")?,

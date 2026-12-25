@@ -13,7 +13,7 @@ from Rattle.moult_core.specs use
     Each, In, LineOf, Paired, UsersOwn, by_class, copies, fence, fits, is_class, larger, longest_run, misses, of_class, tick,
     total, words_of
 from Rattle.moult_core.types use
-    Confirmed, Fixed, Found, News, Number, Owed, Said, Told, brief-Item as Item, draft-Note as Note,
+    Confirmed, Fixed, Found, Mine, News, Number, Owed, Said, Told, brief-Item as Item, draft-Note as Note,
     show-Line as Line
 from Prim.Native.Nat use ◌+◌, ◌≤◌
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
@@ -163,6 +163,12 @@ pub hook-number-returns : needs.hook-number-returns-goal {𝓁}
 hook-number-returns known =
     ap words_of known.push.ensures.value
     ∙ words-append known.args.out.old [ Number known.args.n ]
+    ∙ append-nil (words_of known.args.out.old)
+
+pub hook-mine-returns : needs.hook-mine-returns-goal {𝓁}
+hook-mine-returns known =
+    ap words_of known.push.ensures.value
+    ∙ words-append known.args.out.old [ Mine known.args.own ]
     ∙ append-nil (words_of known.args.out.old)
 
 pub hook-said-returns : needs.hook-said-returns-goal {𝓁}

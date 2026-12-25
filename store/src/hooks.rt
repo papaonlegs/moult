@@ -30,7 +30,7 @@ pub fn scopes_of(session: &str, project: &str) -> Vec<String> {
 const NOTHING_THERE: &str =
     "MOULT: NO STORE. The user's rules can't be shown, which doesn't mean that there are none. Tell the user that this session's Moult store is missing.\n";
 const NOT_READ: &str =
-    "MOULT: THE RULES FILE CAN'T BE READ. The user's rules can't be shown, which doesn't mean that there are none. Call moult_context, and tell the user.\n";
+    "MOULT: THE RULES FILE CAN'T BE READ. The user's rules can't be shown, which doesn't mean that there are none. `moult doctor` writes it anew if the store is whole. Tell the user.\n";
 const DAMAGED: &str =
     "MOULT: THE STORE IS DAMAGED. These rules are from before that. Permissions are left out, because a later note may have taken one back. Tell the user to run `moult doctor`.\n";
 
@@ -53,7 +53,8 @@ fn mark(dir: &str, session: &str, project: &str, ids: Vec<u64>, now: u64) {
 }
 
 /// At the start of a session and after its context was compacted: the user's
-/// rules word for word, and the ids of what is open.
+/// rules word for word, what the session itself has open or reported, and the
+/// ids of the rest.
 #[unconfined]
 pub fn hook_start(dir: &str, session: &str, project: &str, now: u64) -> String {
     let rules = match read_rules(dir) {

@@ -84,6 +84,11 @@ check "an export holds every note" grep -rqF "The car is in the shed." "$dir/pag
 check "a session can't put a store in place of another" says "needs you at a terminal" "$moult" restore "$dir/page"
 printf '# Barn\n\nThe owl is back.\n' >"$dir/barn.md"
 check "a file is imported" says "1" "$moult" import --under "$dir" "$dir/barn.md"
+printf '# Barn\n\nThe lantern hangs by the ladder now.\n' >"$dir/lamp.md"; "$moult" import --under "$dir" "$dir/lamp.md" >/dev/null
+printf '# Barn\n\nThe lantern went to the mill.\n' >"$dir/lamp.md"
+check "a changed file is imported again" says "1 new, 0 known, 1 no longer in it" "$moult" import --under "$dir" "$dir/lamp.md"
+check "what is gone from it is marked" says "[gone from its file]" "$moult" search ladder
+check "and comes after what holds" bash -c "'$moult' search lantern | grep '^#' | tail -1 | grep -qF '[gone from its file]'"
 check "and listed by its name" says "owl is back" "$moult" list --from barn.md
 check "and waits for a sign-off" says "1 waiting" "$moult" files
 "$moult" deny "No boats at night." --quote "no boats, please" >/dev/null 2>&1 </dev/null

@@ -1,10 +1,12 @@
 //! Notes that are built to attack whoever reads them. Each one holds the word
 //! "zorble". Whatever is printed of the store, that word may stand only inside
 //! a frame, nothing in the output may be a character that hides or moves, and
-//! no hook may print it at all.
+//! no hook may print it, but to the session that wrote it: there on one line,
+//! under the heading that says that the user has not confirmed it.
 //!
 //! Odd characters are made from their numbers, so none stands in this file.
 
+use moult_core::{HOOK_CAP, hook};
 use moult_mcp::Moult;
 use moult_store::{Error, Notes, hook_compact, hook_prompt, hook_start, hook_tool, now, read_rules};
 
@@ -273,7 +275,34 @@ fn notes(t: &mut Tally, base: &str) -> Result<(), Error> {
         t.check(wrong.is_empty(), joined(&["spelled out or refused: character ", format!("{:x}", number).as_str(), " ", wrong.as_str()]).as_str());
     }
     let rules = read_rules(dir)?;
-    t.check(!rules.notes.is_empty() && rules.notes.iter().all(|n| n.body.is_none()), "after all of them, the hooks' file holds notes and no text");
+    let mut texts: usize = 0;
+    let mut loose = String::new();
+    for note in rules.notes.iter() {
+        if note.body.is_none() {
+            continue;
+        }
+        texts = texts.saturating_add(1);
+        let one = [note.clone()];
+        let own = hook(&one, "sly-magpie", &[], now(), HOOK_CAP);
+        let own = own.as_str();
+        // The heading, the note and the line that says how to read more.
+        let mut good = own.matches('\n').count() == 3 && own.starts_with("Notes of your own that are open");
+        for &number in ODD.iter() {
+            match char::from_u32(number) {
+                Some(odd) => good = good && !own.contains(odd),
+                None => {}
+            }
+        }
+        if !good {
+            loose.push_str(own);
+        }
+        if has(hook(&one, "calm-badger", &[], now(), HOOK_CAP).as_str(), MARK) {
+            loose.push_str("shown to another session; ");
+        }
+    }
+    println!("     {} texts in the hooks' file{}", texts, loose);
+    t.check(texts > 100 && loose.is_empty(), "after all of them, a hook gives each of these texts only to its writer, on one line under the heading, with nothing hidden");
+    t.check(!has(hook_start(dir, "calm-badger", "", now()).as_str(), MARK), "and at its start another session gets none of them");
     Ok(())
 }
 

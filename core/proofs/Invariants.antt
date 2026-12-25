@@ -5,7 +5,7 @@ from native.List use length
 from std.List use List, ◌++◌
 from Rattle.moult_core.crate.given {𝓁} use
     decide-decide-given, decide-find-given, forget-covered-given, forget-forget-given,
-    forget-plan-given, head-current-given, brief-add_class-given, brief-fill-given, frame-longest-given, frame-push_fence-given, hook-add_ids-given, hook-said_parts-given, show-lines-given, moves-with_change-given, head-knowledge-given,
+    forget-plan-given, head-current-given, brief-add_class-given, brief-fill-given, frame-longest-given, frame-push_fence-given, hook-add_ids-given, hook-add_own-given, hook-said_parts-given, show-lines-given, moves-with_change-given, head-knowledge-given,
     head-obligations-given, decide-has-given, moves-sign-given
 from Prim.Native.Nat use ℕ
 from Rattle.moult_core.specs use
@@ -148,6 +148,12 @@ frame-push_fence = record {
 abbrev pub hook-add_ids : hook-add_ids-given
 hook-add_ids = record {
   loop-id = λ now. words_of now.out.old ≡ words_of now.args.out.old;
+}
+
+-- What the session itself wrote adds no words of the user's.
+abbrev pub hook-add_own : hook-add_own-given
+hook-add_own = record {
+  loop-note = λ now. words_of now.out.old ≡ words_of now.args.out.old;
 }
 
 -- The words so far are the user's own, and the records that are left are of the list.

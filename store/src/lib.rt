@@ -492,13 +492,15 @@ struct View {
     /// In order of ids.
     heads: Vec<Head>,
     names: Names,
+    /// Records whose paragraph is no longer in its file, and since when.
+    gone: BTreeMap<u64, u64>,
     /// `None` until the first search.
     finder: Option<Finder>,
 }
 
 impl View {
     fn read(state: &State) -> Result<View, Error> {
-        let mut view = View { heads: Vec::new(), names: Names::new(), finder: None };
+        let mut view = View { heads: Vec::new(), names: Names::new(), gone: BTreeMap::new(), finder: None };
         for &table in [NAMES, HEADS].iter() {
             let mut rows = Rows::of(table);
             for _ in 0..state.count(table).map_err(refusal)? {
@@ -515,7 +517,27 @@ impl View {
                 }
             }
         }
+        for row in imports(state)? {
+            view.take_gone(row.id, row.gone);
+        }
         Ok(view)
+    }
+
+    fn take_gone(&mut self, id: u64, gone: u64) {
+        if gone == 0 {
+            self.gone.remove(&id);
+        } else {
+            self.gone.insert(id, gone);
+        }
+    }
+
+    /// Since when the paragraph of a record is no longer in its file, or 0. What
+    /// has the user's trust holds until the user says otherwise.
+    fn gone_since(&self, head: &Head) -> u64 {
+        if head.trust.is_user() {
+            return 0;
+        }
+        self.gone.get(&head.id).copied().unwrap_or(0)
     }
 
     /// Names come in order, so each gets the number that its row says.
@@ -569,6 +591,8 @@ impl View {
                         let head = head_in(&row.fields)?;
                         changed.push(head.id);
                         self.take_head(head);
+                    } else if *table == IMPORTS {
+                        self.take_gone(int_in(&row.fields, 0), int_in(&row.fields, 3));
                     }
                 }
                 Effect::Remove(_, _) => {}
@@ -665,11 +689,13 @@ impl View {
             to: String::from(self.names.text(head.to)),
             body: body_of(state, head.id)?,
             disputed_by: self.disputes_of(state, head)?,
+            gone: self.gone_since(head),
         })
     }
 
-    /// Which records a search may return.
-    fn among(&self, ask: &Ask) -> Among {
+    /// Which records a search may return: all that fit, or only those whose
+    /// paragraph is gone from its file, or only the others.
+    fn among(&self, ask: &Ask, which: Which) -> Among {
         let mut scopes: Vec<u64> = Vec::new();
         for scope in ask.scopes.iter() {
             scopes.push(self.names.number(scope.as_str()));
@@ -680,13 +706,26 @@ impl View {
             let fits = is_wanted(head, ask.archived)
                 && (ask.scopes.is_empty() || scopes.contains(&head.scope))
                 && (ask.kinds.is_empty() || ask.kinds.contains(&head.kind))
-                && (ask.author.is_empty() || head.author == author);
+                && (ask.author.is_empty() || head.author == author)
+                && match which {
+                    Which::All => true,
+                    Which::Gone => self.gone_since(head) != 0,
+                    Which::Holding => self.gone_since(head) == 0,
+                };
             if fits {
                 out.add(head.id);
             }
         }
         out
     }
+}
+
+/// Of the records that fit a search, those that are asked for.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+enum Which {
+    All,
+    Holding,
+    Gone,
 }
 
 /// A search. Empty lists and an empty author let everything through.
@@ -1175,12 +1214,15 @@ impl Notes {
         }
         let mut left: u64 = 0;
         let mut moved = !out.is_empty();
+        let mut turned: Vec<(u64, u64)> = Vec::new();
         for (mark, (id, gone, there)) in known.iter() {
             if !*there {
                 left = left.saturating_add(1);
             }
             if *there != (*gone == 0) {
-                put_import(&mut batch, *id, file, mark, if *there { 0 } else { now.max(1) })?;
+                let since = if *there { 0 } else { now.max(1) };
+                put_import(&mut batch, *id, file, mark, since)?;
+                turned.push((*id, since));
                 moved = true;
             }
         }
@@ -1193,6 +1235,9 @@ impl Notes {
         writer.commit(&batch).map_err(refusal)?;
         self.view.names = names;
         self.view.heads = heads;
+        for &(id, since) in turned.iter() {
+            self.view.take_gone(id, since);
+        }
         self.view.index_again(writer.state(), &changed)?;
         rules::publish(self.dir.as_str(), writer.state(), &self.view);
         if writer.log_bytes() > LONG_LOG {
@@ -1466,7 +1511,8 @@ impl Notes {
     }
 
     /// The records that match best, best first. Those that are replaced, or no
-    /// longer here, are not among them. The first search makes the index.
+    /// longer here, are not among them, and those whose paragraph is gone from
+    /// its file come after all others. The first search makes the index.
     #[unconfined]
     pub fn search(&mut self, ask: &Ask) -> Result<Vec<Note>, Error> {
         if ask.archived {
@@ -1561,7 +1607,7 @@ impl Notes {
     /// if `from` is somewhere in their source.
     #[unconfined]
     pub fn list(&self, ask: &Ask, from: &str) -> Result<Vec<Note>, Error> {
-        let fits = self.view.among(ask);
+        let fits = self.view.among(ask, Which::All);
         let mut out: Vec<Note> = Vec::new();
         for head in self.view.heads.iter().rev() {
             if out.len() >= ask.limit {
@@ -1599,9 +1645,20 @@ impl Notes {
         self.found(&self.view.filled(Finder::once(ask.query.as_str()), self.store.state())?, ask)
     }
 
+    /// The best hits among what holds, and only in the room that they leave the
+    /// best of what is gone from its file.
+    fn ranked(&self, finder: &Finder, ask: &Ask) -> Vec<u64> {
+        let mut ids = finder.search(ask.query.as_str(), ask.limit, &self.view.among(ask, Which::Holding));
+        if ids.len() < ask.limit && !self.view.gone.is_empty() {
+            let room = ask.limit.saturating_sub(ids.len());
+            ids.extend(finder.search(ask.query.as_str(), room, &self.view.among(ask, Which::Gone)));
+        }
+        ids
+    }
+
     #[unconfined]
     fn found(&self, finder: &Finder, ask: &Ask) -> Result<Vec<Note>, Error> {
-        let ids = finder.search(ask.query.as_str(), ask.limit, &self.view.among(ask));
+        let ids = self.ranked(finder, ask);
         let mut out: Vec<Note> = Vec::new();
         for id in ids {
             match self.get(id)? {
@@ -1635,7 +1692,7 @@ impl Notes {
             }
         }
         let mut out: Vec<Note> = Vec::new();
-        for id in finder.search(ask.query.as_str(), ask.limit, &self.view.among(ask)) {
+        for id in self.ranked(&finder, ask) {
             match self.get(id)? {
                 Some(note) => out.push(note),
                 None => {}

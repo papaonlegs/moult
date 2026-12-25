@@ -56,6 +56,9 @@ pub struct Note {
     pub body: Option<Body>,
     /// The current records that dispute it.
     pub disputed_by: Vec<u64>,
+    /// Since when the paragraph that it was made of is no longer in its file,
+    /// or 0. Never of a record with the user's trust.
+    pub gone: u64,
 }
 
 fn takes_key(kind: Kind) -> bool {

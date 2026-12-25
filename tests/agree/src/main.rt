@@ -740,6 +740,12 @@ fn sorted(ids: Vec<u64>) -> Vec<u64> {
     out
 }
 
+/// Since when a note's paragraph is gone from its file. Nothing that the user
+/// vouches for ever counts as gone.
+fn since_gone(rec: &Rec) -> u64 {
+    if rec.trust == Trust::User { 0 } else { rec.gone }
+}
+
 /// One search, in the store and in the model.
 #[unconfined]
 fn search_differs(model: &Model, notes: &mut Notes, dice: &mut Dice) -> Result<Option<String>, Error> {
@@ -774,6 +780,27 @@ fn search_differs(model: &Model, notes: &mut Notes, dice: &mut Dice) -> Result<O
             word, how, scope, author, kind, got, want
         )));
     }
+    // What is gone from its file comes last, and takes no place from the rest.
+    let mut late = false;
+    for &id in got.iter() {
+        let gone = match model.rec(id) {
+            Some(rec) => since_gone(rec) != 0,
+            None => false,
+        };
+        if late && !gone {
+            return Ok(Some(format!("a search for {} gives {:?}, where #{} comes after something that is gone from its file", word, got, id)));
+        }
+        late = gone;
+    }
+    ask.limit = (dice.below(4) as usize).saturating_add(1);
+    let mut few: Vec<u64> = Vec::new();
+    for note in notes.search(&ask)?.iter() {
+        few.push(note.head.id);
+    }
+    got.truncate(ask.limit);
+    if few != got {
+        return Ok(Some(format!("the first {} hits for {} are {:?}, and among all hits they are {:?}", ask.limit, word, few, got)));
+    }
     Ok(None)
 }
 
@@ -807,6 +834,9 @@ fn looked(model: &Model, notes: &mut Notes, dir: &str, now: u64, dice: &mut Dice
         let disputed = model.disputed_by(rec.id);
         if note.disputed_by != disputed {
             return Ok(Some(format!("#{} is disputed by {:?} in the store and by {:?} in the model", rec.id, note.disputed_by, disputed)));
+        }
+        if note.gone != since_gone(rec) {
+            return Ok(Some(format!("#{} is gone from its file since {} in the store and since {} in the model", rec.id, note.gone, since_gone(rec))));
         }
     }
     if notes.get(model.next)?.is_some() {
@@ -846,7 +876,8 @@ fn looked(model: &Model, notes: &mut Notes, dir: &str, now: u64, dice: &mut Dice
         let Some(rec) = model.rec(note.head.id) else {
             continue;
         };
-        let text = if rec.trust == Trust::User { rec.body.clone() } else { None };
+        let quoted = rec.trust == Trust::User || rec.trust != Trust::Outside && (model::restricts(rec.kind) || model::stays_open(rec.kind));
+        let text = if quoted { rec.body.clone() } else { None };
         if note.head != head_for(notes, rec) || note.author != rec.author || note.scope != rec.scope || note.to != rec.to || note.body != text {
             return Ok(Some(format!("the hooks' file has {:?} for #{}, and the model {:?}", note, rec.id, rec)));
         }

@@ -7,7 +7,7 @@ from RattleGenerated.Prelude use Err, Ok, Result
 from Rattle.moult_core.types use
     Accepted, Refused, decide-Answer as Answer, draft-Draft as Draft,
     Confirmed, Found, News, Owed, Told, brief-Class as Class, brief-Item as Item,
-    Fixed, Number, Said, draft-Note as Note, hook-Part as Part, hook-Words as Words, record-Body as Body,
+    Fixed, Mine, Number, Said, draft-Note as Note, hook-Part as Part, hook-Words as Words, record-Body as Body,
     show-Line as Line,
     Agent, Archived, Correction, Decision, Fact, Here, Imported, Log, Outside, Permission, Pointer,
     Promise, Purged, Question, Reported, Rule, Status, Summary, User, Written, head-Head as Head,
@@ -736,20 +736,22 @@ is_expired (some body) now = is_past body.until now
 
 -- A line holds what the record holds: its head (with the id, the kind, the trust, the time it was
 -- recorded and where it came from), its author and its gist. And it says whether the record's
--- time is over.
+-- time is over, and since when it is gone from its file.
 abbrev pub LineOf : Note → (now : ℕ) → Line → Type 0
 LineOf note now line =
     (line.head ≡ note.head)
     × (line.author ≡ note.author)
     × (line.gist ≡ gist_in note.body)
     × (line.expired ≡ is_expired note.body now)
+    × (line.gone ≡ note.gone)
 
 -- ---- What a hook prints
 --
--- A hook's text is a list of parts: words of the hook's own, numbers, and the words of records.
--- The words of a record are made only by `Words::of`, which promises `Says note words`.
--- `hook_parts` promises `Each (UsersOwn notes) (words_of parts)`: every record's words in it are the
--- text of a record of the list that has the user's trust and is current.
+-- A hook's text is a list of parts: words of the hook's own, numbers, the user's words, and words
+-- of the session's own. The user's words are made only by `Words::of`, which promises
+-- `Says note words`. `hook_parts` promises `Each (UsersOwn notes) (words_of parts)`: whatever it gives
+-- as the user's words is the text of a record of the list that has the user's trust and is current.
+-- Of the session's own words (`Mine`) nothing is promised here; the cases test them.
 
 -- What holds of the value, if there is one.
 abbrev pub WhenSome : {T : Type 0} → Option T → (T → Type 0) → Type 0
@@ -773,11 +775,13 @@ Says note words =
 abbrev pub UsersOwn : List Note → Words → Type 0
 UsersOwn notes words = (note : Note) × In note notes × Says note words
 
--- The words of a record in one part: none in words of the hook's own, none in a number.
+-- The words of the user's in one part: none in words of the hook's own, none in a number, and none
+-- in what the session itself wrote, which is printed under a heading that says so.
 abbrev pub word_of : Part → List Words
 word_of (Fixed _) = []
 word_of (Number _) = []
 word_of (Said words) = [ words ]
+word_of (Mine _) = []
 
 -- All the words of records in a list of parts.
 abbrev pub words_of : List Part → List Words

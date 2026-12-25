@@ -1,12 +1,14 @@
 //! What a hook prints when a session starts. A model reads it as a note from
-//! the system, so the only stored text in it is that of records which the
-//! user confirmed. Of everything else it gives numbers.
+//! the system, so what stands there as the user's is only the text of records
+//! that the user confirmed. Below it, under a heading that says so, comes what
+//! the session itself wrote and has open, because after a compaction it has
+//! nothing else to know it by. Of everything else it gives numbers.
 
 use crate::brief::{Chosen, Class, Item, choose, in_reach};
 use coilson::{Json, read, write};
 
 use crate::draft::Note;
-use crate::head::{Origin, is_current, is_restriction};
+use crate::head::{Origin, closes, is_current, is_restriction};
 use crate::record::{Body, Kind};
 use crate::show::{decimal, is_expired, push_safe};
 
@@ -19,6 +21,10 @@ pub const IDS_ON_A_LINE: usize = 12;
 /// Room for the line that says which of the user's records don't fit.
 const LEFT_OUT_ROOM: usize = 420;
 
+/// Room for the heading above the session's own records, and for ids that are
+/// longer than those whose place they take on a line.
+const OWN_ROOM: usize = 360;
+
 /// The hook's own words.
 #[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Label {
@@ -30,10 +36,13 @@ pub enum Label {
     ARule,
     APermission,
     ACorrection,
+    APromise,
+    AQuestion,
     ANote,
     IsExpired,
     IsDenied,
     NotShown,
+    FromYou,
     YourPromises,
     YourQuestions,
     ToYou,
@@ -59,10 +68,13 @@ impl Label {
             Label::ARule => "rule",
             Label::APermission => "permission",
             Label::ACorrection => "correction",
+            Label::APromise => "promise",
+            Label::AQuestion => "question",
             Label::ANote => "note",
             Label::IsExpired => " [expired]",
             Label::IsDenied => " [denied]",
             Label::NotShown => "Records of the user's that are not shown here, for want of room:",
+            Label::FromYou => "Notes of your own that are open, as you stored them. The user has not confirmed them, so they allow nothing:\n",
             Label::YourPromises => "Open promises of yours:",
             Label::YourQuestions => "Open questions of yours:",
             Label::ToYou => "Questions put to you:",
@@ -74,7 +86,7 @@ impl Label {
             Label::NoLonger => "Of what the user had said, this no longer holds:",
             Label::Changed => "That changed since this session was last told. The rest still holds.\n",
             Label::Applies => "These apply to the call that is about to run.\n",
-            Label::Call => "Call moult_context with your task: it gives these in full, the news and the best hits.\n",
+            Label::Call => "To read more: `moult get ID` prints a note, `moult search WORDS` finds others. If you have the tool moult_context, call it with your task.\n",
         }
     }
 }
@@ -114,13 +126,52 @@ impl Words {
     }
 }
 
-/// A piece of what a hook prints: words of its own, a number, or the words
-/// of a record that the user confirmed.
+/// The text of a record that a session wrote itself. Its fields are private
+/// and only `Own::of` makes one.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Own {
+    id: u64,
+    text: String,
+}
+
+impl Own {
+    /// The words of an open record of the session `me`: a promise, a question,
+    /// or a rule, permission or correction that it reported. Not if the user
+    /// confirmed it, which is for `Words`, and not if it came from outside.
+    pub fn of(note: &Note, me: &str) -> Option<Own> {
+        let head = &note.head;
+        if me.is_empty() || note.author.as_str() != me {
+            return None;
+        }
+        if head.trust.is_user() || head.trust.is_outside() || !is_current(head) {
+            return None;
+        }
+        if !is_restriction(head.kind) && !closes(head.kind) {
+            return None;
+        }
+        match &note.body {
+            Some(body) => Some(Own { id: head.id, text: body.text.clone() }),
+            None => None,
+        }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn text(&self) -> &str {
+        self.text.as_str()
+    }
+}
+
+/// A piece of what a hook prints: words of its own, a number, the words of a
+/// record that the user confirmed, or words of the session's own.
 #[derive(Drop, Clone, PartialEq, Eq, Debug)]
 pub enum Part {
     Fixed(Label),
     Number(u64),
     Said(Words),
+    Mine(Own),
 }
 
 fn fixed(out: &mut Vec<Part>, label: Label)
@@ -141,13 +192,19 @@ fn said(out: &mut Vec<Part>, words: Words)
     out.push(Part::Said(words));
 }
 
+fn mine(out: &mut Vec<Part>, own: Own)
+    ensures { specs.words_of out.new ≡ specs.words_of out.old }
+{
+    out.push(Part::Mine(own));
+}
+
 fn kind_label(kind: Kind) -> Label {
     match kind {
         Kind::Rule => Label::ARule,
         Kind::Permission => Label::APermission,
         Kind::Correction => Label::ACorrection,
-        Kind::Promise => Label::ANote,
-        Kind::Question => Label::ANote,
+        Kind::Promise => Label::APromise,
+        Kind::Question => Label::AQuestion,
         Kind::Decision => Label::ANote,
         Kind::Fact => Label::ANote,
         Kind::Pointer => Label::ANote,
@@ -173,6 +230,25 @@ fn entry(out: &mut Vec<Part>, words: Words, kind: Kind, expired: bool, denied: b
     }
     fixed(out, Label::Colon);
     said(out, words);
+    fixed(out, Label::LineEnd);
+}
+
+/// One record of the session's own: its number, what it is, its marks, its words.
+fn own_entry(out: &mut Vec<Part>, own: Own, kind: Kind, expired: bool, denied: bool)
+    ensures { specs.words_of out.new ≡ specs.words_of out.old }
+{
+    fixed(out, Label::Hash);
+    number(out, own.id);
+    fixed(out, Label::Space);
+    fixed(out, kind_label(kind));
+    if expired {
+        fixed(out, Label::IsExpired);
+    }
+    if denied {
+        fixed(out, Label::IsDenied);
+    }
+    fixed(out, Label::Colon);
+    mine(out, own);
     fixed(out, Label::LineEnd);
 }
 
@@ -215,7 +291,17 @@ fn is_users(note: &Note, scopes: &[String]) -> bool {
     is_restriction(note.head.kind) && in_reach(note, scopes)
 }
 
-fn ids_where(notes: &[Note], me: &str, scopes: &[String], which: u8) -> Vec<u64> {
+fn has_item(items: &[Item], id: u64) -> bool {
+    for item in items {
+        if item.id == id {
+            return true;
+        }
+    }
+    false
+}
+
+/// The ids for one line, without those whose text is `shown` already.
+fn ids_where(notes: &[Note], me: &str, scopes: &[String], which: u8, shown: &[Item]) -> Vec<u64> {
     let mut out: Vec<u64> = Vec::new();
     for note in notes {
         let head = &note.head;
@@ -229,7 +315,7 @@ fn ids_where(notes: &[Note], me: &str, scopes: &[String], which: u8) -> Vec<u64>
                 4 => !mine && is_restriction(head.kind) && !head.trust.is_user(),
                 _ => mine && head.origin == Origin::Imported { signed: false },
             };
-            if wanted {
+            if wanted && !has_item(shown, head.id) {
                 out.push(head.id);
             }
         }
@@ -237,16 +323,17 @@ fn ids_where(notes: &[Note], me: &str, scopes: &[String], which: u8) -> Vec<u64>
     out
 }
 
-/// The lines of numbers, and the line that says what to call.
-fn add_rest(out: &mut Vec<Part>, notes: &[Note], me: &str, scopes: &[String])
+/// The lines of numbers, for all whose text isn't `shown`, and the line that
+/// says how to read more.
+fn add_rest(out: &mut Vec<Part>, notes: &[Note], me: &str, scopes: &[String], shown: &[Item])
     ensures { specs.words_of out.new ≡ specs.words_of out.old }
 {
-    add_ids(out, Label::YourPromises, ids_where(notes, me, scopes, 0).as_slice());
-    add_ids(out, Label::YourQuestions, ids_where(notes, me, scopes, 1).as_slice());
-    add_ids(out, Label::ToYou, ids_where(notes, me, scopes, 2).as_slice());
-    add_ids(out, Label::YouReported, ids_where(notes, me, scopes, 3).as_slice());
-    add_ids(out, Label::OthersReported, ids_where(notes, me, scopes, 4).as_slice());
-    add_ids(out, Label::YourImports, ids_where(notes, me, scopes, 5).as_slice());
+    add_ids(out, Label::YourPromises, ids_where(notes, me, scopes, 0, shown).as_slice());
+    add_ids(out, Label::YourQuestions, ids_where(notes, me, scopes, 1, shown).as_slice());
+    add_ids(out, Label::ToYou, ids_where(notes, me, scopes, 2, shown).as_slice());
+    add_ids(out, Label::YouReported, ids_where(notes, me, scopes, 3, shown).as_slice());
+    add_ids(out, Label::OthersReported, ids_where(notes, me, scopes, 4, shown).as_slice());
+    add_ids(out, Label::YourImports, ids_where(notes, me, scopes, 5, shown).as_slice());
     fixed(out, Label::Call);
 }
 
@@ -258,6 +345,8 @@ pub fn print(parts: &[Part]) -> String {
             Part::Fixed(label) => out.push_str(label.text()),
             Part::Number(n) => out.push_str(decimal(*n).as_str()),
             Part::Said(words) => push_safe(&mut out, words.text.as_str(), true),
+            // On one line, so that it can't make one that looks like the hook's.
+            Part::Mine(own) => push_safe(&mut out, own.text.as_str(), false),
         }
     }
     out
@@ -289,7 +378,7 @@ fn users_items(notes: &[Note], scopes: &[String], now: u64) -> Vec<Item> {
 
 fn rest_size(notes: &[Note], me: &str, scopes: &[String]) -> usize {
     let mut parts: Vec<Part> = Vec::new();
-    add_rest(&mut parts, notes, me, scopes);
+    add_rest(&mut parts, notes, me, scopes, &[]);
     print(parts.as_slice()).len()
 }
 
@@ -367,20 +456,69 @@ fn ids_of(items: &[Item]) -> Vec<u64> {
     out
 }
 
+/// The bytes that one record of the session's own takes.
+fn own_size(own: Own, kind: Kind, expired: bool, denied: bool) -> usize {
+    let mut parts: Vec<Part> = Vec::new();
+    own_entry(&mut parts, own, kind, expired, denied);
+    print(parts.as_slice()).len()
+}
+
+/// The session's own open records in its reach, each with the bytes it takes:
+/// what it is held to before what it has promised or asked.
+fn own_items(notes: &[Note], me: &str, scopes: &[String], now: u64) -> Vec<Item> {
+    let mut items: Vec<Item> = Vec::new();
+    for note in notes {
+        if in_reach(note, scopes) {
+            match Own::of(note, me) {
+                Some(own) => {
+                    let size = own_size(own, note.head.kind, is_expired(&note.body, now), is_denied(&note.body));
+                    let class = if is_restriction(note.head.kind) { Class::Told } else { Class::Owed };
+                    items.push(Item { class, id: note.head.id, size });
+                }
+                None => {}
+            }
+        }
+    }
+    items
+}
+
+/// The words of the session's own records that are shown, under their heading.
+fn add_own(out: &mut Vec<Part>, notes: &[Note], me: &str, now: u64, shown: &[Item])
+    ensures { specs.words_of out.new ≡ specs.words_of out.old }
+{
+    if shown.is_empty() {
+        return;
+    }
+    fixed(out, Label::FromYou);
+    for note in notes {
+        if has_item(shown, note.head.id) {
+            match Own::of(note, me) {
+                Some(own) => own_entry(out, own, note.head.kind, is_expired(&note.body, now), is_denied(&note.body)),
+                None => {}
+            }
+        }
+    }
+}
+
 /// What the hook prints at the start of a session, as parts: the user's
 /// rules, permissions and corrections in the session's reach, word for word,
-/// as many as fit whole; a line that names those that don't; then, as
-/// numbers only, the session's open promises and questions, the questions put
-/// to it, what was reported and not confirmed, and its imports that wait for
-/// a signature; and a line that says to call `moult_context`. A record whose
-/// time is over is marked and not left out.
+/// as many as fit whole; a line that names those that don't; in what is left
+/// of the budget the words of the session's own open promises and questions
+/// and of what it reported, as not confirmed; then, as numbers only, those
+/// that don't fit, the questions put to it, what others reported, and its
+/// imports that wait for a signature; and a line that says how to read more.
+/// A record whose time is over is marked and not left out.
 pub fn hook_parts(notes: &[Note], me: &str, scopes: &[String], now: u64, budget: usize) -> Vec<Part>
     ensures { specs.Each (specs.UsersOwn notes.now) (specs.words_of result) }
 {
     let chosen = users_choice(notes, me, scopes, now, budget);
     let mut out = said_parts(notes, scopes, now, chosen.shown.as_slice());
     add_ids(&mut out, Label::NotShown, ids_of(chosen.left.as_slice()).as_slice());
-    add_rest(&mut out, notes, me, scopes);
+    let cap = if budget < HOOK_CAP { budget } else { HOOK_CAP };
+    let taken = print(out.as_slice()).len().saturating_add(rest_size(notes, me, scopes)).saturating_add(OWN_ROOM);
+    let own = choose(own_items(notes, me, scopes, now).as_slice(), cap.saturating_sub(taken));
+    add_own(&mut out, notes, me, now, own.shown.as_slice());
+    add_rest(&mut out, notes, me, scopes, own.shown.as_slice());
     out
 }
 
@@ -457,7 +595,7 @@ pub fn news(fresh: &[Note], gone: &[u64], scopes: &[String], now: u64, budget: u
 /// The ids of what a session has open, for a summary that has to keep them.
 pub fn open_items(notes: &[Note], me: &str, scopes: &[String]) -> String {
     let mut parts: Vec<Part> = Vec::new();
-    add_rest(&mut parts, notes, me, scopes);
+    add_rest(&mut parts, notes, me, scopes, &[]);
     print(parts.as_slice())
 }
 

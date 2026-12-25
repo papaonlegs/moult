@@ -1,5 +1,5 @@
-//! What the hooks read: one small file with the user's rules word for word and
-//! the heads of what is open, and a mark for each session of what it was told.
+//! What the hooks read: one small file with the user's rules word for word, the
+//! heads of what is open with the text of what a session wrote itself, and a mark for each session of what it was told.
 //!
 //! A hook runs at every prompt. It opens no store and takes no lock, so it
 //! can't wait for a writer, and it still answers when the store is damaged.
@@ -45,6 +45,13 @@ fn is_told(head: &Head) -> bool {
     is_current(head) && (is_restriction(head.kind) || closes(head.kind) || head.origin == Origin::Imported { signed: false })
 }
 
+/// Whether the file has the record's text: the user's, and what a session
+/// reported or has open, which only that session is given. Never what came from
+/// outside.
+fn is_quoted(head: &Head) -> bool {
+    head.place == Place::Here && (head.trust.is_user() || !head.trust.is_outside() && (is_restriction(head.kind) || closes(head.kind)))
+}
+
 fn push_part(out: &mut Vec<u8>, part: &[u8]) {
     out.extend_from_slice((part.len() as u64).to_be_bytes().as_slice());
     out.extend_from_slice(part);
@@ -74,7 +81,7 @@ fn read_note(bytes: &[u8]) -> Option<Note> {
     let to = take_text(&mut from)?;
     let body = take_part(&mut from)?;
     let body = if body.is_empty() { None } else { Some(decode_body(body.as_slice())?) };
-    Some(Note { head, author, scope, key: String::new(), to, body, disputed_by: Vec::new() })
+    Some(Note { head, author, scope, key: String::new(), to, body, disputed_by: Vec::new(), gone: 0 })
 }
 
 /// How the file begins: its form and how many records follow, so that one that
@@ -86,8 +93,7 @@ fn beginning(count: usize) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// The bytes of the file for this state, newest record first. Only what has
-/// the user's trust is given with its text.
+/// The bytes of the file for this state, newest record first.
 fn bytes_for(state: &State, view: &View) -> Result<Vec<u8>, Error> {
     let mut records: Vec<Vec<u8>> = Vec::new();
     records.push(beginning(view.heads.iter().filter(|head| is_told(head)).count()));
@@ -100,7 +106,7 @@ fn bytes_for(state: &State, view: &View) -> Result<Vec<u8>, Error> {
         push_part(&mut out, view.names.text(head.author).as_bytes());
         push_part(&mut out, view.names.text(head.scope).as_bytes());
         push_part(&mut out, view.names.text(head.to).as_bytes());
-        let body = if head.trust.is_user() && head.place == Place::Here { body_of(state, head.id)? } else { None };
+        let body = if is_quoted(head) { body_of(state, head.id)? } else { None };
         match body {
             Some(body) => push_part(&mut out, encode_body(&body).as_slice()),
             None => push_part(&mut out, &[]),
@@ -159,7 +165,8 @@ pub(crate) fn note_damage(dir: &str, damaged: bool) {
 /// What a hook has to go by.
 #[derive(Drop)]
 pub struct Rules {
-    /// Newest first. Those that aren't the user's have no text here.
+    /// Newest first. Those that came from outside or wait for a signature have
+    /// no text here, nor has any but the user's in a file that an older Moult wrote.
     pub notes: Vec<Note>,
     /// Somebody found the store damaged. Permissions are left out then, because
     /// one of them may have been taken back in what can't be read.

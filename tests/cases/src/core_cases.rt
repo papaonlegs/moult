@@ -299,6 +299,7 @@ fn shown() -> Note {
         to: String::new(),
         body: Some(some_body()),
         disputed_by: Vec::new(),
+        gone: 0,
     }
 }
 

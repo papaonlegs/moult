@@ -69,13 +69,18 @@ files in the store's folder that still hold it.
 Stored text is shown between fences that it can't close, as data.
 
 **Four hooks.** At its start and after a compaction a session is given your
-rules word for word. At a prompt it is told what changed in them, and usually
-nothing. Before a tool call that fits a rule's trigger, it is given that rule.
-What sessions report is only ever counted there, never quoted.
+rules word for word. In the room that they leave come its own open promises and
+questions and the rules that it reported, under a heading that says that you
+have not confirmed them. What other sessions wrote is only counted there, never
+quoted. At a prompt it is told what changed in your rules, and usually nothing.
+Before a tool call that fits a rule's trigger, it is given that rule.
 
 **Your files** stay as they are. `moult import` makes notes of the paragraphs of
-Markdown files, and of only what is new when they come again. `moult export`
-writes everything as Markdown that `moult restore` reads back.
+Markdown files, and of only what is new when they come again. A note whose
+paragraph is no longer in the file is marked `[gone from its file]` then, and a
+search gives it after everything else. If the paragraph comes back, the mark
+goes. `moult export` writes everything as Markdown that `moult restore` reads
+back.
 
 **Damage.** A store that is missing or can't be read is an error, never an empty
 one. Sessions can go on reading what stands before the damage, with a warning on
@@ -108,13 +113,14 @@ are in [`core/specs/Lib.antt`](core/specs/Lib.antt).
 - Each line of a list is made of the record at its place.
 - A briefing keeps to its budget. If your rules fit in it beside the headings and
   600 bytes for the rest, all are shown; whatever isn't is counted as left out.
-- The only words of records that a session-start hook prints are the exact texts
-  of current records with your trust.
+- Whatever a session-start hook gives as your rules is the exact text of current
+  records with your trust.
 
 **Tested, not proved:** that no id is given twice, on which "whose id was asked
 for" rests; that the files hold what these functions decided; that a
 crash loses nothing that was acknowledged; several writers; purging; backups;
-the hooks, tools and commands themselves; and that search ranks by BM25.
+the hooks, tools and commands themselves; that what else a start hook quotes is
+the session's own; and that search ranks by BM25.
 
 **Assumed:** the compiler and its prover; that the system keeps what it says it
 has written; and that nobody at the same Unix account sets out to deceive.
@@ -125,6 +131,12 @@ Nor does anything make a model treat a note as data; the frame only helps.
 
 ## Limits
 
+- A start hook gives a session its own words back. If a web page talked it into
+  noting a promise, it reads that promise again after a compaction. The heading
+  says that you have not confirmed it, which helps and doesn't bind. A note that
+  is marked as from outside is never quoted there.
+- An imported note is as old as the last change of its file, not of its
+  paragraph. A file that is no longer imported, or is deleted, marks nothing.
 - One machine, one Unix account, a local disk with working file locks.
 - Search is by words. It doesn't know that "car" and "vehicle" are alike; give
   other words with `--also` or the tool's `also`.

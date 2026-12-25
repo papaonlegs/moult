@@ -136,12 +136,13 @@ pub struct Line {
     expired: bool,
     denied: bool,
     disputed_by: Vec<u64>,
+    gone: u64,
 }
 
 impl Line {
     /// The line of a record: its head (with the id, the kind, the trust, the
-    /// time it was recorded and where it came from), its author, its gist, and
-    /// whether its time is over at `now`.
+    /// time it was recorded and where it came from), its author, its gist,
+    /// whether its time is over at `now`, and since when it is gone from its file.
     pub fn of(note: &Note, now: u64) -> Line
         ensures { specs.LineOf note.now now result }
     {
@@ -152,6 +153,7 @@ impl Line {
             expired: is_expired(&note.body, now),
             denied: is_denied(&note.body),
             disputed_by: note.disputed_by.clone(),
+            gone: note.gone,
         }
     }
 
@@ -189,8 +191,9 @@ pub fn lines(notes: &[Note], now: u64) -> Vec<Line>
 }
 
 /// What to know about a record before its text is read: that it no longer
-/// holds, or that somebody disagrees. It is given numbers and no text.
-fn push_marks(out: &mut String, head: &Head, expired: bool, denied: bool, disputed_by: &[u64]) {
+/// holds, that its file no longer says it, or that somebody disagrees. It is
+/// given numbers and no text.
+fn push_marks(out: &mut String, head: &Head, expired: bool, denied: bool, disputed_by: &[u64], gone: u64) {
     if head.replaced_by == head.id {
         out.push_str(" [withdrawn]");
     } else if head.replaced_by != 0 {
@@ -210,6 +213,9 @@ fn push_marks(out: &mut String, head: &Head, expired: bool, denied: bool, disput
         Origin::Written => {}
         Origin::Imported { signed } => out.push_str(if signed { " [imported]" } else { " [imported, not signed]" }),
     }
+    if gone != 0 {
+        out.push_str(" [gone from its file]");
+    }
     if expired {
         out.push_str(" [expired]");
     }
@@ -224,9 +230,9 @@ fn push_marks(out: &mut String, head: &Head, expired: bool, denied: bool, disput
 }
 
 /// The line that stands outside the frame: id, kind, trust, age and marks.
-/// It is given a head, two flags and ids, so nothing that was stored as text
+/// It is given a head, two flags, ids and a time, so nothing that was stored as text
 /// can come to stand on it.
-fn push_facts(out: &mut String, head: &Head, expired: bool, denied: bool, disputed_by: &[u64], now: u64) {
+fn push_facts(out: &mut String, head: &Head, expired: bool, denied: bool, disputed_by: &[u64], gone: u64, now: u64) {
     out.push_str("#");
     out.push_str(decimal(head.id).as_str());
     out.push_str(" ");
@@ -235,14 +241,14 @@ fn push_facts(out: &mut String, head: &Head, expired: bool, denied: bool, disput
     out.push_str(head.trust.name());
     out.push_str(" ");
     out.push_str(age(now, head.recorded).as_str());
-    push_marks(out, head, expired, denied, disputed_by);
+    push_marks(out, head, expired, denied, disputed_by, gone);
 }
 
 /// A record for a list: a line with its id, kind, trust, age and marks, and
 /// below it, in a frame, its author and its gist.
 pub fn line(line: &Line, now: u64) -> String {
     let mut out = String::new();
-    push_facts(&mut out, &line.head, line.expired, line.denied, line.disputed_by.as_slice(), now);
+    push_facts(&mut out, &line.head, line.expired, line.denied, line.disputed_by.as_slice(), line.gone, now);
     out.push_str("\n");
     let mut inside = String::new();
     push_safe(&mut inside, line.author.as_str(), false);
@@ -287,7 +293,7 @@ pub fn full(note: &Note, now: u64) -> String {
     let line = Line::of(note, now);
     let head = &line.head;
     let mut out = String::new();
-    push_facts(&mut out, head, line.expired, line.denied, line.disputed_by.as_slice(), now);
+    push_facts(&mut out, head, line.expired, line.denied, line.disputed_by.as_slice(), line.gone, now);
     out.push_str(" recorded=");
     out.push_str(time(head.recorded).as_str());
     if head.open {
