@@ -557,6 +557,47 @@ fn third_look(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(others == 0 && old.is_ok_and(|old| old.summary().is_ok() && text_of(&old, 1).starts_with("Painted") && text_of(&old, 3).starts_with("Written after")), "stopped at any step of moving it out, the old store ends whole in one folder");
     t.check(fs::metadata(path(half.as_str(), "/moving-out").as_str()).is_err(), "and the mark of that step is gone");
 
+    // Stopped after the log and the snapshot went out, and then somebody made
+    // a new store in the folder: that one is no part of the old store.
+    let dir = fresh(base, "review-split-init");
+    let store = path(dir.as_str(), "/store");
+    let store = store.as_str();
+    let backup = path(dir.as_str(), "/backup");
+    let (mut notes, _) = archived(store)?;
+    notes.copy_to(backup.as_str())?;
+    notes.remember(note(Kind::Fact, "Written after the backup."), TIME + 9 * DAY)?;
+    drop(notes);
+    let half = path(store, "/replaced-9");
+    let _ = fs::create_dir_all(half.as_str());
+    let _ = fs::write(path(half.as_str(), "/moving-out").as_str(), b"");
+    for part in ["/store.log", "/rules", "/store.snap"] {
+        let _ = fs::rename(path(store, part).as_str(), path(half.as_str(), part).as_str());
+    }
+    let kept = fs::read(path(half.as_str(), "/store.log").as_str()).unwrap_or(Vec::new());
+    let made = Notes::create(store);
+    let wrote = match made {
+        Ok(mut new) => new.remember(note(Kind::Fact, "A store made in between."), TIME + 10 * DAY).is_ok(),
+        Err(_) => false,
+    };
+    t.check(wrote && !kept.is_empty(), "control: a new store can be made where a restore was stopped");
+    let _ = Notes::put_back(backup.as_str(), store, TIME + 11 * DAY)?;
+    let after = fs::read(path(half.as_str(), "/store.log").as_str()).unwrap_or(Vec::new());
+    t.check(after == kept, "a store made after a restore was stopped isn't moved over the old one's log");
+    let mut between: u64 = 0;
+    if let Ok(entries) = fs::read_dir(store) {
+        for entry in entries {
+            if let Ok(entry) = entry {
+                let name = entry.file_name();
+                let name = name.to_str().unwrap_or("");
+                if name.starts_with("replaced-") && name != "replaced-9" && anywhere(path(store, format!("/{}", name).as_str()).as_str(), "A store made in between.") {
+                    between = between.saturating_add(1);
+                }
+            }
+        }
+    }
+    t.check(between == 1 && anywhere(half.as_str(), "Written after the backup."), "it gets a folder of its own, and the old one keeps its notes");
+    t.check(fs::metadata(path(half.as_str(), "/moving-out").as_str()).is_err(), "and the old folder's mark is gone, so no later restore takes it for an unfinished move");
+
     // A restore that can't make its copy leaves none.
     let dir = fresh(base, "review-nocopy");
     let store = path(dir.as_str(), "/store");

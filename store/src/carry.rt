@@ -690,7 +690,20 @@ fn half_moved(dir: &str) -> Result<Option<String>, Error> {
                     continue;
                 }
                 if has(MOVING) {
-                    marked = Some(there);
+                    // Only while the store in `dir` is still on its way out.
+                    // If both have a log, one was made in `dir` since (by
+                    // `moult init`, say). That one isn't the rest of the store
+                    // in here, and moving it in would write over the old log.
+                    if moved || !has("store.log") {
+                        marked = Some(there);
+                    } else {
+                        // Its mark is of no use any more, and would be in the
+                        // way: if the restore that comes now is stopped too,
+                        // two folders would be marked, and the newer store's
+                        // parts could go into this one.
+                        let _ = fs::remove_file(joined(there.as_str(), MOVING).as_str());
+                        let _ = sync_dir(there.as_str());
+                    }
                 } else if moved && has("store.log") && !has("store.snap") && !has("archive") {
                     found = Some(there);
                 }
