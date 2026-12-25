@@ -12,9 +12,10 @@
 //!                        of the store: its id, a mark of the text that its row
 //!                        was made from, and the row
 //!   lock                 held by whoever changes one of the others
-//!   found                how many notes that only meaning found were shown to
-//!                        agents, and how many of them were read; it has a lock
-//!                        of its own, on the file itself
+//!   found                how often a note that only meaning found was shown to
+//!                        an agent, and how often it was then read, each counted
+//!                        once for a note and a server; it has a lock of its own,
+//!                        on the file itself
 //!
 //! The numbers can always be made again, so nothing depends on them: no copy of
 //! the store has them, and a file that is damaged or for another model or store
@@ -55,7 +56,7 @@
 //!    mark doesn't fit the text that the record has now, or there is none, so no
 //!    search uses the row, and the next one that has M takes it out.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::time::{Duration, Instant};
@@ -66,10 +67,10 @@ use rattle_crypto::{hmac_sha256, sha256};
 use rattle_encoder::file::HEAD;
 use rattle_encoder::{Loader, Model, Pooling, Tensors, convert, cosines, pack, to_bytes};
 use rattle_journal::{Stopped, append_all, frame_all, read_log, scratch_name, sync_dir, truncate_to, write_atomically};
-use rattle_store::State;
+use rattle_store::{Effect, Refreshed, State, key1};
 use rattle_wordpiece::Vocabulary;
 
-use crate::{Ask, COPY_ROW, Error, Notes, PURGING, about, body_of, head_at, decimal, ids_in, io_error, is_searched, joined, patience, private_folder};
+use crate::{Ask, BODIES, COPY_ROW, Error, HEADS, Notes, PURGING, SALT, View, about, body_of, head_at, decimal, ids_in, int, int_in, io_error, is_searched, joined, patience, private_folder};
 
 /// Of a text this many pieces are looked at, and of a question so many.
 const TEXT_PIECES: usize = 128;
@@ -79,15 +80,20 @@ const QUESTION_PIECES: usize = 64;
 const FEW: usize = 8;
 /// `moult meaning update` makes so many between two looks at the store.
 const MANY: usize = 16;
-/// After this time no other text is begun. One takes up to 50 ms.
+/// So long after it got the lock, whoever adds numbers begins no other text,
+/// unless it has made none yet. One takes up to 50 ms.
 const LONG_MS: u64 = 150;
 /// How long whoever adds numbers waits for the store.
 const SHORT_MS: u64 = 50;
 /// How long a write that finishes the purge of another waits for the numbers.
-/// Whoever adds some has them for a quarter of a second at most.
+/// Whoever adds some has them for a quarter of a second at most, if the disk is
+/// quick: the marks of the texts are made before. With 3,000 notes we measured
+/// 170 ms at a time with notes to add, and 5 ms without.
 const OTHERS_MS: u64 = 1000;
 /// And a tool that counts waits so long for the counts.
 const COUNT_MS: u64 = 20;
+/// So often a search tries again when much was written while it read the texts.
+const TRIES: u64 = 3;
 /// Between two tries to get a lock.
 const PAUSE_MS: u64 = 5;
 
@@ -102,6 +108,7 @@ const OTHER_NUMBERS: &str = "By words only this time: the numbers for search by 
 const NEW_MODEL: &str = "By words only this time: the model for search by meaning is being changed.";
 const NO_NUMBERS: &str = "By words only this time: the numbers for search by meaning can't be read.";
 const NO_MEANING: &str = "By words only this time: the model for search by meaning makes nothing of this question.";
+const FAILED: &str = "By words only this time: search by meaning failed: ";
 const NOT_WRITTEN: &str = "The numbers for search by meaning can't be written.";
 
 fn folder(dir: &str) -> String {
@@ -220,6 +227,31 @@ impl Numbers {
         self.marks.extend_from_slice(more.marks.as_slice());
         self.rows.extend_from_slice(more.rows.as_slice());
     }
+}
+
+/// What the texts of the store's records are called, by id: see `text_mark`.
+#[derive(Drop)]
+struct Texts {
+    salt: Vec<u8>,
+    marks: BTreeMap<u64, u64>,
+}
+
+/// Which of these rows mustn't be used: those of a text that is on its way
+/// out, and those that weren't made from the text that their record has now.
+/// A record that has no text here, or none that can be read, has no row that
+/// can be right.
+fn stale(numbers: &Numbers, texts: &Texts, purging: &[u64]) -> BTreeSet<u64> {
+    let mut out: BTreeSet<u64> = BTreeSet::new();
+    for (at, &id) in numbers.ids.iter().enumerate() {
+        let fits = match (numbers.marks.get(at), texts.marks.get(&id)) {
+            (Some(made), Some(now)) => *made == *now,
+            _ => false,
+        };
+        if !fits || purging.contains(&id) {
+            out.insert(id);
+        }
+    }
+    out
 }
 
 /// How the numbers' file was found.
@@ -369,8 +401,8 @@ pub fn left_in(dir: &str, ids: &[u64]) -> Result<(bool, bool), Error> {
     Ok((there, !half && log.stopped == Stopped::Clean))
 }
 
-/// How many notes that only meaning found agents were shown, and how many of
-/// them they read. What isn't there, or isn't two numbers, counts as none.
+/// How often a server showed its agent a note that only meaning found, and how
+/// often the agent then read it. A server counts a note once. What isn't there, or isn't two numbers, counts as none.
 #[unconfined]
 pub fn found_so_far(dir: &str) -> (u64, u64) {
     counts_in(fs::read(file(dir, "found").as_str()).unwrap_or(Vec::new()).as_slice())
@@ -584,31 +616,79 @@ impl Notes {
         }
     }
 
-    /// Which of these rows mustn't be used: those of a text that is on its way
-    /// out, and those that weren't made from the text that their record has now.
-    /// A record that has no text here has no row that can be right.
+    /// The mark that the text of a record has now. None if it has no text here,
+    /// or one that can't be read.
     #[unconfined]
-    fn stale(&self, numbers: &Numbers, purging: &[u64]) -> Result<BTreeSet<u64>, Error> {
-        let mut out: BTreeSet<u64> = BTreeSet::new();
-        let salt = crate::carry::salt(self.store.state())?;
-        for (at, &id) in numbers.ids.iter().enumerate() {
-            let fits = match head_at(self.view.heads.as_slice(), id) {
-                Some(head) if !purging.contains(&id) => match body_of(self.store.state(), id)? {
-                    Some(body) => numbers.marks.get(at) == Some(&text_mark(salt.as_slice(), to_embed(head.origin, &body).as_str())),
-                    None => false,
-                },
-                _ => false,
-            };
-            if !fits {
-                out.insert(id);
+    fn mark_now(&self, salt: &[u8], id: u64) -> Option<u64> {
+        let head = head_at(self.view.heads.as_slice(), id)?;
+        match body_of(self.store.state(), id) {
+            Ok(Some(body)) => Some(text_mark(salt, to_embed(head.origin, &body).as_str())),
+            _ => None,
+        }
+    }
+
+    /// The marks of all texts. That is work for every note, so nobody does it
+    /// while others wait for the lock.
+    #[unconfined]
+    fn texts(&self) -> Result<Texts, Error> {
+        let mut out = Texts { salt: crate::carry::salt(self.store.state())?, marks: BTreeMap::new() };
+        for head in self.view.heads.iter() {
+            match self.mark_now(out.salt.as_slice(), head.id) {
+                Some(mark) => { out.marks.insert(head.id, mark); }
+                None => {}
             }
         }
         Ok(out)
     }
 
+    /// Brings the marks up to date after news from the store, or says that there
+    /// was too much of it to do that while the lock is held.
+    #[unconfined]
+    fn follow_texts(&self, texts: &mut Texts, news: &Refreshed) -> bool {
+        if news.reloaded {
+            return false;
+        }
+        let mut changed: BTreeSet<u64> = BTreeSet::new();
+        let mut removed: Vec<Vec<u8>> = Vec::new();
+        for effect in news.effects.iter() {
+            match effect {
+                Effect::Set(table, row) => {
+                    if *table == SALT {
+                        return false;
+                    }
+                    if *table == BODIES || *table == HEADS {
+                        changed.insert(int_in(&row.fields, 0));
+                    }
+                }
+                Effect::Remove(table, key) => {
+                    if *table == BODIES {
+                        removed.push(key.clone());
+                    }
+                }
+            }
+            if changed.len() > MANY || removed.len() > MANY {
+                return false;
+            }
+        }
+        if !removed.is_empty() {
+            for &id in texts.marks.keys() {
+                if int(id).is_some_and(|key| removed.contains(&key1(&key))) {
+                    changed.insert(id);
+                }
+            }
+        }
+        for &id in changed.iter() {
+            match self.mark_now(texts.salt.as_slice(), id) {
+                Some(mark) => { texts.marks.insert(id, mark); }
+                None => { texts.marks.remove(&id); }
+            }
+        }
+        true
+    }
+
     /// The numbers as they are, for whoever may not change them.
     #[unconfined]
-    fn only_read(&self, with: &Loaded) -> Result<Tended, Error> {
+    fn only_read(&self, with: &Loaded, texts: &Texts) -> Result<Tended, Error> {
         let mut out = Tended::new();
         out.busy = true;
         let front = front_of(with.model.shape().hidden, &with.name, &mark_of(self.store.state())?);
@@ -618,7 +698,7 @@ impl Notes {
                 Health::Foreign => out.notice = OTHER_NUMBERS,
                 _ => {
                     let purging = ids_in(self.store.state(), PURGING)?;
-                    out.numbers = Some(numbers.without(&self.stale(&numbers, purging.as_slice())?));
+                    out.numbers = Some(numbers.without(&stale(&numbers, texts, purging.as_slice())));
                 }
             },
             Err(_) => out.notice = NO_NUMBERS,
@@ -629,22 +709,49 @@ impl Notes {
     /// Looks after the numbers, unless somebody else is at it: takes out what
     /// mustn't be there, and with `tidy` also what no search needs, mends or
     /// throws away a file that isn't in order, and makes the numbers of up to
-    /// `most` records, the newest first. An error means that the store itself
-    /// couldn't be followed.
+    /// `most` records, the newest first. `texts` are kept for the next time, or
+    /// nothing the first time. An error means that the store itself couldn't be
+    /// followed or read.
     #[unconfined]
-    fn tend(&mut self, with: &Loaded, most: usize, tidy: bool) -> Result<Tended, Error> {
-        let Ok(Some(held)) = hold(self.dir.as_str(), Duration::ZERO) else {
-            return self.only_read(with);
-        };
-        // After this no purge that is committed can have been missed: it is in
-        // what was read, or it waits for `held`.
-        match self.store.refresh(Duration::from_millis(SHORT_MS)) {
-            Ok(news) => self.view.follow(self.store.state(), &news)?,
-            Err(_) => {
+    fn tend(&mut self, with: &Loaded, texts: &mut Option<Texts>, most: usize, tidy: bool) -> Result<Tended, Error> {
+        for _ in 0..TRIES {
+            let mut now = match texts.take() {
+                Some(known) => known,
+                None => self.texts()?,
+            };
+            let Ok(Some(held)) = hold(self.dir.as_str(), Duration::ZERO) else {
+                let out = self.only_read(with, &now);
+                *texts = Some(now);
+                return out;
+            };
+            let started = Instant::now();
+            // After this no purge that is committed can have been missed: it is in
+            // what was read, or it waits for `held`.
+            let Ok(news) = self.store.refresh(Duration::from_millis(SHORT_MS)) else {
                 drop(held);
-                return self.only_read(with);
+                let out = self.only_read(with, &now);
+                *texts = Some(now);
+                return out;
+            };
+            self.view.follow(self.store.state(), &news)?;
+            if self.follow_texts(&mut now, &news) {
+                let out = self.tend_held(with, &now, most, tidy, started);
+                drop(held);
+                *texts = Some(now);
+                return out;
             }
+            // Read the texts again, and let others have the lock meanwhile.
+            drop(held);
         }
+        let now = self.texts()?;
+        let out = self.only_read(with, &now);
+        *texts = Some(now);
+        out
+    }
+
+    /// The part of `tend` that needs the lock, which was taken when it `started`.
+    #[unconfined]
+    fn tend_held(&self, with: &Loaded, texts: &Texts, most: usize, tidy: bool, started: Instant) -> Result<Tended, Error> {
         let mut out = Tended::new();
         let dir = self.dir.as_str();
         match start_there(dir) {
@@ -661,7 +768,7 @@ impl Notes {
             return Ok(out);
         };
         let purging = ids_in(self.store.state(), PURGING)?;
-        let mut gone = self.stale(&numbers, purging.as_slice())?;
+        let mut gone = stale(&numbers, texts, purging.as_slice());
         let mut known: BTreeSet<u64> = BTreeSet::new();
         for &id in numbers.ids.iter() {
             if tidy && !self.has_row(id, purging.as_slice()) {
@@ -684,25 +791,23 @@ impl Notes {
             }
             return Ok(out);
         }
-        let started = Instant::now();
-        let salt = crate::carry::salt(self.store.state())?;
         let mut new = Numbers::new(width);
         for head in self.view.heads.iter().rev() {
             if known.contains(&head.id) || !self.has_row(head.id, purging.as_slice()) {
                 continue;
             }
-            if new.ids.len() >= most || started.elapsed() >= Duration::from_millis(LONG_MS) {
+            if new.ids.len() >= most || !new.ids.is_empty() && started.elapsed() >= Duration::from_millis(LONG_MS) {
                 out.left = out.left.saturating_add(1);
                 continue;
             }
-            match body_of(self.store.state(), head.id)? {
-                Some(body) => {
-                    let text = to_embed(head.origin, &body);
+            match (body_of(self.store.state(), head.id), texts.marks.get(&head.id)) {
+                (Ok(Some(body)), Some(mark)) => {
                     new.ids.push(head.id);
-                    new.marks.push(text_mark(salt.as_slice(), text.as_str()));
-                    new.rows.append(&mut with.row(text.as_str(), TEXT_PIECES));
+                    new.marks.push(*mark);
+                    new.rows.append(&mut with.row(to_embed(head.origin, &body).as_str(), TEXT_PIECES));
                 }
-                None => {}
+                // One that can't be read has no numbers, and stops no others.
+                _ => {}
             }
         }
         out.added = new.ids.len() as u64;
@@ -744,7 +849,8 @@ impl Notes {
                 Installed::There(with) => with,
             };
             let question = with.row(ask.query.as_str(), QUESTION_PIECES);
-            let tended = self.tend(&with, FEW, false)?;
+            let mut texts: Option<Texts> = None;
+            let tended = self.tend(&with, &mut texts, FEW, false)?;
             notice.push_str(tended.notice);
             if tended.left > 0 && notice.is_empty() {
                 notice = crate::with_number("Notes that search by meaning doesn't know yet: ", tended.left);
@@ -801,7 +907,15 @@ impl Notes {
                 // A server lives on, and would keep the model's 20 MB for later.
                 std::alloc::release_kept();
             }
-            (near, notice) = found?;
+            match found {
+                Ok(found) => (near, notice) = found,
+                Err(why) => {
+                    // It may have stopped halfway through what others wrote.
+                    self.view = View::read(self.store.state())?;
+                    notice.push_str(FAILED);
+                    notice.push_str(why.message().as_str());
+                }
+            }
         }
         if near.is_empty() {
             // One more than is shown, to know whether there is more.
@@ -817,14 +931,19 @@ impl Notes {
         let mut out = Found { notes: Vec::new(), meant: Vec::new(), more: false, notice };
         let mut shown: usize = 0;
         for id in join(words.as_slice(), near.as_slice(), ask.limit) {
-            if words.contains(&id) {
+            let has_words = words.contains(&id);
+            if has_words {
                 shown = shown.saturating_add(1);
-            } else {
-                out.meant.push(id);
             }
-            match self.get(id)? {
-                Some(note) => out.notes.push(note),
-                None => {}
+            match self.get(id) {
+                Ok(Some(note)) => {
+                    out.notes.push(note);
+                    if !has_words {
+                        out.meant.push(id);
+                    }
+                }
+                Ok(None) => {}
+                Err(why) => if has_words { return Err(why); },
             }
         }
         out.more = shown < words.len();
@@ -844,9 +963,10 @@ impl Notes {
             Installed::There(with) => with,
         };
         let mut out = Updated { added: 0, dropped: 0, all: 0 };
+        let mut texts: Option<Texts> = None;
         let mut waited = Instant::now();
         loop {
-            let tended = self.tend(&with, MANY, true)?;
+            let tended = self.tend(&with, &mut texts, MANY, true)?;
             if tended.busy {
                 if waited.elapsed() >= patience() {
                     return Err(Error::Busy);
@@ -986,7 +1106,7 @@ impl Notes {
         let mut known: BTreeSet<u64> = BTreeSet::new();
         match read_numbers(dir, width, front.as_slice()) {
             Ok((numbers, _, _)) => {
-                let stale = self.stale(&numbers, ids_in(self.store.state(), PURGING)?.as_slice())?;
+                let stale = stale(&numbers, &self.texts()?, ids_in(self.store.state(), PURGING)?.as_slice());
                 for &id in numbers.ids.iter() {
                     if !stale.contains(&id) {
                         known.insert(id);

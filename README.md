@@ -107,17 +107,24 @@ models that we tried helped. So it is optional, and nothing depends on it.
   it also makes the numbers of up to eight notes that have none.
 - The numbers are in `meaning/`, in the store's folder. They tell something of
   what a text was about, so a purge takes them out before it says that it is
-  done. Backups and exports leave the folder out. Beside each note's numbers is a
-  mark of the text that they were made from, and numbers whose mark doesn't fit
-  the note's text are never used, and thrown away by the next search.
-- **Restart every running session and server before you install a model** if they
-  were started with a Moult from before 0.2.0. Such a one goes on writing: it
-  looks at the store's format only when it opens it. It knows nothing of the
-  numbers, so when it purges a text, what was made of the text stays in
-  `meaning/` until the next search by meaning or `moult meaning update`.
-- `moult status` says how many notes that only meaning found were shown to agents,
-  and how many of those the same session then read with `moult_get`. That is for
-  you, to see whether the model is of any use here.
+  done. Backups and exports leave the folder out.
+- Beside each note's numbers is a mark of the text that they were made from.
+  Numbers whose mark doesn't fit the note's text are never used. The next search
+  that uses the model takes them out of the file, unless another process has the
+  numbers just then, and so does `moult meaning update`. A search with `--words`,
+  for an id, for a phrase in quotes or in the archive doesn't. While the model is
+  damaged they stay, unused, until it is installed again and one of the two has
+  run, or until `moult meaning remove`.
+- **Before you install a model, replace every `moult` program from before 0.2.0
+  that can reach the store, and restart the sessions and servers that run.** An
+  older one, also one that is started later, opens the store as before, because
+  the store's format is the same. It doesn't know of the numbers, so it finishes a
+  purge without taking them out of `meaning/`. The mark keeps them from being
+  used, but they are in the file until they are taken out as above.
+- `moult status` says how many times a note that only meaning found was shown to
+  an agent, and how many times the agent then read it with `moult_get`. Each
+  server counts a note once, so one that two sessions were shown counts twice.
+  That is for you, to see whether the model is of any use here.
 - Of texts by others, at most every fifth note that meaning finds is one.
 - A model or numbers that are damaged cost one line of notice; the words answer.
 

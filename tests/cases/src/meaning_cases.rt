@@ -3,14 +3,15 @@
 //! right rows are compared, kept and thrown away does.
 
 use std::fs::{self, OpenOptions};
-use std::os::unix::fs::PermissionsExt;
-use std::time::Instant;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::time::{Duration, Instant};
 
-use moult_core::{Body, Kind, Origin, Trust, asks_meaning, by_meaning, join, share, to_embed};
+use moult_core::{Body, Kind, Origin, Trust, asks_meaning, by_meaning, encode_body, join, share, to_embed};
 use moult_mcp::Moult;
 use moult_store::{Act, Ask, Error, Found, Notes, Published, Standing, found_so_far};
 use rattle_encoder::{Model, Pooling, Shape, cosines, from_bytes, made_up, pack};
 use rattle_journal::{frame_all, read_log, sync_dir};
+use rattle_store::{Batch, Store, TableDef, Value, column, key1};
 use rattle_wordpiece::Vocabulary;
 
 use crate::mcp_cases::Peer;
@@ -596,6 +597,175 @@ fn stale(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(first && found.meant.is_empty() && !found.notice.is_empty() && rows(dir).is_empty(), "a file of numbers without marks is thrown away whole");
     notes.update_meaning()?;
     t.check(with_rows(dir).len() == 11 && all_right(&notes, dir, 7), "and made anew");
+    Ok(())
+}
+
+/// The store's tables, as `moult_store` has them: 2 are the texts, 8 the salt.
+fn tables() -> Vec<TableDef> {
+    let (int, bytes, text) = (rattle_store::Kind::Int, rattle_store::Kind::Bytes, rattle_store::Kind::Text);
+    let mut out: Vec<TableDef> = Vec::new();
+    for (kinds, keys) in [
+        (vec![int, int], 1usize),
+        (vec![int, bytes], 1),
+        (vec![int, bytes], 1),
+        (vec![int, text], 1),
+        (vec![int, int], 2),
+        (vec![int, int], 1),
+        (vec![int, int], 1),
+        (vec![int, int, bytes, int], 1),
+        (vec![int, bytes], 1),
+    ] {
+        let mut columns: Vec<rattle_store::Column> = Vec::new();
+        for &kind in kinds.iter() {
+            columns.push(column(kind, false));
+        }
+        let mut key: Vec<usize> = Vec::new();
+        for at in 0..keys {
+            key.push(at);
+        }
+        out.push(TableDef { columns, key, indexes: Vec::new() });
+    }
+    out
+}
+
+/// Writes to the store past Moult.
+#[unconfined]
+fn past_moult(dir: &str, batch: &Batch) -> bool {
+    let wait = Duration::from_secs(5);
+    let Ok((mut store, _)) = Store::open(dir, &tables(), wait) else {
+        return false;
+    };
+    let done = match store.write(wait) {
+        Ok(mut writer) => writer.commit(batch).is_ok(),
+        Err(_) => false,
+    };
+    done
+}
+
+/// What others wrote after a process had read the texts, and before it has the
+/// numbers: this is how it learns of it.
+#[unconfined]
+fn followed(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let (dir, mut notes) = stocked(base, "meaning-followed")?;
+    let dir = dir.as_str();
+    notes.update_meaning()?;
+    let mut early = Notes::open(dir)?;
+    notes.archive(Trust::User, "user", 4, TIME + 8 * DAY)?;
+    let found = ids(&early.find(&Ask::new("zzz", 50), true)?);
+    t.check(!found.contains(&4) && found.len() == 11 && !with_rows(dir).contains(&4), "a text that went to the archive since is followed, and its numbers go");
+
+    let mut early = Notes::open(dir)?;
+    let mut batch = Batch::new();
+    batch.put(2, vec![Value::Int(5), Value::Bytes(encode_body(&Body::new("A heron sat on the roof.")))]);
+    let done = past_moult(dir, &batch);
+    let old = row(7, TEXTS[4], 128);
+    let before = row_is_there(dir, old.as_slice());
+    early.find(&Ask::new("zzz", 50), true)?;
+    t.check(done && before && !row_is_there(dir, old.as_slice()) && with_rows(dir).len() == 11 && all_right(&Notes::open(dir)?, dir, 7), "so is a text that is another one since, and its numbers are made anew");
+
+    let mut early = Notes::open(dir)?;
+    for n in 0..40u64 {
+        notes.remember(note(Kind::Log, format!("Rope {} went to the shed.", n).as_str()), TIME)?;
+    }
+    notes.archive(Trust::User, "user", 6, TIME + 8 * DAY)?;
+    let found = early.find(&Ask::new("zzz", 50), true)?;
+    t.check(!found.meant.is_empty() && !with_rows(dir).contains(&6) && with_rows(dir).len() == 18, "and when much was written since, that is read too and the numbers are looked after all the same");
+    early.update_meaning()?;
+    t.check(with_rows(dir).len() == 50 && all_right(&Notes::open(dir)?, dir, 7), "control: an update makes the rest, and all are right");
+    Ok(())
+}
+
+/// What the meaning part can't read is no reason to fail a search that the
+/// words can answer.
+#[unconfined]
+fn unread(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let (dir, mut notes) = stocked(base, "meaning-unread")?;
+    let dir = dir.as_str();
+    notes.update_meaning()?;
+    let mut newer = note(Kind::Fact, "The kettle is in the attic.");
+    newer.body.replaces.push(1);
+    notes.remember(newer, TIME + 1)?;
+    let mut batch = Batch::new();
+    batch.put(2, vec![Value::Int(1), Value::Bytes(vec![255, 1, 2])]);
+    let done = past_moult(dir, &batch);
+    let mut notes = Notes::open(dir)?;
+    t.check(done && notes.get(1).is_err() && with_rows(dir).contains(&1), "control: the text of a replaced note can't be read, and it has numbers");
+    let want = notes.search_once(&Ask::new("kettle", 50))?.len();
+    match notes.find(&Ask::new("kettle", 50), true) {
+        Ok(found) => {
+            t.check(want == 3 && found.notes.len() == 12 && !ids(&found).contains(&1) && found.notice.is_empty(), "a search goes on by words and meaning although the text of a replaced note can't be read");
+            t.check(with_rows(dir).len() == 12 && !with_rows(dir).contains(&1), "and that note's numbers are taken out");
+        }
+        Err(why) => t.check(false, format!("a search over a replaced note that can't be read: {}", why.message()).as_str()),
+    }
+    let mut batch = Batch::new();
+    batch.delete(8, key1(&Value::Int(1)));
+    let done = past_moult(dir, &batch);
+    let mut notes = Notes::open(dir)?;
+    let want = notes.search_once(&Ask::new("kettle", 50))?;
+    t.check(done && error(notes.update_meaning()).is_some(), "control: without the store's salt there is no telling which numbers are right");
+    for once in [true, false] {
+        match notes.find(&Ask::new("kettle", 50), once) {
+            Ok(found) => t.check(found.notes == want && found.meant.is_empty() && has(found.notice.as_str(), "By words only this time"), "then the words answer alone, and the notice says so"),
+            Err(why) => t.check(false, format!("a search without the store's salt: {}", why.message()).as_str()),
+        }
+    }
+    Ok(())
+}
+
+/// Whoever reads all texts to compare their marks doesn't have the lock meanwhile.
+#[unconfined]
+fn held_short(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let (dir, mut notes) = stocked(base, "meaning-long")?;
+    let dir = dir.as_str();
+    let mut long = String::new();
+    for n in 0..1300u64 {
+        long.push_str(format!("{} ", n.wrapping_mul(7919) % 10000).as_str());
+    }
+    for n in 0..400u64 {
+        notes.remember(note(Kind::Log, format!("{} {}", n, long).as_str()), TIME)?;
+    }
+    notes.update_meaning()?;
+    let Ok(about) = fs::metadata(path(dir, "/meaning/lock").as_str()) else {
+        t.check(false, "the lock is there");
+        return Ok(());
+    };
+    // As the system lists who has which lock: `... 08:01:1234 0 EOF`.
+    let inode = format!(":{} 0 EOF", about.ino());
+    let stop = path(dir, "/stop");
+    let flag = stop.clone();
+    let watch = std::thread::spawn(move || {
+        let (mut longest, mut seen, mut looks) = (0u128, 0u64, 0u64);
+        let mut since: Option<Instant> = None;
+        while fs::metadata(flag.as_str()).is_err() {
+            looks = looks.saturating_add(1);
+            let held = fs::read_to_string("/proc/locks").is_ok_and(|locks| locks.contains(inode.as_str()));
+            since = match (held, since) {
+                (false, _) => None,
+                (true, None) => Some(Instant::now()),
+                (true, Some(at)) => Some(at),
+            };
+            match &since {
+                Some(at) => {
+                    seen = seen.saturating_add(1);
+                    longest = longest.max(at.elapsed().as_micros());
+                }
+                None => {}
+            }
+        }
+        (longest, seen, looks)
+    });
+    let _ = std::thread::try_sleep(Duration::from_millis(50));
+    let mut again = Notes::open(dir)?;
+    let began = Instant::now();
+    let done = again.update_meaning()?;
+    let whole = began.elapsed().as_micros();
+    let _ = std::thread::try_sleep(Duration::from_millis(20));
+    let _ = fs::write(stop.as_str(), b"");
+    let (longest, seen, looks) = watch.join();
+    println!("note an update over 412 long texts took {} us and had the lock for {} us at a time, seen {} times in {} looks", whole, longest, seen, looks);
+    t.check(done.added == 0 && done.dropped == 0 && done.all == 412 && looks > 20, "control: every row was right");
+    t.check(seen > 0 && longest.saturating_mul(3) < whole, "whoever compares the marks of all texts lets others have the lock meanwhile");
     Ok(())
 }
 
@@ -1240,6 +1410,12 @@ pub fn all(t: &mut Tally, base: &str) {
     let done = purging(t, base);
     told(t, done);
     let done = stale(t, base);
+    told(t, done);
+    let done = followed(t, base);
+    told(t, done);
+    let done = unread(t, base);
+    told(t, done);
+    let done = held_short(t, base);
     told(t, done);
     let done = held_up(t, base);
     told(t, done);

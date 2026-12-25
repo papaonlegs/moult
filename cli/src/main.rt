@@ -880,8 +880,9 @@ fn standing(notes: &Notes) -> Result<String, Stop> {
 }
 
 /// What `meaning install` says when it is done.
-const INSTALLED: &str = "Installed. If a session or server still runs with a Moult from before 0.2.0, restart it now, before the next command: \
-it doesn't know of the numbers that are made of the notes. A text that it purges would leave its numbers in `meaning/` until the next search by meaning.\n\
+const INSTALLED: &str = "Installed. Before you go on, replace every `moult` program from before 0.2.0 that can reach this store, and restart the sessions and servers that run: \
+an older one opens the store as before, but doesn't know of the numbers that are made of the notes. A text that it purges leaves its numbers in `meaning/`. \
+They are not used, but they stay in the file until a search that uses the model, or `moult meaning update`, takes them out.\n\
 `moult meaning update` makes the numbers of the notes.\n";
 
 /// How often what only meaning found was of use, for whoever decides whether to
@@ -889,11 +890,11 @@ it doesn't know of the numbers that are made of the notes. A text that it purges
 #[unconfined]
 fn use_of_it(dir: &str) -> String {
     let (shown, read) = found_so_far(dir);
-    let mut out = String::from("found by meaning only: ");
+    let mut out = String::from("times a note was found by meaning only: ");
     out.push_str(decimal(shown).as_str());
-    out.push_str(" shown to agents, ");
+    out.push_str(" shown to an agent, ");
     out.push_str(decimal(read).as_str());
-    out.push_str(" of them read");
+    out.push_str(" then read");
     out
 }
 
