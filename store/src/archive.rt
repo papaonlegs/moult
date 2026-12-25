@@ -208,11 +208,17 @@ pub fn add(dir: &str, month: u64, texts: &Vec<(u64, Vec<u8>)>) -> Result<(), Err
 /// Writes every month's file anew that has a text of one of these records, and
 /// leaves those texts out. So it does with one whose end is torn, because what
 /// stands there may be one of them. A file that a crash left half written goes too.
-/// A month whose file is damaged doesn't keep the others from being cleaned:
-/// the first such month is the error, after all the rest is done.
+/// A month that is damaged, or can't be written anew, doesn't keep the others
+/// from being cleaned: the error comes after all the rest is done, and a
+/// damaged month comes first, because it doesn't mend.
+///
+/// The folder is synced at the end whatever was found. An earlier try may have
+/// put a clean file in place and stopped before that, and then this one finds
+/// nothing to do, while a power cut could still bring the old file back.
 #[unconfined]
 pub fn drop_all(dir: &str, ids: &Vec<u64>) -> Result<(), Error> {
     let mut damaged: Option<u64> = None;
+    let mut failed: Option<Error> = None;
     for month in months(dir)? {
         match drop_in(dir, month, ids) {
             Ok(()) => {}
@@ -221,13 +227,24 @@ pub fn drop_all(dir: &str, ids: &Vec<u64>) -> Result<(), Error> {
                     damaged = Some(which);
                 }
             }
-            Err(why) => return Err(why),
+            Err(why) => {
+                if failed.is_none() {
+                    failed = Some(why);
+                }
+            }
         }
     }
-    match damaged {
-        Some(month) => Err(Error::DamagedArchive(month)),
-        None => Ok(()),
+    let synced = match sync_dir(folder(dir).as_str()) {
+        Ok(()) => Ok(()),
+        Err(why) => if why.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(io_error(why)) },
+    };
+    if let Some(month) = damaged {
+        return Err(Error::DamagedArchive(month));
     }
+    if let Some(why) = failed {
+        return Err(why);
+    }
+    synced
 }
 
 /// `drop_all` for one month.

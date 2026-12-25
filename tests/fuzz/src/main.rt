@@ -33,8 +33,12 @@ use moult_store::{
 use rattle_journal::{frame_all, frame_batch};
 
 const DAY: u64 = 86400;
-/// A round that takes longer than this many milliseconds is a failure.
+/// A round in which the program works for longer than this many milliseconds is a failure. Work is the
+/// processor's time, not the clock's: a round syncs files a few dozen times, and on a small shared machine
+/// the disk alone has kept one waiting for six seconds.
 const SLOW: u64 = 4000;
+/// And one that takes longer than this by the clock is a failure whatever it waited for.
+const STUCK: u64 = 60000;
 /// A word that only a session's note has, and one that only a rule of the user's has.
 const SESSIONS_OWN: &str = "agentsonly77";
 const USERS_OWN: &str = "usersrule";
@@ -1529,6 +1533,23 @@ fn millis() -> u64 {
     }
 }
 
+/// The milliseconds this program has spent on a processor, from the first number of
+/// `/proc/self/schedstat`; nothing where that can't be read, and then the clock is used.
+#[unconfined]
+fn worked() -> Option<u64> {
+    let bytes = fs::read("/proc/self/schedstat").ok()?;
+    let mut nanos: u64 = 0;
+    let mut any = false;
+    for byte in bytes.iter() {
+        if !byte.is_ascii_digit() {
+            break;
+        }
+        nanos = nanos.saturating_mul(10).saturating_add((*byte - b'0') as u64);
+        any = true;
+    }
+    if any { Some(nanos / 1000000) } else { None }
+}
+
 fn hex(bytes: &[u8]) -> String {
     let mut out = String::new();
     for &byte in bytes.iter().take(600) {
@@ -1619,10 +1640,14 @@ fn main() -> u8 {
         println!("FAIL: the tools can't be made");
         return 1;
     };
-    // For each reader: rounds, those in which it took what it was given, and the slowest in milliseconds.
-    let mut tally: Vec<(u64, u64, u64)> = Vec::new();
+    // For each reader: rounds, those in which it took what it was given, and the slowest in milliseconds,
+    // by the clock and by the processor's time.
+    let mut tally: Vec<(u64, u64, u64, u64)> = Vec::new();
     for _ in READERS.iter() {
-        tally.push((0, 0, 0));
+        tally.push((0, 0, 0, 0));
+    }
+    if worked().is_none() {
+        println!("note: the processor's time can't be read here, so a round is timed by the clock alone");
     }
     let began = millis();
     for at in 0..rounds {
@@ -1632,6 +1657,7 @@ fn main() -> u8 {
         // For `run.sh`, which has to say where a round fell over or didn't end.
         let _ = fs::write(joined(base.as_str(), "round").as_str(), format!("{}", round).as_bytes());
         let start = millis();
+        let before = worked();
         let found = match reader {
             0 => head_round(&mut dice, &good),
             1 => body_round(&mut dice, &good),
@@ -1648,10 +1674,14 @@ fn main() -> u8 {
             _ => tool_hook_round(&mut dice, &good),
         };
         let took = millis().saturating_sub(start);
+        let work = match (before, worked()) {
+            (Some(before), Some(after)) => after.saturating_sub(before),
+            _ => took,
+        };
         let name = READERS.get(reader).copied().unwrap_or("");
         let mut what = found.wrong;
-        if what.is_none() && took > SLOW {
-            what = Some(format!("the round took {} ms", took));
+        if what.is_none() && (work > SLOW || took > STUCK) {
+            what = Some(format!("the round took {} ms, {} ms of them at work", took, work));
         }
         match what {
             Some(what) => {
@@ -1662,19 +1692,20 @@ fn main() -> u8 {
             None => {}
         }
         match tally.get_mut(reader) {
-            Some((all, taken, slowest)) => {
+            Some((all, taken, slowest, hardest)) => {
                 *all = all.saturating_add(1);
                 if found.taken {
                     *taken = taken.saturating_add(1);
                 }
                 *slowest = (*slowest).max(took);
+                *hardest = (*hardest).max(work);
             }
             None => {}
         }
     }
     let took = millis().saturating_sub(began).max(1);
-    for (at, (all, taken, slowest)) in tally.iter().enumerate() {
-        println!("{:>10}: {} rounds, taken in {}, refused in {}, slowest {} ms", READERS.get(at).copied().unwrap_or(""), all, taken, all.saturating_sub(*taken), slowest);
+    for (at, (all, taken, slowest, hardest)) in tally.iter().enumerate() {
+        println!("{:>10}: {} rounds, taken in {}, refused in {}, slowest {} ms, at work {} ms", READERS.get(at).copied().unwrap_or(""), all, taken, all.saturating_sub(*taken), slowest, hardest);
     }
     println!("PASS: seed {}, rounds {} to {}, {} ms, {} rounds a second", seed, from, from.saturating_add(rounds), took, rounds.saturating_mul(1000).checked_div(took).unwrap_or(0));
     let _ = fs::remove_dir_all(base.as_str());

@@ -970,18 +970,19 @@ fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View) -
         return Ok(());
     }
     rules::publish(dir, writer.state(), view);
-    rules::sweep(dir)?;
-    // A month that is damaged keeps the purge open, but not the texts in the
-    // store's own log: those go with a new snapshot all the same.
-    match archive::drop_all(dir, &ids) {
-        Ok(()) => {}
-        Err(Error::DamagedArchive(month)) => {
-            writer.checkpoint().map_err(refusal)?;
-            return Err(Error::DamagedArchive(month));
-        }
-        Err(why) => return Err(why),
+    // Everything that can be done is done, whatever fails: the hooks' files,
+    // every month that can be written anew, and the store's own log, which a
+    // new snapshot replaces. The first failure keeps the purge open. A damaged
+    // month comes before the others, because it doesn't mend.
+    let swept = rules::sweep(dir);
+    let months = archive::drop_all(dir, &ids);
+    let snapshot = writer.checkpoint().map_err(refusal);
+    if let Err(Error::DamagedArchive(month)) = months {
+        return Err(Error::DamagedArchive(month));
     }
-    writer.checkpoint().map_err(refusal)?;
+    swept?;
+    months?;
+    snapshot?;
     let mut batch = Batch::new();
     for &id in ids.iter() {
         drop_row(&mut batch, writer.state(), PURGING, id)?;
