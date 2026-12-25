@@ -3,17 +3,19 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
+use std::io::Write;
+use std::time::{Duration, Instant};
 
 use moult_core::{Cover, Draft, Entry, Head, Origin, Place, Trust, brought, check, known_by, page_cover, page_entry, page_heading, pieces, read_cover, read_page};
 use moult_core::show::decimal;
 use rattle_crypto::{hmac_sha256, sha256};
 use rattle_journal::{scratch_name, sync_dir, write_atomically};
-use rattle_store::{Batch, State, Store, Value, key1};
+use rattle_store::{Batch, State, Store, Value, Writer, key1};
 
 use crate::archive;
 use crate::{
     ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, Texts, clock_in, head_at, put_check,
-    imports, int, int_in, misfit, month_in, patience, put, put_import, private_folder, refusal, schema,
+    imports, int, int_in, misfit, month_in, now, patience, put, put_import, private_folder, refusal, schema,
 };
 use moult_core::{decode_body, encode_body, encode_head};
 
@@ -219,7 +221,7 @@ impl Notes {
         if self.live_bytes()?.saturating_add(text.len() as u64) > LIVE_BYTES && !self.has_all(&arrival)? {
             return Err(Error::TooMuch);
         }
-        let kept = self.keep(drafts, Some(&arrival), None, now)?;
+        let kept = self.keep(drafts, Some(&arrival), None, None, now)?;
         let added = kept.saved.len() as u64;
         Ok(Brought { added, known: all.saturating_sub(added), gone: kept.gone })
     }
@@ -602,13 +604,19 @@ impl Notes {
                     None => {}
                 }
             }
-            match reserved(dir)? {
-                Some(up_to) => given = given.max(up_to),
+            if unread {
                 // An older Moult didn't write down what it skipped. Each time
-                // it was no more than this.
-                None => {
-                    if unread {
-                        given = given.max(first.saturating_add(SKIPPED.saturating_mul(before)));
+                // it was no more than this. The first time there may have been
+                // no store to put aside.
+                given = given.max(first.saturating_add(SKIPPED.saturating_mul(before.saturating_add(1))));
+            }
+            match reserved(dir)? {
+                Reserved::From(up_to) => given = given.max(up_to),
+                // A store that can be read says it itself. If there is one that
+                // can't, nothing does.
+                Reserved::Nothing | Reserved::Unreadable => {
+                    if unread && has_store(dir) {
+                        given = given.max(far(now));
                     }
                 }
             }
@@ -666,23 +674,26 @@ impl Notes {
         if free {
             swap(ready, dir, &["store.lock", "store.gate", "archive", "store.snap", "rules", "store.log"])?;
         } else {
-            // Nobody writes while this is held. Where a restore was cut short
-            // there may be no store, and nothing to hold.
-            let _held = match rattle_store::lock_shared(dir, patience()) {
-                Ok(held) => Some(held),
-                Err(rattle_store::StoreError::NoStore) => None,
-                Err(why) => return Err(refusal(why)),
-            };
+            // Nobody writes while this is held, and nobody reads a store of which
+            // a part is on its way and takes it for damaged.
+            let _held = hold(dir, patience())?;
             // A restore that was cut short while it moved the old store out
             // goes on with the same folder, so that the old store stays in one.
             let aside = match half_moved(dir)? {
                 Some(there) => there,
                 None => {
-                    let mut name = String::from("replaced-");
-                    name.push_str(decimal(now).as_str());
-                    let aside = joined(dir, name.as_str());
-                    fs::create_dir(aside.as_str()).map_err(io_error)?;
-                    aside
+                    // Not one that is there from a restore in the same second.
+                    let mut number = now;
+                    loop {
+                        let mut name = String::from("replaced-");
+                        name.push_str(decimal(number).as_str());
+                        let aside = joined(dir, name.as_str());
+                        match fs::create_dir(aside.as_str()) {
+                            Ok(()) => break aside,
+                            Err(why) => if why.kind() != io::ErrorKind::AlreadyExists || number == u64::MAX { return Err(io_error(why)); },
+                        }
+                        number = number.saturating_add(1);
+                    }
                 }
             };
             // The mark says, to a restore that is run again after this one was
@@ -706,25 +717,116 @@ impl Notes {
     }
 }
 
-/// In the folder of a store that a restore put there: the number from which on
-/// that store gives ids. The next restore begins far behind it. It stays when the
-/// store itself is moved out of the way.
+/// The store's lock for this process alone, as its library takes it for a write.
+/// This takes it without a store being there, or one that can be read.
+#[unconfined]
+pub(crate) fn hold(dir: &str, wait: Duration) -> Result<fs::File, Error> {
+    let _gate = lock_within(joined(dir, "store.gate").as_str(), wait)?;
+    let path = joined(dir, "store.lock");
+    let held = lock_within(path.as_str(), wait)?;
+    // For the message to somebody who waited for it in vain.
+    let _ = fs::write(path.as_str(), decimal(std::process::id() as u64).as_bytes());
+    Ok(held)
+}
+
+#[unconfined]
+fn lock_within(path: &str, wait: Duration) -> Result<fs::File, Error> {
+    // Reading is enough for a lock, also where nothing may be written.
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(_) => fs::OpenOptions::new().write(true).create(true).open(path).map_err(io_error)?,
+    };
+    let start = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) => {}
+            Err(fs::TryLockError::Error(why)) => return Err(io_error(why)),
+        }
+        if start.elapsed() >= wait {
+            return Err(Error::Busy);
+        }
+        std::thread::try_sleep(Duration::from_millis(5)).map_err(io_error)?;
+    }
+}
+
+/// In a store's folder: a number from which on this store gives ids, or from which
+/// on it did when this was written. The next restore begins far behind it. It stays
+/// when the store itself is moved out of the way.
 const IDS: &str = "store.ids";
 
-/// What stands in that file, or `None` if there is none.
+enum Reserved {
+    From(u64),
+    Nothing,
+    Unreadable,
+}
+
 #[unconfined]
-fn reserved(dir: &str) -> Result<Option<u64>, Error> {
+fn reserved(dir: &str) -> Result<Reserved, Error> {
     match fs::read_to_string(joined(dir, IDS).as_str()) {
-        Ok(text) => match text.strip_suffix("\n").and_then(|digits| digits.parse::<u64>().ok()) {
-            Some(up_to) => Ok(Some(up_to)),
-            None => Err(Error::BadIds),
-        },
+        Ok(text) => Ok(match text.strip_suffix("\n").and_then(|digits| digits.parse::<u64>().ok()) {
+            Some(up_to) => Reserved::From(up_to),
+            None => Reserved::Unreadable,
+        }),
         Err(why) => match why.kind() {
-            io::ErrorKind::NotFound => Ok(None),
-            io::ErrorKind::InvalidData => Err(Error::BadIds),
+            io::ErrorKind::NotFound => Ok(Reserved::Nothing),
+            io::ErrorKind::InvalidData => Ok(Reserved::Unreadable),
             other => Err(Error::Io(other)),
         },
     }
+}
+
+/// Whether there is a store in this folder, or a part of one.
+#[unconfined]
+fn has_store(dir: &str) -> bool {
+    ["store.snap", "store.log"].iter().any(|name| fs::metadata(joined(dir, name).as_str()).is_ok())
+}
+
+/// An id that no store has reached that was begun in the usual way, for when
+/// nothing says which were given. It grows with the time, by as much in a second
+/// as a restore skips, so that it is another one the next time.
+fn far(now: u64) -> u64 {
+    now.saturating_mul(SKIPPED)
+}
+
+/// Writes the file for a store that has none, so that a restore knows where its
+/// ids began if it can't be read any more. Whoever calls this holds the lock.
+/// A restore writes over this file, and never the other way around.
+#[unconfined]
+pub(crate) fn note_ids(dir: &str, state: &State) {
+    let path = joined(dir, IDS);
+    if fs::metadata(path.as_str()).is_ok() {
+        return;
+    }
+    let Ok(Some(next)) = state.next_id(HEADS) else {
+        return;
+    };
+    let mut text = decimal(if next > 0 { next as u64 } else { 1 });
+    text.push_str("\n");
+    match fs::OpenOptions::new().write(true).create_new(true).open(path.as_str()) {
+        Ok(mut file) => {
+            let _ = file.write_all(text.as_bytes());
+            let _ = file.sync_all();
+            let _ = sync_dir(dir);
+        }
+        Err(_) => {}
+    }
+}
+
+/// For a new store in a folder that had one: its ids begin far behind that one's.
+#[unconfined]
+pub(crate) fn go_on_from(dir: &str, writer: &mut Writer) -> Result<(), Error> {
+    let from = match reserved(dir)? {
+        Reserved::Nothing => return Ok(()),
+        Reserved::From(up_to) => up_to,
+        Reserved::Unreadable => far(now()),
+    };
+    let to = from.saturating_add(SKIPPED);
+    reserve(dir, to)?;
+    if to < 0x7fff_ffff_ffff_ffff {
+        writer.raise_ids(HEADS, to as i64).map_err(refusal)?;
+    }
+    Ok(())
 }
 
 #[unconfined]

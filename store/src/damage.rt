@@ -3,16 +3,20 @@
 //!
 //! Nothing here repairs a store in place.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
+use std::time::Duration;
 
-use moult_core::{Place, is_current, safe, clean, decode_body, Draft, Entry, Kind, Note, Trust, head_of, page_entry, read_page, without, Names};
-use rattle_journal::{Stopped, append_all, crc32c, frame_all, lock_exclusive, read_log, scratch_name, sync_dir, truncate_to, write_atomically};
-use rattle_store::{Batch, Effect, Store, Value, decode_batch};
+use moult_core::show::decimal;
+use moult_core::{Place, safe, clean, decode_body, Draft, Entry, Kind, Note, Trust, head_of, page_entry, read_page, without, Names};
+use rattle_journal::{Stopped, append_all, crc32c, frame_all, lock_exclusive, read_first, read_log, scratch_name, sync_dir, truncate_to, write_atomically};
+use rattle_store::{Batch, Effect, Store, StoreError, Value, decode_batch, key1, snapshot_stamp};
 
 use crate::archive;
+use crate::carry;
 use crate::rules;
-use crate::{ARCHIVED, BODIES, Error, HEADS, NAMES, Notes, PURGING, View, body_in, clock_in, drop_row, head_in, ids_in, int_in, month_in, patience, private_folder, put_changed, refusal, schema};
+use crate::{ABOUT, ARCHIVED, BODIES, Error, HEADS, NAMES, Notes, PURGING, View, body_in, clock_in, drop_row, head_in, ids_in, int, int_in, month_in, patience, private_folder, put_changed, refusal, schema};
 
 fn joined(dir: &str, name: &str) -> String {
     let mut out = String::from(dir);
@@ -25,10 +29,49 @@ fn io_error(why: io::Error) -> Error {
     Error::Io(why.kind())
 }
 
+/// Where the rows of `ABOUT` begin that say which note of the queue is stored,
+/// and under which id. A file has the rows from a checksum of what is in it on,
+/// one for each note at its place.
+const QUEUE_ROWS: u64 = 1 << 60;
+const QUEUE_PLACES: u64 = 1 << 28;
+
+fn rows_of(records: &Vec<Vec<u8>>) -> u64 {
+    let mut all: Vec<u8> = Vec::new();
+    for bytes in records.iter() {
+        all.extend_from_slice(decimal(bytes.len() as u64).as_bytes());
+        all.push(b' ');
+        all.extend_from_slice(bytes.as_slice());
+    }
+    QUEUE_ROWS.saturating_add((crc32c(all.as_slice()) as u64).saturating_mul(QUEUE_PLACES))
+}
+
+fn folder_of(path: &str) -> &str {
+    match path.rfind('/') {
+        Some(at) => path.get(..at).unwrap_or("."),
+        None => ".",
+    }
+}
+
+/// The files of a folder whose names end so.
+#[unconfined]
+fn names_with(folder: &str, end: &str) -> Result<Vec<String>, Error> {
+    let mut out: Vec<String> = Vec::new();
+    for entry in fs::read_dir(folder).map_err(io_error)? {
+        let name = entry.map_err(io_error)?.file_name();
+        match name.to_str() {
+            Some(name) => if name.ends_with(end) { out.push(joined(folder, name)); },
+            None => {}
+        }
+    }
+    Ok(out)
+}
+
 /// A file of the queue while it is worked off.
 #[derive(Drop)]
 struct Waiting {
     path: String,
+    /// The first of its rows in `ABOUT`.
+    rows: u64,
     sound: bool,
     records: Vec<Vec<u8>>,
     /// What wasn't stored, with its place in the file.
@@ -53,11 +96,15 @@ impl Waiting {
                     }
                 }
             }
-            write_records(path, path, &kept)?;
+            write_records(path, aside(path, ".refused").as_str(), &kept)?;
+            return fs::remove_file(path).map_err(io_error);
         }
         fs::rename(path, aside(path, ".refused").as_str()).map_err(io_error)
     }
 }
+
+/// The changes after the damage, by batch, and the archive's texts, by month.
+type Left = (Vec<Vec<Effect>>, Vec<(u64, Vec<(u64, Vec<u8>)>)>);
 
 /// What came of the queue.
 #[derive(Drop, Clone, PartialEq, Eq, Debug)]
@@ -109,7 +156,8 @@ pub struct Salvaged {
 fn aside(path: &str, end: &str) -> String {
     let mut n: u64 = 0;
     loop {
-        let name = format!("{}.{}{}", path.strip_suffix(".log").unwrap_or(path), n, end);
+        let stem = path.strip_suffix(".log").or(path.strip_suffix(".work")).unwrap_or(path);
+        let name = format!("{}.{}{}", stem, n, end);
         if n == 0xffff_ffff || fs::metadata(name.as_str()).is_err() {
             return name;
         }
@@ -228,10 +276,7 @@ pub(crate) fn waits_with(path: &str, what: &str) -> bool {
 /// of the same folder.
 #[unconfined]
 fn write_records(beside: &str, path: &str, records: &Vec<Vec<u8>>) -> Result<(), Error> {
-    let folder = match beside.rfind('/') {
-        Some(at) => beside.get(..at).unwrap_or("."),
-        None => ".",
-    };
+    let folder = folder_of(beside);
     let bytes = frame_all(records).ok_or(Error::Full)?;
     write_atomically(path, scratch_name(path).as_str(), folder, bytes.as_slice()).map_err(io_error)
 }
@@ -241,7 +286,12 @@ impl Notes {
     /// with what stands before the damage, and refuses every write.
     #[unconfined]
     pub fn open_anyway(dir: &str) -> Result<Notes, Error> {
-        let (store, _) = Store::open_damaged(dir, &schema(), patience()).map_err(refusal)?;
+        Notes::open_anyway_within(dir, patience())
+    }
+
+    #[unconfined]
+    pub(crate) fn open_anyway_within(dir: &str, wait: Duration) -> Result<Notes, Error> {
+        let (store, _) = Store::open_damaged(dir, &schema(), wait).map_err(refusal)?;
         let view = View::read(store.state())?;
         let damaged = store.damage().is_some();
         if damaged {
@@ -303,34 +353,53 @@ impl Notes {
 
     /// Stores what waits in the queue, in the order in which it was written, over
     /// all sessions. One whose key got a newer note since is not stored, or the
-    /// older would take the place of the newer. A file is removed once its notes
-    /// are stored. After a crash between the two they are found in the store and
-    /// aren't stored a second time.
+    /// older would take the place of the newer. A file gets another name while it
+    /// is worked off, and what is stored of it is noted in the store, by the same
+    /// commit. So if this is cut short, the next time goes on behind that, also
+    /// when a note of it was purged or replaced since.
     #[unconfined]
     pub fn replay(&mut self, now: u64) -> Result<Replayed, Error> {
         let mut out = Replayed { stored: 0, refused: 0, unreadable: 0, older: Vec::new() };
         let folder = joined(self.dir.as_str(), "queue");
-        let entries = match fs::read_dir(folder.as_str()) {
-            Ok(entries) => entries,
+        let folder = folder.as_str();
+        match fs::metadata(folder) {
+            Ok(_) => {}
             Err(why) => return if why.kind() == io::ErrorKind::NotFound { Ok(out) } else { Err(io_error(why)) },
-        };
+        }
         // Nobody adds to a file while it is read and taken away.
-        let _held = lock_exclusive(joined(folder.as_str(), "lock").as_str()).map_err(io_error)?;
-        // A writer's files that were put aside, oldest first, then the one that is
-        // written to now.
-        let mut names: Vec<(String, u64, String)> = Vec::new();
-        for entry in entries {
-            let name = entry.map_err(io_error)?.file_name();
-            let Some(name) = name.to_str() else {
+        let _held = lock_exclusive(joined(folder, "lock").as_str()).map_err(io_error)?;
+        let mut own: BTreeSet<u64> = BTreeSet::new();
+        // First what an earlier one began.
+        self.work_off(names_with(folder, ".work")?, now, &mut own, &mut out)?;
+        let mut taken: Vec<String> = Vec::new();
+        for path in names_with(folder, ".log")?.into_iter() {
+            if read_log(path.as_str()).is_err() {
+                out.unreadable = out.unreadable.saturating_add(1);
                 continue;
-            };
-            match name.strip_suffix(".log") {
-                Some(stem) => {
-                    let (session, turn) = turn_of(stem);
-                    names.push((session, turn, String::from(name)));
-                }
-                None => {}
             }
+            let mut to = String::from(path.strip_suffix(".log").unwrap_or(path.as_str()));
+            to.push_str(".work");
+            if fs::metadata(to.as_str()).is_ok() {
+                to = aside(path.as_str(), ".work");
+            }
+            fs::rename(path.as_str(), to.as_str()).map_err(io_error)?;
+            taken.push(to);
+        }
+        sync_dir(folder).map_err(io_error)?;
+        self.work_off(taken, now, &mut own, &mut out)?;
+        Ok(out)
+    }
+
+    /// Stores what is in these files of the queue. `own` are the ids that came
+    /// out of it.
+    #[unconfined]
+    fn work_off(&mut self, paths: Vec<String>, now: u64, own: &mut BTreeSet<u64>, out: &mut Replayed) -> Result<(), Error> {
+        // A writer's files that were put aside, oldest first, then the one that
+        // was written to last.
+        let mut names: Vec<(String, u64, String)> = Vec::new();
+        for path in paths.into_iter() {
+            let (session, turn) = turn_of(path.strip_suffix(".work").unwrap_or(path.as_str()));
+            names.push((session, turn, path));
         }
         names.sort();
         let mut files: Vec<Waiting> = Vec::new();
@@ -338,10 +407,11 @@ impl Notes {
         let mut order: Vec<(u64, usize, usize)> = Vec::new();
         let mut before = String::new();
         let mut time: u64 = 0;
-        for (session, _, name) in names.into_iter() {
-            let path = joined(folder.as_str(), name.as_str());
+        let mut all_read = true;
+        for (session, _, path) in names.into_iter() {
             let Ok(log) = read_log(path.as_str()) else {
                 out.unreadable = out.unreadable.saturating_add(1);
+                all_read = false;
                 continue;
             };
             if session != before {
@@ -354,34 +424,43 @@ impl Notes {
                 time = time.max(waited(bytes).map_or(0, |draft| draft.recorded));
                 order.push((time, files.len(), at));
             }
-            files.push(Waiting { path, sound, records: log.records, kept: Vec::new() });
+            files.push(Waiting { path, sound, rows: rows_of(&log.records), records: log.records, kept: Vec::new() });
+        }
+        if files.is_empty() {
+            return Ok(());
         }
         order.sort();
-        let first = self.next_id()?;
+        let done = self.done_of(files.as_slice(), all_read)?;
+        for (_, &id) in done.iter() {
+            own.insert(id);
+        }
         for &(_, file, at) in order.iter() {
             let Some(waiting) = files.get_mut(file) else {
                 continue;
             };
+            let row = waiting.rows.saturating_add(at as u64);
+            if done.contains_key(&row) {
+                continue;
+            }
             let Some(bytes) = waiting.records.get(at) else {
                 continue;
             };
             let stored = match waited(bytes) {
                 Some(draft) => {
-                    self.refresh()?;
-                    if self.has_already(&draft)? {
-                        true
-                    } else if self.is_older(&draft, first) {
-                        out.older.push(draft.key.clone());
-                        false
-                    } else {
-                        match self.remember(draft, now) {
-                            Ok(_) => true,
-                            Err(Error::Denied(_)) => false,
-                            Err(Error::Refused(_)) => false,
-                            // The files stay as they are, and the next try finds
-                            // what is stored already.
-                            Err(why) => return Err(why),
+                    let key = draft.key.clone();
+                    match self.remember_waiting(draft, row, own, now) {
+                        Ok(id) => {
+                            own.insert(id);
+                            true
                         }
+                        Err(Error::Changed(_)) => {
+                            out.older.push(key);
+                            false
+                        }
+                        Err(Error::Denied(_)) => false,
+                        Err(Error::Refused(_)) => false,
+                        // The files stay as they are, and the next try goes on here.
+                        Err(why) => return Err(why),
                     }
                 }
                 None => false,
@@ -398,54 +477,39 @@ impl Notes {
             out.unreadable = out.unreadable.saturating_add(if file.sound { 0 } else { 1 });
             file.put_away()?;
         }
-        Ok(out)
+        // Before the next files' notes take the rows of these: a file that a power
+        // cut brings back would be stored again.
+        match files.first() {
+            Some(file) => sync_dir(folder_of(file.path.as_str())).map_err(io_error),
+            None => Ok(()),
+        }
     }
 
+    /// What is noted as stored of these files, by row, and with which id. What is
+    /// left there of others is taken out if `all` files could be read.
     #[unconfined]
-    fn next_id(&self) -> Result<u64, Error> {
-        Ok(match self.store.state().next_id(HEADS).map_err(refusal)? {
-            Some(next) => if next > 0 { next as u64 } else { 1 },
-            None => return Err(Error::Full),
-        })
-    }
-
-    /// Whether this note is stored, by the same session with the same words at
-    /// the same time.
-    #[unconfined]
-    fn has_already(&self, draft: &Draft) -> Result<bool, Error> {
-        let author = self.view.names.number(draft.author.as_str());
-        for head in self.view.heads.iter() {
-            if head.recorded != draft.recorded || head.kind != draft.kind || head.author != author || author == 0 {
-                continue;
-            }
-            match self.get(head.id) {
-                Ok(Some(note)) => {
-                    let same = note.scope == draft.scope
-                        && note.key == draft.key
-                        && note.to == draft.to
-                        && note.body.is_some_and(|body| {
-                            body.text == draft.body.text && body.gist == draft.body.gist && body.quote == draft.body.quote && body.source == draft.body.source
-                        });
-                    if same {
-                        return Ok(true);
-                    }
-                }
-                // One that can't be read is not known to be this one.
-                _ => {}
+    fn done_of(&mut self, files: &[Waiting], all: bool) -> Result<BTreeMap<u64, u64>, Error> {
+        let mut writer = self.store.write(patience()).map_err(refusal)?;
+        let news = writer.take_news();
+        self.view.follow(writer.state(), &news)?;
+        let mut done: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut batch = Batch::new();
+        let mut others = false;
+        let from = key1(&int(QUEUE_ROWS).unwrap_or(Value::Int(0)));
+        for row in writer.state().scan(ABOUT, from.as_slice(), usize::MAX).map_err(refusal)?.iter() {
+            let at = int_in(&row.fields, 0);
+            if files.iter().any(|file| at >= file.rows && at - file.rows < file.records.len() as u64) {
+                done.insert(at, int_in(&row.fields, 1));
+            } else if at >= QUEUE_ROWS && all {
+                drop_row(&mut batch, writer.state(), ABOUT, at)?;
+                others = true;
             }
         }
-        Ok(false)
-    }
-
-    /// Whether its key is held by a note that isn't older than it. Those from
-    /// `first` on came out of the queue before it.
-    fn is_older(&self, draft: &Draft, first: u64) -> bool {
-        let key = self.view.names.number(draft.key.as_str());
-        let scope = self.view.names.number(draft.scope.as_str());
-        !draft.key.is_empty()
-            && self.view.heads.iter().any(|head| {
-                key != 0 && head.key == key && head.scope == scope && is_current(head) && head.id < first && head.recorded >= draft.recorded
-            })
+        if others {
+            writer.commit(&batch).map_err(refusal)?;
+            rules::publish(self.dir.as_str(), writer.state(), &self.view);
+        }
+        Ok(done)
     }
 
     /// Makes a whole store, in a folder that has none, of what can be read, and
@@ -453,13 +517,13 @@ impl Notes {
     /// for a person to go through. They can't be put into the store by
     /// themselves, because what came between is not known.
     #[unconfined]
-    pub fn salvage(&self, dir: &str) -> Result<Salvaged, Error> {
+    pub fn salvage(&mut self, dir: &str) -> Result<Salvaged, Error> {
+        let (later, readable) = self.what_is_left()?;
         private_folder(dir)?;
         // A purge that stands after the damage is no part of what could be
         // read, so this store still has its text. It was the user's or the
         // author's wish all the same, and nothing made here may carry the text:
         // for each such note, the last batch that purged it or a piece of it.
-        let later = self.later()?;
         let mut purged_at: Vec<(u64, usize)> = Vec::new();
         for (at, effects) in later.iter().enumerate() {
             for effect in effects.iter() {
@@ -482,7 +546,7 @@ impl Notes {
             }
         }
         self.store.copy_to(dir, patience()).map_err(refusal)?;
-        archive::copy_readable(self.dir.as_str(), dir, gone.as_slice())?;
+        archive::add_all(dir, readable, gone.as_slice())?;
         let (purged, lost) = {
             let mut saved = Notes::open(dir)?;
             let purged = saved.take_out(purged_at.iter().map(|(id, _)| *id).collect::<Vec<u64>>().as_slice())?;
@@ -654,6 +718,41 @@ impl Notes {
         }
         let known = self.view.names.text(number);
         if known.is_empty() && number > 0 { format!("name {}", number) } else { String::from(known) }
+    }
+
+    /// What stands after the damage, and what can be read of the archive, both of
+    /// the store that this process has read. It is `Changed` if another one has
+    /// taken its place, as after a restore, and that one's texts don't belong to
+    /// these notes.
+    #[unconfined]
+    fn what_is_left(&mut self) -> Result<Left, Error> {
+        if !self.damaged {
+            let mut writer = self.store.write(patience()).map_err(refusal)?;
+            let news = writer.take_news();
+            self.view.follow(writer.state(), &news)?;
+            return Ok((Vec::new(), archive::readable(self.dir.as_str())?));
+        }
+        // Nothing is written to a damaged store, but a restore may move it away.
+        let _held = match carry::hold(self.dir.as_str(), patience()) {
+            Ok(held) => Some(held),
+            Err(Error::Busy) => return Err(Error::Busy),
+            // A folder that can't be written to, such as a copy on another disk.
+            Err(_) => None,
+        };
+        self.is_there()?;
+        let left = (self.later()?, archive::readable(self.dir.as_str())?);
+        self.is_there()?;
+        Ok(left)
+    }
+
+    /// Whether the snapshot in the folder is still the one that was read.
+    #[unconfined]
+    fn is_there(&self) -> Result<(), Error> {
+        let head = read_first(joined(self.dir.as_str(), "store.snap").as_str()).map_err(io_error)?;
+        match head.and_then(|head| snapshot_stamp(head.as_slice()).ok()) {
+            Some(stamp) => if stamp == self.store.position().stamp { Ok(()) } else { Err(Error::Store(StoreError::Changed)) },
+            None => Err(Error::Store(StoreError::Changed)),
+        }
     }
 
     /// The changes of every later batch of this store whose bytes are whole,

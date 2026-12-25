@@ -26,7 +26,7 @@ pub use damage::{Replayed, Salvaged};
 pub use hooks::{Told, hook_compact, hook_prompt, hook_start, hook_tool, scopes_of, was_told};
 pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, read_rules, rules_now, seen};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
@@ -110,8 +110,6 @@ pub enum Error {
     Mixed(u64),
     /// The record, or what it would replace, is no longer what was shown.
     Changed(u64),
-    /// The file that says which ids were given can't be read.
-    BadIds,
     /// With this file there would be more text in reach than the limit.
     TooMuch,
     /// The folder has something in it.
@@ -167,11 +165,8 @@ impl Error {
                 *id,
             ),
             Error::Changed(id) => with_number(
-                "nothing was stored: the note, or what it would take the place of, has changed since it was shown. Look again, and confirm it then: #",
+                "nothing was stored: the note, or what it would take the place of, has changed since it was shown. Look again, and answer then: #",
                 *id,
-            ),
-            Error::BadIds => String::from(
-                "the file store.ids says up to which number notes have had one, and it can't be read, so a new note could get the number of an old one. Nothing was changed. Keep this folder and restore into a new one",
             ),
             Error::TooMuch => String::from(
                 "with this file, over 4 MB of text would be in reach of searches; sign off imported files first (`moult files`), and run `moult forget --apply yes`",
@@ -579,6 +574,18 @@ impl View {
             view.take_gone(row.id, row.gone);
         }
         Ok(view)
+    }
+
+    /// The note that holds the key of a draft and isn't older than it, if that
+    /// isn't one of `own`.
+    fn newer_holder(&self, draft: &Draft, own: &BTreeSet<u64>) -> Option<u64> {
+        let key = self.names.number(draft.key.as_str());
+        let scope = self.names.number(draft.scope.as_str());
+        if draft.key.is_empty() || key == 0 {
+            return None;
+        }
+        let holds = |head: &Head| head.key == key && head.scope == scope && is_current(head) && head.recorded >= draft.recorded && !own.contains(&head.id);
+        self.heads.iter().find(|head| holds(*head)).map(|head| head.id)
     }
 
     fn take_gone(&mut self, id: u64, gone: u64) {
@@ -1030,7 +1037,7 @@ fn misfit(heads: &[Head], links: &[(u64, u64)]) -> Option<u64> {
         }
     }
     for &(id, old) in links.iter() {
-        if !head_at(heads, old).is_some_and(|head| head.replaced_by != 0) {
+        if !head_at(heads, old).is_some_and(|head| head.replaced_by == id) {
             return Some(id);
         }
     }
@@ -1241,6 +1248,20 @@ fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View) -
     Ok(())
 }
 
+/// `Changed` if a note isn't any more what somebody was shown.
+fn is_as_shown(heads: &[Head], state: &State, note: &Note) -> Result<(), Error> {
+    let id = note.head.id;
+    if head_at(heads, id) == Some(note.head) && body_of(state, id)? == note.body { Ok(()) } else { Err(Error::Changed(id)) }
+}
+
+/// Of a note that waited in the queue: the row that says it is stored, and the
+/// ids that came out of the queue before it.
+#[derive(Drop)]
+struct Turn<'a> {
+    row: u64,
+    own: &'a BTreeSet<u64>,
+}
+
 /// A store of records, as this process last read it.
 #[derive(Drop)]
 pub struct Notes {
@@ -1275,6 +1296,8 @@ impl Notes {
             let mut batch = Batch::new();
             put(&mut batch, ABOUT, FORMAT_ROW as u64, Value::Int(FORMAT as i64))?;
             put(&mut batch, SALT, 1, Value::Bytes(random()?))?;
+            // Where another store was, its ids aren't given again.
+            carry::go_on_from(dir, &mut writer)?;
             writer.commit(&batch).map_err(refusal)?;
         }
         let view = View::read(store.state())?;
@@ -1286,7 +1309,12 @@ impl Notes {
     /// Opens the store in `dir`. It never makes one.
     #[unconfined]
     pub fn open(dir: &str) -> Result<Notes, Error> {
-        let (store, _) = Store::open(dir, &schema(), patience()).map_err(refusal)?;
+        Notes::open_within(dir, patience())
+    }
+
+    #[unconfined]
+    pub(crate) fn open_within(dir: &str, wait: Duration) -> Result<Notes, Error> {
+        let (store, _) = Store::open(dir, &schema(), wait).map_err(refusal)?;
         match about(store.state(), FORMAT_ROW)? {
             Some(found) => {
                 if found != FORMAT {
@@ -1321,7 +1349,19 @@ impl Notes {
     /// Stores several records, all of them or none.
     #[unconfined]
     pub fn remember_all(&mut self, drafts: Vec<Draft>, now: u64) -> Result<Vec<Saved>, Error> {
-        Ok(self.keep(drafts, None, None, now)?.saved)
+        Ok(self.keep(drafts, None, None, None, now)?.saved)
+    }
+
+    /// Stores a note that waited, and notes that it is stored. It is
+    /// `Error::Changed` if its key is held by a note that isn't older than it and
+    /// isn't one of `own`, which came out of the queue before it.
+    #[unconfined]
+    pub(crate) fn remember_waiting(&mut self, draft: Draft, row: u64, own: &BTreeSet<u64>, now: u64) -> Result<u64, Error> {
+        let turn = Turn { row, own };
+        match self.keep(vec![draft], None, None, Some(&turn), now)?.saved.pop() {
+            Some(saved) => Ok(saved.id),
+            None => Err(Error::Full),
+        }
     }
 
     /// A note of a session's as the user's own words, to be shown to the user
@@ -1393,7 +1433,7 @@ impl Notes {
         let mut draft = asked.draft.clone();
         draft.recorded = now;
         drafts.push(draft);
-        match self.keep(drafts, None, Some(asked), now)?.saved.pop() {
+        match self.keep(drafts, None, Some(asked), None, now)?.saved.pop() {
             Some(saved) => Ok(saved),
             None => Err(Error::Full),
         }
@@ -1402,15 +1442,23 @@ impl Notes {
     /// Stores records, and of those that come from a file only the ones that
     /// didn't come from it before. All of them or none.
     #[unconfined]
-    fn keep(&mut self, drafts: Vec<Draft>, from: Option<&Arrival>, asked: Option<&Asked>, now: u64) -> Result<Kept, Error> {
+    fn keep(&mut self, drafts: Vec<Draft>, from: Option<&Arrival>, asked: Option<&Asked>, turn: Option<&Turn>, now: u64) -> Result<Kept, Error> {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
         match asked {
             Some(asked) => {
-                let id = asked.note.head.id;
-                if head_at(self.view.heads.as_slice(), id) != Some(asked.note.head) || body_of(writer.state(), id)? != asked.note.body {
-                    return Err(Error::Changed(id));
+                is_as_shown(self.view.heads.as_slice(), writer.state(), &asked.note)?;
+            }
+            None => {}
+        }
+        match turn {
+            Some(turn) => {
+                for draft in drafts.iter() {
+                    match self.view.newer_holder(draft, turn.own) {
+                        Some(id) => return Err(Error::Changed(id)),
+                        None => {}
+                    }
                 }
             }
             None => {}
@@ -1514,6 +1562,10 @@ impl Notes {
                         }
                         None => {}
                     }
+                    match turn {
+                        Some(turn) => put(&mut batch, ABOUT, turn.row, int(id).unwrap_or(Value::Int(0)))?,
+                        None => {}
+                    }
                     out.push(Saved { id, replaced: replaces, blanked });
                 }
             }
@@ -1598,12 +1650,28 @@ impl Notes {
     /// Says of several records that they still hold, of all of them or of none.
     #[unconfined]
     pub fn check_all(&mut self, channel: Trust, author: &str, ids: &[u64], now: u64) -> Result<(), Error> {
+        self.check_these(channel, author, ids, &[], now)
+    }
+
+    /// The same for the user, who was shown these records: it is `Changed` if one
+    /// of them isn't any more what was shown.
+    #[unconfined]
+    pub fn check_shown(&mut self, name: &str, shown: &[Note], now: u64) -> Result<(), Error> {
+        let ids: Vec<u64> = shown.iter().map(|note| note.head.id).collect();
+        self.check_these(Trust::User, name, ids.as_slice(), shown, now)
+    }
+
+    #[unconfined]
+    fn check_these(&mut self, channel: Trust, author: &str, ids: &[u64], shown: &[Note], now: u64) -> Result<(), Error> {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
         let by = asker(&self.view.names, channel, author);
         for &id in ids.iter() {
             may_check(by, self.view.heads.as_slice(), id).map_err(|why| Error::Denied(why))?;
+        }
+        for note in shown.iter() {
+            is_as_shown(self.view.heads.as_slice(), writer.state(), note)?;
         }
         finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
         let mut batch = Batch::new();

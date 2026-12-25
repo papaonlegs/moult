@@ -232,7 +232,12 @@ fn draft(args: &Args, kind: Kind, author: &str, body: Body) -> Draft {
 
 #[unconfined]
 fn store(args: &Args, draft: Draft) -> Result<(), Stop> {
-    let saved = open(args)?.remember(draft, now()).map_err(failed)?;
+    store_in(open(args)?, draft)
+}
+
+#[unconfined]
+fn store_in(mut notes: Notes, draft: Draft) -> Result<(), Stop> {
+    let saved = notes.remember(draft, now()).map_err(failed)?;
     if saved.blanked {
         complain("something in it looked like a password or a key and was left out");
     }
@@ -277,7 +282,7 @@ fn remember(given: Vec<String>) -> Result<(), Stop> {
 /// All that the user agrees to with a new note: its text, every option that was
 /// given, and the notes that it takes the place of.
 #[unconfined]
-fn proposed(args: &Args, text: &str) -> Result<String, Stop> {
+fn proposed(args: &Args, notes: &Notes, text: &str) -> Result<String, Stop> {
     let mut out = String::from(text);
     for &name in NOTE.iter() {
         match args.option(name) {
@@ -292,13 +297,9 @@ fn proposed(args: &Args, text: &str) -> Result<String, Stop> {
             None => {}
         }
     }
-    let replaced = ids(args, "--replaces")?;
-    if !replaced.is_empty() {
-        let notes = open(args)?;
-        for &id in replaced.iter() {
-            out.push_str("\n\nIt takes the place of ");
-            out.push_str(shown(&notes, id)?.as_str());
-        }
+    for &id in ids(args, "--replaces")?.iter() {
+        out.push_str("\n\nIt takes the place of ");
+        out.push_str(shown(notes, id)?.as_str());
     }
     Ok(out)
 }
@@ -313,11 +314,14 @@ fn decree(given: Vec<String>, kind: Kind, denies: bool, question: &str) -> Resul
     };
     let mut body = body(&args, text)?;
     body.denies = denies;
-    match ask(question, proposed(&args, text)?.as_str()) {
+    // The same store from the question to the answer: with another one in its
+    // place, the ids that were shown are other notes'.
+    let notes = open(&args)?;
+    match ask(question, proposed(&args, &notes, text)?.as_str()) {
         Consent::Given => {
             let mut draft = draft(&args, kind, USER, body);
             draft.channel = Trust::User;
-            store(&args, draft)
+            store_in(notes, draft)
         }
         Consent::Refused => Err(Stop::Failed(String::from("the code wasn't typed, so nothing was stored"))),
         Consent::NobodyThere => {
@@ -529,7 +533,12 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
         say(out.as_str());
     }
     for file in files.iter() {
-        let mut out = String::from("STILL THERE, in a file that you have to delete yourself: ");
+        let waits = file.starts_with("queue/") && !file.ends_with(".refused");
+        let mut out = String::from(if waits {
+            "STILL THERE, in notes that wait to be stored. `moult doctor` stores them and takes the file away; if a note has the text then, purge that one too: "
+        } else {
+            "STILL THERE, in a file that you have to delete yourself: "
+        });
         out.push_str(safe(file.as_str(), false).as_str());
         out.push_str("\n");
         say(out.as_str());
@@ -693,7 +702,7 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
         return Err(usage("doctor takes only options"));
     }
     let dir = folder(&args)?;
-    let notes = Notes::open_anyway(dir.as_str()).map_err(failed)?;
+    let mut notes = Notes::open_anyway(dir.as_str()).map_err(failed)?;
     let lacking = if notes.is_damaged() { None } else { error_of(notes.summary()) };
     if !notes.is_damaged() && lacking.is_none() {
         if args.option("--into").is_some() {
@@ -969,14 +978,18 @@ fn checked(given: Vec<String>) -> Result<(), Stop> {
         // What a session can't vouch for, the user can.
         Err(why) => {
             let mut shown = String::new();
+            let mut asked: Vec<Note> = Vec::new();
             for &id in ids.iter() {
                 match notes.get(id).map_err(failed)? {
-                    Some(note) => shown.push_str(full(&note, now()).as_str()),
+                    Some(note) => {
+                        shown.push_str(full(&note, now()).as_str());
+                        asked.push(note);
+                    }
                     None => return Err(failed(why)),
                 }
             }
             match who("Say that this still holds?", shown.as_str())? {
-                (Trust::User, name) => notes.check_all(Trust::User, name.as_str(), ids.as_slice(), now()).map_err(failed)?,
+                (Trust::User, name) => notes.check_shown(name.as_str(), asked.as_slice(), now()).map_err(failed)?,
                 _ => return Err(failed(why)),
             }
         }

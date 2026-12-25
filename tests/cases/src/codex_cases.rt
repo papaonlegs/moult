@@ -142,8 +142,94 @@ fn ids(t: &mut Tally, base: &str) -> Result<(), Error> {
     once.sort();
     once.dedup();
     t.check(once.len() == 3, "restoring the same backup again gives no id again");
-    let _ = fs::write(path(store.as_str(), "/store.ids").as_str(), "some\n".as_bytes());
-    t.check(Notes::put_back(backup.as_str(), store.as_str(), TIME + 90).is_err(), "nor is one given if it can't be read which were");
+    Ok(())
+}
+
+/// Puts the backup in the store's place, stores one note, and gives its id.
+#[unconfined]
+fn restored(store: &str, backup: &str, time: u64) -> Result<u64, Error> {
+    let mut notes = Notes::put_back(backup, store, time)?;
+    Ok(notes.remember(note(Kind::Fact, "After."), time.saturating_add(1))?.id)
+}
+
+#[unconfined]
+fn break_snapshot(store: &str) {
+    let snap = path(store, "/store.snap");
+    let mut bytes = fs::read(snap.as_str()).unwrap_or(Vec::new());
+    match bytes.get_mut(20) {
+        Some(byte) => *byte ^= 4,
+        None => {}
+    }
+    let _ = fs::write(snap.as_str(), bytes.as_slice());
+}
+
+/// 2, as the second review found it: where what is written down isn't all.
+#[unconfined]
+fn lost_ids(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-lost-ids");
+    let backup = path(dir.as_str(), "/backup");
+    let backup = backup.as_str();
+    let first = path(dir.as_str(), "/first");
+    let mut notes = Notes::create(first.as_str())?;
+    notes.remember(note(Kind::Fact, "Before."), TIME)?;
+    notes.copy_to(backup)?;
+
+    // An older Moult restored in between, and left the file as it was.
+    let store = path(dir.as_str(), "/mixed");
+    let store = store.as_str();
+    let ids = path(store, "/store.ids");
+    let one = restored(store, backup, TIME + 10)?;
+    let was = fs::read(ids.as_str()).unwrap_or(Vec::new());
+    let two = restored(store, backup, TIME + 20)?;
+    let _ = fs::write(ids.as_str(), was.as_slice());
+    break_snapshot(store);
+    let three = restored(store, backup, TIME + 30)?;
+    t.check(three > two && two > one, "an id that an older program gave after a restore isn't given again");
+
+    // The file can't be read, and neither can the store.
+    let _ = fs::write(ids.as_str(), "some\n".as_bytes());
+    let four = restored(store, backup, TIME + 40)?;
+    t.check(four > three, "a file of ids that can't be read is of no account if the store can be");
+    let _ = fs::write(ids.as_str(), "some\n".as_bytes());
+    break_snapshot(store);
+    let five = restored(store, backup, TIME + 50)?;
+    let _ = fs::write(ids.as_str(), "some\n".as_bytes());
+    break_snapshot(store);
+    let six = restored(store, backup, TIME + 60)?;
+    t.check(five > four && six > five, "if nothing can be read, the ids begin where none can have been given");
+    let mut again = Notes::open(store)?;
+    t.check(again.get(six)?.is_some() && again.search(&Ask::new("after", 5))?.iter().any(|found| found.head.id == six), "control: a note with so high an id is found");
+
+    // Without the file, and without the folders that were put aside.
+    let store = path(dir.as_str(), "/bare");
+    let store = store.as_str();
+    let one = restored(store, backup, TIME + 10)?;
+    let two = restored(store, backup, TIME + 20)?;
+    for entry in fs::read_dir(store).map_err(|why| Error::Io(why.kind()))? {
+        let name = entry.map_err(|why| Error::Io(why.kind()))?.file_name();
+        match name.to_str() {
+            Some(name) => if name.starts_with("replaced-") { let _ = fs::remove_dir_all(path(path(store, "/").as_str(), name).as_str()); },
+            None => {}
+        }
+    }
+    let _ = fs::remove_file(path(store, "/store.ids").as_str());
+    break_snapshot(store);
+    let three = restored(store, backup, TIME + 30)?;
+    t.check(three > two && two > one, "also when nothing is left that says how many restores there were");
+
+    // A new store where one was.
+    for name in ["/store.snap", "/store.log"] {
+        let _ = fs::remove_file(path(store, name).as_str());
+    }
+    let mut new = Notes::create(store)?;
+    t.check(new.remember(note(Kind::Fact, "New."), TIME + 70)?.id > three, "a new store in the folder of one that is gone goes on behind its ids");
+
+    // Every store says where it began, so the first restore needs no guess.
+    let mut plain = Notes::create(path(dir.as_str(), "/plain").as_str())?;
+    plain.remember(note(Kind::Fact, "One."), TIME)?;
+    break_snapshot(path(dir.as_str(), "/plain").as_str());
+    let id = restored(path(dir.as_str(), "/plain").as_str(), backup, TIME + 80)?;
+    t.check(id > 1000000 && id < 3000000, "control: ids stay short where it is known what was given");
     Ok(())
 }
 
@@ -202,6 +288,158 @@ fn waiting(t: &mut Tally, base: &str) -> Result<(), Error> {
     }
     let _ = notes.replay(TIME + 71)?;
     t.check(!there.is_empty() && notes.heads().len() == count, "one that is stored already isn't stored a second time");
+    let last = notes.heads().last().map(|head| head.id).unwrap_or(0);
+    notes.purge(Trust::Agent, "wren", last, TIME + 72)?;
+    for (file, bytes) in there.iter() {
+        let _ = fs::write(file.as_str(), bytes.as_slice());
+    }
+    let _ = notes.replay(TIME + 73)?;
+    t.check(notes.heads().len() == count && notes.search(&Ask::new("swept barn", 5))?.is_empty(), "nor does one come back that was purged since");
+
+    // Two that differ only in what they allow.
+    let mut grant = Draft::new(Kind::Permission, "wren", TIME + 80, Body::new("Push to main."));
+    grant.channel = Trust::Reported;
+    let mut refusal = grant.clone();
+    refusal.body.denies = true;
+    Notes::queue(dir, &grant)?;
+    Notes::queue(dir, &refusal)?;
+    let done = notes.replay(TIME + 90)?;
+    let mut denied = false;
+    for head in notes.heads().iter() {
+        denied = denied || notes.get(head.id)?.is_some_and(|note| note.body.is_some_and(|body| body.denies));
+    }
+    t.check(done.stored == 2 && denied, "a refusal isn't taken for the grant with the same words");
+
+    // Somebody writes while the queue is worked off.
+    let dir = fresh(base, "codex-queue-race");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    for n in 0..300u64 {
+        Notes::queue(dir, &Draft::new(Kind::Log, "wren", TIME + 10, Body::new(format!("Row {}.", n).as_str())))?;
+    }
+    Notes::queue(dir, &status("wren", "farm", "Waiting.", TIME + 11))?;
+    let place = String::from(dir);
+    let writer = std::thread::spawn(move || {
+        let Ok(mut beside) = Notes::open(place.as_str()) else {
+            return false;
+        };
+        for _ in 0..5000u32 {
+            let _ = beside.refresh();
+            let there = beside.heads().len();
+            if there > 5 {
+                return there < 280 && beside.remember(status("wren", "farm", "Completed.", TIME + 20), TIME + 20).is_ok();
+            }
+            let _ = std::thread::try_sleep(std::time::Duration::from_millis(1));
+        }
+        false
+    });
+    let done = notes.replay(TIME + 30)?;
+    let in_time = writer.join();
+    notes.refresh()?;
+    t.check(in_time, "control: the other one wrote while the queue was worked off");
+    t.check(is_only(&under(&notes, "farm")?, "Completed.") && done.older.len() == 1, "nor does one that waited take the place of what is written meanwhile");
+    Ok(())
+}
+
+/// 8, as Codex's second script made it: a link that another note's head denies.
+#[unconfined]
+fn crossed(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-crossed");
+    let mut notes = Notes::create(path(dir.as_str(), "/store").as_str())?;
+    notes.remember(status("wren", "oak", "On oak.", TIME), TIME)?;
+    notes.remember(status("wren", "oak", "On elm.", TIME + 1), TIME + 1)?;
+    notes.remember(note(Kind::Fact, "No apples."), TIME + 2)?;
+    let pages = path(dir.as_str(), "/pages");
+    notes.write_export(pages.as_str())?;
+    let page = path(pages.as_str(), "/notes-000001.md");
+    let text = fs::read_to_string(page.as_str()).unwrap_or(String::new());
+    t.check(text.contains("\"replaced_by\":2"), "control: the export says what took a note's place");
+    let _ = fs::write(page.as_str(), text.replace("\"replaced_by\":2", "\"replaced_by\":3").as_bytes());
+    let out = path(dir.as_str(), "/out");
+    t.check(Notes::read_export(pages.as_str(), out.as_str()).is_err(), "an export in which two notes claim the same place is refused");
+    Ok(())
+}
+
+/// 1, for `doctor --into`: what is saved of a damaged store is of that one, also
+/// if another one has just taken its place.
+#[unconfined]
+fn saved(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-saved");
+    let mine = path(dir.as_str(), "/mine");
+    let other = path(dir.as_str(), "/other");
+    let backup = path(dir.as_str(), "/backup");
+    let mut notes = archived(mine.as_str(), "wren", "The wren's own words.")?;
+    notes.remember(note(Kind::Fact, "The last one."), TIME + 70)?;
+    archived(other.as_str(), "lark", "The lark's words.")?.copy_to(backup.as_str())?;
+    let log = path(mine.as_str(), "/store.log");
+    let mut bytes = fs::read(log.as_str()).unwrap_or(Vec::new());
+    match bytes.last_mut() {
+        Some(byte) => *byte ^= 4,
+        None => {}
+    }
+    bytes.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0, 7]);
+    let _ = fs::write(log.as_str(), bytes.as_slice());
+
+    let mut seen = Notes::open_anyway(mine.as_str())?;
+    t.check(seen.is_damaged(), "control: the store is damaged");
+    let one = path(dir.as_str(), "/one");
+    seen.salvage(one.as_str())?;
+    t.check(text_of(&Notes::open(one.as_str())?, 1).as_str() == "The wren's own words.", "control: a damaged store is saved with its archive");
+    let _ = Notes::put_back(backup.as_str(), mine.as_str(), TIME + 80)?;
+    let two = path(dir.as_str(), "/two");
+    let done = seen.salvage(two.as_str());
+    t.check(done.is_err() && !Notes::open(two.as_str()).is_ok_and(|notes| text_of(&notes, 1).as_str() == "The lark's words."), "nothing is saved with the texts of the store that a restore put there meanwhile");
+    Ok(())
+}
+
+/// 5, as the second review found it: a hook beside a restore, and beside a
+/// writer who doesn't let go.
+#[unconfined]
+fn hooked(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-beside");
+    let store = path(dir.as_str(), "/store");
+    let backup = path(dir.as_str(), "/backup");
+    let mut notes = Notes::create(store.as_str())?;
+    notes.remember(rule("Never move the kettle."), TIME)?;
+    notes.copy_to(backup.as_str())?;
+    let place = store.clone();
+    let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let flag = running.clone();
+    let restorer = std::thread::spawn(move || {
+        let mut done: u32 = 0;
+        for round in 0..25u64 {
+            done = done.saturating_add(Notes::put_back(backup.as_str(), place.as_str(), round.saturating_add(TIME)).is_ok() as u32);
+        }
+        flag.store(false, std::sync::atomic::Ordering::SeqCst);
+        done
+    });
+    let mut wrong: u32 = 0;
+    let mut last = String::new();
+    let mut hooks: u32 = 0;
+    while running.load(std::sync::atomic::Ordering::SeqCst) && hooks < 100000 {
+        let said = hook_start(store.as_str(), "wren", "", TIME + 50);
+        if last.is_empty() && (!has(said.as_str(), "move the kettle") || has(said.as_str(), "DAMAGED")) {
+            last = said.clone();
+        }
+        hooks = hooks.saturating_add(1);
+        wrong = wrong.saturating_add((!has(said.as_str(), "move the kettle") || has(said.as_str(), "DAMAGED")) as u32);
+    }
+    let done = restorer.join();
+    t.check(done == 25 && hooks > 10, "control: the hooks ran beside the restores");
+    if wrong > 0 {
+        println!("wrong {} of {}: {}", wrong, hooks, last);
+    }
+    t.check(wrong == 0 && fs::metadata(path(store.as_str(), "/damaged").as_str()).is_err(), "a hook beside a restore has the rules, and doesn't take the store for damaged");
+
+    let mut notes = Notes::open(store.as_str())?;
+    notes.remember(rule("Never sell the kettle."), TIME + 60)?;
+    let _ = fs::remove_file(path(store.as_str(), "/rules.at").as_str());
+    let lock = fs::File::open(path(store.as_str(), "/store.lock").as_str()).map_err(|why| Error::Io(why.kind()))?;
+    lock.lock().map_err(|why| Error::Io(why.kind()))?;
+    let start = std::time::Instant::now();
+    let said = hook_start(store.as_str(), "wren", "", TIME + 61);
+    t.check(start.elapsed().as_millis() < 2500 && has(said.as_str(), "sell the kettle"), "a hook doesn't wait long for a writer, and goes by its file then");
+    drop(lock);
     Ok(())
 }
 
@@ -230,7 +468,26 @@ fn confirming(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(notes.confirm(&asked, TIME + 16) == Err(Error::Changed(second)), "nor one that something took the place of");
     let last = beside.heads().len() as u64;
     let asked = notes.to_confirm(last, TIME + 17)?;
+    let shown = vec![asked.note.clone()];
     t.check(asked.others.is_empty() && notes.confirm(&asked, TIME + 18)?.replaced == vec![last], "control: one that is as it was shown is");
+    t.check(notes.check_shown("user", shown.as_slice(), TIME + 19).is_err(), "nor does the user vouch for a note that isn't any more what was shown");
+
+    // A backup with the same words as another kind.
+    let place = path(dir.as_str(), "-kinds");
+    let backup = path(dir.as_str(), "-kinds-backup");
+    let _ = fs::remove_dir_all(place.as_str());
+    let _ = fs::remove_dir_all(backup.as_str());
+    let mut one = Notes::create(place.as_str())?;
+    one.remember(rule("Take the train."), TIME)?;
+    let mut two = Notes::create(backup.as_str())?;
+    let mut allowed = rule("Take the train.");
+    allowed.kind = Kind::Permission;
+    two.remember(allowed, TIME)?;
+    let _ = hook_start(place.as_str(), "wren", "", TIME + 1);
+    let _ = Notes::put_back(backup.as_str(), place.as_str(), TIME + 2)?;
+    t.check(has(hook_prompt(place.as_str(), "wren", "", TIME + 3).as_str(), "permission"), "a session is told if a rule is a permission after a restore");
+    let _ = Notes::put_back(backup.as_str(), place.as_str(), TIME + 2)?;
+    t.check(one.remember(note(Kind::Fact, "Lost."), TIME + 4).is_err(), "two restores in one second both succeed, and who has the old store open doesn't write to the new one");
     Ok(())
 }
 
@@ -465,6 +722,14 @@ pub fn all(t: &mut Tally, base: &str) {
     run(t, done, "ids after restores run through");
     let done = waiting(t, base);
     run(t, done, "notes that waited run through");
+    let done = lost_ids(t, base);
+    run(t, done, "restoring without knowing the ids runs through");
+    let done = crossed(t, base);
+    run(t, done, "links that contradict each other run through");
+    let done = saved(t, base);
+    run(t, done, "saving beside a restore runs through");
+    let done = hooked(t, base);
+    run(t, done, "hooks beside restores run through");
     let done = confirming(t, base);
     run(t, done, "confirming runs through");
     let done = killed(t, base);

@@ -63,7 +63,13 @@ fn said_now(notes: &[Note], scopes: &[String]) -> Vec<(u64, u32)> {
     let mut out: Vec<(u64, u32)> = Vec::new();
     for note in notes {
         if ids.contains(&note.head.id) {
-            out.push((note.head.id, note.body.as_ref().map_or(0, |body| crc32c(encode_body(body).as_slice()))));
+            // The kind too: after a restore the same words can be another one's.
+            let mut said = note.head.kind.name().as_bytes().to_vec();
+            match &note.body {
+                Some(body) => said.extend_from_slice(encode_body(body).as_slice()),
+                None => {}
+            }
+            out.push((note.head.id, crc32c(said.as_slice())));
         }
     }
     out
@@ -295,12 +301,17 @@ pub fn hook_tool(dir: &str, session: &str, project: &str, input: &str, now: u64)
         return String::new();
     };
     let mut fits: Vec<Note> = Vec::new();
-    for note in rules.notes {
-        if fires(&note, call.as_str()) && !is_expired(&note.body, now) {
-            fits.push(note);
+    for note in rules.notes.iter() {
+        if fires(note, call.as_str()) && !is_expired(&note.body, now) {
+            fits.push(note.clone());
         }
     }
     let scopes = scopes_of(session, project);
     let text = news(fits.as_slice(), &[], scopes.as_slice(), now, HOOK_BUDGET, Label::Applies);
-    if text.is_empty() { text } else { tool_answer(text.as_str()) }
+    if text.is_empty() {
+        return text;
+    }
+    let mut out = String::from(if rules.behind { BEHIND } else { "" });
+    out.push_str(text.as_str());
+    tool_answer(out.as_str())
 }

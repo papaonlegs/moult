@@ -124,9 +124,10 @@ is refused until then. `moult doctor` says what can be read, and
 `moult doctor --into NEW_FOLDER` saves that as a whole store there. The notes in
 place stay as they are; only the small file `damaged`, which the hooks read, is
 written beside them. On a whole store it takes that file away, stores the notes
-that waited, in the order they came, and writes the hooks' file of rules anew. A
-note that waited isn't stored if its key has a newer one by then: it stays in the
-folder `queue`, and its key is named. If only a month of the archive is damaged,
+that waited, in the order they came, and writes the hooks' file of rules anew. If
+it is stopped, the next one goes on where it was. A note that waited isn't stored
+if its key has one by then that isn't older: it stays in the folder `queue`, and
+its key is named. If only a month of the archive is damaged,
 the rest can still be written to.
 
 ## What is proved, tested and assumed
@@ -190,12 +191,14 @@ Nor does anything make a model treat a note as data; the frame only helps.
 - A status is as true as its last check was careful. Moult knows only that
   somebody said so, and when.
 - Moult 0.1.2 and older read the same store, but don't show when a note was
-  checked, and an export that they write loses it. After they wrote, the start
-  hook may not find a session's own status until a newer Moult writes again.
+  checked, and an export that they write loses it. They don't see notes whose
+  storing was stopped half way (`queue/*.work`), and don't note in `store.ids`
+  which numbers their restores skip.
 - An imported note is as old as the last change of its file, not of its
   paragraph. A file that is no longer imported, or is deleted, marks nothing.
-- Known and not mended yet: two restores into one folder at once can both fail,
-  and the old store stays. A fact that more than 64 notes ever disputed may show
+- Known and not mended yet: a note that waited and replaces another one names it
+  by its number. If a different store is put in the damaged one's place, and not
+  its own backup, that number can be another note's. A fact that more than 64 notes ever disputed may show
   no dispute. If two sessions import the same file, only you can sign it off. Two
   large imports at once can pass the limit of 4 MB together. A paragraph that moved
   within its file keeps the line where it first stood as its source. `moult doctor
@@ -232,16 +235,19 @@ Nor does anything make a model treat a note as data; the frame only helps.
 ## Backups
 
 `moult backup FOLDER` writes a copy of one moment, reads it back and prints what
-is in it. Others wait while it reads the archive, and go on while it writes. If the
-store is replaced meanwhile, by a restore, it fails. The mark at the end of the
+is in it. Others wait while it reads the archive, and go on while it writes. The
+mark at the end of the
 line is of every note and every text, the archive's too. Keep every file of that
 folder.
 `moult restore FOLDER`, at a terminal, puts a backup or an export in the store's
 place and keeps what was there beside it. Ids that were given since the backup
-are not given again: the file `store.ids` says how far they went, and a restore is
-refused if it can't be read. An export is put back only whole. Its pages name the
+are not given again: the new store begins a million or more behind them. The file
+`store.ids` says where a store's own ids began, for when it can't be read. If that
+is lost too, the new ones begin at a number of 16 digits, made of the time. An
+export is put back only whole. Its pages name the
 export they belong to, and a page of another one is refused, as are notes of which
-two hold one key. `moult check` looks for that in a store.
+two hold one key, or two say that they took the same place.
+`moult check` looks for that in a store.
 
 ## Building
 

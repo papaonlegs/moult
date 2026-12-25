@@ -295,10 +295,10 @@ fn but(texts: Vec<(u64, Vec<u8>)>, without: &[u64]) -> Vec<(u64, Vec<u8>)> {
     out
 }
 
-/// Copies the months' files into another store's folder, of an archive that may be
-/// damaged: what can be read of each file.
+/// Of an archive that may be damaged, what can be read of each month's file.
 #[unconfined]
-pub fn copy_readable(from: &str, to: &str, without: &[u64]) -> Result<(), Error> {
+pub fn readable(from: &str) -> Result<Vec<(u64, Vec<(u64, Vec<u8>)>)>, Error> {
+    let mut out: Vec<(u64, Vec<(u64, Vec<u8>)>)> = Vec::new();
     for month in months(from)? {
         let Ok(log) = read_log(file(from, month).as_str()) else {
             continue;
@@ -317,6 +317,15 @@ pub fn copy_readable(from: &str, to: &str, without: &[u64]) -> Result<(), Error>
                 None => {}
             }
         }
+        out.push((month, found));
+    }
+    Ok(out)
+}
+
+/// Puts these texts into another store's folder, but not those of `without`.
+#[unconfined]
+pub fn add_all(to: &str, months: Vec<(u64, Vec<(u64, Vec<u8>)>)>, without: &[u64]) -> Result<(), Error> {
+    for (month, found) in months.into_iter() {
         let texts = but(found, without);
         if !texts.is_empty() {
             add(to, month, &texts)?;

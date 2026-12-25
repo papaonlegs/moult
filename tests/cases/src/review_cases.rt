@@ -370,7 +370,11 @@ fn second_look(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(anywhere(aside.as_str(), "Never move the kettle") && fs::metadata(path(aside.as_str(), "/rules").as_str()).is_ok(), "a restore puts the old store's rules file aside with it");
 
     // Stopped by an error, a restore leaves no copy behind.
-    t.check(Notes::put_back(backup.as_str(), store, TIME + 5).is_err(), "control: a second restore in the same second is refused");
+    {
+        let busy = fs::File::open(path(store, "/store.lock").as_str()).map_err(|why| Error::Io(why.kind()))?;
+        busy.lock_shared().map_err(|why| Error::Io(why.kind()))?;
+        t.check(Notes::put_back(backup.as_str(), store, TIME + 5).err() == Some(Error::Busy), "control: a restore is refused while somebody has the store");
+    }
     let mut left: u64 = 0;
     if let Ok(entries) = fs::read_dir(store) {
         for entry in entries {

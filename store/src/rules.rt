@@ -10,6 +10,7 @@
 
 use std::fs;
 use std::io;
+use std::time::Duration;
 
 use moult_core::show::decimal;
 use moult_core::{Head, Kind, Note, Origin, Place, closes, decode_body, decode_head, encode_body, encode_head, is_current, is_restriction};
@@ -17,7 +18,13 @@ use rattle_crypto::sha256;
 use rattle_journal::{Stopped, crc32c, frame_all, read_first, read_from, scratch_name, sync_dir, write_atomically};
 use rattle_store::State;
 
+use crate::carry;
 use crate::{Error, Notes, View, body_of, is_state, patience, refusal};
+
+/// So long a hook waits for whoever has the store. The session waits with it.
+fn hook_waits() -> Duration {
+    Duration::from_secs(1)
+}
 
 const RULES: &str = "rules";
 const FORM: &str = "moult rules 2";
@@ -147,6 +154,7 @@ fn records_for(state: &State, view: &View) -> Result<Vec<Vec<u8>>, Error> {
 /// say loudly that they have nothing, which is better than an old rule.
 #[unconfined]
 pub(crate) fn publish(dir: &str, state: &State, view: &View) {
+    carry::note_ids(dir, state);
     let path = joined(dir, RULES);
     let written = match records_for(state, view).and_then(|records| frame_all(&records).ok_or(Error::Full)) {
         Ok(bytes) => {
@@ -312,14 +320,26 @@ pub fn rules_now(dir: &str) -> Result<Rules, Error> {
     if fs::metadata(joined(dir, DAMAGED).as_str()).is_ok() || is_of_now(dir) {
         return read_rules(dir);
     }
-    match Notes::open(dir) {
+    let opened = match Notes::open_within(dir, hook_waits()) {
+        // If the lock is still there, a restore may be moving another one in just
+        // now, and holds it until that is done.
+        Err(Error::NoStore) => if fs::metadata(joined(dir, "store.lock").as_str()).is_ok() {
+            drop(carry::hold(dir, hook_waits()));
+            Notes::open_within(dir, hook_waits())
+        } else {
+            Err(Error::NoStore)
+        },
+        other => other,
+    };
+    match opened {
         Ok(mut notes) => {
-            let _ = notes.republish();
+            // If somebody has the store, the next hook or writer does this.
+            let _ = notes.republish_within(Duration::from_millis(0));
             return rules_in(&records_for(notes.store.state(), &notes.view)?, false);
         }
         Err(Error::Busy) => {}
         // This leaves word if the store is damaged.
-        Err(_) => drop(Notes::open_anyway(dir)),
+        Err(_) => drop(Notes::open_anyway_within(dir, hook_waits())),
     }
     let mut rules = read_rules(dir)?;
     rules.behind = !rules.damaged;
@@ -489,7 +509,12 @@ impl Notes {
     /// between a write and the file.
     #[unconfined]
     pub fn republish(&mut self) -> Result<(), Error> {
-        let mut writer = self.store.write(patience()).map_err(refusal)?;
+        self.republish_within(patience())
+    }
+
+    #[unconfined]
+    fn republish_within(&mut self, wait: Duration) -> Result<(), Error> {
+        let mut writer = self.store.write(wait).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
         publish(self.dir.as_str(), writer.state(), &self.view);

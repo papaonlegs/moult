@@ -831,7 +831,7 @@ fn queue_round(dice: &mut Dice, good: &Good) -> Found {
                 return wrong(format!("the queue says {:?} and the store has {} notes more", count, after.saturating_sub(before)), given);
             }
             for name in names_in(joined(dir, "queue").as_str()).iter() {
-                if name.as_str().ends_with(".log") {
+                if name.as_str().ends_with(".log") || name.as_str().ends_with(".work") {
                     return wrong(String::from("the queue's file is still there, and would be stored again"), given);
                 }
             }
