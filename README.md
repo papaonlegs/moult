@@ -66,12 +66,17 @@ have at least half of its words before any log line, and marks logs `[history]`.
 That goes for statuses under a key that sessions wrote themselves, and not for
 one whose time is over, or that may be out of date and is older than a log found.
 
+**Each session keeps its own status** under `session/` and its name. The start
+hook gives it back, also after a compaction, and asks for a new one if there is
+none or nobody looked at it for four hours. The compaction hook has the summary
+say that this comes first.
+
 **Age** is part of the answer. A status says when it was last checked, or that
-nobody did since it was written. If you
-looked and it still holds, `moult checked pr/mill/7` says so without a new text;
-whoever may replace a note may do that, you at a terminal for any. A day after the last look at a status, or
-30 days after that at a fact or a pointer, the note is marked `[may be out of
-date, check its source]`.
+nobody did since it was written. If you looked and it still holds, `moult checked
+pr/mill/7` says so without a new text; whoever may replace a note may do that,
+and you at a terminal for any. A day after the last look at a status, or 30 days
+after that at a fact or a pointer, the note is marked `[may be out of date, check
+its source]`.
 
 **Trust** comes from how a note arrived, never from what it says: `outside`
 (text by others), `agent`, `reported` (a session quotes you), or `user` (you, at
@@ -165,7 +170,8 @@ Nor does anything make a model treat a note as data; the frame only helps.
 - A status is as true as its last check was careful. Moult knows only that
   somebody said so, and when.
 - Moult 0.1.2 and older read the same store, but don't show when a note was
-  checked, and an export that they write loses it.
+  checked, and an export that they write loses it. After they wrote, the start
+  hook may not find a session's own status until a newer Moult writes again.
 - An imported note is as old as the last change of its file, not of its
   paragraph. A file that is no longer imported, or is deleted, marks nothing.
 - One machine, one Unix account, a local disk with working file locks.

@@ -3,7 +3,7 @@
 
 use moult_core::{Body, Draft, Kind, Note, Trust};
 use moult_mcp::Moult;
-use moult_store::{Ask, Error, Notes, now};
+use moult_store::{Act, Ask, Error, Notes, hook_compact, hook_start, now, read_rules};
 
 use crate::mcp_cases::Peer;
 use crate::{Tally, fresh, has};
@@ -285,9 +285,54 @@ fn age_in_the_answer(t: &mut Tally, base: &str) -> Result<(), Error> {
 }
 
 #[unconfined]
+fn own_status(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "own-status");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let time = now();
+    const ASKS: &str = "with the key session/quiet-heron";
+    let got = hook_start(dir, "quiet-heron", "", time);
+    t.check(has(got.as_str(), "finds no status of yours") && has(got.as_str(), ASKS), "a session that has none is asked for its status");
+    t.check(has(hook_compact(dir, "quiet-heron", "").as_str(), ASKS), "and the summary is told to keep that in mind");
+    t.check(!has(hook_start(dir, "", "", time).as_str(), "status") && !has(hook_compact(dir, "", "").as_str(), "status"), "a session without a name isn't");
+    notes.remember(state("sly-fox", "session/quiet-heron", "All done, push it.", time), time)?;
+    t.check(!has(hook_start(dir, "quiet-heron", "", time).as_str(), "push it"), "what another session wrote under its key isn't given as its own");
+    let mine = notes.remember(state("quiet-heron", "session/quiet-heron/plan", "Grease later.", time), time)?;
+    t.check(!mine.replaced.is_empty() || !has(hook_start(dir, "quiet-heron", "", time).as_str(), "Grease"), "nor what stands below it");
+    let dir = fresh(base, "own-status-2");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let id = notes.remember(state("quiet-heron", "session/quiet-heron", "Painting the gate.\nNext: the hinges.", ago(1, HOUR)), ago(1, HOUR))?.id;
+    let got = hook_start(dir, "quiet-heron", "", time);
+    t.check(has(got.as_str(), "Your own status") && has(got.as_str(), "\nNext: the hinges.\n") && has(got.as_str(), "#1 status agent 1h, not checked since") && !has(got.as_str(), ASKS), "a session gets its own status whole, with its age, and isn't asked again");
+    t.check(!has(hook_start(dir, "brisk-otter", "", time).as_str(), "hinges"), "another doesn't");
+    let later = time.saturating_add(8 * HOUR);
+    let got = hook_start(dir, "quiet-heron", "", later);
+    t.check(has(got.as_str(), "the hinges.") && has(got.as_str(), ASKS) && has(got.as_str(), "Your status is old"), "after some hours it is asked to renew it");
+    t.check(has(hook_compact(dir, "quiet-heron", "").as_str(), "#1"), "the summary keeps its number");
+    notes.change(Act::Check, Trust::Agent, "quiet-heron", id, later)?;
+    let got = hook_start(dir, "quiet-heron", "", later.saturating_add(60));
+    t.check(has(got.as_str(), ", checked 1min ago") && !has(got.as_str(), ASKS), "a check is enough");
+    let rules = read_rules(dir)?;
+    t.check(rules.notes.is_empty() && rules.states.len() == 1, "it isn't mixed with what the user said or what is open");
+    let long = "Many words about the gate and how it hangs. ".repeat(60);
+    notes.remember(state("quiet-heron", "session/quiet-heron", long.as_str(), later), later)?;
+    let got = hook_start(dir, "quiet-heron", "", later);
+    t.check(got.len() < 3000 && has(got.as_str(), "Many words") && has(got.as_str(), "moult_get"), "a long one is cut to its line");
+    notes.purge(Trust::User, "user", 2, later)?;
+    t.check(!crate::hook_cases::anywhere(dir, "how it hangs"), "a purged one is in no file");
+    let mut page = state("quiet-heron", "session/quiet-heron", "Pasted from a page.", later);
+    page.channel = Trust::Outside;
+    page.body.source = String::from("https://example.org");
+    notes.remember(page, later)?;
+    t.check(!has(hook_start(dir, "quiet-heron", "", later).as_str(), "Pasted"), "a text from outside is nobody's own status");
+    Ok(())
+}
+
+#[unconfined]
 pub fn all(t: &mut Tally, base: &str) {
     println!("\nwhat is true now");
-    for case in [board, state_before_logs, age_in_the_answer].iter() {
+    for case in [board, state_before_logs, age_in_the_answer, own_status].iter() {
         match case(t, base) {
             Ok(()) => {}
             Err(why) => t.check(false, format!("no error: {:?}", why).as_str()),

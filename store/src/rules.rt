@@ -15,12 +15,14 @@ use rattle_crypto::sha256;
 use rattle_journal::{Stopped, frame_all, read_from, scratch_name, sync_dir, write_atomically};
 use rattle_store::State;
 
-use crate::{Error, Notes, View, body_of, patience, refusal};
+use crate::{Error, Notes, View, body_of, is_state, patience, refusal};
 
 const RULES: &str = "rules";
 const FORM: &str = "moult rules 2";
 const DAMAGED: &str = "damaged";
 const SEEN: &str = "seen";
+/// How the key of a session's own status begins. Its name follows.
+pub(crate) const OWN: &str = "session/";
 
 /// How far back a session looks for news that has never looked before.
 const FIRST_LOOK: u64 = 2 * 24 * 60 * 60;
@@ -37,6 +39,12 @@ fn joined(dir: &str, name: &str) -> String {
 
 fn io_error(why: io::Error) -> Error {
     Error::Io(why.kind())
+}
+
+/// Whether a record is the status that a session keeps of itself: its own, under
+/// the key `session/` and its name.
+fn is_own_state(head: &Head, view: &View) -> bool {
+    is_state(head) && view.names.text(head.key).strip_prefix(OWN) == Some(view.names.text(head.author))
 }
 
 /// Whether the file has a record: what the user said, what is open, and what
@@ -81,7 +89,12 @@ fn read_note(bytes: &[u8]) -> Option<Note> {
     let to = take_text(&mut from)?;
     let body = take_part(&mut from)?;
     let body = if body.is_empty() { None } else { Some(decode_body(body.as_slice())?) };
-    Some(Note { head, author, scope, key: String::new(), to, body, disputed_by: Vec::new(), gone: 0, checked: 0 })
+    let (key, checked) = if from.is_empty() {
+        (String::new(), 0)
+    } else {
+        (take_text(&mut from)?, take_text(&mut from)?.parse::<u64>().ok()?)
+    };
+    Some(Note { head, author, scope, key, to, body, disputed_by: Vec::new(), gone: 0, checked })
 }
 
 /// How the file begins: its form and how many records follow, so that one that
@@ -96,9 +109,10 @@ fn beginning(count: usize) -> Vec<u8> {
 /// The bytes of the file for this state, newest record first.
 fn bytes_for(state: &State, view: &View) -> Result<Vec<u8>, Error> {
     let mut records: Vec<Vec<u8>> = Vec::new();
-    records.push(beginning(view.heads.iter().filter(|head| is_told(head)).count()));
+    records.push(beginning(view.heads.iter().filter(|head| is_told(head) || is_own_state(head, view)).count()));
     for head in view.heads.iter().rev() {
-        if !is_told(head) {
+        let own = is_own_state(head, view);
+        if !own && !is_told(head) {
             continue;
         }
         let mut out: Vec<u8> = Vec::new();
@@ -106,10 +120,15 @@ fn bytes_for(state: &State, view: &View) -> Result<Vec<u8>, Error> {
         push_part(&mut out, view.names.text(head.author).as_bytes());
         push_part(&mut out, view.names.text(head.scope).as_bytes());
         push_part(&mut out, view.names.text(head.to).as_bytes());
-        let body = if is_quoted(head) { body_of(state, head.id)? } else { None };
+        let body = if own || is_quoted(head) { body_of(state, head.id)? } else { None };
         match body {
             Some(body) => push_part(&mut out, encode_body(&body).as_slice()),
             None => push_part(&mut out, &[]),
+        }
+        // Moult 0.1.2 and older read no further than this.
+        if own {
+            push_part(&mut out, view.names.text(head.key).as_bytes());
+            push_part(&mut out, decimal(view.checked.get(&head.id).copied().unwrap_or(0)).as_bytes());
         }
         records.push(out);
     }
@@ -168,6 +187,8 @@ pub struct Rules {
     /// Newest first. Those that came from outside or wait for a signature have
     /// no text here, nor has any but the user's in a file that an older Moult wrote.
     pub notes: Vec<Note>,
+    /// What sessions say of themselves, each under `session/` and its name.
+    pub states: Vec<Note>,
     /// Somebody found the store damaged. Permissions are left out then, because
     /// one of them may have been taken back in what can't be read.
     pub damaged: bool,
@@ -188,6 +209,7 @@ pub fn read_rules(dir: &str) -> Result<Rules, Error> {
     }
     let damaged = fs::metadata(joined(dir, DAMAGED).as_str()).is_ok();
     let mut notes: Vec<Note> = Vec::new();
+    let mut states: Vec<Note> = Vec::new();
     let mut first = true;
     for bytes in log.records.iter() {
         if first {
@@ -204,11 +226,13 @@ pub fn read_rules(dir: &str) -> Result<Rules, Error> {
             Some(body) => note.head.kind == Kind::Permission && !body.denies,
             None => false,
         };
-        if !(damaged && grant) {
+        if note.head.kind == Kind::Status && !note.key.is_empty() {
+            states.push(note);
+        } else if !(damaged && grant) {
             notes.push(note);
         }
     }
-    if first { Err(Error::NotRead) } else { Ok(Rules { notes, damaged }) }
+    if first { Err(Error::NotRead) } else { Ok(Rules { notes, states, damaged }) }
 }
 
 /// What a session was last told of the user's records, and when.
