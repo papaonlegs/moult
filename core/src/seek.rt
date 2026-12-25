@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use rattle_search::{Field, Filter, Index, Term, Want};
 use rattle_words::{Kind, Options, likeness, stem, terms, trigrams};
 
+use crate::draft::Note;
 use crate::record::Body;
+use crate::show::decimal;
 
 const GIST: u8 = 0;
 const ALSO: u8 = 1;
@@ -100,6 +102,72 @@ fn add_terms(out: &mut Vec<Term>, text: &str, field: u8, only: &Option<Vec<Strin
     }
 }
 
+/// Everything of a record that a search looks at. The other words that an
+/// outside writer gives count for nothing.
+fn record_terms(body: &Body, key: &str, outside: bool, only: &Option<Vec<String>>) -> Vec<Term> {
+    let mut found: Vec<Term> = Vec::new();
+    add_terms(&mut found, body.gist.as_str(), GIST, only);
+    add_terms(&mut found, key, ALSO, only);
+    if !outside {
+        for word in body.also.iter() {
+            add_terms(&mut found, word.as_str(), ALSO, only);
+        }
+    }
+    add_terms(&mut found, body.text.as_str(), TEXT, only);
+    add_terms(&mut found, body.quote.as_str(), TEXT, only);
+    add_terms(&mut found, body.source.as_str(), TEXT, only);
+    found
+}
+
+/// How many of these different words are among the terms.
+fn words_in(words: &Vec<String>, found: &Vec<Term>) -> u64 {
+    let mut n: u64 = 0;
+    for word in words.iter() {
+        let mut here = false;
+        for term in found.iter() {
+            if term.text == *word {
+                here = true;
+            }
+        }
+        if here {
+            n = n.saturating_add(1);
+        }
+    }
+    n
+}
+
+/// What to say of the notes that a search gave if none of them has every word
+/// that was searched for: how many words those are, and how many the best has.
+/// It has no full stop. Empty if one has them all, or if there are no notes.
+pub fn poor_fit(query: &str, notes: &[Note]) -> String {
+    let mut words: Vec<String> = Vec::new();
+    for want in wants(query) {
+        if want.required && !words.contains(&want.text) {
+            words.push(want.text);
+        }
+    }
+    let all = words.len() as u64;
+    let only = Some(words.clone());
+    let mut best: u64 = 0;
+    for note in notes.iter() {
+        let has = match &note.body {
+            Some(body) => words_in(&words, &record_terms(body, note.key.as_str(), note.head.trust.is_outside(), &only)),
+            None => 0,
+        };
+        if has > best {
+            best = has;
+        }
+    }
+    let mut out = String::new();
+    if best < all && !notes.is_empty() {
+        out.push_str("None of these has all ");
+        out.push_str(decimal(all).as_str());
+        out.push_str(" words searched for; the best has ");
+        out.push_str(decimal(best).as_str());
+    }
+    out
+}
+
 impl Finder {
     pub fn new() -> Finder {
         let mut fields: Vec<Field> = Vec::new();
@@ -131,20 +199,8 @@ impl Finder {
     }
 
     /// Adds a record. False if its id is there already or the index is full.
-    /// The other words that an outside writer gives count for nothing.
     pub fn add(&mut self, id: u64, body: &Body, key: &str, outside: bool) -> bool {
-        let mut found: Vec<Term> = Vec::new();
-        add_terms(&mut found, body.gist.as_str(), GIST, &self.only);
-        add_terms(&mut found, key, ALSO, &self.only);
-        if !outside {
-            for word in body.also.iter() {
-                add_terms(&mut found, word.as_str(), ALSO, &self.only);
-            }
-        }
-        add_terms(&mut found, body.text.as_str(), TEXT, &self.only);
-        add_terms(&mut found, body.quote.as_str(), TEXT, &self.only);
-        add_terms(&mut found, body.source.as_str(), TEXT, &self.only);
-        self.index.add(id, found).is_ok()
+        self.index.add(id, record_terms(body, key, outside, &self.only)).is_ok()
     }
 
     pub fn remove(&mut self, id: u64) {

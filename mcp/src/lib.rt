@@ -10,7 +10,7 @@
 use mcp_core::{Annotations, CallOutcome, Json, RegisterError, Server, ServerInfo, Tool, ToolResult};
 use mcp_io::{CallContext, Tools, serve_stdio};
 use moult_core::show::{date, decimal, safe};
-use moult_core::{Body, Draft, Kind, Line, Note, Trust, context, full, gist_of, line, push_framed};
+use moult_core::{Body, Draft, Kind, Line, Note, Trust, context, full, gist_of, line, poor_fit, push_framed};
 use moult_store::{Act, Ask, Error, Notes, busy, last_look, mark_look, now, scopes_of};
 
 pub const VERSION: &str = "0.1.2";
@@ -282,7 +282,11 @@ impl Moult {
             self.notes = Some(notes);
         }
         out.push_str(lines(&found, now()).as_str());
-        if more {
+        let poor = poor_fit(ask.query.as_str(), found.as_slice());
+        if !poor.is_empty() {
+            out.push_str(poor.as_str());
+            out.push_str(if more { ". Try other words, or raise limit.\n" } else { ". Try other words.\n" });
+        } else if more {
             out.push_str("More notes match: add words, or raise limit.");
         }
         if found.is_empty() {

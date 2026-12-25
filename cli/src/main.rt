@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 
 use args::{Args, number};
 use moult_core::show::{date, decimal, safe};
-use moult_core::{Body, Draft, Kind, Line, Note, Trust, USER, age, full, gist_of, line, users_ids};
+use moult_core::{Body, Draft, Kind, Line, Note, Trust, USER, age, full, gist_of, line, poor_fit, users_ids};
 use moult_store::{
     Act, Ask, Brought, Error, Notes, all_seen, hook_compact, hook_prompt, hook_start, hook_tool, busy, now, read_rules, scopes_of,
 };
@@ -776,7 +776,7 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
             push_ids(&mut out, "Notes that were purged after the damage, whole or of a piece, and are without text there:", &saved.purged);
             out.push_str("Compare it with the last backup, then run `moult restore` on the better one at a terminal.\n");
         }
-        None => out.push_str("`moult doctor --into FOLDER` saves them; nothing is changed in place.\n"),
+        None => out.push_str("`moult doctor --into FOLDER` saves them as a whole store there; the notes here stay as they are.\n"),
     }
     say(out.as_str());
     Err(Stop::Failed(String::from("the store is damaged")))
@@ -974,7 +974,15 @@ fn search(given: Vec<String>) -> Result<(), Stop> {
         return Err(usage("search takes one query; put it in quotes"));
     };
     let ask = asked(&args, query)?;
-    say_lines(open(&args)?.search_once(&ask).map_err(failed)?.as_slice());
+    let found = open(&args)?.search_once(&ask).map_err(failed)?;
+    say_lines(found.as_slice());
+    // Beside the notes and not among them, for whoever reads them by program.
+    let poor = poor_fit(query, found.as_slice());
+    if found.is_empty() {
+        complain("no note matches");
+    } else if !poor.is_empty() {
+        complain(poor.as_str());
+    }
     Ok(())
 }
 
@@ -1091,6 +1099,12 @@ fn run() -> Result<(), Stop> {
         return Err(usage("no command"));
     };
     let rest: Vec<String> = given.collect();
+    if let Some(first) = rest.first() {
+        if first.as_str() == "--help" || first.as_str() == "-h" {
+            say(USAGE);
+            return Ok(());
+        }
+    }
     match command.as_str() {
         "init" => init(rest),
         "remember" => remember(rest),
@@ -1123,7 +1137,7 @@ fn run() -> Result<(), Stop> {
         "selftest" => {
             if selftest::run() { Ok(()) } else { Err(Stop::Failed(String::from("selftest failed"))) }
         }
-        "help" | "--help" => {
+        "help" | "--help" | "-h" => {
             say(USAGE);
             Ok(())
         }

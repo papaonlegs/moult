@@ -1701,7 +1701,8 @@ impl Notes {
         Ok(out)
     }
 
-    /// Up to three other records whose one line is much like this record's. It is
+    /// Up to three other records whose one line is much like this record's, of
+    /// those that are current and not gone from their file. It is
     /// for the writer to say whether one of them is replaced; the store never
     /// takes likeness for sameness.
     #[unconfined]
@@ -1713,7 +1714,7 @@ impl Notes {
         let mut out: Vec<Note> = Vec::new();
         for note in self.search(&Ask::new(gist.as_str(), 8))? {
             let alike = match &note.body {
-                Some(body) => note.head.id != id && likeness(&own, &trigrams(body.gist.as_str())) >= ALIKE,
+                Some(body) => note.head.id != id && is_current(&note.head) && note.gone == 0 && likeness(&own, &trigrams(body.gist.as_str())) >= ALIKE,
                 None => false,
             };
             if alike && out.len() < 3 {

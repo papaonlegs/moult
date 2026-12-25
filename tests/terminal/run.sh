@@ -71,6 +71,12 @@ check "list shows one session's notes" says "#5 summary" "$moult" list --author 
 check "and nobody else's" bash -c "test -z \"\$('$moult' list --author brisk-heron)\""
 check "or one kind" bash -c "test \"\$('$moult' list --kind log | grep -c '^#')\" = 1"
 check "search takes the same" bash -c "test \"\$('$moult' search shed --kind summary | grep -c '^#')\" = 1"
+check "a search that nothing fits well says so" says "None of these has all 2 words searched for; the best has 1" "$moult" search "shed zeppelin"
+check "but not among the notes it prints" bash -c "! '$moult' search 'shed zeppelin' 2>/dev/null | grep -q 'None of these'"
+check "and nothing found is said too" says "no note matches" "$moult" search zeppelin
+check "--help after a command gives the help" bash -c "'$moult' remember --help 2>/dev/null | grep -q 'moult remember --kind K TEXT'"
+check "and so does -h" bash -c "'$moult' search -h 2>/dev/null | grep -q 'moult search QUERY'"
+check "but not as a text after --" bash -c "'$moult' remember --kind log -- --help | grep -q '^#'"
 check "a refused note says only why" bash -c "! '$moult' rule 'Knock.' --key gate 2>&1 </dev/null | grep -q 'stored as reported'"
 check "status names what was written as the user" says "Pushing to main" "$moult" status
 check "a hook gives the user's words" says "Pushing to main" "$moult" hook start

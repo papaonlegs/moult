@@ -166,6 +166,51 @@ pub fn all(t: &mut Tally, base: &str) {
     };
     t.check(count == 3, "none of the refused notes was stored");
     lives(t, base);
+    fits(t, base);
+}
+
+/// What a search says of how well its notes fit, and which notes a new one is
+/// compared with.
+#[unconfined]
+fn fits(t: &mut Tally, base: &str) {
+    let dir = fresh(base, "mcp-fits");
+    let Some(made) = server() else {
+        return;
+    };
+    t.check(Notes::create(dir.as_str()).is_ok(), "control: a third store is made");
+    let tools = Moult::new(dir.as_str(), Some(String::from("quiet-heron")), None);
+    let mut peer = Peer { server: made, session: Session::new(), tools };
+    let _ = peer.send(START);
+    let _ = peer.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+    let _ = peer.call("moult_remember", r#"{"kind":"fact","text":"The copper kettle is in the cedar cellar."}"#);
+    let _ = peer.call("moult_remember", r#"{"kind":"fact","text":"Kettles boil at noon."}"#);
+    let _ = peer.call("moult_remember", r#"{"kind":"fact","text":"The harbor gate is cobalt.","also":["weir"]}"#);
+    const NONE: &str = "None of these has all ";
+    let found = peer.call("moult_search", r#"{"query":"where is the copper kettle in the cellar"}"#);
+    t.check(found.as_str().starts_with("#1 ") && !has(found.as_str(), NONE), "a note with every word of the search needs no remark");
+    let found = peer.call("moult_search", r#"{"query":"state of the copper kettle repair"}"#);
+    t.check(
+        found.as_str().starts_with("#1 ") && found.as_str().ends_with("None of these has all 4 words searched for; the best has 2. Try other words.\n"),
+        "if no note has every word, the search says so, and how many the best has",
+    );
+    let found = peer.call("moult_search", r#"{"query":"kettle kettles the kettle repair"}"#);
+    t.check(has(found.as_str(), "has all 2 words searched for; the best has 1."), "a word counts once, whatever its ending, and \"the\" not at all");
+    let found = peer.call("moult_search", r#"{"query":"kettle repair","limit":1}"#);
+    t.check(has(found.as_str(), "the best has 1. Try other words, or raise limit.\n") && !has(found.as_str(), "More notes match"), "and it isn't told to add words then");
+    let found = peer.call("moult_search", r#"{"query":"kettle"}"#);
+    t.check(!has(found.as_str(), NONE), "one word is there or finds nothing");
+    let found = peer.call("moult_search", r#"{"query":"weir cobalt"}"#);
+    t.check(found.as_str().starts_with("#3 ") && !has(found.as_str(), NONE), "a note's other words count as its own");
+    let found = peer.call("moult_search", r#"{"query":"copper zeppelin","kinds":["rule"]}"#);
+    t.check(found.as_str() == "No note matches." && !has(found.as_str(), NONE), "control: nothing found is said as before");
+
+    let _ = peer.call("moult_remember", r#"{"kind":"promise","text":"Write down what the barn is for, and what not."}"#);
+    let open = peer.call("moult_remember", r#"{"kind":"question","text":"Shall we write down what the barn is for, and what not?"}"#);
+    t.check(has(open.as_str(), "still current") && has(open.as_str(), "\n#4 promise "), "control: an open promise much like a new note is pointed out");
+    let _ = peer.call("moult_update", r#"{"id":4,"action":"close"}"#);
+    let _ = peer.call("moult_update", r#"{"id":5,"action":"close"}"#);
+    let later = peer.call("moult_remember", r#"{"kind":"question","text":"Shall we write down what the barn is for, or not?"}"#);
+    t.check(later.as_str() == "Remembered as #6", "a closed one isn't called still current");
 }
 
 /// What a session does with its notes over time.
