@@ -140,6 +140,12 @@ Nor does anything make a model treat a note as data; the frame only helps.
 - Purging can't reach backups, exports, or old blocks of the disk. In the
   store's folder it doesn't touch what a restore put aside (`replaced-...`) or
   notes that were refused after a repair (`queue/*.refused`); it names them.
+- A purge can't finish while a month's file of the archive is damaged. The text
+  is then out of the store, its log and every file that can be read, and
+  `moult purge` names the file that can't. `moult doctor --into NEW_FOLDER`
+  makes a store without it.
+- `moult init` makes a new folder that only your account can read. A folder
+  that is there already keeps the mode it has.
 
 ## Backups
 

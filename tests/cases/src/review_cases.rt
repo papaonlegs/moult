@@ -319,7 +319,8 @@ fn second_look(t: &mut Tally, base: &str) -> Result<(), Error> {
     }
     let _ = fs::write(early.as_str(), bytes.as_slice());
     let why = error(notes.purge(Trust::User, "user", 2, TIME + 51 * DAY)).map(|why| why.message()).unwrap_or(String::new());
-    t.check(has(why.as_str(), "moult doctor --into") && anywhere(path(dir, "/archive").as_str(), "Tarred the slipway"), "a purge that a damaged month stops names the way out; control: its text is still in a file");
+    // Until 0.1.1 the text stayed in the later month's file; see `third_look`.
+    t.check(has(why.as_str(), "moult doctor --into"), "a purge that a damaged month stops names the way out");
     let why = error(notes.remember(note(Kind::Fact, "Moss."), TIME + 51 * DAY)).map(|why| why.message()).unwrap_or(String::new());
     t.check(has(why.as_str(), "moult doctor --into"), "and so does every write that it stops");
     let to = path(dir, "-saved");
@@ -402,6 +403,150 @@ fn second_look(t: &mut Tally, base: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// From a third reading, of the changes that the second one led to.
+#[unconfined]
+fn third_look(t: &mut Tally, base: &str) -> Result<(), Error> {
+    // Two months of the archive, the earlier one damaged, and a purge of a note
+    // in the later one.
+    let dir = fresh(base, "review-two-months");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    notes.remember(note(Kind::Log, "Painted the harbor gate cobalt this morning."), TIME)?;
+    notes.remember(note(Kind::Log, "Tarred the slipway before the rain."), TIME)?;
+    notes.remember(note(Kind::Fact, "The winch is oiled."), TIME)?;
+    notes.archive(Trust::User, "user", 1, TIME + 8 * DAY)?;
+    notes.archive(Trust::User, "user", 2, TIME + 48 * DAY)?;
+    let mut months = files(path(dir, "/archive").as_str(), ".log");
+    months.sort();
+    t.check(months.len() == 2, "control: two months have a file");
+    let first = months.first().cloned().unwrap_or(String::new());
+    let mut bytes = fs::read(first.as_str()).unwrap_or(Vec::new());
+    match bytes.get_mut(20) {
+        Some(byte) => *byte ^= 4,
+        None => {}
+    }
+    let _ = fs::write(first.as_str(), bytes.as_slice());
+    let why = error(notes.purge(Trust::User, "user", 2, TIME + 49 * DAY));
+    t.check(why.is_some_and(|why| has(why.message().as_str(), "not yet out of every file")), "control: with a damaged month a purge isn't finished");
+    t.check(anywhere(dir, "Painted the harbor") && !anywhere(path(dir, "/store.log").as_str(), "Painted"), "control: a text in a folder inside the store's is seen");
+    t.check(!anywhere(path(dir, "/archive").as_str(), "Tarred the slipway"), "a damaged month doesn't keep a purged text in the file of another");
+    t.check(!anywhere(dir, "Tarred the slipway"), "nor does the store's own log keep it");
+    let traced = notes.traces("Tarred the slipway before the rain.");
+    t.check(traced.is_ok_and(|(ids, files)| ids.is_empty() && files.is_empty()), "where the text remains can be listed although a month can't be read");
+    let (holding, unread) = notes.left_behind("Tarred the slipway before the rain.")?;
+    t.check(holding.is_empty() && unread.len() == 1 && unread.iter().all(|name| first.ends_with(name.as_str())), "and the month that can't be read is named");
+    // Whatever else is written then says what stops it.
+    let unfinished = |why: Option<Error>| why.is_some_and(|why| has(why.message().as_str(), "not yet out of every file") && has(why.message().as_str(), "doctor --into"));
+    t.check(unfinished(error(notes.change(moult_store::Act::Withdraw, Trust::User, "user", 3, TIME + 49 * DAY))), "a change that an unfinished purge stops says so");
+    t.check(unfinished(error(notes.archive(Trust::User, "user", 3, TIME + 49 * DAY))), "and so does putting a note away");
+    t.check(unfinished(error(notes.forget("user", TIME + 400 * DAY))), "and forgetting");
+    t.check(unfinished(error(notes.sign(Trust::User, "user", &vec![3], TIME + 49 * DAY))), "and signing");
+
+    // A text that waits in the queue with a quote in it is found by a purge.
+    let dir = fresh(base, "review-quoted");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    notes.remember(note(Kind::Fact, "The winch is oiled."), TIME)?;
+    let mut odd = session("The pilot said so.");
+    odd.body.quote = String::from("the code is \"x9--k\\q\" today");
+    Notes::queue(dir, &odd)?;
+    let waiting = files(path(dir, "/queue").as_str(), ".log");
+    t.check(waiting.len() == 1 && !anywhere(path(dir, "/queue").as_str(), "\"x9--k"), "control: a quote in the queue isn't written as it is");
+    let (_, found) = notes.traces("the code is \"x9--k\\q\" today")?;
+    t.check(found.len() == 1 && found.iter().all(|name| name.starts_with("queue/")), "a purge names a queue's file that has the text in a quote");
+
+    // Damage to the log before a purge that isn't finished: what is saved has
+    // neither the purged text, nor the piece that was cut out, nor a note that
+    // was written and purged after the damage.
+    let dir = fresh(base, "review-later");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    notes.remember(note(Kind::Log, "Painted the harbor gate cobalt this morning."), TIME)?;
+    notes.remember(note(Kind::Fact, "The cellar code is 7391 until May."), TIME)?;
+    notes.remember(note(Kind::Fact, "The winch is oiled."), TIME)?;
+    notes.remember(note(Kind::Log, "Old rope went to the shed."), TIME)?;
+    notes.archive(Trust::User, "user", 4, TIME + 8 * DAY)?;
+    let month = files(path(dir, "/archive").as_str(), ".log").pop().unwrap_or(String::new());
+    let good = fs::read(path(dir, "/store.log").as_str()).unwrap_or(Vec::new()).len();
+    notes.remember(note(Kind::Fact, "This one is hit."), TIME + 9 * DAY)?;
+    notes.remember(note(Kind::Fact, "The vault word is marzipan."), TIME + 9 * DAY)?;
+    let block = rattle_journal::scratch_name(month.as_str());
+    let _ = fs::create_dir_all(path(block.as_str(), "/x").as_str());
+    t.check(notes.purge(Trust::User, "user", 1, TIME + 9 * DAY).is_err(), "control: a purge is cut short");
+    t.check(notes.blank(Trust::User, "user", 2, "7391", TIME + 9 * DAY).is_err(), "control: and so is cutting a piece out");
+    t.check(notes.purge(Trust::User, "user", 6, TIME + 9 * DAY).is_err(), "control: and the purge of a later note");
+    let _ = fs::remove_dir_all(block.as_str());
+    drop(notes);
+    let mut bytes = fs::read(path(dir, "/store.log").as_str()).unwrap_or(Vec::new());
+    match bytes.get_mut(good.saturating_add(60)) {
+        Some(byte) => *byte ^= 4,
+        None => {}
+    }
+    let _ = fs::write(path(dir, "/store.log").as_str(), bytes.as_slice());
+    let notes = Notes::open_anyway(dir)?;
+    t.check(notes.is_damaged() && text_of(&notes, 1).starts_with("Painted"), "control: what can be read of the store is from before the purges");
+    let to = path(dir, "-saved");
+    let _ = fs::remove_dir_all(to.as_str());
+    let saved = notes.salvage(to.as_str())?;
+    t.check(saved.purged == vec![1, 2], "what was purged after the damage is said");
+    t.check(!anywhere(to.as_str(), "Painted the harbor"), "a store that is saved doesn't have a text that was purged after the damage");
+    t.check(!anywhere(to.as_str(), "7391") && anywhere(to.as_str(), "until May"), "nor a piece that was cut out after it, while the rest of that note is written beside the store");
+    t.check(!anywhere(to.as_str(), "marzipan"), "nor a note that was written and purged after it");
+    t.check(anywhere(to.as_str(), "This one is hit") || anywhere(to.as_str(), "Old rope"), "control: other texts are there");
+    t.check(fs::metadata(path(to.as_str(), "/rules").as_str()).is_ok(), "and it has a rules file for the hooks");
+    let mut whole = Notes::open(to.as_str())?;
+    t.check(whole.summary().is_ok() && text_of(&whole, 1).is_empty() && text_of(&whole, 3).as_str() == "The winch is oiled." && text_of(&whole, 4).starts_with("Old rope"), "and is a whole store with the rest");
+    t.check(whole.remember(note(Kind::Fact, "Moss."), TIME + 10 * DAY).is_ok(), "that can be written to");
+
+    // A restore that was stopped after the snapshot went out, and is run again.
+    let dir = fresh(base, "review-split");
+    let store = path(dir.as_str(), "/store");
+    let store = store.as_str();
+    let backup = path(dir.as_str(), "/backup");
+    let (mut notes, _) = archived(store)?;
+    notes.copy_to(backup.as_str())?;
+    notes.remember(note(Kind::Fact, "Written after the backup."), TIME + 9 * DAY)?;
+    drop(notes);
+    let half = path(store, "/replaced-9");
+    let _ = fs::create_dir_all(half.as_str());
+    let _ = fs::write(path(half.as_str(), "/moving-out").as_str(), b"");
+    for part in ["/store.log", "/rules", "/store.snap"] {
+        let _ = fs::rename(path(store, part).as_str(), path(half.as_str(), part).as_str());
+    }
+    let _ = Notes::put_back(backup.as_str(), store, TIME + 10 * DAY)?;
+    let mut others: u64 = 0;
+    if let Ok(entries) = fs::read_dir(store) {
+        for entry in entries {
+            if let Ok(entry) = entry {
+                let name = entry.file_name();
+                let name = name.to_str().unwrap_or("");
+                if name.starts_with("replaced-") && name != "replaced-9" {
+                    others = others.saturating_add(1);
+                }
+            }
+        }
+    }
+    let old = Notes::open(half.as_str());
+    t.check(others == 0 && old.is_ok_and(|old| old.summary().is_ok() && text_of(&old, 1).starts_with("Painted") && text_of(&old, 3).starts_with("Written after")), "stopped at any step of moving it out, the old store ends whole in one folder");
+    t.check(fs::metadata(path(half.as_str(), "/moving-out").as_str()).is_err(), "and the mark of that step is gone");
+
+    // A restore that can't make its copy leaves none.
+    let dir = fresh(base, "review-nocopy");
+    let store = path(dir.as_str(), "/store");
+    let store = store.as_str();
+    let backup = path(dir.as_str(), "/backup");
+    let (notes, _) = archived(store)?;
+    notes.copy_to(backup.as_str())?;
+    drop(notes);
+    // The copy's folder is there already, with something in the way of the archive.
+    let ready = format!("{}/restoring-{}", store, TIME + 10 * DAY);
+    let _ = fs::create_dir_all(ready.as_str());
+    let _ = fs::write(path(ready.as_str(), "/archive").as_str(), b"in the way");
+    t.check(Notes::put_back(backup.as_str(), store, TIME + 10 * DAY).is_err(), "control: this restore can't make its copy");
+    t.check(fs::metadata(ready.as_str()).is_err() && Notes::open(store).is_ok(), "a restore that fails while it copies leaves no half copy behind");
+    Ok(())
+}
+
 #[unconfined]
 fn told(t: &mut Tally, result: Result<(), Error>) {
     match result {
@@ -426,5 +571,7 @@ pub fn all(t: &mut Tally, base: &str) {
     let done = saying(t, base);
     told(t, done);
     let done = second_look(t, base);
+    told(t, done);
+    let done = third_look(t, base);
     told(t, done);
 }

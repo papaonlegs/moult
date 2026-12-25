@@ -133,6 +133,15 @@ fn whole(path: &str, month: u64) -> Result<Recovered, Error> {
     if is_sound(path, &log)? { Ok(log) } else { Err(Error::DamagedArchive(month)) }
 }
 
+/// Whether a file of the archive can be read to its end.
+#[unconfined]
+pub fn reads(path: &str) -> bool {
+    match whole(path, 0) {
+        Ok(log) => texts_in(&log).is_some(),
+        Err(_) => false,
+    }
+}
+
 /// Every text in one month's file, in the order they came. A month with no file
 /// has none. A torn end is a crash while something was put away, and that
 /// something is still in the store.
@@ -199,10 +208,33 @@ pub fn add(dir: &str, month: u64, texts: &Vec<(u64, Vec<u8>)>) -> Result<(), Err
 /// Writes every month's file anew that has a text of one of these records, and
 /// leaves those texts out. So it does with one whose end is torn, because what
 /// stands there may be one of them. A file that a crash left half written goes too.
+/// A month whose file is damaged doesn't keep the others from being cleaned:
+/// the first such month is the error, after all the rest is done.
 #[unconfined]
 pub fn drop_all(dir: &str, ids: &Vec<u64>) -> Result<(), Error> {
-    let place = folder(dir);
+    let mut damaged: Option<u64> = None;
     for month in months(dir)? {
+        match drop_in(dir, month, ids) {
+            Ok(()) => {}
+            Err(Error::DamagedArchive(which)) => {
+                if damaged.is_none() {
+                    damaged = Some(which);
+                }
+            }
+            Err(why) => return Err(why),
+        }
+    }
+    match damaged {
+        Some(month) => Err(Error::DamagedArchive(month)),
+        None => Ok(()),
+    }
+}
+
+/// `drop_all` for one month.
+#[unconfined]
+fn drop_in(dir: &str, month: u64, ids: &Vec<u64>) -> Result<(), Error> {
+    let place = folder(dir);
+    {
         let path = file(dir, month);
         let scratch = scratch_name(path.as_str());
         match fs::remove_file(scratch.as_str()) {
@@ -224,7 +256,7 @@ pub fn drop_all(dir: &str, ids: &Vec<u64>) -> Result<(), Error> {
             }
         }
         if !found {
-            continue;
+            return Ok(());
         }
         let Some(bytes) = frame_all(&kept) else {
             return Err(Error::DamagedArchive(month));

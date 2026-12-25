@@ -49,18 +49,20 @@ fn holds(dir: &str, part: &str) -> bool {
         let Some(name) = name.to_str() else {
             return true;
         };
+        // Asked, not found out by a failed read: reading a folder need not fail.
+        if fs::metadata(name).is_ok_and(|about| about.is_dir()) {
+            if holds(name, part) {
+                return true;
+            }
+            continue;
+        }
         match fs::read(name) {
             Ok(bytes) => {
                 if contains(bytes.as_slice(), part.as_bytes()) {
                     return true;
                 }
             }
-            // A folder.
-            Err(_) => {
-                if holds(name, part) {
-                    return true;
-                }
-            }
+            Err(_) => {}
         }
     }
     false

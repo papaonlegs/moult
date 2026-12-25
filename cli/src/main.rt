@@ -500,6 +500,31 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
         }
         None => say("It is out of this note, in the store and its archive. Backups, exports and transcripts made before still have it.\n"),
     }
+    if half.is_some() {
+        // The lists below must come also when this one can't be made.
+        match notes.left_behind(gone.as_str()) {
+            Ok((holding, unread)) => {
+                for file in holding.iter() {
+                    let mut out = String::from("STILL THERE until this purge is finished: ");
+                    out.push_str(safe(file.as_str(), false).as_str());
+                    out.push_str("\n");
+                    say(out.as_str());
+                }
+                for file in unread.iter() {
+                    let mut out = String::from("MAY STILL BE THERE, in a file of the archive that can't be read: ");
+                    out.push_str(safe(file.as_str(), false).as_str());
+                    out.push_str("\n");
+                    say(out.as_str());
+                }
+            }
+            Err(why) => {
+                let mut out = String::from("The store's own files couldn't be looked through: ");
+                out.push_str(why.message().as_str());
+                out.push_str("\n");
+                say(out.as_str());
+            }
+        }
+    }
     let (ids, files) = notes.traces(gone.as_str()).map_err(failed)?;
     if !ids.is_empty() {
         let mut out = String::from("STILL THERE, in notes or in the names they carry:");
@@ -748,6 +773,7 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
             }
             push_ids(&mut out, "Earlier notes that were changed after the damage, which that store doesn't know:", &saved.changed);
             push_ids(&mut out, "Forgotten notes whose text is lost, and which count as purged there:", &saved.lost);
+            push_ids(&mut out, "Notes that were purged after the damage, whole or of a piece, and are without text there:", &saved.purged);
             out.push_str("Compare it with the last backup, then run `moult restore` on the better one at a terminal.\n");
         }
         None => out.push_str("`moult doctor --into FOLDER` saves them; nothing is changed in place.\n"),

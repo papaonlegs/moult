@@ -577,9 +577,15 @@ impl Notes {
         name.push_str(decimal(now).as_str());
         let ready = joined(dir, name.as_str());
         private_folder(dir)?;
-        backup.copy_to(ready.as_str())?;
         // Whatever stops it from here on, the copy doesn't stay behind: the
         // backup is still where it was.
+        match backup.copy_to(ready.as_str()) {
+            Ok(()) => {}
+            Err(why) => {
+                let _ = fs::remove_dir_all(ready.as_str());
+                return Err(why);
+            }
+        }
         match Notes::put_in(ready.as_str(), dir, free, given, now) {
             Ok(()) => {}
             Err(why) => {
@@ -634,34 +640,56 @@ impl Notes {
                     aside
                 }
             };
+            // The mark says, to a restore that is run again after this one was
+            // stopped, that the rest of the old store belongs in here too.
+            let mark = joined(aside.as_str(), MOVING);
+            fs::write(mark.as_str(), b"").map_err(io_error)?;
+            sync_dir(aside.as_str()).map_err(io_error)?;
             swap(dir, aside.as_str(), &["store.log", "rules", "store.snap", "archive"])?;
+            match fs::remove_file(mark.as_str()) {
+                Ok(()) => {}
+                Err(why) => {
+                    if why.kind() != io::ErrorKind::NotFound {
+                        return Err(io_error(why));
+                    }
+                }
+            }
+            sync_dir(aside.as_str()).map_err(io_error)?;
             swap(ready, dir, &["archive", "store.snap", "rules", "store.log"])?;
         }
         Ok(())
     }
 }
 
-/// The folder that got the log of the store in `dir`, but not the rest of it:
-/// what a restore leaves that was stopped between two moves.
+/// The mark of a folder into which a store is being moved out of the way.
+const MOVING: &str = "moving-out";
+
+/// The folder into which a restore was moving the store of `dir` when it was
+/// stopped: the one that has the mark, or, from a version that set none, the
+/// one that got the log and nothing else.
 #[unconfined]
 fn half_moved(dir: &str) -> Result<Option<String>, Error> {
-    if fs::metadata(joined(dir, "store.log").as_str()).is_ok() {
-        return Ok(None);
-    }
+    let moved = fs::metadata(joined(dir, "store.log").as_str()).is_err();
     let mut found: Option<String> = None;
+    let mut marked: Option<String> = None;
     for entry in fs::read_dir(dir).map_err(io_error)? {
         match entry.map_err(io_error)?.file_name().to_str() {
             Some(name) => {
                 let there = joined(dir, name);
                 let has = |part: &str| fs::metadata(joined(there.as_str(), part).as_str()).is_ok();
-                if name.starts_with("replaced-") && has("store.log") && !has("store.snap") && !has("archive") {
+                if !name.starts_with("replaced-") {
+                    continue;
+                }
+                if has(MOVING) {
+                    marked = Some(there);
+                } else if moved && has("store.log") && !has("store.snap") && !has("archive") {
                     found = Some(there);
                 }
             }
             None => {}
         }
     }
-    Ok(found)
+    Ok(marked.or(found))
 }
 
 impl Notes {
