@@ -4,6 +4,7 @@
 #[derive(Drop)]
 pub struct Args {
     options: Vec<(String, String)>,
+    flags: Vec<String>,
     pub rest: Vec<String>,
 }
 
@@ -19,7 +20,13 @@ impl Args {
     /// rest. After `--`, everything is the rest.
     #[total]
     pub fn read(given: Vec<String>, known: &[&str]) -> Result<Args, String> {
-        let mut out = Args { options: Vec::new(), rest: Vec::new() };
+        Args::read_with(given, known, &[])
+    }
+
+    /// The same, with options of these names that take no value.
+    #[total]
+    pub fn read_with(given: Vec<String>, known: &[&str], flags: &[&str]) -> Result<Args, String> {
+        let mut out = Args { options: Vec::new(), flags: Vec::new(), rest: Vec::new() };
         let mut waiting: Option<String> = None;
         let mut only_rest = false;
         for argument in given {
@@ -30,6 +37,11 @@ impl Args {
                         out.rest.push(argument);
                     } else if argument.as_str() == "--" {
                         only_rest = true;
+                    } else if flags.contains(&argument.as_str()) {
+                        if out.has(argument.as_str()) {
+                            return Err(about("given twice: ", argument.as_str()));
+                        }
+                        out.flags.push(argument);
                     } else if !known.contains(&argument.as_str()) {
                         return Err(about("no such option here: ", argument.as_str()));
                     } else if out.option(argument.as_str()).is_some() {
@@ -44,6 +56,17 @@ impl Args {
             Some(name) => Err(about("no value after ", name.as_str())),
             None => Ok(out),
         }
+    }
+
+    /// Whether an option without a value was given.
+    #[total]
+    pub fn has(&self, name: &str) -> bool {
+        for flag in self.flags.iter() {
+            if flag.as_str() == name {
+                return true;
+            }
+        }
+        false
     }
 
     #[total]

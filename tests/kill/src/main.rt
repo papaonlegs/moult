@@ -203,7 +203,11 @@ fn rows_wrong(dir: &str, notes: &mut Notes) -> Result<(u64, u64), Error> {
             out.1 = out.1.saturating_add(1);
         }
         for record in log.records.iter().skip(1) {
-            let Some((front, row)) = record.as_slice().split_at_checked(8) else {
+            // The id, the mark of the text, and the row.
+            let Some((front, rest)) = record.as_slice().split_at_checked(8) else {
+                continue;
+            };
+            let Some((_, row)) = rest.split_at_checked(8) else {
                 continue;
             };
             let mut id: u64 = 0;

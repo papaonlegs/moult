@@ -3,13 +3,14 @@
 //! right rows are compared, kept and thrown away does.
 
 use std::fs::{self, OpenOptions};
+use std::os::unix::fs::PermissionsExt;
 use std::time::Instant;
 
 use moult_core::{Body, Kind, Origin, Trust, asks_meaning, by_meaning, join, share, to_embed};
 use moult_mcp::Moult;
-use moult_store::{Act, Ask, Error, Found, Notes, Published, Standing};
+use moult_store::{Act, Ask, Error, Found, Notes, Published, Standing, found_so_far};
 use rattle_encoder::{Model, Pooling, Shape, cosines, from_bytes, made_up, pack};
-use rattle_journal::{frame_all, read_log};
+use rattle_journal::{frame_all, read_log, sync_dir};
 use rattle_wordpiece::Vocabulary;
 
 use crate::mcp_cases::Peer;
@@ -79,9 +80,10 @@ fn rows(dir: &str) -> Vec<(u64, Vec<i8>)> {
         let mut id: u64 = 0;
         let mut row: Vec<i8> = Vec::new();
         for (at, &byte) in record.iter().enumerate() {
+            // The mark of the text is between the two.
             if at < 8 {
                 id = (id << 8) | (byte as u64);
-            } else {
+            } else if at >= 16 {
                 row.push(byte.cast_signed());
             }
         }
@@ -338,6 +340,9 @@ fn searching(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(done.added == 4 && done.dropped == 0 && done.all == 12, "an update makes the rest");
     t.check(all_right(&notes, dir, 7), "each is made from the note's text, with the model that is there");
     t.check(notes.meaning()? == (Standing::On { name: String::from("made-up"), missing: 0 }), "and then none is missing");
+    let before = fs::read(numbers(dir).as_str()).unwrap_or(Vec::new());
+    let done = notes.update_meaning()?;
+    t.check(done.added == 0 && done.dropped == 0 && fs::read(numbers(dir).as_str()).is_ok_and(|now| now == before), "another update finds that every row fits its text, and writes nothing");
 
     let mut right = true;
     for query in ["kettle", "what hangs near the door", "boat", "zzz"] {
@@ -418,7 +423,8 @@ fn filters(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(!found.contains(&9) && !left.contains(&9), "nor a purged one");
     t.check(found.contains(&15) && found.len() == 11, "control: what took the place of one is, and so are the rest");
     let done = notes.update_meaning()?;
-    t.check(done.dropped == 3 && done.all == 11 && with_rows(dir) == { let mut found = found; found.sort(); found }, "an update takes out the numbers that no search needs");
+    // The search took out that of the forgotten one.
+    t.check(done.dropped == 2 && done.all == 11 && with_rows(dir) == { let mut found = found; found.sort(); found }, "an update takes out the numbers that no search needs");
     notes.change(Act::Restore, Trust::User, "user", 14, TIME + 9 * DAY)?;
     t.check(ids(&notes.find(&Ask::new("zzz", 50), false)?).contains(&14) && all_right(&notes, dir, 7), "a note that comes back from the archive is found again");
 
@@ -521,6 +527,232 @@ fn purging(t: &mut Tally, base: &str) -> Result<(), Error> {
 }
 
 /// Two processes at once: who waits for whom.
+/// Puts the numbers back that were there before a change, as if a Moult that
+/// knows nothing of them had made it.
+#[unconfined]
+fn as_before(dir: &str, bytes: &[u8]) {
+    let _ = fs::write(numbers(dir).as_str(), bytes);
+}
+
+/// Rows that weren't made from the text that their note has now.
+#[unconfined]
+fn stale(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let (dir, mut notes) = stocked(base, "meaning-stale")?;
+    let dir = dir.as_str();
+    let text = "The cellar opens with swordfish at night.";
+    let id = notes.remember(note(Kind::Fact, text), TIME)?.id;
+    notes.update_meaning()?;
+    let before = fs::read(numbers(dir).as_str()).unwrap_or(Vec::new());
+    let old = row(7, text, 128);
+    notes.blank(Trust::Agent, "amber-otter", id, "swordfish", TIME)?;
+    as_before(dir, before.as_slice());
+    t.check(row_is_there(dir, old.as_slice()) && !notes.is_purging()?, "control: an older Moult took a piece out of a note and left the numbers of the old text");
+    t.check(notes.meaning()? == (Standing::On { name: String::from("made-up"), missing: 1 }), "the state counts it as a note without numbers");
+    {
+        let lock = OpenOptions::new().read(true).write(true).open(path(dir, "/meaning/lock").as_str());
+        let held = lock.as_ref().is_ok_and(|lock| lock.try_lock().is_ok());
+        let found = ids(&notes.find(&Ask::new("zzz", 50), false)?);
+        t.check(held && !found.contains(&id) && found.len() == 12, "a search that can't change the numbers doesn't use that row");
+        t.check(row_is_there(dir, old.as_slice()), "control: it is still there");
+    }
+    let found = ids(&notes.find(&Ask::new("zzz", 50), false)?);
+    t.check(!row_is_there(dir, old.as_slice()), "the next search that can takes it out of the file");
+    t.check(found.contains(&id) && all_right(&notes, dir, 7) && with_rows(dir).len() == 13, "and makes the note's numbers from the text that it has now");
+    as_before(dir, before.as_slice());
+    let done = Notes::open(dir)?.update_meaning()?;
+    t.check(done.dropped == 1 && done.added == 1 && !row_is_there(dir, old.as_slice()) && all_right(&notes, dir, 7), "an update does the same");
+
+    let old = row(7, TEXTS[2], 128);
+    let before = fs::read(numbers(dir).as_str()).unwrap_or(Vec::new());
+    notes.purge(Trust::Agent, "amber-otter", 3, TIME)?;
+    as_before(dir, before.as_slice());
+    let there = row_is_there(dir, old.as_slice());
+    let found = ids(&notes.find(&Ask::new("zzz", 50), true)?);
+    t.check(there && !found.contains(&3) && !row_is_there(dir, old.as_slice()), "so does a search after such a purge of a whole note");
+
+    // What is in the archive can't be compared, so its row goes as well.
+    notes.archive(Trust::User, "user", 4, TIME + 8 * DAY)?;
+    let there = with_rows(dir).contains(&4);
+    notes.find(&Ask::new("zzz", 50), true)?;
+    t.check(there && !with_rows(dir).contains(&4), "a search takes out the row of a note that was forgotten");
+
+    // The first layout had an id and a row, and no mark.
+    let mut records = read_log(numbers(dir).as_str()).map(|log| log.records).unwrap_or(Vec::new());
+    for (at, record) in records.iter_mut().enumerate() {
+        if at == 0 {
+            match record.get_mut(14) {
+                Some(byte) => *byte = 49,
+                None => {}
+            }
+        } else {
+            let mut plain: Vec<u8> = record.as_slice().get(..8).unwrap_or(&[]).to_vec();
+            plain.extend_from_slice(record.as_slice().get(16..).unwrap_or(&[]));
+            *record = plain;
+        }
+    }
+    let first = fs::read(numbers(dir).as_str()).is_ok_and(|now| now.windows(16).any(|some| some == b"moult numbers 2\n"));
+    as_before(dir, frame_all(&records).unwrap_or(Vec::new()).as_slice());
+    let found = notes.find(&Ask::new("zzz", 50), true)?;
+    t.check(first && found.meant.is_empty() && !found.notice.is_empty() && rows(dir).is_empty(), "a file of numbers without marks is thrown away whole");
+    notes.update_meaning()?;
+    t.check(with_rows(dir).len() == 11 && all_right(&notes, dir, 7), "and made anew");
+    Ok(())
+}
+
+/// A purge while somebody holds the numbers, or their folder can't be synced.
+#[unconfined]
+fn held_up(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let (dir, mut notes) = stocked(base, "meaning-held")?;
+    let dir = dir.as_str();
+    notes.update_meaning()?;
+    let lock = OpenOptions::new().read(true).write(true).open(path(dir, "/meaning/lock").as_str());
+    let Ok(lock) = lock else {
+        t.check(false, "the lock is there");
+        return Ok(());
+    };
+    let held = lock.try_lock().is_ok();
+    let text = "The cellar opens with swordfish at night.";
+    let id = notes.remember(note(Kind::Fact, text), TIME)?.id;
+    let log = path(dir, "/store.log");
+    t.check(held && anywhere(dir, "swordfish"), "control: the text is in the store");
+    let why = error(notes.purge(Trust::Agent, "amber-otter", id, TIME)).map(|why| why.message()).unwrap_or(String::new());
+    t.check(notes.is_purging()? && fs::metadata(log.as_str()).is_ok() && !anywhere(dir, "swordfish"), "a purge that can't get at the numbers still takes the text out of the store's log");
+    t.check(has(why.as_str(), "meaning/lock") && has(why.as_str(), "not yet out of every file") && has(why.as_str(), "next write tries again"), "it says what holds it up, and that the next write tries again");
+    let began = Instant::now();
+    let why = error(notes.remember(note(Kind::Fact, "Not yet."), TIME)).map(|why| why.message()).unwrap_or(String::new());
+    let waited = began.elapsed().as_millis();
+    t.check(has(why.as_str(), "meaning/lock") && has(why.as_str(), "not yet out of every file"), "a write that such a purge stops says the same");
+    t.check(waited >= 900 && waited <= 3000, "after one second, not five");
+    let (holding, unread) = notes.left_behind(text)?;
+    t.check(holding.is_empty() && unread.is_empty(), "a purge of a note that had no numbers leaves none behind");
+    drop(lock);
+    notes.remember(note(Kind::Fact, "Now."), TIME)?;
+
+    let lock = OpenOptions::new().read(true).write(true).open(path(dir, "/meaning/lock").as_str());
+    let held = lock.as_ref().is_ok_and(|lock| lock.try_lock().is_ok());
+    let refused = error(notes.purge(Trust::Agent, "amber-otter", 6, TIME)).is_some();
+    let (holding, _) = notes.left_behind(TEXTS[5])?;
+    t.check(held && refused && holding == vec![String::from("meaning/numbers")], "the files that still have something of the text include the numbers");
+    drop(lock);
+    notes.remember(note(Kind::Fact, "Now again."), TIME)?;
+    t.check(notes.left_behind(TEXTS[5])?.0.is_empty() && !notes.is_purging()?, "and afterwards they don't");
+
+    // A folder that can be changed but not opened: the new file gets its
+    // place, and then the folder can't be synced.
+    let folder = path(dir, "/meaning");
+    let _ = fs::set_permissions(folder.as_str(), fs::Permissions::from_mode(0o300));
+    if sync_dir(folder.as_str()).is_ok() {
+        println!("note this account may open any folder, so nothing is known about one that can't be synced");
+    } else {
+        let refused = error(notes.purge(Trust::Agent, "amber-otter", 8, TIME)).is_some();
+        t.check(refused && !with_rows(dir).contains(&8), "control: the row is out, and the purge isn't finished because the folder can't be synced");
+        t.check(error(notes.remember(note(Kind::Fact, "Not yet."), TIME)).is_some() && notes.is_purging()?, "a second try that finds no row still syncs the folder, or isn't finished");
+    }
+    let _ = fs::set_permissions(folder.as_str(), fs::Permissions::from_mode(0o700));
+    notes.remember(note(Kind::Fact, "At last."), TIME)?;
+    t.check(!notes.is_purging()?, "control: once it can be, the purge is finished");
+    Ok(())
+}
+
+/// What agents were shown and read, for whoever decides about the model.
+#[unconfined]
+fn counted(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let (dir, mut notes) = stocked(base, "meaning-counted")?;
+    let dir = dir.as_str();
+    notes.update_meaning()?;
+    let (Some(mut peer), Some(mut other)) = (
+        Peer::open(Moult::new(dir, Some(String::from("quiet-heron")), None)),
+        Peer::open(Moult::new(dir, Some(String::from("amber-otter")), None)),
+    ) else {
+        t.check(false, "the servers can be made");
+        return Ok(());
+    };
+    t.check(found_so_far(dir) == (0, 0), "nothing is counted before the first search");
+    // #6 has the word, and three others don't.
+    let found = notes.find(&Ask::new("copper", 4), true)?;
+    let one = found.meant.first().copied().unwrap_or(0);
+    peer.call("moult_get", format!("{{\"ids\":[{}]}}", one).as_str());
+    t.check(found_so_far(dir) == (0, 0), "a note that is read before it was shown doesn't count");
+    peer.call("moult_search", "{\"query\":\"copper\",\"limit\":4}");
+    t.check(found.meant.len() == 3 && found_so_far(dir) == (3, 0), "a search counts the notes that it shows as found by meaning");
+    peer.call("moult_search", "{\"query\":\"copper\",\"limit\":4}");
+    t.check(found_so_far(dir) == (3, 0), "each once");
+    peer.call("moult_get", "{\"ids\":[6]}");
+    other.call("moult_get", format!("{{\"ids\":[{}]}}", one).as_str());
+    t.check(found_so_far(dir) == (3, 0), "one found by its words doesn't count when it is read, and neither does one that another session was shown");
+    peer.call("moult_get", format!("{{\"ids\":[6,{}]}}", one).as_str());
+    t.check(found_so_far(dir) == (3, 1), "one that was shown so counts when it is read");
+    peer.call("moult_search", "{\"query\":\"copper\",\"limit\":4}");
+    peer.call("moult_get", format!("{{\"ids\":[{}]}}", one).as_str());
+    t.check(found_so_far(dir) == (3, 1), "and only once");
+    let brief = other.call("moult_context", "{\"task\":\"copper\"}");
+    let marked = brief.matches("[by meaning]").count() as u64;
+    t.check(marked == 3 && found_so_far(dir) == (6, 1), "those in a briefing count too, by the other session as well");
+    notes.find(&Ask::new("kettle", 50), true)?;
+    t.check(found_so_far(dir) == (6, 1), "a search at the command line doesn't count");
+
+    // Somebody else counts at this moment, for longer than a call waits.
+    let counts = path(dir, "/meaning/found");
+    let lock = OpenOptions::new().read(true).write(true).open(counts.as_str());
+    let held = lock.as_ref().is_ok_and(|lock| lock.try_lock().is_ok());
+    let two = found.meant.get(1).copied().unwrap_or(0);
+    let answer = peer.call("moult_get", format!("{{\"ids\":[{}]}}", two).as_str());
+    t.check(held && has(answer.as_str(), format!("#{} ", two).as_str()) && found_so_far(dir) == (6, 1), "counts that are in use fail no call");
+    drop(lock);
+    peer.call("moult_get", "{\"ids\":[6]}");
+    t.check(found_so_far(dir) == (6, 2), "and the next call adds what is missing");
+    let mut right = true;
+    for bytes in ["", "x", "1", "9 9 9", "-1 4", "99999999999999999999999 1"] {
+        let _ = fs::write(counts.as_str(), bytes.as_bytes());
+        right = right && found_so_far(dir) == (0, 0);
+    }
+    t.check(right, "a file that isn't two counts counts as none");
+    let three = found.meant.get(2).copied().unwrap_or(0);
+    let answer = peer.call("moult_get", format!("{{\"ids\":[{}]}}", three).as_str());
+    t.check(has(answer.as_str(), format!("#{} ", three).as_str()) && fs::read(counts.as_str()).is_ok_and(|now| now == b"0 1\n"), "and is written anew");
+    let _ = fs::remove_file(counts.as_str());
+    let _ = fs::create_dir_all(counts.as_str());
+    let answer = other.call("moult_search", "{\"query\":\"kettle\",\"limit\":9}");
+    t.check(has(answer.as_str(), "[by meaning]") && !answer.starts_with("error"), "a file that can't be written fails no call either");
+    let _ = fs::remove_dir_all(counts.as_str());
+    other.call("moult_get", "{\"ids\":[6]}");
+    t.check(found_so_far(dir).0 > 0, "control: afterwards it counts again");
+    notes.remove_meaning()?;
+    let gone = fs::metadata(counts.as_str()).is_err();
+    other.call("moult_get", format!("{{\"ids\":[{},{}]}}", one, two).as_str());
+    t.check(gone && fs::metadata(counts.as_str()).is_err(), "taking the model away takes the counts too, and nothing makes them again");
+    Ok(())
+}
+
+/// A question of which the model makes nothing but zeros.
+#[unconfined]
+fn nothing_said(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "meaning-zeros");
+    let mut notes = Notes::create(dir.as_str())?;
+    for text in TEXTS.iter() {
+        notes.remember(note(Kind::Fact, *text), TIME)?;
+    }
+    let from = fresh(base, "meaning-zeros-published");
+    let (file, vocab) = (path(from.as_str(), "/model.safetensors"), path(from.as_str(), "/vocab.txt"));
+    let bytes = published_with(WIDTH, 64, 96, true);
+    let _ = fs::write(file.as_str(), bytes.as_slice());
+    let _ = fs::write(vocab.as_str(), words().as_bytes());
+    let (model_sum, vocab_sum) = (sum(bytes.as_slice()), sum(words().as_bytes()));
+    notes.install_meaning(
+        file.as_str(),
+        vocab.as_str(),
+        &Published { name: "zeros", model: model_sum.as_str(), vocab: vocab_sum.as_str(), model_size: bytes.len() as u64, vocab_size: words().len() as u64, heads: 4 },
+    )?;
+    notes.update_meaning()?;
+    let blank = rows(dir.as_str()).iter().all(|(_, row)| row.iter().all(|n| *n == 0));
+    t.check(blank && rows(dir.as_str()).len() == 12, "control: a model that makes only zeros");
+    let want = notes.search(&Ask::new("kettle", 10))?;
+    let found = notes.find(&Ask::new("kettle", 10), false)?;
+    t.check(found.meant.is_empty() && found.notes == want, "a question without a direction is near to nothing: the words answer alone");
+    t.check(has(found.notice.as_str(), "By words only this time") && has(found.notice.as_str(), "nothing of this question"), "and the notice says why");
+    Ok(())
+}
+
 #[unconfined]
 fn at_once(t: &mut Tally, base: &str) -> Result<(), Error> {
     let (dir, mut notes) = stocked(base, "meaning-at-once")?;
@@ -652,7 +884,7 @@ fn damage(t: &mut Tally, base: &str) -> Result<(), Error> {
     // Records that are framed as they should be and hold something else.
     let log = read_log(file.as_str()).map(|log| log.records).unwrap_or(Vec::new());
     wrong = 0;
-    for (at, bytes) in [(0usize, b"moult numbers 2".to_vec()), (0, Vec::new()), (3, Vec::new()), (3, vec![1, 2, 3]), (3, vec![7; 41]), (3, vec![0; 9])] {
+    for (at, bytes) in [(0usize, b"moult numbers 3".to_vec()), (0, Vec::new()), (3, Vec::new()), (3, vec![1, 2, 3]), (3, vec![7; 49]), (3, vec![0; 9]), (3, vec![7; 40]), (3, vec![0; 17])] {
         let mut records = log.clone();
         match records.get_mut(at) {
             Some(record) => *record = bytes,
@@ -772,6 +1004,8 @@ struct Safetensors {
     head: String,
     data: Vec<u8>,
     dice: u64,
+    /// Nothing but zeros.
+    zeros: bool,
 }
 
 impl Safetensors {
@@ -784,7 +1018,7 @@ impl Safetensors {
         for _ in 0..count {
             self.dice = self.dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             let small = ((self.dice >> 48) as f32) / 65536.0f32 * 0.1f32 - 0.05f32;
-            let one = if ones { 1.0f32 } else { small };
+            let one = if self.zeros { 0.0f32 } else if ones { 1.0f32 } else { small };
             self.data.extend_from_slice(one.to_bits().to_le_bytes().as_slice());
         }
         if !self.head.is_empty() {
@@ -804,7 +1038,11 @@ impl Safetensors {
 }
 
 fn published(h: usize, inner: usize, vocabulary: usize) -> Vec<u8> {
-    let mut out = Safetensors { head: String::new(), data: Vec::new(), dice: 5 };
+    published_with(h, inner, vocabulary, false)
+}
+
+fn published_with(h: usize, inner: usize, vocabulary: usize, zeros: bool) -> Vec<u8> {
+    let mut out = Safetensors { head: String::new(), data: Vec::new(), dice: 5, zeros };
     out.add("embeddings.word_embeddings.weight", &[vocabulary, h], false);
     out.add("embeddings.position_embeddings.weight", &[128, h], false);
     out.add("embeddings.token_type_embeddings.weight", &[2, h], false);
@@ -846,7 +1084,7 @@ fn installing(t: &mut Tally, base: &str) -> Result<(), Error> {
     let _ = fs::write(file.as_str(), bytes.as_slice());
     let _ = fs::write(vocab.as_str(), words().as_bytes());
     let (model_sum, vocab_sum) = (sum(bytes.as_slice()), sum(words().as_bytes()));
-    let right = Published { name: "tiny", model: model_sum.as_str(), vocab: vocab_sum.as_str(), heads: 4 };
+    let right = Published { name: "tiny", model: model_sum.as_str(), vocab: vocab_sum.as_str(), model_size: bytes.len() as u64, vocab_size: words().len() as u64, heads: 4 };
     let folder = path(dir.as_str(), "/meaning");
     let other = Published { model: vocab_sum.as_str(), ..right };
     let refused = error(notes.install_meaning(file.as_str(), vocab.as_str(), &other)) == Some(Error::OtherFile { model: true });
@@ -854,6 +1092,13 @@ fn installing(t: &mut Tally, base: &str) -> Result<(), Error> {
     let other = Published { vocab: "TO BE FILLED", ..right };
     let refused = error(notes.install_meaning(file.as_str(), vocab.as_str(), &other)) == Some(Error::OtherFile { model: false });
     t.check(refused && fs::metadata(folder.as_str()).is_err(), "nor is one whose vocabulary has another, or none to compare with");
+    // A file with nothing in it that is longer than the memory: reading it would fail in another way.
+    let huge = path(from.as_str(), "/huge");
+    let made = fs::File::create(huge.as_str()).is_ok_and(|file| file.set_len(1 << 42).is_ok());
+    let refused = error(notes.install_meaning(huge.as_str(), vocab.as_str(), &right)) == Some(Error::OtherFile { model: true });
+    t.check(made && refused, "a file of another length than the model's is refused before it is read");
+    let refused = error(notes.install_meaning(file.as_str(), huge.as_str(), &right)) == Some(Error::OtherFile { model: false });
+    t.check(refused, "and so is one of another length than the vocabulary's");
     let other = Published { heads: 5, ..right };
     t.check(error(notes.install_meaning(file.as_str(), vocab.as_str(), &other)) == Some(Error::BadModel), "nor one of a kind that the encoder can't be");
     let mut long = words();
@@ -863,7 +1108,7 @@ fn installing(t: &mut Tally, base: &str) -> Result<(), Error> {
     let long_vocab = path(from.as_str(), "/long.txt");
     let _ = fs::write(long_vocab.as_str(), long.as_bytes());
     let long_sum = sum(long.as_bytes());
-    let other = Published { vocab: long_sum.as_str(), ..right };
+    let other = Published { vocab: long_sum.as_str(), vocab_size: long.len() as u64, ..right };
     t.check(error(notes.install_meaning(file.as_str(), long_vocab.as_str(), &other)) == Some(Error::BadModel), "nor one with more words than it has rows for");
     t.check(notes.meaning()? == Standing::Off, "control: so far there is none");
     notes.install_meaning(file.as_str(), vocab.as_str(), &right)?;
@@ -899,7 +1144,10 @@ fn shown(t: &mut Tally, base: &str) -> Result<(), Error> {
     let few = peer.call("moult_search", "{\"query\":\"kettle\",\"limit\":5}");
     t.check(has(more.as_str(), "More notes match") && !has(few.as_str(), "More notes match"), "more notes match only if more have the words");
     let brief = peer.call("moult_context", "{\"task\":\"xylophone\"}");
-    t.check(has(brief.as_str(), "#"), "a briefing uses the same search");
+    t.check(brief.matches("[by meaning]").count() == 3 && has(brief.as_str(), "hits 3/3."), "a briefing uses the same search, marks what only meaning found, and has three of those at most");
+    let brief = peer.call("moult_context", "{\"task\":\"copper\"}");
+    let first = brief.lines().find(|line| line.starts_with("#6 ")).unwrap_or("").to_string();
+    t.check(!first.is_empty() && !has(first.as_str(), "[by meaning]") && brief.matches("[by meaning]").count() == 3, "one with the word isn't marked there");
     let _ = fs::write(path(dir, "/meaning/vocab").as_str(), b"nothing");
     let told = peer.call("moult_search", "{\"query\":\"copper\"}");
     t.check(told.starts_with("Search by meaning is off") && has(told.as_str(), "#6 ") && !told.starts_with("error"), "a damaged model is told in one line before the answer");
@@ -990,6 +1238,14 @@ pub fn all(t: &mut Tally, base: &str) {
     let done = filters(t, base);
     told(t, done);
     let done = purging(t, base);
+    told(t, done);
+    let done = stale(t, base);
+    told(t, done);
+    let done = held_up(t, base);
+    told(t, done);
+    let done = counted(t, base);
+    told(t, done);
+    let done = nothing_said(t, base);
     told(t, done);
     let done = at_once(t, base);
     told(t, done);

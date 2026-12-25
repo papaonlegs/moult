@@ -153,6 +153,13 @@ if [ -n "${2:-}" ]; then
     check "asked for words, a search gives only these" says_not "[by meaning]" "$moult" search --words sluice
     check "control: it gives them" says "nests by" "$moult" search --words sluice
     check "what a purge names doesn't include the vocabulary" says_not "meaning/" "$moult" purge "$("$moult" list --limit 1 | grep -o '^#[0-9]*' | tr -d '#')"
+    check "the state says how often what meaning found was read" says "found by meaning only: 0 shown to agents, 0 of them read" "$moult" status
+    "$moult" remember --kind fact "The option --words is for words alone." >/dev/null
+    check "after -- an option's name is the query" bash -c "'$moult' search --limit 5 -- --words | grep -q 'is for words alone'"
+    check "and it doesn't turn the option on" says "[by meaning]" "$moult" search --limit 5 -- --words
+    check "before it, it does" says_not "[by meaning]" "$moult" search --words --limit 5 -- --words
+    check "the option given twice is refused" says "given twice" "$moult" search --words --words sluice
+    check "and an option that wants a value takes it" says "no such" "$moult" search --words --wrds sluice
     printf x >>"$MOULT_DIR/meaning/model"
     check "a damaged model is said, beside the answer and not in it" bash -c "'$moult' search kettle 2>&1 >/dev/null | grep -q 'by meaning is off'"
     check "and in the state" says "is damaged" "$moult" status

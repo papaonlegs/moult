@@ -521,7 +521,7 @@ fn the_briefing(t: &mut Tally) {
     let mut old_hit = note(20, Kind::Promise, Trust::Agent, "cedar", "I will tidy the docks page.");
     old_hit.head.closed_at = THEN;
     let hits = vec![note(6, Kind::Fact, Trust::Agent, "birch", "The docks open at six."), at(note(5, Kind::Fact, Trust::Agent, "birch", "The tide service listens on 7070."), THEN.saturating_add(200)), old_hit];
-    let whole = context(ns, hits.as_slice(), "amber", reach.as_slice(), since, NOW, 100000);
+    let whole = context(ns, hits.as_slice(), &[], "amber", reach.as_slice(), since, NOW, 100000);
     let w = whole.as_str();
     t.check(has_text(w, "\n-- shown/all: the user's 3/3, reported 2/2, open 3/3, news 1/1, hits 2/2.\n") && w.ends_with("hits 2/2.\n"), "with room for all, the last line counts every class and names nothing as left out");
     let order = place(w, "## The user's rules and permissions\n") == 0
@@ -537,6 +537,18 @@ fn the_briefing(t: &mut Tally) {
     t.check(has_text(w, "## Best hits for the task\n#6 fact agent 379d\n```\nbirch: The docks open at six.\n```\n#20 promise agent 379d [closed]\n```\ncedar: I will tidy the docks page.\n```\n-- shown"), "hits come in their order, and a hit that is shown above is not shown twice");
     t.check(times(w, "#5 fact") == 1 && !has_text(w, "hard hat") && !has_text(w, "whenever you like") && !has_text(w, "changelog") && !has_text(w, "ran the tests"), "what has no class is not in the briefing");
 
+    let mut near: Vec<Note> = Vec::new();
+    for id in 30..36u64 {
+        near.push(note(id, Kind::Fact, Trust::Agent, "birch", "The kiln cools by itself."));
+    }
+    near.push(note(5, Kind::Fact, Trust::Agent, "birch", "The tide service listens on 7070."));
+    near.push(note(40, Kind::Fact, Trust::Agent, "birch", "The kiln has two doors."));
+    let marked = context(ns, near.as_slice(), &[31, 32, 33, 34, 35, 5], "amber", reach.as_slice(), since, NOW, 100000);
+    let m = marked.as_str();
+    t.check(has_text(m, "\n#31 fact agent 379d [by meaning]\n") && has_text(m, "\n#30 fact agent 379d\n") && has_text(m, "\n#40 fact agent 379d\n"), "a hit that only meaning found is marked in a briefing, and one with the words isn't");
+    t.check(times(m, "[by meaning]") == 3 && has_text(m, "\n#33 fact") && !has_text(m, "#34") && has_text(m, "hits 5/5.\n"), "there are at most three of them, the nearest, and they take no place from the others");
+    t.check(has_text(m, "\n#5 fact agent 379d\n"), "what is there for another reason isn't marked");
+
     let users = full_len(ns, 1).saturating_add(full_len(ns, 13)).saturating_add(full_len(ns, 14));
     let heads = "## The user's rules and permissions\n".len()
         .saturating_add("## Rules, permissions and corrections that sessions reported, not confirmed\n".len())
@@ -544,11 +556,11 @@ fn the_briefing(t: &mut Tally) {
         .saturating_add("## News from other sessions\n".len())
         .saturating_add("## Best hits for the task\n".len());
     let just = users.saturating_add(heads).saturating_add(CONTEXT_LEAST);
-    let tight = context(ns, hits.as_slice(), "amber", reach.as_slice(), since, NOW, just);
+    let tight = context(ns, hits.as_slice(), &[], "amber", reach.as_slice(), since, NOW, just);
     t.check(has_text(tight.as_str(), "the user's 3/3, reported 0/2, open 0/3, news 0/1, hits 0/2. Not shown: #2 #16 #3 #4 #15 #5 #6 #20. moult_get ID gives one of them; moult_context with a larger budget gives more.\n"), "at the byte where the user's rules fit they are all shown, and what is left out is counted and named");
-    let less = context(ns, hits.as_slice(), "amber", reach.as_slice(), since, NOW, just.saturating_sub(1));
+    let less = context(ns, hits.as_slice(), &[], "amber", reach.as_slice(), since, NOW, just.saturating_sub(1));
     t.check(has_text(less.as_str(), "the user's 2/3,") && has_text(less.as_str(), " Not shown: #"), "one byte less, and one of them is counted as left out, not dropped");
-    let tiny = context(ns, hits.as_slice(), "amber", reach.as_slice(), since, NOW, 0);
+    let tiny = context(ns, hits.as_slice(), &[], "amber", reach.as_slice(), since, NOW, 0);
     t.check(tiny == "-- shown/all: the user's 0/3, reported 0/2, open 0/3, news 0/1, hits 0/2. Not shown: #1 #13 #14 #2 #16 #3 #4 #15 and 3 more. moult_get ID gives one of them; moult_context with a larger budget gives more.\n", "with no budget at all, the briefing is its line of counts");
 
     let mut fits = true;
@@ -556,7 +568,7 @@ fn the_briefing(t: &mut Tally) {
     let mut counts = true;
     let mut budget: usize = 0;
     while budget < 4200 {
-        let out = context(ns, hits.as_slice(), "amber", reach.as_slice(), since, NOW, budget);
+        let out = context(ns, hits.as_slice(), &[], "amber", reach.as_slice(), since, NOW, budget);
         let o = out.as_str();
         fits = fits && (out.len() <= budget || out.len() <= CONTEXT_LEAST);
         never_cut = never_cut && !has_text(o, "MOULT:") && has_text(o, "-- shown/all: the user's ");
@@ -595,7 +607,7 @@ fn the_briefing(t: &mut Tally) {
     let mut never_cut = true;
     let mut budget: usize = 0;
     while budget < 30000 {
-        let out = context(many.as_slice(), no_hits.as_slice(), "amber", reach.as_slice(), since, NOW, budget);
+        let out = context(many.as_slice(), no_hits.as_slice(), &[], "amber", reach.as_slice(), since, NOW, budget);
         fits = fits && (out.len() <= budget || out.len() <= CONTEXT_LEAST);
         never_cut = never_cut && !has_text(out.as_str(), "MOULT:");
         budget = budget.saturating_add(211);
