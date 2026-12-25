@@ -242,7 +242,8 @@ fn take_part(body: &mut Body, tag: u8, content: &[u8]) -> Option<()> {
         3 => body.source = text_in(content)?,
         4 => body.quote = text_in(content)?,
         5 => {
-            if body.also.len() >= MAX_ALSO {
+            // An empty word is never written, so bytes that hold one are not a body's.
+            if content.is_empty() || body.also.len() >= MAX_ALSO {
                 return None;
             }
             body.also.push(text_in(content)?);

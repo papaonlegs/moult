@@ -131,6 +131,9 @@ pub fn records(t: &mut Tally) {
         }
     }
     t.check(cut, "a body cut short is refused");
+    let mut wordless = short.clone();
+    wordless.extend_from_slice(&[5, 0, 0, 0, 0]);
+    t.check(decode_body(wordless.as_slice()).is_none(), "bytes with an empty word to find it by are refused, as nothing writes them");
     let mut bad = short.clone();
     bad.extend_from_slice(&[3, 0, 0, 0, 1, 255]);
     t.check(decode_body(bad.as_slice()).is_none(), "so is one with bytes that aren't UTF-8");
