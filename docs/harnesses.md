@@ -1,0 +1,115 @@
+# Your program and Moult
+
+`moult setup NAME` shows what it would change in the program's settings, asks,
+and writes it. It changes nothing else in them: comments, order and other entries
+stay, a link stays a link, and settings that it doesn't fully understand are left
+alone, with the entry printed for you to put in. `--check` says what is there and
+what is missing. `--undo` takes Moult out again. `--yes` doesn't ask. With `--dir
+FOLDER` the program gets a store of its own.
+
+One setup serves all your projects. A session is called after its program and its
+project, like `claude-mill`: the project is the nearest folder above it with a
+`.git`. `MOULT_SESSION` and `MOULT_PROJECT` in the program's environment say
+otherwise, if you want two sessions in one project told apart.
+
+## What each one can do
+
+Every program gets the six tools. The rest depends on what its hooks can pass on
+to the model:
+
+| | rules at the start | news at a prompt | before a compaction | before a tool call |
+|---|---|---|---|---|
+| Claude Code | yes, and after a compaction | yes | yes | yes |
+| Codex CLI | yes, and after a compaction | yes | no | yes |
+| GitHub Copilot, terminal and VS Code | yes | no | no | no |
+| Gemini CLI | yes, not after a compaction | yes | no | no |
+| Antigravity | yes | no | no | no |
+| Cursor | yes, new conversations only | no | no | no |
+| Hermes Agent | yes, with the first prompt | yes | no | no |
+| OpenCode | no | no | no | no |
+
+Where it says no, the session has to ask by itself. Put this in the instructions
+that the program always reads (`AGENTS.md`, or the program's own):
+
+```
+Before a task and after a compaction, call moult_context with what you are about to do.
+```
+
+## What we tried
+
+@TRIED@
+
+"In a session" means that a model was given the start hook's text, searched and
+stored notes, with the very entries that `moult setup` writes. "It reads them" means
+that the program itself lists the entry, or connects to it, without a model. The
+rest follows the program's documentation as of 27 December 2026 and was run by
+nobody here. If one of those doesn't work for you, please say so in an issue.
+
+## What is written, by program
+
+Below, `moult` stands for the full path of the program, which is what `setup`
+writes.
+
+**Claude Code.** Four hooks in `~/.claude/settings.json`. The tools are yours to
+add, because Claude Code writes that file itself all the time: `claude mcp add
+--scope user --transport stdio moult -- moult mcp --as claude`.
+
+**Codex CLI.** `[mcp_servers.moult]` in `~/.codex/config.toml`, between two
+comments, and three hooks in `~/.codex/hooks.json`. Codex skips a new hook until you
+trust it: type `/hooks`. That `codex mcp list` shows `Unsupported` under Auth is
+right for a program on your own machine.
+
+**GitHub Copilot.** `mcpServers.moult` in `~/.copilot/mcp-config.json`, and
+`~/.copilot/hooks/moult.json`. The terminal and VS Code share them.
+
+**Gemini CLI.** `mcpServers.moult` and two hooks in `~/.gemini/settings.json`.
+
+**Antigravity.** `mcpServers.moult` in `~/.gemini/config/mcp_config.json`, and
+`moult` in `hooks.json` there.
+
+**Cursor.** `mcpServers.moult` in `~/.cursor/mcp.json`, and one hook in
+`~/.cursor/hooks.json`. Cursor also runs Claude Code's hooks by default. If you set
+up both, turn that off in its settings, or both speak.
+
+**Hermes Agent.** `mcp_servers.moult` and one hook in `~/.hermes/config.yaml`. It
+asks once whether the hook may run, in `hermes chat`.
+
+**OpenCode.** `mcp.servers.moult` in `~/.config/opencode/opencode.json`. It runs no
+commands as hooks, so use the line for `AGENTS.md` above.
+
+**Any other.** `moult setup any` prints the usual entry. Claude Desktop and many
+others take it as it is:
+
+```json
+{ "mcpServers": { "moult": { "command": "/full/path/to/moult", "args": ["mcp", "--as", "agent"] } } }
+```
+
+A program that can run a command when a session starts can run `moult hook start
+--as NAME` and give the model what it prints; `moult hook prompt --as NAME` prints
+what changed since, and usually nothing. Give both the same name, and the server
+too.
+
+## By hand
+
+Without `--as`, a hook and the server take the session's name and the project from
+`MOULT_SESSION` and `MOULT_PROJECT`, and the store from `MOULT_DIR`. For Claude Code,
+with a name for one project, in that project's `.claude/settings.json`:
+
+```json
+{ "env": { "MOULT_SESSION": "quiet-heron", "MOULT_PROJECT": "mill" },
+  "hooks": {
+    "SessionStart":     [{ "hooks": [{ "type": "command", "command": "moult hook start" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "moult hook prompt" }] }],
+    "PreCompact":       [{ "hooks": [{ "type": "command", "command": "moult hook compact" }] }],
+    "PreToolUse":       [{ "hooks": [{ "type": "command", "command": "moult hook tool" }] }] } }
+```
+
+and in the project's `.mcp.json`:
+
+```json
+{ "mcpServers": { "moult": { "command": "moult", "args": ["mcp"],
+    "env": { "MOULT_SESSION": "quiet-heron", "MOULT_PROJECT": "mill" } } } }
+```
+
+The last hook is only of use if one of your rules has a `--trigger`. A session's
+name says who wrote a note: two that share it count as one author.

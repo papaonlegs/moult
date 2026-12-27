@@ -1,0 +1,62 @@
+# Limits
+
+What Moult doesn't do, and what is known to be wrong with it.
+
+- A start hook gives a session its own words back. If a web page talked it into
+  noting a promise, it reads that promise again after a compaction. The heading
+  says that you have not confirmed it, which helps and doesn't bind. A note that
+  is marked as from outside is never quoted there.
+- A status is as true as its last check was careful. Moult knows only that
+  somebody said so, and when.
+- Moult 0.1.3 and older read the same store, but don't show how old a copied text
+  is. An export that they write, or a piece that they cut out of a note, loses it.
+- Moult 0.1.2 and older read the same store, but don't show when a note was
+  checked, and an export that they write loses it. They don't see notes whose
+  storing was stopped half way (`queue/*.work`), and don't note in `store.ids`
+  which numbers their restores skip. If one of them restored twice, its
+  `replaced-` folders were deleted and the store can't be read any more, a number
+  can be given a second time.
+- An imported note is as old as the last change of its file, not of its
+  paragraph. A file that is no longer imported, or is deleted, marks nothing.
+- Known and not mended yet: a note that waited and replaces another one names it
+  by its number. If a different store is put in the damaged one's place, and not
+  its own backup, that number can be another note's. If storing them was stopped
+  half way, the store can't be read any more and an export is put in its place,
+  they are stored a second time, also one that was purged since; a backup is
+  right. A fact that more than 64 notes ever disputed may show no dispute. If two
+  sessions import the same file, only you can sign it off. Two large imports at
+  once can pass the limit of 4 MB together. A paragraph that moved within its file
+  keeps the line where it first stood as its source. `moult doctor --into` finds
+  nothing if the very first write of a store is the damaged one, and of a damaged
+  month of the archive it saves only what stands before the damage.
+- A program that was set up with `moult setup` gives a session the name of the
+  program and the project, like `claude-mill`. Two sessions of one program in one
+  project then count as one author, and share one status. Give one of them a name
+  of its own with `MOULT_SESSION`.
+- One machine, one Unix account, a local disk with working file locks.
+- Search is by words. It doesn't know that "car" and "vehicle" are alike; give
+  other words with `--also` or the tool's `also`.
+- Each command and each session's server reads the whole store at its start;
+  hooks don't, unless their file is behind it. A server makes an index at its first search and keeps it in
+  memory. With 4 MB of text that is 47 MB and about a second on a small server;
+  after that a search takes a few milliseconds. `moult search` makes one for its
+  one query.
+- An import is refused if the file has something new and its size and the stored
+  texts of all notes outside the archive, replaced ones too, come to more than
+  4 MB. A file over 8 MB is never read.
+- Every note ever written keeps a small entry in the store, also when it is
+  forgotten or purged. That costs each process about 1 KB of memory a note.
+- A session can cut a piece out of what it wrote itself, also where
+  that is protected, so that a password never has to stay: `moult purge ID --text
+  "the piece"`.
+- Of passwords and keys it knows some common shapes and leaves those out. Others
+  pass.
+- Purging can't reach backups, exports, or old blocks of the disk. In the
+  store's folder it doesn't touch what a restore put aside (`replaced-...`) or
+  notes that were refused after a repair (`queue/*.refused`); it names them.
+- A purge can't finish while a month's file of the archive is damaged. The text
+  is then out of the store, its log and every file that can be read, and
+  `moult purge` names the file that can't. `moult doctor --into NEW_FOLDER`
+  makes a store without it.
+- `moult init` makes a new folder that only your account can read. A folder
+  that is there already keeps the mode it has.

@@ -1,0 +1,51 @@
+# What is proved, tested and assumed
+
+`core/` holds every decision, as pure functions over a list of records.
+`store/`, `mcp/` and `cli/` read and write, and carry the decisions out.
+
+**Proved**, by every build, with no axiom and no skipped proof. The statements
+are in [`core/specs/Lib.antt`](../core/specs/Lib.antt).
+
+- Every function in `core/` returns for any input, without a panic or overflow.
+- Who may change a record. You may always. Its author may, except for what is
+  protected. Any session may replace, close or bring back one that was left open,
+  and close a question that is put to it. A session never replaces, withdraws or
+  purges a record with your trust, and archives only what may be forgotten by now.
+- Such a change touches only records whose id was asked for, and never their id,
+  kind, trust, author, scope or key. The list of what a new record replaces is
+  exactly what its author asked for and what holds its key.
+- A replaced record is never among the current ones, and archiving, restoring or
+  purging never makes one current again.
+- What may be forgotten never includes a protected record, and forgetting leaves
+  the lists of obligations and of current knowledge as they were. By this rule a
+  summary may cover every earlier log of its author in its scope; that it has to
+  name the log is asked besides, and tested.
+- What an import makes is a session's unsigned log, whatever the file says.
+- A text that is printed in a frame doesn't hold the fence around it.
+- What each line of a list is made of comes from the record at its place, and it
+  is marked as possibly out of date exactly from the limit of its kind on, or if
+  its last look is an hour or more ahead of the clock.
+- A briefing is no longer than its budget in bytes, or 600 if that is more. The
+  choice of what it shows has all your rules if they fit beside the headings and
+  600 bytes for the rest, and parts what is shown from what is left out.
+- Whatever a session-start hook gives as your words is the exact text of records
+  with your trust that are current in the list it was given.
+
+These are statements about values inside the program. That a request which is
+allowed is also carried out, that an open record gives way only to a note of its
+own scope, and that the printed text says what these values say is tested.
+
+**Tested, not proved:** that no id is given twice, on which "whose id was asked
+for" rests; that the files hold what these functions decided; that a
+crash loses nothing that was acknowledged; several writers; purging; backups;
+the hooks, tools and commands themselves; that a check is stored, and who may
+make one; that states come before logs; that what else a start hook quotes is
+the session's own; that the list a hook is given is the store's as it stands; that
+a copy is of one moment; and that search ranks by BM25.
+
+**Assumed:** the compiler and its prover; that the system keeps what it says it
+has written; and that nobody at the same Unix account sets out to deceive.
+`MOULT_SESSION` says who writes, and any process of yours can set it, edit the
+files, or type the code at a terminal that it made itself. The code stops a
+session that was talked into something. It doesn't stop a program built for it.
+Nor does anything make a model treat a note as data; the frame only helps.

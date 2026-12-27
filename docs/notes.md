@@ -1,0 +1,116 @@
+# How Moult works
+
+What a note is, what counts as true now, who may change what, and what is ever
+forgotten. What it can't do is in [limits.md](limits.md).
+
+**By hand.** `moult help` lists every command, `moult help COMMAND` explains one.
+`--dir FOLDER` names the store for one command; else it is the folder in
+`MOULT_DIR`, or `~/.local/share/moult/store`. `moult rule`, `allow` and `deny` ask
+you to type a code at a terminal. Without a terminal they store the text as what a
+session says that you said, not as yours, and say so. A search gives ten notes;
+`--limit` (up to 1,000), `--kind`, `--author` and `--archived` change what it looks
+at. If no note has every word of it, it says how many the best one has.
+
+**A note** has a kind (rule, permission, promise, question, correction,
+decision, fact, pointer, status, log or summary), a text of at most 8 KB, a gist
+of one line, an author, a scope and a source. It never changes. A newer one
+takes its place, by its id or by the same key, and then the old one leaves the
+search and says what replaced it. Nothing is ever replaced because two texts
+look alike.
+
+**What is true now** is written down as such, and not guessed from logs. Keep one
+status for each piece of work under a key, such as `pr/mill/7` or
+`session/heron`: its state, the next step, and who it waits for. The next one
+takes its place. `moult now pr` gives all below that key, without a search. The
+tool `moult_get` with `now` gives the first 40 of them, and says if there are more. A search gives up to three statuses that
+have at least half of its words before any log line, and marks logs `[history]`.
+That goes for statuses under a key that sessions wrote themselves, and not for
+one whose time is over, or that may be out of date and is older than a log found.
+Such a one takes no room from another that holds.
+
+**Each session keeps its own status** under `session/` and its name, in the scope
+`shared`. The start hook gives it back, also after a compaction, and asks for a
+new one if there is none or nobody looked at it for four hours. The compaction
+hook has the summary say that this comes first.
+
+**Age** is part of the answer. A status says when it was last checked, or that
+nobody did since it was written. If you looked and it still holds, `moult checked
+pr/mill/7` says so without a new text, of several notes at once or of none;
+whoever may replace a note may do that, and you at a terminal for any. A check
+ends when a piece is cut out of the text. A day after the last look at a status, or 30 days
+after that at a fact or a pointer, the note is marked `[may be out of date, check
+its source]`. So is one that is dated an hour or more ahead of the clock, and its
+age is given as `[a time to come]`.
+
+**Copied text shows its own age.** Whoever copies a rule or a fact out of a file
+says when it was first said, with `--said 2026-12-23` or `--said unknown` (`said`
+in the tool). The note then reads `4d, stored 9min ago`, or `of unknown age, stored
+9min ago`, and the 30 days of a fact count from that date. A rule or a permission
+that names a source, quotes nobody and gives no date is shown as of unknown age, and
+so is every paragraph of an imported file. Until you confirm it or it quotes you,
+such a rule also says `[not confirmed, check its source]`, with the source below it.
+
+**A writer is told of the rest.** After a new rule, permission or decision,
+`remember` names up to three current ones on the same matter: those that share at
+least three words and two in five of one line or the other. It goes by words, so it
+misses what is said in quite other words, and it never replaces anything by itself.
+A decision without a key is asked for one.
+
+**Trust** comes from how a note arrived, never from what it says: `outside`
+(text by others), `agent`, `reported` (a session quotes you), or `user` (you, at
+a terminal). A session can't replace, withdraw or purge what you wrote, and a text
+from outside can't be a rule. It can close a question that you put to it.
+
+**Forgetting** puts notes in an archive and can be undone. Only logs, replaced
+notes, and closed promises and questions may go, each after a time. A log goes
+before its time if a later summary by the same author, in the same scope, names
+it in `--covers`, and for no other summary. Rules, permissions given or refused, corrections, open
+promises, and whatever quotes you never do, nor does an imported paragraph that
+nobody signed off. `moult purge` is the other thing: it destroys a text, in
+the store and its archive, for passwords and private data, and names the other
+files in the store's folder that still hold it. `moult purge ID --text -` takes the
+piece from the input, so that it isn't in your shell's history.
+
+**A permission for one action** ends when the action is done: `moult used ID`, or
+`moult_update` with `used`. Only the session that wrote it down can do that, and
+never with one that you typed yourself or confirmed, nor with a refusal. It is then
+kept as used up, with your words, and no hook or briefing brings it back.
+
+**Six tools** for sessions: `moult_context` (a briefing within a budget),
+`moult_search`, `moult_get`, `moult_remember`, `moult_update`, `moult_forget`.
+Stored text is shown between fences that it can't close, as data. One call of
+`moult_remember` stores up to 20 notes, the further ones in `more`; one that is
+refused doesn't keep the others out, and the answer names it.
+
+**Four hooks.** At its start and after a compaction a session is given your
+rules word for word. In the room that they leave come its own open promises and
+questions and the rules that it reported, under a heading that says that you
+have not confirmed them. What other sessions wrote is only counted there, never
+quoted. At a prompt it is told what changed in your rules, a word cut out of one
+too, and usually nothing. A rule that has no room is named by its number, and
+`moult status` says then that the session wasn't given all of them. Before a tool
+call that fits a rule's trigger, it is given that rule, unless its time is over.
+The hooks read one small file. If a writer was stopped before it wrote that file
+anew, they notice, and read the store.
+
+**Your files** stay as they are. `moult import` makes notes of the paragraphs of
+Markdown files, and of only what is new when they come again. A note whose
+paragraph is no longer in the file is marked `[gone from its file]` then, and a
+search gives it after everything else. If the paragraph comes back, the mark
+goes. The text that you bring has to be the file's own of that moment: if the file
+changed, or another process brought it meanwhile, the import is refused and can be
+run again. `moult export` writes everything as Markdown that `moult restore` reads
+back.
+
+**Damage.** A store that is missing or can't be read is an error, never an empty
+one. Sessions can go on reading what stands before the damage, with a warning on
+top. New notes from their tools wait on disk for the repair; every other change
+is refused until then. `moult doctor` says what can be read, and
+`moult doctor --into NEW_FOLDER` saves that as a whole store there. The notes in
+place stay as they are; only the small file `damaged`, which the hooks read, is
+written beside them. On a whole store it takes that file away, stores the notes
+that waited, in the order they came, and writes the hooks' file of rules anew. If
+it is stopped, the next one goes on where it was. A note that waited isn't stored
+if its key has one by then that isn't older: it stays in the folder `queue`, and
+its key is named. If only a month of the archive is damaged,
+the rest can still be written to.
