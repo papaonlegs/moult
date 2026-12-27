@@ -1,0 +1,21 @@
+{
+  "name": "moult",
+  "interface": {
+    "displayName": "Moult"
+  },
+  "plugins": [
+    {
+      "name": "moult",
+      "source": {
+        "source": "local",
+        "path": "./packaging/plugins/codex"
+      },
+      "description": "Notes shared by agents on one machine.",
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

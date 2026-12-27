@@ -1,0 +1,13 @@
+{
+  "name": "moult",
+  "owner": {
+    "name": "papaonlegs"
+  },
+  "plugins": [
+    {
+      "name": "moult",
+      "source": "./packaging/plugins/copilot",
+      "description": "Notes shared by agents on one machine."
+    }
+  ]
+}

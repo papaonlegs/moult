@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "type": "command",
+        "command": "if command -v moult >/dev/null 2>&1; then exec moult hook start --as copilot; else printf '%s\\n' 'Install Moult from https://github.com/papaonlegs/moult and put it on PATH.'; fi"
+      }
+    ]
+  }
+}
