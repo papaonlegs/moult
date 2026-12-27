@@ -102,8 +102,19 @@ fn copies(t: &mut Tally, base: &str) -> Result<(), Error> {
     let backup = path(dir.as_str(), "/backup");
     second.copy_to(backup.as_str())?;
     let three = path(dir.as_str(), "/three");
-    let mut third = archived(three.as_str(), "wren", "Pink tulips.")?;
-    let _ = Notes::put_back(backup.as_str(), three.as_str(), TIME + 100)?;
+    archived(three.as_str(), "wren", "Pink tulips.")?;
+    let mut third = Notes::open(three.as_str())?;
+    let restored = Notes::put_back(backup.as_str(), three.as_str(), TIME + 100)?;
+    let mut ask = Ask::new("daffodils", 5);
+    ask.archived = true;
+    t.check(third.get(1).is_err(), "an open reader cannot get the new archive under the old author");
+    t.check(third.search(&ask).is_err(), "nor can it search the new archive under the old author's name");
+    t.check(third.summary().is_err(), "nor can it summarize the new archive as part of the old store");
+    let lock = path(three.as_str(), "/store.lock");
+    let lock = fs::File::open(lock.as_str()).map_err(|why| Error::Io(why.kind()))?;
+    let held = lock.try_lock().is_ok();
+    t.check(held && text_of(&restored, 1).as_str() == "Yellow daffodils.", "the new archive can still be read while a writer holds the lock");
+    drop(lock);
     let mixed = path(dir.as_str(), "/mixed");
     let said = third.copy_to(mixed.as_str());
     let wrong = match Notes::open(mixed.as_str()) {

@@ -1283,6 +1283,8 @@ pub struct Notes {
     dir: String,
     store: Store,
     view: View,
+    /// The restore marker read before the store was opened or refreshed.
+    restored: Option<carry::Reserved>,
     /// A part of its log can't be read.
     damaged: bool,
 }
@@ -1291,6 +1293,7 @@ impl Notes {
     /// Makes a store in `dir`, and the folder too if need be.
     #[unconfined]
     pub fn create(dir: &str) -> Result<Notes, Error> {
+        let restored = carry::restore_stamp(dir);
         private_folder(dir)?;
         let mut store = match Store::create(dir, &schema(), patience()) {
             Ok(store) => store,
@@ -1316,7 +1319,7 @@ impl Notes {
             writer.commit(&batch).map_err(refusal)?;
         }
         let view = View::read(store.state())?;
-        let mut notes = Notes { dir: String::from(dir), store, view, damaged: false };
+        let mut notes = Notes { dir: String::from(dir), store, view, restored, damaged: false };
         notes.republish()?;
         Ok(notes)
     }
@@ -1329,6 +1332,7 @@ impl Notes {
 
     #[unconfined]
     pub(crate) fn open_within(dir: &str, wait: Duration) -> Result<Notes, Error> {
+        let restored = carry::restore_stamp(dir);
         let (store, _) = Store::open(dir, &schema(), wait).map_err(refusal)?;
         match about(store.state(), FORMAT_ROW)? {
             Some(found) => {
@@ -1339,14 +1343,17 @@ impl Notes {
             None => return Err(Error::NotRead),
         }
         let view = View::read(store.state())?;
-        Ok(Notes { dir: String::from(dir), store, view, damaged: false })
+        Ok(Notes { dir: String::from(dir), store, view, restored, damaged: false })
     }
 
     /// Reads what other processes have written since the last look.
     #[unconfined]
     pub fn refresh(&mut self) -> Result<(), Error> {
+        let restored = carry::restore_stamp(self.dir.as_str());
         let news = self.store.refresh(patience()).map_err(refusal)?;
-        self.view.follow(self.store.state(), &news)
+        self.view.follow(self.store.state(), &news)?;
+        self.restored = restored;
+        Ok(())
     }
 
     /// Stores one record. `now` is the time from which what it replaces counts
@@ -1859,7 +1866,14 @@ impl Notes {
     /// Reads everything once, the archive too, and says what is there.
     #[unconfined]
     pub fn summary(&self) -> Result<Summary, Error> {
-        summed(self.store.state(), &texts_of(self.dir.as_str(), self.store.state())?)
+        summed(self.store.state(), &self.read_archive()?)
+    }
+
+    /// The summary and the link check of the same store and archive.
+    #[unconfined]
+    pub fn inspect(&self) -> Result<(Summary, Option<u64>), Error> {
+        let texts = self.read_archive()?;
+        Ok((summed(self.store.state(), &texts)?, self.misfit_in(&texts)?))
     }
 
     /// A record that doesn't fit the others, if there is one, as in a store that
@@ -1867,6 +1881,11 @@ impl Notes {
     #[unconfined]
     pub fn misfit(&mut self) -> Result<Option<u64>, Error> {
         let texts = self.settled()?;
+        self.misfit_in(&texts)
+    }
+
+    #[unconfined]
+    fn misfit_in(&self, texts: &Texts) -> Result<Option<u64>, Error> {
         let mut links: Vec<(u64, u64)> = Vec::new();
         for head in self.view.heads.iter() {
             let body = match body_of(self.store.state(), head.id)? {
@@ -1878,6 +1897,39 @@ impl Notes {
             }
         }
         Ok(misfit(self.view.heads.as_slice(), links.as_slice()))
+    }
+
+    /// A restore sets its marker first and moves the old snapshot before the
+    /// archive. If we saw its marker too early, check the snapshot itself.
+    #[unconfined]
+    fn archive_stamp(&self) -> Result<Option<carry::Reserved>, Error> {
+        if self.restored.is_some() && self.restored == carry::restore_stamp(self.dir.as_str()) {
+            return Ok(self.restored);
+        }
+        self.is_there()?;
+        Ok(None)
+    }
+
+    /// Checks again after reading the archive, also after a read that failed.
+    #[unconfined]
+    fn same_archive(&self, stamp: Option<carry::Reserved>) -> Result<(), Error> {
+        match stamp {
+            Some(stamp) => {
+                if carry::restore_stamp(self.dir.as_str()) != Some(stamp) {
+                    return Err(Error::Store(StoreError::Changed));
+                }
+                Ok(())
+            }
+            None => self.is_there(),
+        }
+    }
+
+    #[unconfined]
+    fn read_archive(&self) -> Result<Texts, Error> {
+        let stamp = self.archive_stamp()?;
+        let texts = texts_of(self.dir.as_str(), self.store.state());
+        self.same_archive(stamp)?;
+        texts
     }
 
     /// Reads what is there now, and the texts of the archive that belong to it,
@@ -1901,7 +1953,7 @@ impl Notes {
     #[unconfined]
     fn archived_texts(&self) -> Result<BTreeMap<u64, Body>, Error> {
         let mut out: BTreeMap<u64, Body> = BTreeMap::new();
-        for (id, (_, bytes)) in texts_of(self.dir.as_str(), self.store.state())?.iter() {
+        for (id, (_, bytes)) in self.read_archive()?.iter() {
             match decode_body(bytes.as_slice()) {
                 Some(body) => {
                     out.insert(*id, body);
@@ -1949,7 +2001,10 @@ impl Notes {
             Some(head) => {
                 let mut note = self.view.note(self.store.state(), &head)?;
                 if note.body.is_none() && head.place == Place::Archived {
-                    note.body = archived_body(self.dir.as_str(), self.store.state(), id)?;
+                    let stamp = self.archive_stamp()?;
+                    let body = archived_body(self.dir.as_str(), self.store.state(), id);
+                    self.same_archive(stamp)?;
+                    note.body = body?;
                 }
                 if self.damaged {
                     damage::without_grant(&mut note);
@@ -2196,7 +2251,7 @@ impl Notes {
     #[unconfined]
     fn search_archive(&self, ask: &Ask) -> Result<Vec<Note>, Error> {
         let mut finder = Finder::once(ask.query.as_str());
-        let texts = self.archived_texts()?;
+        let mut texts = self.archived_texts()?;
         for head in self.view.heads.iter() {
             if head.place == Place::Archived {
                 let hot = body_of(self.store.state(), head.id)?;
@@ -2216,9 +2271,15 @@ impl Notes {
         }
         let mut out: Vec<Note> = Vec::new();
         for id in self.ranked(&finder, ask)? {
-            match self.get(id)? {
-                Some(note) => out.push(note),
-                None => {}
+            if let Some(head) = head_at(self.view.heads.as_slice(), id) {
+                let mut note = self.view.note(self.store.state(), &head)?;
+                if note.body.is_none() {
+                    note.body = texts.remove(&id);
+                }
+                if self.damaged {
+                    damage::without_grant(&mut note);
+                }
+                out.push(note);
             }
         }
         Ok(out)

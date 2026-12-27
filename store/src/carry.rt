@@ -766,10 +766,19 @@ fn lock_within(path: &str, wait: Duration) -> Result<fs::File, Error> {
 const IDS: &str = "store.ids";
 
 #[derive(Drop, Clone, Copy, PartialEq, Eq)]
-enum Reserved {
+pub(crate) enum Reserved {
     From(u64),
     Nothing,
     Unreadable,
+}
+
+/// Restores move this number forward before moving any part of the store.
+#[unconfined]
+pub(crate) fn restore_stamp(dir: &str) -> Option<Reserved> {
+    match reserved(dir) {
+        Ok(Reserved::From(u64::MAX) | Reserved::Unreadable) | Err(_) => None,
+        Ok(stamp) => Some(stamp),
+    }
 }
 
 #[unconfined]

@@ -291,13 +291,14 @@ impl Notes {
 
     #[unconfined]
     pub(crate) fn open_anyway_within(dir: &str, wait: Duration) -> Result<Notes, Error> {
+        let restored = carry::restore_stamp(dir);
         let (store, _) = Store::open_damaged(dir, &schema(), wait).map_err(refusal)?;
         let view = View::read(store.state())?;
         let damaged = store.damage().is_some();
         if damaged {
             rules::note_damage(dir, true);
         }
-        Ok(Notes { dir: String::from(dir), store, view, damaged })
+        Ok(Notes { dir: String::from(dir), store, view, restored, damaged })
     }
 
     /// Whether a part of the store can't be read.
@@ -749,7 +750,7 @@ impl Notes {
 
     /// Whether the snapshot in the folder is still the one that was read.
     #[unconfined]
-    fn is_there(&self) -> Result<(), Error> {
+    pub(crate) fn is_there(&self) -> Result<(), Error> {
         let head = read_first(joined(self.dir.as_str(), "store.snap").as_str()).map_err(io_error)?;
         match head.and_then(|head| snapshot_stamp(head.as_slice()).ok()) {
             Some(stamp) => if stamp == self.store.position().stamp { Ok(()) } else { Err(Error::Store(StoreError::Changed)) },
