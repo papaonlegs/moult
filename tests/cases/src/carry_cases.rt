@@ -272,6 +272,15 @@ fn exporting(t: &mut Tally, base: &str) -> Result<(), Error> {
     let count = notes.write_export(first)?;
     t.check(count == notes.heads().len() as u64 && count > 20, "an export has every record");
     t.check(error(notes.write_export(first)) == Some(Error::NotEmpty), "it is never written over something");
+    let stranded = path(dir, "/retry.new");
+    fs::create_dir(stranded.as_str()).map_err(|why| Error::Io(why.kind()))?;
+    let page = path(stranded.as_str(), "/notes-000001.md");
+    fs::write(page.as_str(), b"The first export stopped here.\n").map_err(|why| Error::Io(why.kind()))?;
+    let retry = path(dir, "/retry");
+    t.check(
+        notes.write_export(retry.as_str()) == Ok(count) && fs::read(page.as_str()).unwrap_or(Vec::new()).as_slice() == b"The first export stopped here.\n",
+        "an old staging folder stays as it was and the export goes through",
+    );
     let text = fs::read_to_string(path(first, "/notes-000001.md").as_str()).unwrap_or(String::new());
     t.check(!text.contains("velvet"), "a purged text isn't in it");
     let mut one_end = true;

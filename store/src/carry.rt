@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
 use moult_core::{Cover, Draft, Entry, Head, Origin, Place, Trust, brought, check, known_by, page_cover, page_entry, page_heading, pieces, read_cover, read_page};
@@ -222,6 +223,48 @@ fn put_in_place(from: &str, to: &str) -> Result<(), Error> {
     sync_dir(joined(to, "..").as_str()).map_err(io_error)
 }
 
+/// Checks the path as the Linux call expects it, with one zero at the end.
+#[partial]
+fn ends_in_zero(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.linux.ends_at_first_zero bytes.now }
+{
+    let Some((&first, rest)) = bytes.split_first() else {
+        return false;
+    };
+    if first == 0 { rest.is_empty() } else { ends_in_zero(rest) }
+}
+
+/// Gives the export its name only if it has not been taken in the meantime.
+#[unconfined]
+fn publish_export(from: &str, to: &str, was_empty: bool) -> Result<(), Error> {
+    sync_dir(from).map_err(io_error)?;
+    if was_empty {
+        if !is_free(to)? {
+            return Err(Error::NotEmpty);
+        }
+        fs::rename(from, to).map_err(io_error)?;
+    } else {
+        let mut from_bytes = from.as_bytes().to_vec();
+        let mut to_bytes = to.as_bytes().to_vec();
+        from_bytes.push(0);
+        to_bytes.push(0);
+        let from = from_bytes.as_slice();
+        let to = to_bytes.as_slice();
+        if from.len() > 4096 || to.len() > 4096 || !ends_in_zero(from) || !ends_in_zero(to) {
+            return Err(Error::Io(io::ErrorKind::InvalidInput));
+        }
+        const AT_FDCWD: u32 = 0xffff_ff9c;
+        const NO_REPLACE: u32 = 1;
+        let answer = std::os::linux::renameat2(AT_FDCWD, from, AT_FDCWD, to, NO_REPLACE);
+        if answer != 0 {
+            let errno = i32::try_from(answer.saturating_neg()).map_err(|_| Error::Io(io::ErrorKind::Other))?;
+            let kind = io::Error::from_raw_os_error(errno).kind();
+            return Err(if kind == io::ErrorKind::AlreadyExists { Error::NotEmpty } else { Error::Io(kind) });
+        }
+    }
+    Ok(())
+}
+
 impl Notes {
     /// Makes a session's log of each part of a Markdown file that didn't come
     /// from it before. `recorded` is when the file was last changed. The file
@@ -361,24 +404,35 @@ impl Notes {
     /// Writes every record as Markdown into a new folder.
     #[unconfined]
     pub fn write_export(&mut self, dir: &str) -> Result<u64, Error> {
+        let dir = dir.trim_end_matches('/');
+        if dir.is_empty() {
+            return Err(Error::NotEmpty);
+        }
+        let was_empty = match fs::symlink_metadata(dir) {
+            Ok(_) => true,
+            Err(why) if why.kind() == io::ErrorKind::NotFound => false,
+            Err(why) => return Err(io_error(why)),
+        };
         if !is_free(dir)? {
             return Err(Error::NotEmpty);
         }
-        let unfinished = beside(dir);
-        if !is_free(unfinished.as_str())? {
-            return Err(Error::NotEmpty);
-        }
+        let (parent, _) = dir.rsplit_once('/').unwrap_or((".", dir));
+        let parent = if parent.is_empty() { "/" } else { parent };
         let texts = self.settled()?;
-        private_folder(unfinished.as_str())?;
-        let notes = match self.write_pages(unfinished.as_str(), &texts) {
-            Ok(notes) => notes,
-            Err(why) => {
-                // Nothing stays of what isn't finished, or the place would be taken for the next try.
-                let _ = fs::remove_dir_all(unfinished.as_str());
-                return Err(why);
-            }
-        };
-        put_in_place(unfinished.as_str(), dir)?;
+        fs::create_dir_all(parent).map_err(io_error)?;
+        let unfinished = new_folder(parent, ".moult-export-", own_end().as_str(), now())?;
+        let unfinished = unfinished.as_str();
+        let written = fs::set_permissions(unfinished, fs::Permissions::from_mode(0o700)).map_err(io_error)
+            .and_then(|()| self.write_pages(unfinished, &texts))
+            .and_then(|notes| {
+                publish_export(unfinished, dir, was_empty)?;
+                Ok(notes)
+            });
+        if written.is_err() {
+            let _ = fs::remove_dir_all(unfinished);
+        }
+        let notes = written?;
+        sync_dir(parent).map_err(io_error)?;
         Ok(notes)
     }
 

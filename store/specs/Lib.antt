@@ -1,0 +1,2 @@
+-- The pathname check for publishing an export.
+pub use Rattle.std.specs.System.Linux as linux
