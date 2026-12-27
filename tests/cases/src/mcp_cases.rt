@@ -3,9 +3,10 @@
 use mcp_core::{Json, Server, Session, read};
 use mcp_io::{CallContext, handle_message};
 use moult_mcp::{Moult, server};
-use moult_store::Notes;
+use moult_core::{Kind, Trust};
+use moult_store::{Error, Notes};
 
-use crate::{Tally, fresh, has};
+use crate::{TIME, Tally, fresh, has, note};
 
 const START: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"cases","version":"1"}}}"#;
 
@@ -167,6 +168,25 @@ pub fn all(t: &mut Tally, base: &str) {
     t.check(count == 3, "none of the refused notes was stored");
     lives(t, base);
     fits(t, base);
+    t.check(partial_get(base).unwrap_or(false), "get gives readable notes on both sides of an unreadable one");
+}
+
+#[unconfined]
+fn partial_get(base: &str) -> Result<bool, Error> {
+    let dir = fresh(base, "mcp-partial-get");
+    let mut notes = Notes::create(dir.as_str())?;
+    notes.remember(note(Kind::Fact, "The kettle is copper."), TIME)?;
+    notes.remember(note(Kind::Log, "The old lamp was blue."), TIME)?;
+    notes.remember(note(Kind::Fact, "The chair is oak."), TIME)?;
+    notes.archive(Trust::User, "user", 2, TIME + 1)?;
+    let path = format!("{}/archive", dir);
+    std::fs::remove_dir_all(path.as_str()).map_err(|why| Error::Io(why.kind()))?;
+    let Some(mut peer) = Peer::open(Moult::new(dir.as_str(), None, None)) else {
+        return Ok(false);
+    };
+    let reply = peer.call("moult_get", r#"{"ids":[1,2,3]}"#);
+    let reply = reply.as_str();
+    Ok(!reply.starts_with("error: ") && has(reply, "The kettle is copper.") && has(reply, "\n#2: ") && has(reply, "The chair is oak."))
 }
 
 /// What a search says of how well its notes fit, and which notes a new one is

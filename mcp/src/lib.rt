@@ -473,13 +473,17 @@ fn put_away(notes: &mut Notes, author: &str, arguments: &Json, time: u64) -> Res
 #[unconfined]
 fn one_note(notes: &Notes, id: &Json) -> Result<String, String> {
     let id = whole(id);
-    match notes.get(id).map_err(|why| why.message())? {
-        Some(note) => Ok(full(&note, now())),
-        None => {
+    match notes.get(id) {
+        Ok(Some(note)) => Ok(full(&note, now())),
+        Ok(None) => {
             let mut out = Error::NoSuchNote(id).message();
             out.push_str("\n");
             Ok(out)
         }
+        Err(why) => match why {
+            Error::Damaged(_) | Error::DamagedArchive(_) => Ok(format!("#{}: {}\n", id, why.message())),
+            other => Err(other.message()),
+        },
     }
 }
 

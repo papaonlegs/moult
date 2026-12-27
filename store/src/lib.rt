@@ -1166,7 +1166,11 @@ fn archived_body(dir: &str, state: &State, id: u64) -> Result<Option<Body>, Erro
         return Ok(None);
     };
     let mut out: Option<Body> = None;
-    for (other, bytes) in archive::read(dir, month)?.iter() {
+    let texts = archive::read(dir, month).map_err(|why| match why {
+        Error::Io(_) => Error::DamagedArchive(month),
+        other => other,
+    })?;
+    for (other, bytes) in texts.iter() {
         if *other == id {
             out = decode_body(bytes.as_slice());
         }
