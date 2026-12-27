@@ -16,7 +16,7 @@ use crate::archive;
 use crate::damage::names_with;
 use crate::{
     ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, Texts, clock_in, head_at, put_check,
-    imports, int, int_in, misfit, month_in, now, patience, put, put_import, private_folder, refusal, schema,
+    imports, imports_from, int, int_in, misfit, month_in, now, patience, put, put_import, private_folder, refusal, schema,
 };
 use moult_core::{decode_body, encode_body, encode_head};
 
@@ -228,18 +228,30 @@ impl Notes {
     /// goes by the name that is given.
     #[unconfined]
     pub fn bring(&mut self, file: &str, text: &str, author: &str, recorded: u64, now: u64) -> Result<Brought, Error> {
+        self.bring_text(file, text, author, recorded, now, None)
+    }
+
+    /// Imports text read from `path` if the file still contains it.
+    #[unconfined]
+    pub fn bring_read(&mut self, file: &str, text: &str, path: &str, author: &str, recorded: u64, now: u64) -> Result<Brought, Error> {
+        self.bring_text(file, text, author, recorded, now, Some((path, text)))
+    }
+
+    #[unconfined]
+    fn bring_text(&mut self, file: &str, text: &str, author: &str, recorded: u64, now: u64, source: Option<(&str, &str)>) -> Result<Brought, Error> {
         if !is_file_name(file) {
             return Err(Error::BadFile);
         }
         let salt = salt(self.store.state())?;
+        let before = imports_from(self.store.state(), self.view.names.number(file))?;
         let mut drafts: Vec<Draft> = Vec::new();
-        let mut arrival = Arrival { file: String::from(file), marks: Vec::new() };
+        let mut arrival = Arrival { file: String::from(file), marks: Vec::new(), before, source };
         for piece in pieces(text).iter() {
             arrival.marks.push(hmac_sha256(salt.as_slice(), known_by(file, piece).as_slice()).to_vec());
             drafts.push(brought(file, piece, author, recorded.min(now)));
         }
         let all = drafts.len() as u64;
-        if self.live_bytes()?.saturating_add(text.len() as u64) > LIVE_BYTES && !self.has_all(&arrival)? {
+        if self.live_bytes()?.saturating_add(text.len() as u64) > LIVE_BYTES && !Self::has_all(&arrival) {
             return Err(Error::TooMuch);
         }
         let kept = self.keep(drafts, Some(&arrival), None, &[], None, now)?;
@@ -248,21 +260,17 @@ impl Notes {
     }
 
     /// Whether nothing in an arrival is new.
-    #[unconfined]
-    fn has_all(&self, arrival: &Arrival) -> Result<bool, Error> {
-        let file = self.view.names.number(arrival.file.as_str());
+    fn has_all(arrival: &Arrival<'_>) -> bool {
         let mut known: BTreeMap<Vec<u8>, u64> = BTreeMap::new();
-        for row in imports(self.store.state())? {
-            if row.file == file {
-                known.insert(row.mark, row.id);
-            }
+        for row in arrival.before.iter() {
+            known.insert(row.mark.clone(), row.id);
         }
         for mark in arrival.marks.iter() {
             if !known.contains_key(mark) {
-                return Ok(false);
+                return false;
             }
         }
-        Ok(true)
+        true
     }
 
     /// How many bytes the bodies of the records take that aren't archived.

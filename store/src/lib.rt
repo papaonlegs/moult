@@ -115,6 +115,8 @@ pub enum Error {
     Mixed(u64),
     /// The record, or what it would replace, is no longer what was shown.
     Changed(u64),
+    /// The source changed while an import was being prepared.
+    ImportChanged,
     /// With this file there would be more text in reach than the limit.
     TooMuch,
     /// Notes that waited are stored in part.
@@ -176,6 +178,7 @@ impl Error {
                 "nothing was stored: the note, or what it would take the place of, has changed since it was shown. Look again, and answer then: #",
                 *id,
             ),
+            Error::ImportChanged => String::from("the file changed or was imported while this import was being prepared. Run the import again"),
             Error::TooMuch => String::from(
                 "with this file, over 4 MB of text would be in reach of searches; sign off imported files first (`moult files`), and run `moult forget --apply yes`",
             ),
@@ -1067,9 +1070,26 @@ pub struct Asked {
 
 /// Pieces of a file: marks to know them by, one for each record.
 #[derive(Drop)]
-struct Arrival {
+struct Arrival<'a> {
     file: String,
     marks: Vec<Vec<u8>>,
+    before: Vec<Import>,
+    source: Option<(&'a str, &'a str)>,
+}
+
+/// Checks what was read before deciding what to import. Reads at most as much
+/// as was read before, and one more byte to tell whether the file grew.
+#[unconfined]
+fn source_is_as_read(path: &str, text: &str) -> bool {
+    if !fs::metadata(path).is_ok_and(|info| info.is_file() && info.len() == text.len() as u64) {
+        return false;
+    }
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut bytes = vec![0u8; text.len()];
+    let mut extra = [0u8; 1];
+    file.read_exact(bytes.as_mut_slice()).is_ok() && bytes.as_slice() == text.as_bytes() && file.read(&mut extra).is_ok_and(|n| n == 0)
 }
 
 #[derive(Drop)]
@@ -1080,7 +1100,7 @@ struct Kept {
 }
 
 /// Where a record came from.
-#[derive(Drop)]
+#[derive(Drop, PartialEq, Eq)]
 struct Import {
     id: u64,
     file: u64,
@@ -1105,6 +1125,13 @@ fn imports(state: &State) -> Result<Vec<Import>, Error> {
         }
     }
     Ok(out)
+}
+
+fn imports_from(state: &State, file: u64) -> Result<Vec<Import>, Error> {
+    if file == 0 {
+        return Ok(Vec::new());
+    }
+    Ok(imports(state)?.into_iter().filter(|row| row.file == file).collect())
 }
 
 fn put_import(batch: &mut Batch, id: u64, file: u64, mark: &Vec<u8>, gone: u64) -> Result<(), Error> {
@@ -1476,10 +1503,21 @@ impl Notes {
     /// Stores records, and of those that come from a file only the ones that
     /// didn't come from it before. All of them or none.
     #[unconfined]
-    fn keep(&mut self, drafts: Vec<Draft>, from: Option<&Arrival>, asked: Option<&Asked>, shown: &[Note], turn: Option<&Turn>, now: u64) -> Result<Kept, Error> {
+    fn keep(&mut self, drafts: Vec<Draft>, from: Option<&Arrival<'_>>, asked: Option<&Asked>, shown: &[Note], turn: Option<&Turn>, now: u64) -> Result<Kept, Error> {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
+        let imported = match from {
+            Some(arrival) => {
+                let file = self.view.names.number(arrival.file.as_str());
+                let rows = imports_from(writer.state(), file)?;
+                if rows != arrival.before {
+                    return Err(Error::ImportChanged);
+                }
+                rows
+            }
+            None => Vec::new(),
+        };
         match asked {
             Some(asked) => {
                 is_as_shown(self.dir.as_str(), self.view.heads.as_slice(), writer.state(), &asked.note)?;
@@ -1521,10 +1559,8 @@ impl Notes {
                     None => {}
                 }
                 file = names.number(arrival.file.as_str());
-                for row in imports(writer.state())? {
-                    if row.file == file {
-                        known.insert(row.mark, (row.id, row.gone, false));
-                    }
+                for row in imported {
+                    known.insert(row.mark, (row.id, row.gone, false));
                 }
             }
             None => {}
@@ -1623,6 +1659,11 @@ impl Notes {
             }
         }
         let kept = Kept { saved: out, gone: left };
+        if let Some(arrival) = from {
+            if arrival.source.is_some_and(|(path, text)| !source_is_as_read(path, text)) {
+                return Err(Error::ImportChanged);
+            }
+        }
         if from.is_some() && !moved {
             return Ok(kept);
         }

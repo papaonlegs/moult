@@ -146,6 +146,7 @@ fn bringing(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(notes.bring("harbor.md", above.as_str(), "amber-otter", TIME, TIME)? == brought(0, 7, 1) && found(&mut notes, "warden")?.is_empty(), "what was replaced or purged doesn't come back");
     t.check(notes.bring("other.md", FILE, "brisk-heron", TIME, TIME)?.added == 6, "another file is another source");
     t.check(error(notes.bring("bad\nname", FILE, "amber-otter", TIME, TIME)) == Some(Error::BadFile), "a file's name is one line");
+
     t.check(notes.bring("twice.md", "Moss.\n\nMoss.\n", "amber-otter", TIME, TIME)? == brought(1, 1, 0), "the same paragraph twice under one heading is one note");
     t.check(notes.bring("under.md", "# One\n\nMoss.\n\n# Two\n\nMoss.\n", "amber-otter", TIME, TIME)? == brought(2, 0, 0), "under two headings it is two");
 
@@ -163,6 +164,24 @@ fn bringing(t: &mut Tally, base: &str) -> Result<(), Error> {
     let gone = notes.forget("", later)?;
     t.check(gone.len() == 7 && !gone.contains(&3), "and then its notes go");
     t.check(notes.bring("harbor.md", above.as_str(), "amber-otter", later, later)? == brought(0, 7, 1), "and still are known when the file comes again");
+
+    let old = "The kettle is copper.";
+    let newer = "The kettle is iron.";
+    notes.bring("kettle.md", old, "amber-otter", TIME, later)?;
+    let mut slow = Notes::open(dir)?;
+    notes.bring("kettle.md", newer, "amber-otter", TIME, later + 1)?;
+    t.check(slow.bring("kettle.md", old, "amber-otter", TIME, later + 2).is_err(), "an import from an older view of the same path is refused");
+    let current = Notes::open(dir)?;
+    let iron = current.list(&Ask::new("", 50), "kettle.md")?;
+    t.check(iron.iter().any(|note| note.gone == 0 && note.body.as_ref().is_some_and(|body| body.text.as_str() == newer)), "the newer paragraph still holds");
+
+    let file = path(dir, "/chair.md");
+    fs::write(file.as_str(), b"The chair is ash.").map_err(|why| Error::Io(why.kind()))?;
+    t.check(
+        error(notes.bring_read("chair.md", "The chair is oak.", file.as_str(), "amber-otter", TIME, later)) == Some(Error::ImportChanged),
+        "an import refuses even a same-length edit to its source",
+    );
+    t.check(notes.bring_read("chair.md", "The chair is ash.", file.as_str(), "amber-otter", TIME, later)?.added == 1, "the import can run again with the new text");
     Ok(())
 }
 
