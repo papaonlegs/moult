@@ -3,14 +3,16 @@
 #![targets("x86_64-linux")]
 
 mod args;
+mod help;
 mod sample;
 mod selftest;
 mod setup;
 mod terminal;
 
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 
 use args::{Args, number};
+use moult_mcp::VERSION;
 use moult_core::show::{date, decimal, safe};
 use moult_core::{Body, Draft, Kind, Line, Note, Trust, USER, age, board, full, line, no_state, poor_fit, said_from};
 use moult_store::{
@@ -21,83 +23,6 @@ use moult_setup::who::{above, project_name, session_name, under, usual_store};
 use sample::Dice;
 use terminal::{Consent, ask};
 
-const USAGE: &str = "moult: notes that agents share
-
-  moult setup [NAME]               have a program use Moult: claude, codex, copilot,
-                                   gemini, cursor, hermes and more; shows the
-                                   changes and asks; --check, --undo
-  moult init                       make a store
-  moult remember --kind K TEXT     store a note
-  moult search QUERY               list the best matches; --limit N, 10 if left out;
-                                   --archived yes looks among forgotten ones,
-                                   --author S and --kind K among those only
-  moult list                       the newest notes, with the same options;
-                                   --from TEXT for those whose source has it, such
-                                   as an imported file's name
-  moult get ID                     print a whole note
-  moult now [KEY]                  what is true now under a key, such as pr or
-                                   pr/mill/7, and all below it; not a search
-  moult checked ID|KEY ...         you looked, and these still hold
-  moult close ID                   a promise is kept, or a question answered
-  moult used ID                    a permission for one action, which is done now
-  moult withdraw ID                a note was wrong, and nothing takes its place
-  moult forget                     list what may go to the archive; --apply yes
-                                   puts it there; --author S for one session's
-  moult unarchive ID               bring a note back from the archive
-  moult purge ID                   destroy a note's text for good, or with
-                                   --text T only that piece of it
-  moult import FILES               make notes of Markdown files, or of what is new
-                                   in them; --author S, --under DIR to name the
-                                   files from there
-  moult files                      list imported files and what waits for sign-off
-  moult sign FILE                  its imported notes may go in time
-  moult export FOLDER              write every note as Markdown into a new folder
-  moult doctor                     say whether the store is whole, and store what
-                                   waited for its repair; --into FOLDER saves what
-                                   can be read of a damaged one
-  moult status                     what the user said last, who was told, and
-                                   whether anything needs a person
-  moult hook start|compact|prompt|tool
-                                   what Claude Code's hooks print into a session
-  moult check                      read everything, and say what is there
-  moult backup FOLDER              write a copy into a new folder
-  moult mcp                        serve the tools on standard input and output
-  moult selftest                   check this program in a temporary folder
-  moult gen --bytes N              add about N bytes of made-up notes
-
-Yours, at a terminal, where each asks for a code to be typed:
-
-  moult rule TEXT                  a standing instruction
-  moult allow TEXT                 something you allow
-  moult deny TEXT                  something you forbid, or allowed once and take back
-  moult confirm ID                 make a note that a session took down your own
-  moult retire ID                  end any note
-  moult archive ID                 put any note away
-  moult restore FOLDER             put a backup or an export in the store's place
-
-Run without a terminal, as from a session's shell, the first three store what a
-session says that you said; confirm, retire and restore are refused; and archive
-takes only a note that may be forgotten by now. With the code typed, unarchive
-and purge work on any note; without a terminal only on the session's own
-ordinary ones, and purge --text on any of its own.
-
-remember, rule, allow and deny also take --gist, --source, --until (Unix time),
---replaces and --disputes (ids with commas), --scope, --also (other words to find
-it by, with commas) and --quote (the user's own words) and --said (the day the
-text was first said, like 2026-12-23, or unknown, if it is copied from somewhere).
-remember takes --outside
-(where text by others is from), --to (whom a promise or question is for),
---open yes (any session may replace it), --covers (ids of the logs that a summary
-is of; they may be forgotten then, and no others for it), and for a status, fact, pointer or decision --key: a short name of the
-thing, by which a newer note takes this one's place. The user's own rules take
---trigger: words that have to be in a tool call for the rule to be shown then.
-
-The store is the folder in --dir, or else in MOULT_DIR, or else
-~/.local/share/moult/store. The author of a note is
-MOULT_SESSION, or \"terminal\" if that isn't set. The kinds: rule, permission,
-promise, question, correction, decision, fact, pointer, status, log, summary.
-";
-
 /// Why a command stopped.
 #[derive(Drop)]
 enum Stop {
@@ -105,6 +30,8 @@ enum Stop {
     Usage(String),
     /// Another process has the store.
     Busy,
+    /// There is no store where one was looked for.
+    NoStore,
     /// It was tried, and failed.
     Failed(String),
 }
@@ -115,7 +42,11 @@ fn usage(text: &str) -> Stop {
 }
 
 fn failed(why: Error) -> Stop {
-    if why == Error::Busy { Stop::Busy } else { Stop::Failed(why.message()) }
+    match why {
+        Error::Busy => Stop::Busy,
+        Error::NoStore => Stop::NoStore,
+        other => Stop::Failed(other.message()),
+    }
 }
 
 /// Prints without a panic when nobody reads, as in `moult search .. | head -1`.
@@ -223,7 +154,16 @@ fn init(given: Vec<String>) -> Result<(), Stop> {
         return Err(usage("init takes only --dir"));
     }
     let dir = folder(&args)?;
-    Notes::create(dir.as_str()).map_err(failed)?;
+    Notes::create(dir.as_str()).map_err(|why| {
+        let mut out = String::from("no store was made in ");
+        out.push_str(dir.as_str());
+        out.push_str(": ");
+        out.push_str(why.message().as_str());
+        if why == Error::Exists {
+            out.push_str(". `moult status` shows what is in it");
+        }
+        Stop::Failed(out)
+    })?;
     let mut out = String::from("a new store in ");
     out.push_str(dir.as_str());
     out.push_str("\nNext: moult remember --kind fact \"The copper kettle is in the cedar cellar.\"\nOr have your agents use it: moult setup\n");
@@ -310,6 +250,11 @@ fn store_in(mut notes: Notes, draft: Draft, shown: &[Note]) -> Result<(), Stop> 
         complain("something in it looked like a password or a key and was left out");
     }
     say_id(saved.id);
+    for &id in saved.replaced.iter() {
+        let mut out = String::from("it takes the place of #");
+        out.push_str(decimal(id).as_str());
+        complain(out.as_str());
+    }
     let near = notes.on_the_matter(saved.id).unwrap_or(Vec::new());
     if !near.is_empty() {
         // Not on the output, where scripts read the id.
@@ -332,7 +277,9 @@ fn remember(given: Vec<String>) -> Result<(), Stop> {
         return Err(usage("remember takes one text; put it in quotes"));
     };
     let Some(kind) = Kind::from_name(args.option("--kind").unwrap_or("")) else {
-        return Err(usage("say what kind of note it is with --kind"));
+        return Err(usage(
+            "say what kind of note it is, as in: moult remember --kind fact \"The kettle is copper.\"\n  Kinds: fact, status, decision, pointer, log, promise, question, correction, summary, rule, permission",
+        ));
     };
     let mut draft = draft(&args, kind, session().as_str(), body(&args, text)?);
     match args.option("--outside") {
@@ -502,7 +449,7 @@ fn is_yes(args: &Args, name: &str) -> Result<bool, Stop> {
 fn forget(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir", "--apply", "--author"]).map_err(Stop::Usage)?;
     if !args.rest.is_empty() {
-        return Err(usage("forget takes only options"));
+        return Err(usage("forget takes only options; to put away one note: moult archive ID"));
     }
     let author = args.option("--author").unwrap_or("");
     let mut notes = open(&args)?;
@@ -514,7 +461,13 @@ fn forget(given: Vec<String>) -> Result<(), Stop> {
         say(out.as_str());
         return Ok(());
     }
-    for id in notes.may_go(author, time).map_err(failed)? {
+    let ids = notes.may_go(author, time).map_err(failed)?;
+    if ids.is_empty() {
+        complain("nothing may be forgotten yet: a log may go when it is old or a summary covers it, and other notes when something took their place");
+    } else {
+        complain("these may go to the archive; `moult forget --apply` puts them there, and `moult unarchive ID` brings one back:");
+    }
+    for id in ids {
         match notes.get(id).map_err(failed)? {
             Some(note) => {
                 let out = line(&Line::of(&note, time), time);
@@ -541,6 +494,10 @@ fn put_back(given: Vec<String>) -> Result<(), Stop> {
     let (channel, author) = who("This note comes back from the archive:", full(&note, now()).as_str())?;
     notes.change_shown(Act::Restore, channel, author.as_str(), &note, now()).map_err(failed)?;
     say_done(id, " is back from the archive");
+    if let Some(note) = notes.get(id).map_err(failed)? {
+        // It may have been replaced meanwhile, and its line says so.
+        say(line(&Line::of(&note, now()), now()).as_str());
+    }
     Ok(())
 }
 
@@ -556,6 +513,24 @@ fn put_away(given: Vec<String>) -> Result<(), Stop> {
     Ok(())
 }
 
+/// A text that shouldn't be in a shell's history: one line at a terminal, or
+/// the whole input without its last line's end.
+#[unconfined]
+fn piece_typed() -> Result<String, Stop> {
+    let mut out = String::new();
+    let read = if io::stdin().is_terminal() {
+        complain("type or paste the piece that has to go, then Enter:");
+        io::stdin().read_line(&mut out)
+    } else {
+        io::stdin().take(4 * 1024 * 1024).read_to_string(&mut out)
+    };
+    let piece = out.trim_end_matches('\n').trim_end_matches('\r');
+    if read.is_err() || piece.is_empty() {
+        return Err(usage("nothing came in, so nothing was purged"));
+    }
+    Ok(String::from(piece))
+}
+
 #[unconfined]
 fn purge(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir", "--text"]).map_err(Stop::Usage)?;
@@ -564,7 +539,15 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
     let note = shown(&notes, id)?;
     let text = full(&note, now());
     let half: Option<String>;
-    let gone = match args.option("--text") {
+    let typed: String;
+    let piece = match args.option("--text") {
+        Some("-") => {
+            typed = piece_typed()?;
+            Some(typed.as_str())
+        }
+        other => other,
+    };
+    let gone = match piece {
         Some(secret) => {
             let mut question = text;
             question.push_str("\nThis piece of it goes:\n");
@@ -699,12 +682,14 @@ fn bring(given: Vec<String>) -> Result<(), Stop> {
     }
     let mut notes = open(&args)?;
     let mut failures: u64 = 0;
+    let mut added = false;
     for path in args.rest.iter() {
         let name = path.as_str().strip_prefix(under.as_str()).unwrap_or(path.as_str());
         let mut out = safe(name, false);
         match brought_from(&mut notes, path.as_str(), name, author.as_str()) {
             Ok(done) => {
                 out.push_str(": ");
+                added = added || done.added > 0;
                 out.push_str(decimal(done.added).as_str());
                 out.push_str(" new, ");
                 out.push_str(decimal(done.known).as_str());
@@ -721,6 +706,9 @@ fn bring(given: Vec<String>) -> Result<(), Stop> {
             }
         }
     }
+    if added {
+        say("The new ones are logs. `moult list --from FILE` shows them.\n");
+    }
     if failures == 0 { Ok(()) } else { Err(Stop::Failed(String::from("not every file was brought in"))) }
 }
 
@@ -733,6 +721,7 @@ fn brought_from(notes: &mut Notes, path: &str, name: &str, author: &str) -> Resu
                 return Err(String::from("over 8 MB"));
             }
         }
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Err(String::from("there is no such file")),
         Err(_) => return Err(String::from("can't be read")),
     }
     let recorded = changed_at(path);
@@ -1005,6 +994,23 @@ fn status(given: Vec<String>) -> Result<(), Stop> {
     Ok(())
 }
 
+/// The stores that restores have put aside in this folder.
+#[unconfined]
+fn put_aside(dir: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries {
+        if let Some(name) = entry.ok().and_then(|entry| entry.file_name().to_str().map(|name| String::from(name))) {
+            if name.starts_with("replaced-") {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
 /// A backup or an export brings its trust with it, so only the user may put it in place.
 #[unconfined]
 fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
@@ -1023,13 +1029,21 @@ fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
     }
     let mut about = String::from(from);
     about.push_str("/about.md");
+    let before = put_aside(dir.as_str());
     let notes = if std::fs::metadata(about.as_str()).is_ok() {
         Notes::put_export_back(from, dir.as_str(), now()).map_err(failed)?
     } else {
         Notes::put_back(from, dir.as_str(), now()).map_err(failed)?
     };
     let mut out = notes.summary().map_err(failed)?.line();
-    out.push_str("\nIf a store was there before, it is kept whole in a folder `replaced-...` inside this one, with every text it held. Delete that folder when you don't need it.\n");
+    out.push_str("\n");
+    for name in put_aside(dir.as_str()) {
+        if !before.contains(&name) {
+            out.push_str("The store that was there is kept whole, with every text it held, in ");
+            out.push_str(under(dir.as_str(), name.as_str()).as_str());
+            out.push_str("\nDelete that folder when you don't need it.\n");
+        }
+    }
     say(out.as_str());
     Ok(())
 }
@@ -1204,7 +1218,7 @@ fn search(given: Vec<String>) -> Result<(), Stop> {
     // Beside the notes and not among them, for whoever reads them by program.
     let poor = poor_fit(query, found.as_slice());
     if found.is_empty() {
-        complain("no note matches");
+        complain(if ask.archived { "no forgotten note matches" } else { "no note matches; try fewer or other words, or `--archived` for forgotten notes" });
     } else if !poor.is_empty() {
         complain(poor.as_str());
     }
@@ -1266,6 +1280,8 @@ fn backup(given: Vec<String>) -> Result<(), Stop> {
         return Err(Stop::Failed(String::from("the copy isn't the same as the store; don't use it")));
     }
     let mut out = copy.line();
+    out.push_str("\nRead back and the same as the store. To put it in the store's place: moult restore ");
+    out.push_str(safe(to, false).as_str());
     out.push_str("\n");
     say(out.as_str());
     Ok(())
@@ -1325,14 +1341,31 @@ fn run() -> Result<(), Stop> {
         Err(_) => return Err(Stop::Failed(String::from("the arguments have to be UTF-8"))),
     };
     let _program = given.next();
-    let Some(command) = given.next() else {
-        return Err(usage("no command"));
+    let Some(mut command) = given.next() else {
+        say(help::first().as_str());
+        return Ok(());
     };
-    let rest: Vec<String> = given.collect();
-    if let Some(first) = rest.first() {
-        if first.as_str() == "--help" || first.as_str() == "-h" {
-            say(USAGE);
-            return Ok(());
+    let mut rest: Vec<String> = given.collect();
+    // `moult help COMMAND` and `moult COMMAND --help` are the same.
+    let mut asks = false;
+    if command.as_str() == "help" && !rest.is_empty() {
+        command = rest.remove(0);
+        asks = true;
+    }
+    // Not in a text: everything after `--` is one.
+    for word in rest.iter() {
+        if word.as_str() == "--" {
+            break;
+        }
+        asks = asks || word.as_str() == "--help" || word.as_str() == "-h";
+    }
+    if asks {
+        match help::find(command.as_str()) {
+            Some(found) => {
+                say(help::one(found).as_str());
+                return Ok(());
+            }
+            None => {}
         }
     }
     match command.as_str() {
@@ -1371,12 +1404,40 @@ fn run() -> Result<(), Stop> {
         "selftest" => {
             if selftest::run() { Ok(()) } else { Err(Stop::Failed(String::from("selftest failed"))) }
         }
+        "completions" => match rest.first().and_then(|shell| help::completions(shell.as_str())) {
+            Some(script) => {
+                say(script.as_str());
+                Ok(())
+            }
+            None => Err(usage("completions takes bash, zsh or fish")),
+        },
         "help" | "--help" | "-h" => {
-            say(USAGE);
+            say(help::all().as_str());
             Ok(())
         }
-        _ => Err(usage("no such command")),
+        "version" | "--version" | "-V" => {
+            let mut out = String::from("moult ");
+            out.push_str(VERSION);
+            out.push_str("\n");
+            say(out.as_str());
+            Ok(())
+        }
+        other => {
+            let mut out = String::from("there is no command ");
+            out.push_str(safe(other, false).as_str());
+            let meant = help::meant(other);
+            if !meant.is_empty() {
+                out.push_str("; ");
+                out.push_str(meant.as_str());
+            }
+            Err(Stop::Usage(out))
+        }
     }
+}
+
+/// The command that was called.
+fn first_word() -> Option<String> {
+    std::env::try_args().ok()?.nth(1)
 }
 
 /// The store that the command line names, found without knowing the command.
@@ -1388,6 +1449,9 @@ fn given_folder() -> String {
     for argument in given {
         if next {
             return argument;
+        }
+        if let Some(dir) = argument.strip_prefix("--dir=") {
+            return String::from(dir);
         }
         next = argument.as_str() == "--dir";
     }
@@ -1406,9 +1470,24 @@ fn main() -> u8 {
             complain(busy(given_folder().as_str()).as_str());
             1
         }
+        Err(Stop::NoStore) => {
+            let mut out = String::from("there is no store in ");
+            out.push_str(given_folder().as_str());
+            out.push_str(".\n  A first one: moult init, or moult setup, which makes it too.\n  If there was one here, its notes and rules are missing, not gone: a session has to tell the user, who can look for a backup or for a folder `replaced-...`.");
+            complain(out.as_str());
+            1
+        }
         Err(Stop::Usage(why)) => {
             complain(why.as_str());
-            complain("`moult help` lists the commands");
+            let mut out = String::from("`moult help` lists the commands");
+            if let Some(name) = first_word() {
+                if help::find(name.as_str()).is_some() {
+                    out = String::from("`moult help ");
+                    out.push_str(name.as_str());
+                    out.push_str("` says what it takes");
+                }
+            }
+            complain(out.as_str());
             2
         }
     }

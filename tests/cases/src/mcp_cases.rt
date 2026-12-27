@@ -168,7 +168,45 @@ pub fn all(t: &mut Tally, base: &str) {
     t.check(count == 3, "none of the refused notes was stored");
     lives(t, base);
     fits(t, base);
+    several(t, base);
     t.check(partial_get(base).unwrap_or(false), "get gives readable notes on both sides of an unreadable one");
+}
+
+/// Several notes in one call.
+#[unconfined]
+fn several(t: &mut Tally, base: &str) {
+    println!("\nseveral notes in one call");
+    let dir = fresh(base, "mcp-several");
+    let Some(mut one) = Peer::open(Moult::new(dir.as_str(), Some(String::from("quiet-heron")), None)) else {
+        t.check(false, "the server starts");
+        return;
+    };
+    t.check(Notes::create(dir.as_str()).is_ok(), "control: there is a store");
+    let got = one.call(
+        "moult_remember",
+        r#"{"kind":"fact","text":"The kettle is copper.","key":"kettle","more":[{"kind":"decision","text":"We paint the gate blue.","key":"gate/colour"},{"kind":"fact","text":"The kettle is iron.","key":"kettle"}]}"#,
+    );
+    t.check(got.as_str().starts_with("Remembered as #1") && has(got.as_str(), "\nRemembered as #2") && has(got.as_str(), "\nRemembered as #3, replaces #1"), "each gets its number, in order, and a later one takes an earlier one's place");
+    let got = one.call(
+        "moult_remember",
+        r#"{"kind":"log","text":"The lamp was lit.","more":[{"kind":"log","txt":"No text."},{"kind":"fact","text":"The gate is oak.","replaces":"2"},{"kind":"log","text":"In more.","more":[]},{"kind":"log","text":"The lamp went out."}]}"#,
+    );
+    let got = got.as_str();
+    t.check(has(got, "Remembered as #4") && has(got, "Remembered as #5"), "one that is refused doesn't keep the others out");
+    t.check(has(got, "NOT STORED, note 2 of this call: ") && has(got, "NOT STORED, note 3 of this call: /replaces") && has(got, "NOT STORED, note 4 of this call: ") && has(got, "don't give them again"), "and each refused one is named, with what is wrong");
+    let got = one.call("moult_remember", r#"{"kind":"nonsense","text":"A.","more":[{"kind":"log","text":"B."}]}"#);
+    t.check(got.as_str().starts_with("error: "), "a wrong first one is refused as before");
+    let got = one.call("moult_remember", r#"{"kind":"fact","text":"","more":[{"kind":"fact","text":""}]}"#);
+    t.check(got.as_str().starts_with("error: ") && has(got.as_str(), "note 1 of") && has(got.as_str(), "note 2 of"), "if none is stored, the call failed");
+    let mut many = String::from(r#"{"kind":"log","text":"First.","more":["#);
+    for n in 0..20 {
+        many.push_str(if n == 0 { "" } else { "," });
+        many.push_str(r#"{"kind":"log","text":"Another."}"#);
+    }
+    many.push_str("]}");
+    t.check(one.call("moult_remember", many.as_str()).as_str().starts_with("error: "), "more than 20 are refused before any is stored");
+    let left = Notes::open(dir.as_str()).map(|notes| notes.heads().len());
+    t.check(left == Ok(5), "control: five are stored");
 }
 
 #[unconfined]

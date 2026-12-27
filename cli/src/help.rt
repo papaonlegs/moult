@@ -1,0 +1,337 @@
+//! What each command does and takes: for `moult help`, `moult COMMAND --help`
+//! and the completions of a shell.
+
+use moult_mcp::VERSION;
+
+/// A command as it is explained.
+pub struct Command {
+    pub name: &'static str,
+    /// What comes after the name.
+    takes: &'static str,
+    about: &'static str,
+    /// The options besides --dir, with a space between them.
+    options: &'static str,
+    more: &'static str,
+}
+
+const NOTE: &str = "--gist --source --said --key --until --replaces --disputes --scope --trigger --also --quote";
+
+const ABOUT_NOTE: &str = "  --source S      where it comes from: a file with its line, or a command
+  --said DAY      the day the text was first said, like 2026-12-23, or unknown,
+                  if you copy it from somewhere older
+  --replaces IDS  the notes whose place it takes, like 12,15
+  --disputes IDS  notes of others that are wrong
+  --quote Q       the user's own words, exactly
+  --gist G        one line for lists, if the first line of the text isn't it
+  --also WORDS    other words to find it by, with commas
+  --scope S       shared, project:NAME or session:NAME; shared if left out
+  --until TIME    when it ends, as a Unix time
+";
+
+/// An empty name begins a group.
+pub const COMMANDS: [Command; 40] = [
+    Command { name: "", takes: "", about: "Begin", options: "", more: "" },
+    Command { name: "setup", takes: "[PROGRAM]", about: "have a program use Moult; without a name, list them", options: "--check --undo --yes", more: "\
+It shows what it would change in the program's settings and asks before it
+writes. Everything else in them stays as it is.
+
+  --check   only say what is there and what is missing
+  --undo    take Moult out of the settings again; the notes stay
+  --yes     don't ask
+
+  moult setup claude
+  moult setup claude --check
+" },
+    Command { name: "init", takes: "", about: "make a store, if you want one without setup", options: "", more: "  moult init                       in the usual place
+  moult init --dir /home/sam/notes
+" },
+    Command { name: "status", takes: "", about: "what you said last, who was told, what needs you", options: "", more: "" },
+    Command { name: "", takes: "", about: "Write", options: "", more: "" },
+    Command { name: "remember", takes: "--kind KIND TEXT", about: "store a note", options: "KIND --kind --outside --to --open --covers", more: "\
+Kinds: fact, status, decision, pointer, log, promise, question, correction,
+summary, rule, permission.
+
+  --key KEY       a short name of the thing, like pr/mill/7: your next note with
+                  this key takes the place of this one
+  --outside FROM  others wrote the text: the URL or place it is from
+  --to NAME       whom a promise or a question is for
+  --open yes      any session may replace it
+  --covers IDS    the logs that a summary is of; they may be forgotten then
+
+  moult remember --kind fact \"The copper kettle is in the cedar cellar.\"
+  moult remember --kind fact --replaces 1 \"The kettle moved to the glass cabinet.\"
+
+" },
+    Command { name: "checked", takes: "ID|KEY ...", about: "you looked, and these still hold", options: "", more: "" },
+    Command { name: "close", takes: "ID", about: "a promise is kept, or a question answered", options: "", more: "" },
+    Command { name: "used", takes: "ID", about: "a permission for one action, which is done now", options: "", more: "" },
+    Command { name: "withdraw", takes: "ID", about: "your note was wrong, and nothing takes its place", options: "", more: "" },
+    Command { name: "", takes: "", about: "Read", options: "", more: "" },
+    Command { name: "search", takes: "QUERY", about: "the best matches", options: "--limit --archived --author --kind", more: "  --limit N       at most this many, 10 if left out
+  --kind K        only this kind
+  --author S      only this session's
+  --archived      among the forgotten ones, and only those
+
+It finds words, not meanings: try another word if one finds nothing.
+" },
+    Command { name: "list", takes: "", about: "the newest notes", options: "--limit --archived --author --kind --from", more: "  --limit, --kind, --author, --archived as for search
+  --from TEXT     those whose source has it, such as an imported file's name
+" },
+    Command { name: "get", takes: "ID", about: "one note, whole", options: "", more: "" },
+    Command { name: "now", takes: "[KEY]", about: "what is true now under a key, and all below it", options: "", more: "  moult now                every key
+  moult now pr/mill        pr/mill, pr/mill/7 and so on
+" },
+    Command { name: "", takes: "", about: "Yours, at a terminal: each asks you to type a code", options: "", more: "" },
+    Command { name: "rule", takes: "TEXT", about: "a standing instruction", options: "NOTE", more: "  --trigger WORDS  show the rule when these words are in a tool call
+
+Without a terminal it is stored as what a session says that you said.
+
+" },
+    Command { name: "allow", takes: "TEXT", about: "something you allow", options: "NOTE", more: "Without a terminal it is stored as what a session says that you said.\n\n" },
+    Command { name: "deny", takes: "TEXT", about: "something you forbid, or allowed once and take back", options: "NOTE", more: "Without a terminal it is stored as what a session says that you said.\n\n" },
+    Command { name: "confirm", takes: "ID", about: "make a note that a session took down your own", options: "", more: "" },
+    Command { name: "retire", takes: "ID", about: "end any note", options: "", more: "" },
+    Command { name: "restore", takes: "FOLDER", about: "put a backup or an export in the store's place", options: "", more: "\
+The store that was there is kept whole in a folder inside the new one.
+" },
+    Command { name: "", takes: "", about: "Tidy up", options: "", more: "" },
+    Command { name: "forget", takes: "", about: "what may go to the archive; with --apply it goes", options: "--apply --author", more: "\
+Only what is safe to forget is listed: old logs, and logs that a summary covers,
+never a rule or an open promise. Nothing is destroyed; `moult unarchive ID`
+brings a note back.
+
+  --apply         put them there
+  --author S      only this session's
+" },
+    Command { name: "archive", takes: "ID", about: "put one note away", options: "", more: "Without a terminal only one that may be forgotten by now.\n" },
+    Command { name: "unarchive", takes: "ID", about: "bring a note back from the archive", options: "", more: "" },
+    Command { name: "purge", takes: "ID", about: "destroy a note's text for good", options: "--text", more: "  --text T        only this piece of it; with - it is read from the input, so
+                  that it doesn't stay in your shell's history
+
+It goes from the store and its archive. Backups, exports and transcripts made
+before still have it.
+" },
+    Command { name: "", takes: "", about: "Files", options: "", more: "" },
+    Command { name: "import", takes: "FILES", about: "make notes of Markdown files, or of what is new there", options: "--author --under", more: "  --author S      whose notes they are
+  --under DIR     name the files from there
+" },
+    Command { name: "files", takes: "", about: "the imported files, and what waits for sign-off", options: "", more: "" },
+    Command { name: "sign", takes: "FILE", about: "its imported notes may be forgotten in time", options: "", more: "" },
+    Command { name: "export", takes: "FOLDER", about: "write every note as Markdown into a new folder", options: "", more: "" },
+    Command { name: "backup", takes: "FOLDER", about: "write a copy of the store into a new folder", options: "", more: "" },
+    Command { name: "", takes: "", about: "Look after it", options: "", more: "" },
+    Command { name: "doctor", takes: "", about: "is the store whole, and what to do if not", options: "--into", more: "  --into FOLDER   save what can be read of a damaged store there
+" },
+    Command { name: "check", takes: "", about: "read everything, and say what is there", options: "", more: "" },
+    Command { name: "selftest", takes: "", about: "check this program in a temporary folder", options: "", more: "" },
+    Command { name: "completions", takes: "bash|zsh|fish", about: "what your shell needs to complete commands", options: "", more: "  bash    moult completions bash > ~/.local/share/bash-completion/completions/moult
+  zsh     moult completions zsh > \"${fpath[1]}/_moult\"
+  fish    moult completions fish > ~/.config/fish/completions/moult.fish
+" },
+    Command { name: "mcp", takes: "", about: "serve the tools on standard input and output", options: "--as", more: "" },
+    Command { name: "hook", takes: "EVENT", about: "what a program's hooks print into a session", options: "--as", more: "EVENT is start, compact, prompt or tool. `moult setup` writes these calls.\n" },
+];
+
+const WHERE: &str = "\
+The store is the folder in --dir, or else in MOULT_DIR, or else
+~/.local/share/moult/store. The author of a note is MOULT_SESSION, or \"terminal\".
+";
+
+fn padded(out: &mut String, text: &str, width: usize) {
+    out.push_str(text);
+    for _ in text.len()..width.max(text.len().saturating_add(1)) {
+        out.push(' ');
+    }
+}
+
+fn line_of(out: &mut String, command: &Command) {
+    let mut call = String::from(command.name);
+    if !command.takes.is_empty() {
+        call.push_str(" ");
+        call.push_str(command.takes);
+    }
+    out.push_str("  ");
+    padded(out, call.as_str(), 28);
+    out.push_str(command.about);
+    out.push_str("\n");
+}
+
+/// For whoever types only `moult`.
+pub fn first() -> String {
+    let mut out = String::from("moult ");
+    out.push_str(VERSION);
+    out.push_str(": notes that agents share\n\n");
+    for name in ["setup", "remember", "search", "get", "status"].iter() {
+        if let Some(command) = find(name) {
+            line_of(&mut out, command);
+        }
+    }
+    out.push_str("\nmoult help lists all commands, moult help COMMAND explains one.\n");
+    out
+}
+
+pub fn all() -> String {
+    let mut out = String::from("moult: notes that agents share\n");
+    for command in COMMANDS.iter() {
+        if command.name.is_empty() {
+            out.push_str("\n");
+            out.push_str(command.about);
+            out.push_str("\n");
+        } else {
+            line_of(&mut out, command);
+        }
+    }
+    out.push_str("\nmoult help COMMAND explains one and shows its options.\n\n");
+    out.push_str(WHERE);
+    out
+}
+
+pub fn find(name: &str) -> Option<&'static Command> {
+    COMMANDS.iter().find(|command| command.name == name && !name.is_empty())
+}
+
+pub fn one(command: &Command) -> String {
+    let mut out = String::from("moult ");
+    out.push_str(command.name);
+    if !command.takes.is_empty() {
+        out.push_str(" ");
+        out.push_str(command.takes);
+    }
+    out.push_str("\n  ");
+    out.push_str(command.about);
+    out.push_str("\n");
+    if !command.more.is_empty() {
+        out.push_str("\n");
+        out.push_str(command.more);
+    }
+    if is_note(command) {
+        out.push_str(ABOUT_NOTE);
+    }
+    out.push_str("\n");
+    out.push_str(WHERE);
+    out
+}
+
+fn is_note(command: &Command) -> bool {
+    command.options.starts_with("NOTE") || command.options.starts_with("KIND")
+}
+
+/// What somebody may have meant who typed a command that isn't there.
+pub fn meant(name: &str) -> String {
+    let mut out = String::from(match name {
+        "update" | "edit" | "replace" | "change" => "to change a note, store a new one in its place: moult remember --kind KIND --replaces ID TEXT",
+        "add" | "new" | "store" | "save" | "note" | "write" => "to store a note: moult remember --kind KIND TEXT",
+        "show" | "cat" | "read" | "view" | "open" => "to read a note: moult get ID",
+        "find" | "grep" | "query" => "to find notes: moult search QUERY",
+        "ls" => "to see the newest notes: moult list",
+        "delete" | "rm" | "remove" => "a note that was wrong: moult withdraw ID. Out of the way: moult archive ID. Its text destroyed for good: moult purge ID",
+        "install" | "configure" | "config" => "to have a program use Moult: moult setup",
+        "undo" => "to take Moult out of a program: moult setup PROGRAM --undo. A note out of the archive: moult unarchive ID",
+        _ => "",
+    });
+    if out.is_empty() {
+        for command in COMMANDS.iter() {
+            if !command.name.is_empty() && name.len() < 32 && far(name, command.name) <= name.len() / 3 {
+                out.push_str(if out.is_empty() { "did you mean " } else { " or " });
+                out.push_str(command.name);
+            }
+        }
+        if !out.is_empty() {
+            out.push_str("?");
+        }
+    }
+    out
+}
+
+/// How many letters have to go, come or change to make one word the other.
+fn far(one: &str, two: &str) -> usize {
+    let (one, two) = (one.as_bytes(), two.as_bytes());
+    let mut row: Vec<usize> = (0..two.len().saturating_add(1)).collect();
+    for (i, a) in one.iter().enumerate() {
+        let mut left = i.saturating_add(1);
+        let mut next: Vec<usize> = vec![left];
+        for (j, b) in two.iter().enumerate() {
+            let above = row.get(j.saturating_add(1)).copied().unwrap_or(0);
+            let beside = row.get(j).copied().unwrap_or(0);
+            left = above.saturating_add(1).min(left.saturating_add(1)).min(beside.saturating_add(if a == b { 0 } else { 1 }));
+            next.push(left);
+        }
+        row = next;
+    }
+    row.last().copied().unwrap_or(0)
+}
+
+/// The words after a command, for a shell.
+fn options_of(command: &Command) -> String {
+    let mut out = String::from("--dir --help");
+    for word in command.options.split(' ') {
+        if word.starts_with("--") {
+            out.push_str(" ");
+            out.push_str(word);
+        }
+    }
+    if is_note(command) {
+        out.push_str(" ");
+        out.push_str(NOTE);
+    }
+    match command.name {
+        "setup" => out.push_str(" claude codex copilot gemini antigravity cursor hermes opencode any"),
+        "hook" => out.push_str(" start compact prompt tool"),
+        "completions" => out.push_str(" bash zsh fish"),
+        _ => {}
+    }
+    out
+}
+
+const KINDS: &str = "fact status decision pointer log promise question correction summary rule permission";
+
+/// The script that a shell reads, or `None` for a shell that isn't known.
+pub fn completions(shell: &str) -> Option<String> {
+    let mut names = String::new();
+    for command in COMMANDS.iter() {
+        if !command.name.is_empty() {
+            names.push_str(command.name);
+            names.push_str(" ");
+        }
+    }
+    names.push_str("help");
+    let mut out = String::new();
+    if shell == "fish" {
+        out.push_str("complete -c moult -f\n");
+        for command in COMMANDS.iter() {
+            if command.name.is_empty() {
+                continue;
+            }
+            out.push_str(format!("complete -c moult -n __fish_use_subcommand -a {} -d '{}'\n", command.name, command.about.replace("'", "\\'")).as_str());
+            for word in options_of(command).as_str().split(' ') {
+                match word.strip_prefix("--") {
+                    Some(long) => out.push_str(format!("complete -c moult -n '__fish_seen_subcommand_from {}' -l {}\n", command.name, long).as_str()),
+                    None => out.push_str(format!("complete -c moult -n '__fish_seen_subcommand_from {}' -a {}\n", command.name, word).as_str()),
+                }
+            }
+        }
+        out.push_str(format!("complete -c moult -l kind -x -a '{}'\n", KINDS).as_str());
+        for name in ["import", "export", "backup", "restore"].iter() {
+            out.push_str(format!("complete -c moult -n '__fish_seen_subcommand_from {}' -F\n", name).as_str());
+        }
+        return Some(out);
+    }
+    if shell != "bash" && shell != "zsh" {
+        return None;
+    }
+    // zsh can take what is written for bash.
+    if shell == "zsh" {
+        out.push_str("#compdef moult\nautoload -U +X bashcompinit && bashcompinit\n");
+    }
+    out.push_str("_moult() {\n    local now=\"${COMP_WORDS[COMP_CWORD]}\" before=\"${COMP_WORDS[COMP_CWORD-1]}\" words=\"\"\n");
+    out.push_str(format!("    if [ \"$COMP_CWORD\" -le 1 ]; then words=\"{}\"\n", names).as_str());
+    out.push_str(format!("    elif [ \"$before\" = --kind ]; then words=\"{}\"\n", KINDS).as_str());
+    out.push_str(format!("    elif [ \"${{COMP_WORDS[1]}}\" = help ]; then words=\"{}\"\n    else\n        case \"${{COMP_WORDS[1]}}\" in\n", names).as_str());
+    for command in COMMANDS.iter() {
+        if !command.name.is_empty() {
+            out.push_str(format!("            {}) words=\"{}\" ;;\n", command.name, options_of(command)).as_str());
+        }
+    }
+    out.push_str("        esac\n    fi\n    COMPREPLY=($(compgen -W \"$words\" -- \"$now\"))\n}\ncomplete -o default -F _moult moult\n");
+    Some(out)
+}

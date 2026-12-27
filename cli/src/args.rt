@@ -7,6 +7,9 @@ pub struct Args {
     pub rest: Vec<String>,
 }
 
+/// Options that are yes or no.
+const SWITCHES: [&str; 3] = ["--apply", "--archived", "--open"];
+
 #[total]
 fn about(what: &str, which: &str) -> String {
     let mut out = String::from(what);
@@ -15,15 +18,31 @@ fn about(what: &str, which: &str) -> String {
 }
 
 impl Args {
-    /// Takes `--name value` pairs, where `name` is one of `known`, and the
-    /// rest. After `--`, everything is the rest.
+    /// Takes `--name value` or `--name=value`, where `--name` is one of `known`,
+    /// and the rest. One that is yes or no means yes alone. After `--`,
+    /// everything is the rest.
     #[total]
     pub fn read(given: Vec<String>, known: &[&str]) -> Result<Args, String> {
         let mut out = Args { options: Vec::new(), rest: Vec::new() };
         let mut waiting: Option<String> = None;
         let mut only_rest = false;
         for argument in given {
-            match waiting.take() {
+            let mut argument = argument;
+            let mut takes = waiting.take();
+            if takes.as_ref().is_some_and(|name| SWITCHES.contains(&name.as_str())) && argument.as_str() != "yes" && argument.as_str() != "no" {
+                if let Some(name) = takes.take() {
+                    out.options.push((name, String::from("yes")));
+                }
+            }
+            let mut value: Option<String> = None;
+            if takes.is_none() && !only_rest && argument.as_str().starts_with("--") {
+                if let Some((name, given)) = argument.as_str().split_once('=') {
+                    let (name, given) = (String::from(name), String::from(given));
+                    value = Some(given);
+                    argument = name;
+                }
+            }
+            match takes {
                 Some(name) => out.options.push((name, argument)),
                 None => {
                     if only_rest || !argument.as_str().starts_with("--") {
@@ -35,12 +54,19 @@ impl Args {
                     } else if out.option(argument.as_str()).is_some() {
                         return Err(about("given twice: ", argument.as_str()));
                     } else {
-                        waiting = Some(argument);
+                        match value {
+                            Some(value) => out.options.push((argument, value)),
+                            None => waiting = Some(argument),
+                        }
                     }
                 }
             }
         }
         match waiting {
+            Some(name) if SWITCHES.contains(&name.as_str()) => {
+                out.options.push((name, String::from("yes")));
+                Ok(out)
+            }
             Some(name) => Err(about("no value after ", name.as_str())),
             None => Ok(out),
         }
