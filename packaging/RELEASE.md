@@ -1,0 +1,53 @@
+# Release Moult
+
+1. Set `V` to the version without the leading `v`. Check that the source and
+   the plugin manifests use that version. Keep both release executables from
+   that source. Build and test on the supported targets. On Linux, run
+   `tools/gate.sh "$LINUX_PROGRAM"` and the installer fixture below. Check the
+   Linux build on an x86-64-v3 CPU and update the installer if its CPU
+   requirement changes. On macOS 15
+   or later, run the arm64 program with `--version` and `selftest`, and verify its
+   ad-hoc signature with `codesign --verify --strict "$MAC_PROGRAM"`. See
+   [Building Moult](../docs/building.md).
+
+2. Pack and check the release locally. `LINUX_PROGRAM` and `MAC_PROGRAM` are the
+   paths to the real executables. This step needs Python 3 and gzip.
+
+   ```sh
+   out="out/$V"
+   tools/pack.sh --installer "$V" "$LINUX_PROGRAM" "$MAC_PROGRAM" "$out"
+   tests/install/run.sh "$LINUX_PROGRAM"
+   (cd "$out" && shasum -a 256 -c SHA256SUMS)
+   unzip -p "$out/moult-$V.mcpb" manifest.json > "$out/manifest.json"
+   mcpb validate "$out/manifest.json"
+   mcpb info "$out/moult-$V.mcpb"
+   ```
+
+   Validate the generated `server.json` against its [Registry schema](https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json).
+   On macOS, extract the archive and bundle and verify each extracted
+   executable with `codesign --verify --strict`. Install the bundle in a desktop
+   client and call a tool with a store created by `moult init`.
+
+3. **GitHub, as `papaonlegs`.** In `papaonlegs/moult`, create a draft release
+   for tag `v$V` at the tested source commit. Attach the two `.tar.gz` files,
+   `moult-$V.mcpb` and `SHA256SUMS`, then publish the release. Confirm the
+   public assets download and match the sums. Copy the generated `install.sh`
+   to the root of `main`, keep it executable, and commit and push it. Test the
+   public install command on each target. Once it works, point the README
+   install section at it.
+
+4. **Homebrew tap, as `papaonlegs`.** Create `papaonlegs/homebrew-tap` if
+   needed. In that checkout copy `$out/moult.rb` to `Formula/moult.rb`. With
+   the tap added, run `brew trust --formula papaonlegs/tap/moult` and
+   `brew audit --strict papaonlegs/tap/moult`,
+   `brew style Formula/moult.rb`, `brew install papaonlegs/tap/moult`, and
+   `brew test papaonlegs/tap/moult`. Commit and push the formula after the
+   checks pass.
+
+5. **MCP Registry, as `papaonlegs`.** Once the bundle URL is public, run
+   `mcp-publisher login github` and `mcp-publisher publish "$out/server.json"`.
+   Verify that the Registry lists `io.github.papaonlegs/moult` at `$V`.
+   A GitHub Actions job in the owner's repository can publish without a
+   personal login or PAT. Give the job `id-token: write` and run
+   `mcp-publisher login github-oidc` followed by the same publish command.
+   [Publisher CLI reference](https://github.com/modelcontextprotocol/registry/blob/main/docs/reference/cli/commands.md)
