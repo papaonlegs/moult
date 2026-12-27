@@ -2,7 +2,7 @@
 //! the rest stays byte for byte.
 
 use mcp_core::{Json, read};
-use moult_setup::programs::{Call, Homes, PROGRAMS, any, applied, count, difference, plan, taken_out};
+use moult_setup::programs::{Call, Homes, PROGRAMS, any, applied, count, difference, left, plan, strays, taken_out};
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, project_name, session_name, usual_store};
 use moult_setup::jsonc::{is_object, items_at, push, remove, remove_items, set, value_at};
@@ -124,6 +124,10 @@ fn programs(t: &mut Tally) {
         return;
     };
     for want in claude.files.iter() {
+        let shared = "{\"hooks\": {\"SessionStart\": [{\"hooks\": [{\"command\": \"/bin/moult hook start --as claude\"}, {\"command\": \"bell\"}]}]}}";
+        let kept = taken_out(shared, want);
+        t.check(has(kept.as_str(), "bell") && left(kept.as_str(), "claude") == 1, "a command of the user's in the same group isn't taken out with it, and what stays is counted");
+        t.check(strays("{\"command\": \"moult hook start\"}, {\"command\": \"/bin/moult hook start --as claude\"}", "claude") == 1, "a hook that was written by hand is counted");
         t.check(applied("{\"hooks\": [1]}", want).is_err() && applied("{broken", want).is_err(), "and JSON that isn't as it should be");
     }
 }

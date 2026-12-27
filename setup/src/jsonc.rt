@@ -389,13 +389,19 @@ pub fn remove(text: &str, path: &[&str]) -> String {
     out
 }
 
+/// Whether an item is the one with this word, and holds no command besides: a
+/// person may have put one of their own in the same group.
+pub fn is_own(item: &str, word: &str) -> bool {
+    item.contains(word) && item.split("\"command\"").count() <= 3 && item.split(word).count() == 2
+}
+
 /// The text without the entries of the list under these names that have a word
 /// in them, and without the list if nothing is left in it.
 pub fn remove_items(text: &str, path: &[&str], word: &str) -> String {
     let mut out = String::from(text);
     for _ in 0..text.len() {
         let items = items_at(out.as_str(), path);
-        let Some(which) = items.iter().position(|item| item.contains(word)) else {
+        let Some(which) = items.iter().position(|item| is_own(item.as_str(), word)) else {
             return out;
         };
         if items.len() == 1 {

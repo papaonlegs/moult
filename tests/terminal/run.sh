@@ -23,6 +23,7 @@ on_a_mac() { # right|wrong|nothing, command
         expect {
             -re {Type ([0-9]+) to agree:} {
                 append all $expect_out(buffer)
+                if {[info exists env(MEANWHILE)]} { exec bash -c $env(MEANWHILE) }
                 switch $env(HOW) { right { send "$expect_out(1,string)\r" } wrong { send "0000\r" } nothing { send "\r" } }
                 exp_continue
             }
@@ -42,6 +43,7 @@ at_terminal() { # right|wrong|nothing|after-cut, command...
     exec 9>"$in"
     for _ in $(seq 100); do grep -q "to agree:" "$out" && break; kill -0 $job 2>/dev/null || break; sleep 0.05; done
     local code; code=$(grep -o 'Type [0-9]*' "$out" | tail -1 | cut -d' ' -f2)
+    [ -z "${MEANWHILE:-}" ] || bash -c "$MEANWHILE"
     # A command that asked for nothing has ended, and nobody reads what is typed.
     kill -0 $job 2>/dev/null && case $how in
         right) echo "$code" >&9 ;;
@@ -150,6 +152,15 @@ at_terminal right "$moult" rule "--trigger" "\"git push\"" "\"Ask before a push.
 check "and who wasn't told the latest" says "quiet-heron: NO" "$moult" status
 check "the next prompt tells it" says "Ask before a push." "$moult" hook prompt
 check "a rule with a trigger comes before a call that fits" bash -c "echo '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git push\"}}' | '$moult' hook tool | grep -q 'Ask before a push'"
+# Setting a program up, for a home folder of its own.
+export HOME=$dir/home; mkdir -p "$HOME/.cursor"; echo '{"mine": 1}' >"$HOME/.cursor/mcp.json"
+at_terminal wrong "$moult" setup cursor
+check "a wrong code changes no settings" grep -qx '{"mine": 1}' "$HOME/.cursor/mcp.json"
+check "but shows what would come" grep -q '^+ .*mcpServers' "$dir/out"
+MEANWHILE="echo '{\"mine\": 2}' >'$HOME/.cursor/mcp.json'" at_terminal right "$moult" setup cursor
+check "settings that change while it asks are left as they are" grep -qx '{"mine": 2}' "$HOME/.cursor/mcp.json"
+at_terminal right "$moult" setup cursor
+check "the right code sets it up" "$moult" setup cursor --check
 "$moult" export "$dir/page" >/dev/null
 check "an export holds every note" grep -rqF "The car is in the shed." "$dir/page"
 check "a session can't put a store in place of another" says "needs you at a terminal" "$moult" restore "$dir/page"

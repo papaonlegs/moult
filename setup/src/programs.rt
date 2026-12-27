@@ -397,6 +397,32 @@ pub fn taken_out(text: &str, want: &Want) -> String {
     out
 }
 
+/// Hooks of Moult's in the text that would speak beside those of this program,
+/// or stay when it is taken out: written by hand, or in one group with others.
+pub fn strays(text: &str, name: &str) -> usize {
+    let mut own = String::from(" --as ");
+    own.push_str(name);
+    let mut out = 0usize;
+    for which in ["start", "prompt", "compact", "tool"].iter() {
+        let mut call = String::from("moult hook ");
+        call.push_str(which);
+        // The first part is what stands before the first call.
+        for rest in text.split(call.as_str()).skip(1) {
+            if !rest.starts_with(own.as_str()) {
+                out = out.saturating_add(1);
+            }
+        }
+    }
+    out
+}
+
+/// Hooks of this program that are still in the text.
+pub fn left(text: &str, name: &str) -> usize {
+    let mut own = String::from(" --as ");
+    own.push_str(name);
+    text.lines().filter(|line| line.contains("hook ") && line.contains(own.as_str())).count()
+}
+
 /// The lines that change from one text to the other, with what is taken out
 /// after `-` and what comes in after `+`. Only those: the rest of a settings file
 /// can hold what nobody wants on a screen.
