@@ -1,0 +1,2 @@
+-- Every loop here goes over something that ends, and the default tactic sees that.
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

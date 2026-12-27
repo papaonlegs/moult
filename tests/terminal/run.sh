@@ -3,7 +3,8 @@
 #
 #   tests/terminal/run.sh ./moult
 #
-# It needs bash and `script`, which gives a command a terminal of its own.
+# It needs bash and `script` (on macOS `expect`), which gives a command a
+# terminal of its own.
 set -u
 moult=$(realpath "${1:?which program?}")
 dir=$(mktemp -d) || exit 2
@@ -14,9 +15,27 @@ check() { # label, command...
     local label=$1; shift
     if "$@" >/dev/null 2>&1; then passed=$((passed + 1)); echo "ok   $label"; else failed=$((failed + 1)); echo "FAIL $label"; fi
 }
+# The same with `expect`: the `script` of macOS wants a terminal itself.
+on_a_mac() { # right|wrong|nothing, command
+    HOW=$1 COMMAND=$2 expect -c '
+        log_user 0; set timeout 10; set all ""
+        spawn -noecho bash -c $env(COMMAND)
+        expect {
+            -re {Type ([0-9]+) to agree:} {
+                append all $expect_out(buffer)
+                switch $env(HOW) { right { send "$expect_out(1,string)\r" } wrong { send "0000\r" } nothing { send "\r" } }
+                exp_continue
+            }
+            eof { append all $expect_out(buffer) }
+            timeout { exit 99 }
+        }
+        puts -nonewline $all
+        exit [lindex [wait] 3]' >"$dir/out" 2>&1
+}
 # Runs a command in a terminal and types what `answer` makes of the code shown.
 at_terminal() { # right|wrong|nothing, command...
     local how=$1; shift
+    if [ "$(uname)" = Darwin ]; then on_a_mac "$how" "$*"; return; fi
     local in=$dir/in out=$dir/out; rm -f "$in" "$out"; mkfifo "$in"; : >"$out"
     script -qec "$*" /dev/null <"$in" >"$out" 2>&1 &
     local job=$!
@@ -129,8 +148,8 @@ check "and waits for a sign-off" says "1 waiting" "$moult" files
 check "a refusal that a session reports has the user's words" says "as quoted: no boats, please" "$moult" get "$("$moult" search "boats night" | grep -o '^#[0-9]*' | head -1 | tr -d '#')"
 check "doctor finds a whole store" says "The store is whole" "$moult" doctor
 # Hooks whose settings are incomplete must not stop a session's prompts and calls.
-silent() { env -u MOULT_DIR "$moult" hook "$1" </dev/null; }
-check "a hook that isn't told which store says so and doesn't fail" bash -c "env -u MOULT_DIR '$moult' hook prompt | grep -q MOULT_DIR"
+silent() { env -u MOULT_DIR -u HOME -u XDG_DATA_HOME "$moult" hook "$1" </dev/null; }
+check "a hook that isn't told which store says so and doesn't fail" bash -c "env -u MOULT_DIR -u HOME -u XDG_DATA_HOME '$moult' hook prompt | grep -q MOULT_DIR"
 check "a hook with a wrong name says so where the session reads it, and doesn't fail" bash -c "'$moult' hook begin | grep -q 'SET UP WRONGLY'"
 check "and so does one with a wrong option" bash -c "'$moult' hook start --quick | grep -q 'SET UP WRONGLY'"
 check "arguments that are no text never end with the code that stops a prompt" bash -c "'$moult' hook \$'\\xff'; [ \$? != 2 ]"

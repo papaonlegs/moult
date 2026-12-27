@@ -143,6 +143,13 @@ pub fn is_expired(body: &Option<Body>, now: u64) -> bool
     }
 }
 
+/// Whether this is a permission whose time is over, and not the user's own
+/// record: it allows nothing any more, so nobody has to be told of it. A refusal
+/// is never spent.
+pub fn is_spent(note: &Note, now: u64) -> bool {
+    note.head.kind == Kind::Permission && !note.head.trust.is_user() && is_expired(&note.body, now) && !is_denied(&note.body)
+}
+
 fn is_denied(body: &Option<Body>) -> bool {
     match body {
         Some(body) => body.denies,

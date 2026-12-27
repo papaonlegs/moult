@@ -1,0 +1,72 @@
+//! A block of tables at the end of a TOML text, between two comments, and out
+//! again. Tables may stand at the end of any TOML file, so nothing else of it has
+//! to be understood. Pure.
+
+const FROM: &str = "# moult setup: from here";
+const TO: &str = "# moult setup: to here";
+
+/// Where the block starts and ends, with its two comments.
+fn place(text: &str) -> Option<(usize, usize)> {
+    let from = text.find(FROM)?;
+    let after = text.get(from..)?;
+    let to = after.find(TO)?;
+    let mut end = from.saturating_add(to).saturating_add(TO.len());
+    if text.as_bytes().get(end).copied() == Some(b'\n') {
+        end = end.saturating_add(1);
+    }
+    Some((from, end))
+}
+
+/// What stands between the two comments.
+pub fn block(text: &str) -> Option<String> {
+    let (from, to) = place(text)?;
+    let whole = text.get(from..to)?.trim_end().strip_prefix(FROM)?.strip_suffix(TO)?;
+    Some(String::from(whole.trim()))
+}
+
+pub fn remove(text: &str) -> String {
+    match place(text) {
+        Some((from, to)) => {
+            let mut out = String::from(text.get(..from).unwrap_or("").trim_end_matches('\n'));
+            if !out.is_empty() {
+                out.push_str("\n");
+            }
+            let rest = text.get(to..).unwrap_or("");
+            out.push_str(rest);
+            out
+        }
+        None => String::from(text),
+    }
+}
+
+pub fn add(text: &str, block: &str) -> String {
+    let mut out = remove(text);
+    if !out.is_empty() {
+        if !out.ends_with("\n") {
+            out.push_str("\n");
+        }
+        out.push_str("\n");
+    }
+    out.push_str(FROM);
+    out.push_str("\n");
+    out.push_str(block);
+    out.push_str("\n");
+    out.push_str(TO);
+    out.push_str("\n");
+    out
+}
+
+/// A text as a TOML string.
+pub fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            _ if c < ' ' || c == '\u{7f}' => out.push('?'),
+            _ => out.push(c),
+        }
+    }
+    out.push_str("\"");
+    out
+}

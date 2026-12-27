@@ -1,0 +1,51 @@
+//! What a hook prints, in the form in which each program passes it on to its
+//! model. Pure.
+
+/// A text as a JSON string.
+pub fn json_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ if c < ' ' => out.push_str(format!("\\u{:04x}", c as u32).as_str()),
+            _ => out.push(c),
+        }
+    }
+    out.push_str("\"");
+    out
+}
+
+/// The text of a hook for this program. Claude Code and Codex take it as it is;
+/// the others want JSON, each its own. Nothing to say stays nothing, and what is
+/// printed before a tool call has its form already.
+pub fn spoken(program: &str, which: &str, text: &str) -> String {
+    if text.is_empty() || which == "tool" {
+        return String::from(text);
+    }
+    let (front, back) = match program {
+        "copilot" => ("{\"additionalContext\": ", "}"),
+        "cursor" => ("{\"additional_context\": ", "}"),
+        "hermes" => ("{\"context\": ", "}"),
+        "antigravity" => ("{\"injectSteps\": [{\"systemMessage\": {\"systemMessage\": ", "}}]}"),
+        "gemini" if which == "prompt" => ("{\"hookSpecificOutput\": {\"hookEventName\": \"BeforeAgent\", \"additionalContext\": ", "}}"),
+        "gemini" => ("{\"hookSpecificOutput\": {\"hookEventName\": \"SessionStart\", \"additionalContext\": ", "}}"),
+        _ => return String::from(text),
+    };
+    let mut out = String::from(front);
+    out.push_str(json_string(text).as_str());
+    out.push_str(back);
+    out.push_str("\n");
+    out
+}
+
+/// Whether the prompt that a hook is told of is the first of its session. Only
+/// Hermes says so, and its start hook can't pass anything on, so the first
+/// prompt gets what the start would have.
+pub fn is_first(program: &str, input: &str) -> bool {
+    // Inside a string these quotes would have a backslash before them.
+    program == "hermes" && (input.contains("\"is_first_turn\": true") || input.contains("\"is_first_turn\":true"))
+}

@@ -1,0 +1,169 @@
+//! Adds a named entry below a name at the top of a YAML text, and takes it out
+//! again, line by line. It knows only that much of YAML: names at the top in
+//! block style. Anything else is refused, not guessed at. Pure.
+
+fn spaces(line: &str) -> usize {
+    line.len().saturating_sub(line.trim_start_matches(' ').len())
+}
+
+/// A line that says nothing: blank, or a comment.
+fn is_quiet(line: &str) -> bool {
+    let text = line.trim();
+    text.is_empty() || text.starts_with("#")
+}
+
+/// Whether a line is this name with nothing after it on the line.
+fn opens(line: &str, name: &str) -> bool {
+    match line.trim_start_matches(' ').strip_prefix(name) {
+        Some(rest) => match rest.strip_prefix(":") {
+            Some(rest) => is_quiet(rest),
+            None => false,
+        },
+        None => false,
+    }
+}
+
+/// Whether a line is this name, with or without something after it.
+fn names(line: &str, name: &str) -> bool {
+    match line.trim_start_matches(' ').strip_prefix(name) {
+        Some(rest) => rest.starts_with(":"),
+        None => false,
+    }
+}
+
+fn joined(lines: &[&str]) -> String {
+    let mut out = String::new();
+    for line in lines {
+        out.push_str(line);
+    }
+    out
+}
+
+fn cut(text: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for line in text.split_inclusive('\n') {
+        out.push(line);
+    }
+    out
+}
+
+/// The lines below the one at `at` that belong to it: up to the next that says
+/// something and stands no further in.
+fn below(lines: &[&str], at: usize) -> usize {
+    let own = lines.get(at).map_or(0, |line| spaces(line));
+    let mut end = at.saturating_add(1);
+    for i in at.saturating_add(1)..lines.len() {
+        let line = lines.get(i).copied().unwrap_or("");
+        if !is_quiet(line) {
+            if spaces(line) <= own {
+                return end;
+            }
+            end = i.saturating_add(1);
+        }
+    }
+    end
+}
+
+/// Where the name at the top stands, and where the entry below it does.
+fn places(lines: &[&str], top: &str, name: &str) -> (Option<usize>, Option<usize>) {
+    let mut found: Option<usize> = None;
+    for (at, line) in lines.iter().enumerate() {
+        if spaces(line) == 0 && !is_quiet(line) && names(line, top) {
+            found = Some(at);
+        }
+    }
+    let Some(at) = found else {
+        return (None, None);
+    };
+    let end = below(lines, at);
+    let mut inner: Option<usize> = None;
+    for i in at.saturating_add(1)..end {
+        let line = lines.get(i).copied().unwrap_or("");
+        if !is_quiet(line) {
+            let inside = *inner.get_or_insert(spaces(line));
+            if spaces(line) == inside && names(line, name) {
+                return (found, Some(i));
+            }
+        }
+    }
+    (found, None)
+}
+
+/// The entry below a name, with its own line, or nothing.
+pub fn entry(text: &str, top: &str, name: &str) -> Option<String> {
+    let lines = cut(text);
+    let at = places(lines.as_slice(), top, name).1?;
+    lines.get(at..below(lines.as_slice(), at)).map(joined)
+}
+
+/// The text with an entry below a name at the top. `block` is the entry with no
+/// spaces before its first line. `None` if that name isn't in block style, or if
+/// the entry is there already.
+pub fn add(text: &str, top: &str, name: &str, block: &str) -> Option<String> {
+    let lines = cut(text);
+    let (outer, inner) = places(lines.as_slice(), top, name);
+    if inner.is_some() || text.contains("\t") && text.lines().any(|line| line.starts_with("\t")) {
+        return None;
+    }
+    let mut out = String::new();
+    let (front, inside, back) = match outer {
+        None => {
+            out.push_str(text);
+            if !text.is_empty() && !text.ends_with("\n") {
+                out.push_str("\n");
+            }
+            out.push_str(top);
+            out.push_str(":\n");
+            (String::new(), 2usize, String::new())
+        }
+        Some(at) => {
+            if !opens(lines.get(at).copied()?, top) {
+                return None;
+            }
+            let mut inside = 2usize;
+            for i in at.saturating_add(1)..below(lines.as_slice(), at) {
+                let line = lines.get(i).copied()?;
+                if !is_quiet(line) {
+                    inside = spaces(line);
+                    break;
+                }
+            }
+            let mut front = joined(lines.get(..at.saturating_add(1))?);
+            if !front.ends_with("\n") {
+                front.push_str("\n");
+            }
+            (front, inside, joined(lines.get(at.saturating_add(1)..)?))
+        }
+    };
+    out.push_str(front.as_str());
+    for line in block.lines() {
+        for _ in 0..inside {
+            out.push(' ');
+        }
+        out.push_str(line);
+        out.push_str("\n");
+    }
+    out.push_str(back.as_str());
+    Some(out)
+}
+
+/// The text without the entry, and without the name at the top if nothing is
+/// left below it.
+pub fn remove(text: &str, top: &str, name: &str) -> String {
+    let lines = cut(text);
+    let (Some(outer), Some(at)) = places(lines.as_slice(), top, name) else {
+        return String::from(text);
+    };
+    let end = below(lines.as_slice(), at);
+    let mut out: Vec<&str> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if i < at || i >= end {
+            out.push(line);
+        }
+    }
+    let left = below(out.as_slice(), outer);
+    if left == outer.saturating_add(1) && outer < out.len() {
+        out.remove(outer);
+    }
+    joined(out.as_slice())
+}

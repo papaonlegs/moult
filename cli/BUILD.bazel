@@ -7,6 +7,7 @@ rattle_binary(
     deps = [
         "//core:moult_core",
         "//mcp:moult_mcp",
+        "//setup:moult_setup",
         "//store:moult_store",
         "@rattle//library/std",
     ],

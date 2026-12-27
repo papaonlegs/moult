@@ -1,0 +1,15 @@
+//! How each program that runs agents is told of Moult: which files it reads,
+//! and what has to stand in them. Pure: it is given the text of a file and
+//! gives back the text that should be there, and leaves the rest of it alone.
+//!
+//! No function here does IO, and every one is `#[total]`.
+
+#![targets("x86_64-linux")]
+#![total]
+
+pub mod jsonc;
+pub mod programs;
+pub mod spoken;
+pub mod toml;
+pub mod who;
+pub mod yaml;

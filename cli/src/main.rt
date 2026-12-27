@@ -5,6 +5,7 @@
 mod args;
 mod sample;
 mod selftest;
+mod setup;
 mod terminal;
 
 use std::io::{self, Read, Write};
@@ -15,11 +16,16 @@ use moult_core::{Body, Draft, Kind, Line, Note, Trust, USER, age, board, full, l
 use moult_store::{
     Act, Ask, Brought, Error, Notes, Told, all_seen, hook_compact, hook_prompt, hook_start, hook_tool, busy, now, read_rules, was_told,
 };
+use moult_setup::spoken::{is_first, spoken};
+use moult_setup::who::{above, project_name, session_name, under, usual_store};
 use sample::Dice;
 use terminal::{Consent, ask};
 
 const USAGE: &str = "moult: notes that agents share
 
+  moult setup [NAME]               have a program use Moult: claude, codex, copilot,
+                                   gemini, cursor, hermes and more; shows the
+                                   changes and asks; --check, --undo
   moult init                       make a store
   moult remember --kind K TEXT     store a note
   moult search QUERY               list the best matches; --limit N, 10 if left out;
@@ -33,6 +39,7 @@ const USAGE: &str = "moult: notes that agents share
                                    pr/mill/7, and all below it; not a search
   moult checked ID|KEY ...         you looked, and these still hold
   moult close ID                   a promise is kept, or a question answered
+  moult used ID                    a permission for one action, which is done now
   moult withdraw ID                a note was wrong, and nothing takes its place
   moult forget                     list what may go to the archive; --apply yes
                                    puts it there; --author S for one session's
@@ -85,7 +92,8 @@ is of; they may be forgotten then, and no others for it), and for a status, fact
 thing, by which a newer note takes this one's place. The user's own rules take
 --trigger: words that have to be in a tool call for the rule to be shown then.
 
-The store is the folder in --dir, or else in MOULT_DIR. The author of a note is
+The store is the folder in --dir, or else in MOULT_DIR, or else
+~/.local/share/moult/store. The author of a note is
 MOULT_SESSION, or \"terminal\" if that isn't set. The kinds: rule, permission,
 promise, question, correction, decision, fact, pointer, status, log, summary.
 ";
@@ -136,8 +144,53 @@ fn variable(name: &str) -> Option<String> {
 fn folder(args: &Args) -> Result<String, Stop> {
     match args.option("--dir") {
         Some(dir) => Ok(String::from(dir)),
-        None => variable("MOULT_DIR").ok_or(usage("say which store: --dir FOLDER, or set MOULT_DIR")),
+        None => match variable("MOULT_DIR") {
+            Some(dir) => Ok(dir),
+            None => usual_store(variable("XDG_DATA_HOME").as_deref(), variable("HOME").as_deref()).ok_or(usage("say which store: --dir FOLDER, or set MOULT_DIR")),
+        },
     }
+}
+
+/// The folder of the project that this runs in: the nearest one with a `.git`
+/// from here up, or else the folder itself.
+#[unconfined]
+fn project_folder() -> Option<String> {
+    // Claude Code says where its session began; a hook may run further down.
+    let start = match variable("CLAUDE_PROJECT_DIR") {
+        Some(dir) => dir,
+        None => String::from(std::env::current_dir().ok()?.to_str()?),
+    };
+    let mut at = String::from(start.as_str());
+    for _ in 0..64 {
+        if std::fs::exists(under(at.as_str(), ".git").as_str()).unwrap_or(false) {
+            return Some(at);
+        }
+        match above(at.as_str()) {
+            Some(next) if next != at.as_str() => at = String::from(next),
+            _ => return Some(start),
+        }
+    }
+    Some(start)
+}
+
+/// Who writes, and for which project: as the environment says, or, of a program
+/// that was set up with `--as`, by its name and the folder it works in.
+#[unconfined]
+fn who_is(args: &Args) -> (Option<String>, Option<String>) {
+    let mut session = variable("MOULT_SESSION");
+    let mut project = variable("MOULT_PROJECT");
+    match args.option("--as") {
+        Some(program) => {
+            if project.is_none() {
+                project = project_folder().map(|folder| project_name(folder.as_str(), variable("HOME").unwrap_or(String::new()).as_str()));
+            }
+            if session.is_none() {
+                session = project.as_ref().map(|name| session_name(program, name.as_str()));
+            }
+        }
+        None => {}
+    }
+    (session, project)
 }
 
 #[unconfined]
@@ -169,7 +222,12 @@ fn init(given: Vec<String>) -> Result<(), Stop> {
     if !args.rest.is_empty() {
         return Err(usage("init takes only --dir"));
     }
-    Notes::create(folder(&args)?.as_str()).map_err(failed)?;
+    let dir = folder(&args)?;
+    Notes::create(dir.as_str()).map_err(failed)?;
+    let mut out = String::from("a new store in ");
+    out.push_str(dir.as_str());
+    out.push_str("\nNext: moult remember --kind fact \"The copper kettle is in the cedar cellar.\"\nOr have your agents use it: moult setup\n");
+    say(out.as_str());
     Ok(())
 }
 
@@ -362,6 +420,16 @@ fn one_id(args: &Args) -> Result<u64, Stop> {
         Some(id) => Ok(id),
         None => Err(usage("this takes one id")),
     }
+}
+
+/// Ends a permission for one action that this session wrote down.
+#[unconfined]
+fn used(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let id = one_id(&args)?;
+    open(&args)?.used(session().as_str(), id, now()).map_err(failed)?;
+    say_done(id, " is used up");
+    Ok(())
 }
 
 /// Makes a note that a session took down the user's own, word for word.
@@ -826,7 +894,7 @@ const MISCALLED: &str = "MOULT: THIS HOOK IS SET UP WRONGLY, so you have not bee
 /// with exit code 2 Claude Code would even stop the prompt or the call.
 #[unconfined]
 fn hook(given: Vec<String>) -> Result<(), Stop> {
-    let Ok(args) = Args::read(given, &["--dir"]) else {
+    let Ok(args) = Args::read(given, &["--dir", "--as"]) else {
         say(MISCALLED);
         return Ok(());
     };
@@ -837,11 +905,19 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
         }
         return Ok(());
     };
-    let session = variable("MOULT_SESSION").unwrap_or(String::new());
-    let project = variable("MOULT_PROJECT").unwrap_or(String::new());
+    let (session, project) = who_is(&args);
+    let session = session.unwrap_or(String::new());
+    let project = project.unwrap_or(String::new());
     let (dir, session, project) = (dir.as_str(), session.as_str(), project.as_str());
+    let program = args.option("--as").unwrap_or("");
+    let which = args.only().unwrap_or("");
     let out = match args.only() {
         Some("start") => hook_start(dir, session, project, now()),
+        Some("prompt") if program == "hermes" => {
+            let mut input = String::new();
+            let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input);
+            if is_first(program, input.as_str()) { hook_start(dir, session, project, now()) } else { hook_prompt(dir, session, project, now()) }
+        }
         Some("compact") => hook_compact(dir, session, project),
         Some("prompt") => hook_prompt(dir, session, project, now()),
         Some("tool") => {
@@ -856,7 +932,7 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
             return Ok(());
         }
     };
-    say(out.as_str());
+    say(spoken(program, which, out.as_str()).as_str());
     Ok(())
 }
 
@@ -1193,8 +1269,9 @@ fn backup(given: Vec<String>) -> Result<(), Stop> {
 
 #[unconfined]
 fn mcp(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
-    if moult_mcp::serve(folder(&args)?.as_str(), variable("MOULT_SESSION"), variable("MOULT_PROJECT")) {
+    let args = Args::read(given, &["--dir", "--as"]).map_err(Stop::Usage)?;
+    let (session, project) = who_is(&args);
+    if moult_mcp::serve(folder(&args)?.as_str(), session, project) {
         Ok(())
     } else {
         Err(Stop::Failed(String::from("the other end stopped listening")))
@@ -1256,6 +1333,7 @@ fn run() -> Result<(), Stop> {
     }
     match command.as_str() {
         "init" => init(rest),
+        "setup" => setup::setup(rest),
         "remember" => remember(rest),
         "search" => search(rest),
         "list" => list(rest),
@@ -1263,6 +1341,7 @@ fn run() -> Result<(), Stop> {
         "now" => state(rest),
         "checked" => checked(rest),
         "close" => change(rest, Act::Close),
+        "used" => used(rest),
         "withdraw" => change(rest, Act::Withdraw),
         "rule" => decree(rest, Kind::Rule, false, "Moult will keep this as your rule, for every session:"),
         "allow" => decree(rest, Kind::Permission, false, "Moult will keep this as something you allow:"),
@@ -1308,7 +1387,7 @@ fn given_folder() -> String {
         }
         next = argument.as_str() == "--dir";
     }
-    variable("MOULT_DIR").unwrap_or(String::new())
+    variable("MOULT_DIR").or(usual_store(variable("XDG_DATA_HOME").as_deref(), variable("HOME").as_deref())).unwrap_or(String::new())
 }
 
 #[unconfined]

@@ -109,6 +109,11 @@ nobody signed off. `moult purge` is the other thing: it destroys a text, in
 the store and its archive, for passwords and private data, and names the other
 files in the store's folder that still hold it.
 
+**A permission for one action** ends when the action is done: `moult used ID`, or
+`moult_update` with `used`. Only the session that wrote it down can do that, and
+never with one that you typed yourself or confirmed, nor with a refusal. It is then
+kept as used up, with your words, and no hook or briefing brings it back.
+
 **Six tools** for sessions: `moult_context` (a briefing within a budget),
 `moult_search`, `moult_get`, `moult_remember`, `moult_update`, `moult_forget`.
 Stored text is shown between fences that it can't close, as data.

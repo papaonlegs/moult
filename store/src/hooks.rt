@@ -4,7 +4,7 @@
 
 use std::fs;
 
-use moult_core::show::{decimal, is_expired};
+use moult_core::show::{decimal, is_expired, is_spent};
 use moult_core::{
     HOOK_BUDGET, HOOK_CAP, Label, Line, Note, call_text, encode_body, fires, full, hook, is_ahead, is_name, last_look as latest_look, line, news,
     open_items, safe, shown_at_start, shown_in_news, tool_answer, users_ids,
@@ -129,12 +129,14 @@ pub fn hook_start(dir: &str, session: &str, project: &str, now: u64) -> String {
     };
     let scopes = scopes_of(session, project);
     let mut out = String::from(if rules.damaged { DAMAGED } else if rules.behind { BEHIND } else { "" });
-    out.push_str(hook(rules.notes.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET).as_str());
+    let mut open = rules.notes.clone();
+    open.retain(|note| !is_spent(note, now));
+    out.push_str(hook(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET).as_str());
     if !session.is_empty() {
         mark_warned(dir, session, rules.damaged);
     }
     if !rules.damaged {
-        let shown = shown_at_start(rules.notes.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET);
+        let shown = shown_at_start(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET);
         mark(dir, session, project, now, said_now(rules.notes.as_slice(), scopes.as_slice()), shown.as_slice(), &[]);
         let status = status_part(&rules, session, now);
         if out.len().saturating_add(status.len()) <= HOOK_CAP {

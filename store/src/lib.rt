@@ -91,6 +91,8 @@ pub enum Error {
     /// The writer may not do this.
     Denied(Why),
     NoSuchNote(u64),
+    /// It can't be marked as used.
+    NotToUse(u64),
     /// What is stored under this id isn't a record.
     Damaged(u64),
     /// The archive's file for this month can't be read.
@@ -142,6 +144,7 @@ impl Error {
             Error::Refused(why) => String::from(why.message()),
             Error::Denied(why) => denial(*why),
             Error::NoSuchNote(id) => with_number("there is no note #", *id),
+            Error::NotToUse(id) => with_number("only a permission that still allows something can be used up, and this isn't one: #", *id),
             Error::Damaged(id) => with_number("the store holds something that isn't a note at #", *id),
             Error::DamagedArchive(month) => with_number("the archive's file is damaged for the month ", *month),
             Error::Clock => {
@@ -2238,6 +2241,33 @@ impl Notes {
             }
         }
         Ok(out)
+    }
+
+    /// Marks a permission for a single action as used: a new one with its words,
+    /// whose time is over at once, takes its place. So it follows the same rules
+    /// as any other replacement: only its author may, and never where the user
+    /// wrote it. A refusal can't be used up.
+    #[unconfined]
+    pub fn used(&mut self, author: &str, id: u64, now: u64) -> Result<Saved, Error> {
+        let Some(old) = self.get(id)? else {
+            return Err(Error::NoSuchNote(id));
+        };
+        let Some(was) = &old.body else {
+            return Err(Error::NotToUse(id));
+        };
+        if old.head.kind != Kind::Permission || was.denies || is_expired(&old.body, now) {
+            return Err(Error::NotToUse(id));
+        }
+        let mut text = String::from("Used up: ");
+        text.push_str(was.gist.as_str());
+        let mut body = Body::new(text.as_str());
+        body.quote = was.quote.clone();
+        body.source = was.source.clone();
+        body.until = now;
+        body.replaces.push(id);
+        let mut draft = Draft::new(Kind::Permission, author, now, body);
+        draft.scope = old.scope.clone();
+        self.remember(draft, now)
     }
 
     /// Up to three other current rules, permissions and decisions that seem to

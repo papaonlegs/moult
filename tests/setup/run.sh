@@ -1,0 +1,88 @@
+#!/bin/bash
+# Sets every program up in a home folder of its own, runs what was written there
+# the way the program would, and takes it out again.
+#
+#   tests/setup/run.sh ./moult
+#
+# It needs bash and python3, to read the settings as somebody else would.
+set -u
+moult=$(realpath "${1:?which program?}"); dir=$(mktemp -d) || exit 2
+trap 'rm -rf "$dir"' EXIT
+export HOME=$dir/home; mkdir -p "$HOME/mill/.git" "$HOME/mill/deep"
+unset MOULT_DIR MOULT_SESSION MOULT_PROJECT XDG_DATA_HOME XDG_CONFIG_HOME CODEX_HOME COPILOT_HOME HERMES_HOME CLAUDE_PROJECT_DIR
+passed=0; failed=0
+check() { local label=$1; shift; if "$@" >"$dir/out" 2>&1; then passed=$((passed + 1)); echo "ok   $label"; else failed=$((failed + 1)); echo "FAIL $label"; head -5 "$dir/out"; fi; }
+not() { ! "$@"; }
+all="claude codex copilot gemini antigravity cursor hermes opencode"
+
+mkdir -p "$HOME/.claude" "$HOME/dots" "$HOME/.codex" "$HOME/.hermes" "$HOME/.gemini"
+printf '{\n  // kept\n  "model": "m",\n  "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "bell"}]}]}\n}\n' >"$HOME/dots/claude.json"
+ln -s ../dots/claude.json "$HOME/.claude/settings.json"; chmod 640 "$HOME/dots/claude.json"
+printf 'model = "m"\n\n[mcp_servers.other]\ncommand = "x"\n' >"$HOME/.codex/config.toml"
+printf 'model: m\nmcp_servers:\n  other:\n    command: x\n' >"$HOME/.hermes/config.yaml"
+cp -rP "$HOME" "$dir/was"
+
+for p in $all; do
+    check "$p: without a terminal it shows the change and writes nothing" not "$moult" setup "$p" </dev/null
+    grep -q '^+ ' "$dir/out" && grep -q -- '--yes' "$dir/out" || { failed=$((failed + 1)); echo "FAIL $p: and says how to go on"; }
+done
+check "nothing was written" diff -r "$dir/was" "$HOME"
+check "and none counts as set up" not "$moult" setup claude --check
+for p in $all; do
+    check "$p: set up" "$moult" setup "$p" --yes </dev/null
+    check "$p: found so" "$moult" setup "$p" --check
+    check "$p: a second time changes nothing" bash -c "'$moult' setup $p --yes </dev/null | grep -q 'there already'"
+done
+check "a link stays a link, and the file its rights" test -L "$HOME/.claude/settings.json" -a "$(ls -l "$HOME/dots/claude.json" | cut -c1-10)" = "-rw-r-----"
+check "the store is there" "$moult" status
+
+cd "$HOME/mill/deep" || exit 2
+MOULT_SESSION=claude-mill "$moult" remember --kind rule --quote "never" "Never move the kettle." >/dev/null
+python3 -I - "$HOME" "$dir" >"$dir/ran" 2>&1 <<'PY'
+import json, re, subprocess, sys
+home, made = sys.argv[1], []
+def load(name):
+    return json.loads(re.sub(r'(?m)^\s*//.*$', '', open(home + "/" + name).read()))
+def tools(name, command, args):
+    talk = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "moult_remember", "arguments": {"kind": "log", "text": "Came by with " + name, "scope": "project"}}}]
+    out = subprocess.run([command, *args], input="".join(json.dumps(x) + "\n" for x in talk), capture_output=True, text=True, timeout=20).stdout
+    print(name, "tools", "good" if "Remembered as #" in out else "BAD " + out[-200:])
+def hook(name, command, say=lambda text: text, given="{}"):
+    out = subprocess.run(["sh", "-c", command], input=given, capture_output=True, text=True, timeout=20)
+    try: text = say(out.stdout)
+    except Exception as why: text = "unreadable: %r" % why
+    print(name, "hook", "good" if out.returncode == 0 and ("moult get" in text or "MOULT" in text) else "BAD " + out.stdout[-200:] + out.stderr[-200:])
+s = load(".claude/settings.json")["hooks"]
+hook("claude", s["SessionStart"][0]["hooks"][0]["command"])
+print("claude", "others", "good" if s["Stop"][0]["hooks"][0]["command"] == "bell" else "BAD")
+try:
+    import tomllib
+    c = tomllib.load(open(home + "/.codex/config.toml", "rb"))["mcp_servers"]
+    tools("codex", c["moult"]["command"], c["moult"]["args"]); print("codex", "others", "good" if c["other"]["command"] == "x" else "BAD")
+except ImportError: print("codex tools not read: this python has no tomllib")
+hook("codex", load(".codex/hooks.json")["hooks"]["SessionStart"][0]["hooks"][0]["command"])
+for name, file in [("copilot", ".copilot/mcp-config.json"), ("gemini", ".gemini/settings.json"), ("antigravity", ".gemini/config/mcp_config.json"), ("cursor", ".cursor/mcp.json")]:
+    m = load(file)["mcpServers"]["moult"]; tools(name, m["command"], m["args"])
+m = load(".config/opencode/opencode.json")["mcp"]["servers"]["moult"]["command"]; tools("opencode", m[0], m[1:])
+hook("copilot", load(".copilot/hooks/moult.json")["hooks"]["sessionStart"][0]["command"], lambda t: json.loads(t)["additionalContext"])
+hook("cursor", load(".cursor/hooks.json")["hooks"]["sessionStart"][0]["command"], lambda t: json.loads(t)["additional_context"])
+hook("gemini", load(".gemini/settings.json")["hooks"]["SessionStart"][0]["hooks"][0]["command"], lambda t: json.loads(t)["hookSpecificOutput"]["additionalContext"])
+hook("antigravity", load(".gemini/config/hooks.json")["moult"]["SessionStart"][0]["command"], lambda t: json.loads(t)["injectSteps"][0]["systemMessage"]["systemMessage"])
+y = open(home + "/.hermes/config.yaml").read()
+hook("hermes", json.loads(re.search(r'- command: (".*")', y).group(1)), lambda t: json.loads(t)["context"], '{"extra": {"is_first_turn": true}}')
+tools("hermes", json.loads(re.search(r'command: (".*")', y).group(1)), json.loads(re.search(r'args: (\[.*\])', y).group(1)))
+PY
+while read -r line; do check "$line" bash -c "[[ '${line//\'/}' != *BAD* && '${line//\'/}' != *Error* ]]"; done <"$dir/ran"
+check "every program was tried" test "$(grep -c 'good$' "$dir/ran")" -ge 15
+check "each writes under its own name, from the project above" bash -c "'$moult' search 'came by' --limit 20 --scope project:mill 2>/dev/null; '$moult' list --author gemini-mill | grep -q 'gemini-mill: Came by'"
+cd "$dir" || exit 2
+for p in $all; do check "$p: taken out" "$moult" setup "$p" --undo --yes </dev/null; done
+check "the user's own settings are as they were" bash -c "cmp '$dir/was/dots/claude.json' '$HOME/dots/claude.json' && cmp '$dir/was/.codex/config.toml' '$HOME/.codex/config.toml' && cmp '$dir/was/.hermes/config.yaml' '$HOME/.hermes/config.yaml'"
+check "nothing of Moult is left in any" not grep -rq moult "$HOME/.claude" "$HOME/dots" "$HOME/.codex" "$HOME/.copilot/mcp-config.json" "$HOME/.gemini" "$HOME/.cursor" "$HOME/.hermes" "$HOME/.config"
+check "and the notes stay" "$moult" status
+echo '{broken' >"$HOME/.cursor/mcp.json"
+check "settings that can't be read are left alone" not "$moult" setup cursor --yes </dev/null
+check "with their text as it was" grep -qx '{broken' "$HOME/.cursor/mcp.json"
+echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi

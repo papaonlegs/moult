@@ -3,7 +3,7 @@
 
 use moult_core::{Body, Draft, Kind, Refusal, SAID_UNKNOWN, Trust};
 use moult_mcp::Moult;
-use moult_store::{Error, Notes, now};
+use moult_store::{Error, Notes, hook_start, now};
 
 use crate::mcp_cases::Peer;
 use crate::{Tally, fresh, has};
@@ -140,8 +140,60 @@ fn the_same_matter(t: &mut Tally, dir: &str) -> Result<(), Error> {
     t.check(!has(got.as_str(), "It has no key."), "and one with a key isn't");
     let got = one.call("moult_remember", "{\"kind\":\"rule\",\"text\":\"Feed the cat.\"}");
     t.check(!has(got.as_str(), "On the same matter"), "without one it says nothing");
+    let got = one.call("moult_remember", "{\"kind\":\"rule\",\"text\":\"The lamp oil is kept in the shed at night, and the shed is locked by whoever leaves last.\"}");
+    t.check(!has(got.as_str(), "On the same matter"), "and two words in common are no matter in common");
     let got = one.call("moult_remember", "{\"kind\":\"log\",\"text\":\"The reviewer approves a waiting check run of a contributor.\"}");
     t.check(!has(got.as_str(), "On the same matter"), "nor for a log");
+    Ok(())
+}
+
+/// A permission for one action ends when the action is done, and the session
+/// that wrote it down can say so. It can end one that way, and nothing else.
+#[unconfined]
+fn used_up(t: &mut Tally, dir: &str) -> Result<(), Error> {
+    let mut notes = Notes::create(dir)?;
+    let time = now();
+    let allowed = |author: &str, quote: &str, text: &str| {
+        let mut body = Body::new(text);
+        body.quote = String::from(quote);
+        Draft::new(Kind::Permission, author, time, body)
+    };
+    notes.remember(allowed("amber-otter", "yes, open it once", "The sluice may be opened for the spring flood."), time)?;
+    notes.remember(allowed("amber-otter", "", "The loft may be cleared."), time)?;
+    notes.remember(allowed("quiet-heron", "", "The heron may borrow the boat."), time)?;
+    let mut own = allowed("user", "", "The mill may run on Mondays.");
+    own.channel = Trust::User;
+    notes.remember(own, time)?;
+    let mut no = allowed("amber-otter", "never on Sundays", "The mill may not run on Sundays.");
+    no.body.denies = true;
+    notes.remember(no, time)?;
+    notes.remember(copied(Kind::Rule, "Oil the winch.", time, 0), time)?;
+    let mut one = peer(dir)?;
+    let before = hook_start(dir, "amber-otter", "mill", time);
+    t.check(has(before.as_str(), "sluice") && has(before.as_str(), "loft"), "control: open permissions of its own come back at the start");
+    t.check(has(one.call("moult_update", "{\"id\":1,\"action\":\"used\"}").as_str(), "#1 is used up"), "a session ends a permission that it wrote down with the user's words");
+    t.check(has(one.call("moult_update", "{\"id\":2,\"action\":\"used\"}").as_str(), "#2 is used up"), "and one without them");
+    let after = hook_start(dir, "amber-otter", "mill", now());
+    t.check(!has(after.as_str(), "sluice") && !has(after.as_str(), "loft") && !has(after.as_str(), "#7") && !has(after.as_str(), "#8"), "neither comes back at the start");
+    let told = one.call("moult_context", "{\"task\":\"weigh the flour\"}");
+    t.check(!has(told.as_str(), "sluice") && !has(told.as_str(), "loft"), "nor in the briefing");
+    t.check(has(after.as_str(), "Sundays"), "what was refused stays");
+    let found = one.call("moult_search", "{\"query\":\"sluice spring flood\"}");
+    t.check(has(facts(found.as_str(), "#7 permission reported"), "[expired]") && has(found.as_str(), "Used up: "), "who searches finds that it is used up");
+    t.check(has(one.call("moult_get", "{\"ids\":[7]}").as_str(), "yes, open it once"), "with the user's words");
+    t.check(has(one.call("moult_get", "{\"ids\":[1]}").as_str(), "[replaced by #7]"), "and the old one says what replaced it");
+    for (id, why) in vec![(1u64, "one that is used up already"), (3, "another session's"), (4, "the user's own"), (5, "a refusal"), (6, "a rule"), (99, "one that isn't there")] {
+        let answer = one.call("moult_update", format!("{{\"id\":{},\"action\":\"used\"}}", id).as_str());
+        t.check(answer.as_str().starts_with("error: "), format!("it can't end {}", why).as_str());
+    }
+    let mut again = Notes::open(dir)?;
+    let mut current: Vec<u64> = Vec::new();
+    for id in 1..9 {
+        if again.get(id)?.is_some_and(|note| note.head.replaced_by == 0) {
+            current.push(id);
+        }
+    }
+    t.check(current == vec![3, 4, 5, 6, 7, 8] && again.used("amber-otter", 5, now()).is_err(), "and none of those changed anything");
     Ok(())
 }
 
@@ -193,6 +245,8 @@ pub fn all(t: &mut Tally, base: &str) {
     run(t, done, "dates given");
     let done = the_same_matter(t, fresh(base, "said-matter").as_str());
     run(t, done, "the same matter");
+    let done = used_up(t, fresh(base, "said-used").as_str());
+    run(t, done, "used up");
     let done = carried(t, fresh(base, "said-carried").as_str());
     run(t, done, "carried");
 }

@@ -1,0 +1,233 @@
+//! Settings files of other programs: an entry goes in and comes out again, and
+//! the rest stays byte for byte.
+
+use mcp_core::{Json, read};
+use moult_setup::programs::{Call, Homes, PROGRAMS, any, applied, count, difference, plan, taken_out};
+use moult_setup::spoken::{is_first, spoken};
+use moult_setup::who::{above, project_name, session_name, usual_store};
+use moult_setup::jsonc::{is_object, items_at, push, remove, remove_items, set, value_at};
+
+use crate::{Tally, has};
+
+/// Settings as people have them: comments, a comma at the end, tabs, names with
+/// escapes, one line, nothing.
+const FILES: [&str; 9] = [
+    "{}",
+    "{}\n",
+    "{ }\n",
+    "{\"theme\":\"dark\"}",
+    "{\n  \"theme\": \"dark\"\n}\n",
+    "{\n\t// a word on it: {\"mcpServers\": 1}\n\t\"theme\": \"dark\", /* and } more */\n\t\"env\": {\"A\": \"b\\\"}\"},\n}\n",
+    "{\n    \"mcpServers\": {\n        \"other\": {\"command\": \"x\", \"args\": [\"[\", \"}\"]}\n    },\n    \"last\": [1, 2.5e3, null, true]\n}\n",
+    "// first\n{\"mcpServers\": {\"other\": {}}, \"h\\u00e9\": \"\u{4e2d}\"}\n// last",
+    "{\r\n  \"a\": {\r\n    \"b\": []\r\n  }\r\n}\r\n",
+];
+
+const VALUE: &str = "{\n  \"command\": \"moult\",\n  \"args\": [\"mcp\"]\n}";
+
+/// The text without spaces outside strings, to compare what was laid out anew.
+fn dense(text: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    let mut before = ' ';
+    for c in text.chars() {
+        if c == '"' && before != '\\' {
+            inside = !inside;
+        }
+        if inside || !(c == ' ' || c == '\n' || c == '\t' || c == '\r') {
+            out.push(c);
+        }
+        before = c;
+    }
+    out
+}
+
+/// What a file of this name may hold before Moult comes: nothing, and something
+/// of somebody else's, some of it at the very places where Moult's goes.
+fn before(file: &str) -> Vec<&'static str> {
+    if file.ends_with(".toml") {
+        vec!["", "model = \"m\"\n\n[mcp_servers.other]\ncommand = \"x\" # mine\n", "# only a word\n"]
+    } else if file.ends_with(".yaml") {
+        vec![
+            "",
+            "model: m\n",
+            "model: m\nmcp_servers:\n    # mine\n    other:\n        command: x\n\nhooks:\n  pre_tool_call:\n    - command: y\n# the end\nlast: 1\n",
+            "hooks:\n  pre_tool_call:\n  - command: y\n",
+        ]
+    } else {
+        vec![
+            "",
+            "{}\n",
+            "{\n  // mine\n  \"mcpServers\": {\"other\": {\"command\": \"x\"}},\n  \"hooks\": {\"SessionStart\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"x hook start\"}]}], \"sessionStart\": [{\"command\": \"y\"}]},\n  \"mcp\": {\"servers\": {\"other\": {}}},\n  \"token\": \"nobody's business\",\n}\n",
+        ]
+    }
+}
+
+#[unconfined]
+fn programs(t: &mut Tally) {
+    println!("\nsetting up other programs");
+    let homes = Homes { home: String::from("/home/sam"), codex: None, copilot: None, hermes: None, config: None };
+    let calls = [
+        Call { program: String::from("/usr/local/bin/moult"), store: None },
+        Call { program: String::from("/home/sam/my \"tools\"/it's/moult"), store: Some(String::from("/home/sam/the notes")) },
+    ];
+    for call in calls.iter() {
+        for (name, _) in PROGRAMS.iter() {
+            let Some(plan) = plan(name, &homes, call) else {
+                t.check(false, format!("{} is known", name).as_str());
+                continue;
+            };
+            t.check(!plan.files.is_empty(), format!("{}: there is something to write", name).as_str());
+            for want in plan.files.iter() {
+                for old in before(want.file.as_str()) {
+                    let about = format!("{}, {}, on {} bytes", name, want.file, old.len());
+                    let new = match applied(old, want) {
+                        Ok(new) => new,
+                        Err(why) => {
+                            t.check(false, format!("{}: {}", about, why).as_str());
+                            continue;
+                        }
+                    };
+                    let (there, all) = count(new.as_str(), want);
+                    t.check(there == all && count(old, want).0 == 0, format!("{}: all of it is there, and wasn't before", about).as_str());
+                    t.check(applied(new.as_str(), want).as_ref().map(|text| text.as_str()) == Ok(new.as_str()), format!("{}: a second time changes nothing", about).as_str());
+                    t.check(old.split('"').all(|word| !word.contains(|c: char| c.is_ascii_alphabetic()) || new.contains(word)), format!("{}: every old word stays", about).as_str());
+                    let left = taken_out(new.as_str(), want);
+                    let same = dense(left.as_str()) == dense(old) || (old.trim().is_empty() && (dense(left.as_str()) == "{}" || dense(left.as_str()) == "{\"version\":1}"));
+                    let same = same || dense(left.as_str()) == dense(old).replace(",}", ",\"version\":1,}").as_str() || (old == "{}\n" && dense(left.as_str()) == "{\"version\":1}");
+                    t.check(same, format!("{}: taken out again, it says what it said", about).as_str());
+                    let shown = difference(old, new.as_str());
+                    t.check(!has(shown.as_str(), "nobody's business") && has(shown.as_str(), "+ "), format!("{}: only what changes is shown", about).as_str());
+                }
+            }
+        }
+    }
+    let plain = Call { program: String::from("/bin/moult"), store: None };
+    t.check(plan("emacs", &homes, &plain).is_none(), "a program that it doesn't know is refused");
+    t.check(read(any(&plain).as_str().as_bytes()).is_some(), "the entry for any other program is JSON");
+    let Some(codex) = plan("codex", &homes, &plain) else {
+        return;
+    };
+    let Some(config) = codex.files.first() else {
+        return;
+    };
+    t.check(applied("[mcp_servers.moult]\ncommand = \"old\"\n", config).is_err(), "an entry of somebody else's by that name is refused, not doubled");
+    let Some(hermes) = plan("hermes", &homes, &plain) else {
+        return;
+    };
+    for want in hermes.files.iter() {
+        for odd in ["mcp_servers: {other: {command: x}}\n", "hooks:\n  pre_llm_call:\n    - command: mine\n", "mcp_servers:\n\tother: 1\n"] {
+            t.check(applied(odd, want).is_err(), "YAML in a form that it doesn't know is refused, and so is a place that is taken");
+        }
+    }
+    let Some(claude) = plan("claude", &homes, &plain) else {
+        return;
+    };
+    for want in claude.files.iter() {
+        t.check(applied("{\"hooks\": [1]}", want).is_err() && applied("{broken", want).is_err(), "and JSON that isn't as it should be");
+    }
+}
+
+#[unconfined]
+fn words_of_hooks(t: &mut Tally) {
+    println!("\nwhat a hook prints for each program");
+    let text = "Rule: \"never\" move it.\n\tC:\\mill \u{1} \u{4e2d}\n";
+    for (program, which, path) in [
+        ("copilot", "start", vec!["additionalContext"]),
+        ("cursor", "start", vec!["additional_context"]),
+        ("hermes", "prompt", vec!["context"]),
+        ("gemini", "start", vec!["hookSpecificOutput", "additionalContext"]),
+        ("gemini", "prompt", vec!["hookSpecificOutput", "additionalContext"]),
+    ] {
+        let out = spoken(program, which, text);
+        let mut at = read(out.as_str().trim().as_bytes());
+        for name in path {
+            at = at.and_then(|json| json.get(name).cloned());
+        }
+        t.check(at == Some(Json::String(String::from(text))), format!("{} gets the very text of {} as JSON", program, which).as_str());
+        t.check(spoken(program, which, "").is_empty(), "and nothing if there is nothing to say");
+    }
+    t.check(read(spoken("antigravity", "start", text).as_str().trim().as_bytes()).is_some(), "Antigravity gets JSON too");
+    for program in ["claude", "codex", "", "other"] {
+        t.check(spoken(program, "start", text) == text, "the others get it as it is");
+    }
+    t.check(spoken("gemini", "tool", "{}") == "{}", "what is said before a tool call has its form already");
+    t.check(is_first("hermes", "{\"extra\": {\"is_first_turn\": true}}") && !is_first("hermes", "{\"extra\": {\"is_first_turn\": false}}"), "Hermes says which prompt is the first");
+    t.check(!is_first("hermes", "{\"user_message\": \"\\\"is_first_turn\\\": true\"}") && !is_first("claude", "{\"is_first_turn\": true}"), "and a prompt can't claim it");
+}
+
+#[unconfined]
+fn names(t: &mut Tally) {
+    println!("\nnames that nobody gave");
+    t.check(project_name("/home/sam/mill/", "/home/sam") == "mill", "a project is called like its folder");
+    t.check(project_name("/home/sam", "/home/sam/") == "home", "the home folder doesn't give the user's name away");
+    t.check(project_name("/", "/home/sam") == "project" && project_name("/srv/...", "/home/sam") == "project", "a folder without a name gets one");
+    t.check(project_name("/srv/a b\n\u{202e}c", "") == "a-b--c", "and none has anything that hides or breaks a line");
+    t.check(session_name("claude", "mill") == "claude-mill", "a session is called after its program and project");
+    t.check(session_name("claude", "x".repeat(500).as_str()).len() <= 128, "within what a name may be long");
+    t.check(above("/a/b") == Some("/a") && above("/a") == Some("/") && above("/").is_none(), "one folder up, and none above the top");
+    t.check(usual_store(None, Some("/home/sam")) == Some(String::from("/home/sam/.local/share/moult/store")), "the usual store");
+    t.check(usual_store(Some("/data"), Some("/home/sam")) == Some(String::from("/data/moult/store")), "in the folder for data, if that is set");
+    t.check(usual_store(Some("data"), None).is_none(), "and none that depends on where one stands");
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally) {
+    names(t);
+    programs(t);
+    words_of_hooks(t);
+    println!("\nsettings of other programs");
+    for file in FILES.iter() {
+        let path = ["mcpServers", "moult"];
+        let Some(with) = set(file, &path, VALUE) else {
+            t.check(false, format!("an entry goes into {}", file).as_str());
+            continue;
+        };
+        t.check(is_object(with.as_str()), "what comes out can be read");
+        t.check(value_at(with.as_str(), &path).map(dense) == Some(dense(VALUE)), "the entry is there");
+        t.check(set(with.as_str(), &path, VALUE) == Some(with.clone()), "a second time changes nothing");
+        t.check(dense(remove(with.as_str(), &path).as_str()) == dense(file), "taken out, the file says what it said");
+        let list = ["hooks", "Start"];
+        let one = push(file, &list, "{\"command\": \"other\"}").and_then(|text| push(text.as_str(), &list, "{\"command\": \"moult hook start\"}"));
+        let Some(one) = one else {
+            t.check(false, "two entries go into a list");
+            continue;
+        };
+        t.check(items_at(one.as_str(), &list).len() == 2, "a list has both entries");
+        let left = remove_items(one.as_str(), &list, "moult hook");
+        t.check(items_at(left.as_str(), &list) == vec![String::from("{\"command\": \"other\"}")], "only the own entry comes out");
+        t.check(dense(remove_items(left.as_str(), &list, "other").as_str()) == dense(file), "and with the last one the list");
+    }
+    let long = FILES.get(4).copied().unwrap_or("");
+    t.check(
+        set(long, &["mcpServers", "moult"], VALUE).as_ref().map(|text| text.as_str())
+            == Some("{\n  \"theme\": \"dark\",\n  \"mcpServers\": {\n    \"moult\": {\n      \"command\": \"moult\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n"),
+        "it is laid out like what is there",
+    );
+    let changed = set("{\"a\": {\"b\": 1, \"c\": 2}} // x", &["a", "b"], "[3]");
+    t.check(changed.as_ref().map(|text| text.as_str()) == Some("{\"a\": {\"b\": [3], \"c\": 2}} // x"), "a value takes the place of another");
+    for broken in ["", "[]", "{", "{\"a\": 1", "{\"a\" 1}", "{\"a\": 1} {}", "{\"a\": \"x}", "{/* }", "{a: 1}", "{\"a\": }", "null", "{\"a\": 1 \"b\": 2}"] {
+        t.check(!is_object(broken), format!("not taken for settings: {}", broken).as_str());
+    }
+    t.check(set("{\"mcpServers\": []}", &["mcpServers", "moult"], VALUE).is_none(), "a list where an object belongs is left alone");
+    t.check(push("{\"hooks\": {\"Start\": {}}}", &["hooks", "Start"], VALUE).is_none(), "and an object where a list belongs");
+    // Cut and changed at every place, it says no or gives something readable.
+    let mut bad: u64 = 0;
+    for file in FILES.iter() {
+        for at in 0..file.len() {
+            for put in ["", "\"", "{", "]", "/", ",", "\\"] {
+                let (Some(front), Some(back)) = (file.get(..at), file.get(at.saturating_add(1)..)) else {
+                    continue;
+                };
+                let text = format!("{}{}{}", front, put, back);
+                if is_object(text.as_str()) {
+                    match set(text.as_str(), &["mcpServers", "moult"], VALUE) {
+                        Some(made) => bad = bad.saturating_add(if is_object(made.as_str()) && value_at(made.as_str(), &["mcpServers", "moult"]).is_some() { 0 } else { 1 }),
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+    t.check(bad == 0, format!("a changed file is refused or stays readable; {} weren't", bad).as_str());
+}

@@ -1,0 +1,459 @@
+//! The programs that Moult can be set up for. What stands here comes from their
+//! documentation as of 27 December 2026; `docs/harnesses.md` says where, and
+//! which of them were tried. Pure.
+
+use crate::jsonc;
+use crate::toml::{self, quoted};
+use crate::who::under;
+use crate::yaml;
+
+/// Where a person's settings are.
+#[derive(Drop, Clone, Debug)]
+pub struct Homes {
+    pub home: String,
+    /// `CODEX_HOME`, `COPILOT_HOME`, `HERMES_HOME`, `XDG_CONFIG_HOME`, if set.
+    pub codex: Option<String>,
+    pub copilot: Option<String>,
+    pub hermes: Option<String>,
+    pub config: Option<String>,
+}
+
+/// One entry of a file.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub enum Entry {
+    /// In JSON, a value under names.
+    Json { path: Vec<&'static str>, value: String },
+    /// In JSON, an item of the list under names; the word tells it from others.
+    Item { path: Vec<&'static str>, item: String, word: String },
+    /// In TOML, tables at the end.
+    Toml(String),
+    /// In YAML, an entry below a name at the top.
+    Yaml { top: &'static str, name: &'static str, block: String },
+}
+
+/// A file and what belongs in it.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Want {
+    pub file: String,
+    pub entries: Vec<Entry>,
+}
+
+/// All there is to do for one program.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Plan {
+    pub name: &'static str,
+    /// The folder that is there if the program is.
+    pub folder: String,
+    pub files: Vec<Want>,
+    /// What only the program or the user can do.
+    pub by_hand: Vec<String>,
+}
+
+/// The names that `moult setup` takes, and what they stand for.
+pub const PROGRAMS: [(&str, &str); 8] = [
+    ("claude", "Claude Code"),
+    ("codex", "OpenAI Codex CLI"),
+    ("copilot", "GitHub Copilot, in the terminal and in VS Code"),
+    ("gemini", "Gemini CLI"),
+    ("antigravity", "Google Antigravity"),
+    ("cursor", "Cursor"),
+    ("hermes", "Hermes Agent"),
+    ("opencode", "OpenCode"),
+];
+
+pub fn title(name: &str) -> &'static str {
+    for (known, title) in PROGRAMS.iter() {
+        if *known == name {
+            return title;
+        }
+    }
+    "another program"
+}
+
+/// How to call Moult: where the program is, and the store if it isn't the usual
+/// one.
+#[derive(Drop, Clone, Debug)]
+pub struct Call {
+    pub program: String,
+    pub store: Option<String>,
+}
+
+/// A word as a shell takes it.
+fn shell(word: &str) -> String {
+    let simple = |c: char| c.is_ascii_alphanumeric() || c == '/' || c == '.' || c == '_' || c == '-' || c == '+' || c == '@' || c == ':';
+    if !word.is_empty() && word.chars().all(simple) {
+        return String::from(word);
+    }
+    let mut out = String::from("'");
+    out.push_str(word.replace("'", "'\\''").as_str());
+    out.push_str("'");
+    out
+}
+
+impl Call {
+    fn words(&self, first: &[&str], name: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for word in first {
+            out.push(String::from(*word));
+        }
+        out.push(String::from("--as"));
+        out.push(String::from(name));
+        match &self.store {
+            Some(store) => {
+                out.push(String::from("--dir"));
+                out.push(store.clone());
+            }
+            None => {}
+        }
+        out
+    }
+
+    /// The command of a hook, for a shell.
+    fn hook(&self, which: &str, name: &str) -> String {
+        let mut out = shell(self.program.as_str());
+        for word in self.words(&["hook", which], name).iter() {
+            out.push_str(" ");
+            out.push_str(shell(word.as_str()).as_str());
+        }
+        out
+    }
+
+    /// The arguments of the tool server as a list of strings, which is the same
+    /// in JSON, TOML and YAML.
+    fn list(&self, name: &str, with_program: bool) -> String {
+        let mut out = String::from("[");
+        if with_program {
+            out.push_str(quoted(self.program.as_str()).as_str());
+            out.push_str(", ");
+        }
+        for (at, word) in self.words(&["mcp"], name).iter().enumerate() {
+            if at > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(quoted(word.as_str()).as_str());
+        }
+        out.push_str("]");
+        out
+    }
+
+    /// The tool server as most programs take it.
+    fn server(&self, name: &str, more: &str) -> String {
+        let mut out = String::from("{\n  \"command\": ");
+        out.push_str(quoted(self.program.as_str()).as_str());
+        out.push_str(",\n  \"args\": ");
+        out.push_str(self.list(name, false).as_str());
+        out.push_str(more);
+        out.push_str("\n}");
+        out
+    }
+
+    /// The word by which an own hook is known again, whatever else it says.
+    fn mark(which: &str, name: &str) -> String {
+        let mut out = String::from("hook ");
+        out.push_str(which);
+        out.push_str(" --as ");
+        out.push_str(name);
+        out
+    }
+
+    /// A hook as Claude Code, Codex and Gemini CLI take it.
+    fn nested(&self, event: &'static str, which: &str, name: &str) -> Entry {
+        let mut item = String::from("{\"hooks\": [{\"type\": \"command\", \"command\": ");
+        item.push_str(quoted(self.hook(which, name).as_str()).as_str());
+        item.push_str("}]}");
+        Entry::Item { path: vec!["hooks", event], item, word: Call::mark(which, name) }
+    }
+
+    /// A hook as Copilot and Cursor take it.
+    fn flat(&self, event: &'static str, which: &str, name: &str, front: &str) -> Entry {
+        let mut item = String::from("{");
+        item.push_str(front);
+        item.push_str("\"command\": ");
+        item.push_str(quoted(self.hook(which, name).as_str()).as_str());
+        item.push_str("}");
+        Entry::Item { path: vec!["hooks", event], item, word: Call::mark(which, name) }
+    }
+}
+
+fn folder(own: &Option<String>, home: &str, usual: &str) -> String {
+    match own {
+        Some(own) => own.clone(),
+        None => under(home, usual),
+    }
+}
+
+/// What has to be done for a program, or `None` if Moult doesn't know it.
+pub fn plan(name: &str, homes: &Homes, call: &Call) -> Option<Plan> {
+    let home = homes.home.as_str();
+    let mut files: Vec<Want> = Vec::new();
+    let mut by_hand: Vec<String> = Vec::new();
+    let servers = |more: &str| Entry::Json { path: vec!["mcpServers", "moult"], value: call.server(name, more) };
+    let version = || Entry::Json { path: vec!["version"], value: String::from("1") };
+    let place = match name {
+        "claude" => {
+            let place = under(home, ".claude");
+            files.push(Want {
+                file: under(place.as_str(), "settings.json"),
+                entries: vec![
+                    call.nested("SessionStart", "start", name),
+                    call.nested("UserPromptSubmit", "prompt", name),
+                    call.nested("PreCompact", "compact", name),
+                    call.nested("PreToolUse", "tool", name),
+                ],
+            });
+            // Claude Code writes ~/.claude.json itself all the time, so that file
+            // is left to it.
+            let mut add = String::from("claude mcp add --scope user --transport stdio moult -- ");
+            add.push_str(shell(call.program.as_str()).as_str());
+            for word in call.words(&["mcp"], name).iter() {
+                add.push_str(" ");
+                add.push_str(shell(word.as_str()).as_str());
+            }
+            by_hand.push(add);
+            place
+        }
+        "codex" => {
+            let place = folder(&homes.codex, home, ".codex");
+            let mut block = String::from("[mcp_servers.moult]\ncommand = ");
+            block.push_str(quoted(call.program.as_str()).as_str());
+            block.push_str("\nargs = ");
+            block.push_str(call.list(name, false).as_str());
+            files.push(Want { file: under(place.as_str(), "config.toml"), entries: vec![Entry::Toml(block)] });
+            files.push(Want {
+                file: under(place.as_str(), "hooks.json"),
+                entries: vec![call.nested("SessionStart", "start", name), call.nested("UserPromptSubmit", "prompt", name), call.nested("PreToolUse", "tool", name)],
+            });
+            by_hand.push(String::from("in Codex, type /hooks and trust the three new hooks; until then Codex skips them"));
+            place
+        }
+        "copilot" => {
+            let place = folder(&homes.copilot, home, ".copilot");
+            files.push(Want { file: under(place.as_str(), "mcp-config.json"), entries: vec![servers(",\n  \"type\": \"local\",\n  \"tools\": [\"*\"]")] });
+            files.push(Want { file: under(place.as_str(), "hooks/moult.json"), entries: vec![version(), call.flat("sessionStart", "start", name, "\"type\": \"command\", ")] });
+            place
+        }
+        "gemini" => {
+            let place = under(home, ".gemini");
+            files.push(Want {
+                file: under(place.as_str(), "settings.json"),
+                entries: vec![servers(""), call.nested("SessionStart", "start", name), call.nested("BeforeAgent", "prompt", name)],
+            });
+            place
+        }
+        "antigravity" => {
+            let place = under(home, ".gemini/config");
+            files.push(Want { file: under(place.as_str(), "mcp_config.json"), entries: vec![servers("")] });
+            let mut value = String::from("{\n  \"SessionStart\": [{\"type\": \"command\", \"command\": ");
+            value.push_str(quoted(call.hook("start", name).as_str()).as_str());
+            value.push_str("}]\n}");
+            files.push(Want { file: under(place.as_str(), "hooks.json"), entries: vec![Entry::Json { path: vec!["moult"], value }] });
+            place
+        }
+        "cursor" => {
+            let place = under(home, ".cursor");
+            files.push(Want { file: under(place.as_str(), "mcp.json"), entries: vec![servers("")] });
+            files.push(Want { file: under(place.as_str(), "hooks.json"), entries: vec![version(), call.flat("sessionStart", "start", name, "")] });
+            by_hand.push(String::from("if Moult is set up for Claude Code too, turn off Claude's hooks in Cursor's settings (third-party hooks), or both speak"));
+            place
+        }
+        "hermes" => {
+            let place = folder(&homes.hermes, home, ".hermes");
+            let mut server = String::from("moult:\n  command: ");
+            server.push_str(quoted(call.program.as_str()).as_str());
+            server.push_str("\n  args: ");
+            server.push_str(call.list(name, false).as_str());
+            let mut hook = String::from("pre_llm_call:\n  - command: ");
+            hook.push_str(quoted(call.hook("prompt", name).as_str()).as_str());
+            files.push(Want {
+                file: under(place.as_str(), "config.yaml"),
+                entries: vec![Entry::Yaml { top: "mcp_servers", name: "moult", block: server }, Entry::Yaml { top: "hooks", name: "pre_llm_call", block: hook }],
+            });
+            by_hand.push(String::from("start `hermes chat` once and allow the new hook when it asks"));
+            place
+        }
+        "opencode" => {
+            let place = under(folder(&homes.config, home, ".config").as_str(), "opencode");
+            let mut value = String::from("{\n  \"type\": \"local\",\n  \"command\": ");
+            value.push_str(call.list(name, true).as_str());
+            value.push_str("\n}");
+            files.push(Want { file: under(place.as_str(), "opencode.json"), entries: vec![Entry::Json { path: vec!["mcp", "servers", "moult"], value }] });
+            by_hand.push(String::from("OpenCode runs no commands as hooks, so say in its AGENTS.md: call moult_context with your task before you start"));
+            place
+        }
+        _ => return None,
+    };
+    let name = PROGRAMS.iter().find(|known| known.0 == name)?.0;
+    Some(Plan { name, folder: place, files, by_hand })
+}
+
+/// The entry for any other program that takes the usual shape.
+pub fn any(call: &Call) -> String {
+    let mut out = String::from("{\n  \"mcpServers\": {\n    \"moult\": ");
+    out.push_str(call.server("agent", "").replace("\n", "\n    ").as_str());
+    out.push_str("\n  }\n}");
+    out
+}
+
+/// A text without the spaces that lie outside its strings.
+fn dense(text: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    let mut escaped = false;
+    for c in text.chars() {
+        if inside || !(c == ' ' || c == '\n' || c == '\t' || c == '\r') {
+            out.push(c);
+        }
+        if escaped {
+            escaped = false;
+        } else if inside && c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            inside = !inside;
+        }
+    }
+    out
+}
+
+/// Whether the entry stands in the text just so.
+fn is_there(text: &str, entry: &Entry) -> bool {
+    match entry {
+        Entry::Json { path, value } => jsonc::value_at(text, path.as_slice()).map(dense) == Some(dense(value.as_str())),
+        Entry::Item { path, item, word } => {
+            let mut own: Vec<String> = jsonc::items_at(text, path.as_slice());
+            own.retain(|other| other.contains(word.as_str()));
+            own.len() == 1 && own.first().map(|other| dense(other.as_str())) == Some(dense(item.as_str()))
+        }
+        Entry::Toml(block) => toml::block(text).as_ref() == Some(block),
+        Entry::Yaml { top, name, block } => yaml::entry(text, top, name).map(|found| dense(found.as_str())) == Some(dense(block.as_str())),
+    }
+}
+
+/// How much of what belongs in a file is there: how many entries, and of how
+/// many.
+pub fn count(text: &str, want: &Want) -> (usize, usize) {
+    (want.entries.iter().filter(|entry| is_there(text, entry)).count(), want.entries.len())
+}
+
+const NOT_JSON: &str = "this isn't JSON that can be changed safely";
+const NO_ROOM: &str = "something else stands where the entry belongs";
+
+/// The text of the file with every entry in it. A text that isn't understood is
+/// refused with the reason, and never changed.
+pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
+    let mut out = String::from(text);
+    for entry in want.entries.iter() {
+        if is_there(out.as_str(), entry) {
+            continue;
+        }
+        let next = match entry {
+            Entry::Json { path, value } => jsonc::set(json(out.as_str())?, path.as_slice(), value.as_str()),
+            Entry::Item { path, item, word } => {
+                let without = jsonc::remove_items(json(out.as_str())?, path.as_slice(), word.as_str());
+                jsonc::push(without.as_str(), path.as_slice(), item.as_str())
+            }
+            Entry::Toml(block) => {
+                let rest = toml::remove(out.as_str());
+                if rest.contains("mcp_servers.moult") {
+                    return Err("it has an entry for Moult that this didn't write; take that out first");
+                }
+                Some(toml::add(out.as_str(), block.as_str()))
+            }
+            Entry::Yaml { top, name, block } => {
+                let own = yaml::entry(out.as_str(), top, name).is_some_and(|found| found.contains(" --as ") || found.contains("\"--as\""));
+                let without = if own { yaml::remove(out.as_str(), top, name) } else { out.clone() };
+                yaml::add(without.as_str(), top, name, block.as_str())
+            }
+        };
+        out = next.ok_or(NO_ROOM)?;
+    }
+    Ok(out)
+}
+
+/// The text to work on: an empty file is an empty object.
+fn json(text: &str) -> Result<&str, &'static str> {
+    if text.trim().is_empty() {
+        return Ok("{}\n");
+    }
+    if jsonc::is_object(text) { Ok(text) } else { Err(NOT_JSON) }
+}
+
+/// The text of the file without what Moult put there.
+pub fn taken_out(text: &str, want: &Want) -> String {
+    let mut out = String::from(text);
+    for entry in want.entries.iter() {
+        out = match entry {
+            Entry::Json { path, .. } => {
+                // The version belongs to the file, and others may need it.
+                if path.len() == 1 && path.first().copied() == Some("version") { out } else { jsonc::remove(out.as_str(), path.as_slice()) }
+            }
+            Entry::Item { path, word, .. } => jsonc::remove_items(out.as_str(), path.as_slice(), word.as_str()),
+            Entry::Toml(_) => toml::remove(out.as_str()),
+            Entry::Yaml { top, name, block } => {
+                let own = yaml::entry(out.as_str(), top, name).is_some_and(|found| dense(found.as_str()) == dense(block.as_str()));
+                if own { yaml::remove(out.as_str(), top, name) } else { out }
+            }
+        };
+    }
+    out
+}
+
+/// The lines that change from one text to the other, with what is taken out
+/// after `-` and what comes in after `+`. Only those: the rest of a settings file
+/// can hold what nobody wants on a screen.
+pub fn difference(old: &str, new: &str) -> String {
+    let before: Vec<&str> = old.lines().collect();
+    let after: Vec<&str> = new.lines().collect();
+    let (rows, columns) = (before.len(), after.len());
+    if rows.saturating_mul(columns) > 4_000_000 {
+        return String::from("(the file is too long to show the changes)\n");
+    }
+    let wide = columns.saturating_add(1);
+    // The longest common part of what follows line i of the one and j of the other.
+    let mut common: Vec<u32> = vec![0; rows.saturating_add(1).saturating_mul(wide)];
+    let at = |i: usize, j: usize| i.saturating_mul(wide).saturating_add(j);
+    for i in (0..rows).rev() {
+        for j in (0..columns).rev() {
+            let best = if before.get(i) == after.get(j) {
+                common.get(at(i.saturating_add(1), j.saturating_add(1))).copied().unwrap_or(0).saturating_add(1)
+            } else {
+                common.get(at(i.saturating_add(1), j)).copied().unwrap_or(0).max(common.get(at(i, j.saturating_add(1))).copied().unwrap_or(0))
+            };
+            match common.get_mut(at(i, j)) {
+                Some(cell) => *cell = best,
+                None => {}
+            }
+        }
+    }
+    let mut out = String::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    for _ in 0..rows.saturating_add(columns) {
+        let (one, two) = (before.get(i).copied(), after.get(j).copied());
+        if one.is_some() && one == two {
+            i = i.saturating_add(1);
+            j = j.saturating_add(1);
+            continue;
+        }
+        let down = common.get(at(i.saturating_add(1), j)).copied().unwrap_or(0);
+        let right = common.get(at(i, j.saturating_add(1))).copied().unwrap_or(0);
+        match (one, two) {
+            (Some(line), Some(_)) if down >= right => {
+                out.push_str("- ");
+                out.push_str(line);
+                i = i.saturating_add(1);
+            }
+            (_, Some(line)) => {
+                out.push_str("+ ");
+                out.push_str(line);
+                j = j.saturating_add(1);
+            }
+            (Some(line), None) => {
+                out.push_str("- ");
+                out.push_str(line);
+                i = i.saturating_add(1);
+            }
+            (None, None) => return out,
+        }
+        out.push_str("\n");
+    }
+    out
+}

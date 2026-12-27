@@ -1,0 +1,295 @@
+//! `moult setup`: shows what would change in a program's settings, asks, and
+//! writes it; says what is there; and takes it out again.
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Want, any, applied, count, difference, plan, taken_out, title};
+use moult_store::Notes;
+
+use crate::terminal::{Consent, ask};
+use crate::{Stop, complain, given_folder, say, usage, variable};
+
+/// A file as it is and as it should be.
+#[derive(Drop)]
+struct Change {
+    /// Where it really is, behind any links.
+    file: String,
+    old: Option<String>,
+    new: String,
+}
+
+fn stop(what: &str, why: &str) -> Stop {
+    let mut out = String::from(what);
+    out.push_str(": ");
+    out.push_str(why);
+    Stop::Failed(out)
+}
+
+/// The text of a file, or `None` if there is no such file.
+#[unconfined]
+fn text_of(file: &str) -> Result<Option<String>, Stop> {
+    match fs::read_to_string(file) {
+        Ok(text) => Ok(Some(text)),
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(stop(file, "can't be read as text, so nothing was changed")),
+    }
+}
+
+/// The file itself, if this is a link to it. People keep their settings
+/// elsewhere and link to them.
+#[unconfined]
+fn real(file: &str) -> String {
+    match fs::canonicalize(file) {
+        Ok(path) => path.to_str().map_or(String::from(file), |path| String::from(path)),
+        Err(_) => String::from(file),
+    }
+}
+
+#[unconfined]
+fn here(folder: &str) -> bool {
+    fs::metadata(folder).is_ok_and(|about| about.is_dir())
+}
+
+/// Writes a file in one step: a new one beside it takes its place, readable by
+/// whoever could read the old one.
+#[unconfined]
+fn write(change: &Change) -> Result<(), Stop> {
+    let file = change.file.as_str();
+    if text_of(file)? != change.old {
+        return Err(stop(file, "it changed while you were asked, so it was left alone; try again"));
+    }
+    let failed = |_| stop(file, "can't be written");
+    match file.rfind('/') {
+        Some(at) => fs::create_dir_all(file.get(..at).unwrap_or("/")).map_err(failed)?,
+        None => {}
+    }
+    let mode = fs::metadata(file).map_or(0o600, |about| about.permissions().mode() & 0o777);
+    let mut beside = String::from(file);
+    beside.push_str(".moult-new");
+    let _ = fs::remove_file(beside.as_str());
+    let mut out = OpenOptions::new().write(true).create_new(true).mode(mode).open(beside.as_str()).map_err(failed)?;
+    let done = out.write_all(change.new.as_bytes()).and_then(|_| out.sync_all()).and_then(|_| fs::rename(beside.as_str(), file));
+    if done.is_err() {
+        let _ = fs::remove_file(beside.as_str());
+    }
+    done.map_err(failed)
+}
+
+/// What changes a plan comes to, each file read once.
+#[unconfined]
+fn changes(plan: &Plan, undo: bool) -> Result<Vec<Change>, Stop> {
+    let mut out: Vec<Change> = Vec::new();
+    for want in plan.files.iter() {
+        let file = real(want.file.as_str());
+        let old = text_of(file.as_str())?;
+        let text = old.as_ref().map_or("", |text| text.as_str());
+        let new = if undo { taken_out(text, want) } else { applied(text, want).map_err(|why| by_hand(file.as_str(), why, want))? };
+        if new.as_str() != text {
+            out.push(Change { file, old, new });
+        }
+    }
+    Ok(out)
+}
+
+/// For a file that can't be changed: what to put in it.
+fn by_hand(file: &str, why: &str, want: &Want) -> Stop {
+    let mut out = String::from(why);
+    match applied("", want) {
+        Ok(text) => {
+            out.push_str(". Nothing was changed. Put this in it by hand:\n");
+            out.push_str(text.as_str());
+        }
+        Err(_) => {}
+    }
+    stop(file, out.as_str())
+}
+
+#[unconfined]
+fn homes() -> Result<Homes, Stop> {
+    Ok(Homes {
+        home: variable("HOME").ok_or(usage("setup needs HOME, to find your settings"))?,
+        codex: variable("CODEX_HOME"),
+        copilot: variable("COPILOT_HOME"),
+        hermes: variable("HERMES_HOME"),
+        config: variable("XDG_CONFIG_HOME"),
+    })
+}
+
+/// How to call this very program. A store that isn't the usual one is named.
+#[unconfined]
+fn call(dir: Option<&str>) -> Result<Call, Stop> {
+    let program = std::env::current_exe().ok().and_then(|path| path.to_str().map(|path| String::from(path)));
+    let store = match dir {
+        Some(dir) => Some(String::from(dir)),
+        None => variable("MOULT_DIR"),
+    };
+    match &store {
+        Some(store) if !store.starts_with("/") => return Err(usage("the store has to be named from the top here, like /home/sam/notes")),
+        _ => {}
+    }
+    Ok(Call { program: program.ok_or(Stop::Failed(String::from("can't tell where this program is")))?, store })
+}
+
+/// The state of one file in a line.
+#[unconfined]
+fn state(want: &Want) -> Result<(bool, String), Stop> {
+    let file = real(want.file.as_str());
+    let text = text_of(file.as_str())?.unwrap_or(String::new());
+    let (there, all) = count(text.as_str(), want);
+    let mut out = String::from(if there == all { "ok       " } else if there == 0 { "missing  " } else { "partly   " });
+    out.push_str(file.as_str());
+    out.push_str("\n");
+    Ok((there == all, out))
+}
+
+#[unconfined]
+fn check(plan: &Plan, dir: &str) -> Result<(), Stop> {
+    let mut good = true;
+    let mut out = String::new();
+    for want in plan.files.iter() {
+        let (fine, line) = state(want)?;
+        good = good && fine;
+        out.push_str(line.as_str());
+    }
+    match Notes::open(dir) {
+        Ok(_) => out.push_str("ok       the store "),
+        Err(_) => {
+            good = false;
+            out.push_str("missing  no store that can be read in ");
+        }
+    }
+    out.push_str(dir);
+    out.push_str("\n");
+    for line in plan.by_hand.iter() {
+        out.push_str("yours    this can't be seen from here: ");
+        out.push_str(line.as_str());
+        out.push_str("\n");
+    }
+    say(out.as_str());
+    if good { Ok(()) } else { Err(Stop::Failed(String::from("it isn't set up fully; the same command without --check does that"))) }
+}
+
+/// The programs that are here, and whether they know of Moult.
+#[unconfined]
+fn overview(homes: &Homes, call: &Call) -> Result<(), Stop> {
+    let mut out = String::from("moult setup NAME shows what it would change, and asks. With --check it only looks, with --undo it takes it out.\n\n");
+    for (name, title) in PROGRAMS.iter() {
+        let Some(plan) = plan(name, homes, call) else {
+            continue;
+        };
+        let mut set = 0usize;
+        for want in plan.files.iter() {
+            // One that can't be read isn't set up, and setup says why.
+            if state(want).is_ok_and(|found| found.0) {
+                set = set.saturating_add(1);
+            }
+        }
+        out.push_str(if set == plan.files.len() { "  set up     " } else if here(plan.folder.as_str()) { "  found      " } else { "  not found  " });
+        out.push_str(name);
+        for _ in name.len()..13 {
+            out.push(' ');
+        }
+        out.push_str(title);
+        out.push_str("\n");
+    }
+    out.push_str("\nAny other program that takes MCP servers: moult setup any\n");
+    say(out.as_str());
+    Ok(())
+}
+
+#[unconfined]
+pub fn setup(given: Vec<String>) -> Result<(), Stop> {
+    let mut names: Vec<String> = Vec::new();
+    let mut dir: Option<String> = None;
+    let (mut undo, mut only_check, mut yes, mut wants_dir) = (false, false, false, false);
+    for word in given {
+        match word.as_str() {
+            _ if wants_dir => {
+                dir = Some(word.clone());
+                wants_dir = false;
+            }
+            "--undo" => undo = true,
+            "--check" => only_check = true,
+            "--yes" => yes = true,
+            "--dir" => wants_dir = true,
+            other if other.starts_with("-") => return Err(usage("setup takes a program's name, --check, --undo, --yes and --dir FOLDER")),
+            _ => names.push(word.clone()),
+        }
+    }
+    if names.len() > 1 || wants_dir || (undo && only_check) {
+        return Err(usage("setup takes one program's name, and either --check or --undo"));
+    }
+    let homes = homes()?;
+    let call = call(dir.as_deref())?;
+    let Some(name) = names.first() else {
+        return overview(&homes, &call);
+    };
+    if name.as_str() == "any" {
+        say(any(&call).as_str());
+        say("\n");
+        complain("put this in the program's settings for MCP servers, and its own name in the place of \"agent\"");
+        return Ok(());
+    }
+    let Some(plan) = plan(name.as_str(), &homes, &call) else {
+        return Err(usage("setup doesn't know that program; `moult setup` lists those it knows, and `moult setup any` is for all others"));
+    };
+    let store = call.store.clone().unwrap_or(given_folder());
+    if only_check {
+        return check(&plan, store.as_str());
+    }
+    let changes = changes(&plan, undo)?;
+    let missing = !undo && !here(store.as_str());
+    let mut text = String::new();
+    for change in changes.iter() {
+        text.push_str(change.file.as_str());
+        text.push_str(if change.old.is_none() { " (new)\n" } else { "\n" });
+        text.push_str(difference(change.old.as_ref().map_or("", |old| old.as_str()), change.new.as_str()).as_str());
+        text.push_str("\n");
+    }
+    if missing {
+        text.push_str("A new store for your notes: ");
+        text.push_str(store.as_str());
+        text.push_str("\n");
+    }
+    if changes.is_empty() && !missing {
+        say(if undo { "Nothing of Moult's is in its settings.\n" } else { "All of it is there already.\n" });
+    } else {
+        let mut question = String::from(if undo { "Moult takes this out of the settings of " } else { "Moult changes this in the settings of " });
+        question.push_str(title(plan.name));
+        question.push_str(":");
+        if yes {
+            say(text.as_str());
+        } else {
+            match ask(question.as_str(), text.as_str()) {
+                Consent::Given => {}
+                Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
+                Consent::NobodyThere => {
+                    say(text.as_str());
+                    return Err(Stop::Failed(String::from("nothing was changed: there is no terminal to ask at. If the user wants this, add --yes")));
+                }
+            }
+        }
+        if missing {
+            Notes::create(store.as_str()).map_err(|why| Stop::Failed(why.message()))?;
+        }
+        for change in changes.iter() {
+            write(change)?;
+        }
+        say(if undo { "Done. The store and its notes stay.\n" } else { "Done.\n" });
+    }
+    if undo {
+        if plan.name == "claude" {
+            say("One step is yours: claude mcp remove --scope user moult\n");
+        }
+        return Ok(());
+    }
+    for line in plan.by_hand.iter() {
+        say("One step is yours: ");
+        say(line.as_str());
+        say("\n");
+    }
+    say("Start a new session there, and ask it: \"What does Moult know?\"\n");
+    Ok(())
+}
