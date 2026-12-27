@@ -339,6 +339,12 @@ fn any_draft(dice: &mut Dice, model: &Model, now: u64, serial: &mut u64) -> Draf
     if dice.chance(15) {
         body.until = now.saturating_add(dice.below(DAY.saturating_mul(20))).saturating_sub(DAY.saturating_mul(10));
     }
+    if dice.chance(20) {
+        body.said = now.saturating_sub(dice.below(DAY.saturating_mul(60)));
+        if dice.chance(5) {
+            body.said = now.saturating_add(dice.below(DAY));
+        }
+    }
     body.denies = dice.chance(if kind == Kind::Permission { 50 } else { 2 });
     if dice.chance(if kind == Kind::Rule && channel == Trust::User { 40 } else { 2 }) {
         body.trigger = String::from("Bash rm ");

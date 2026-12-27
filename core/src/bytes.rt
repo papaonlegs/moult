@@ -27,6 +27,8 @@ const TRIGGER: u8 = 8;
 const REPLACES: u8 = 9;
 const DISPUTES: u8 = 10;
 const COVERS: u8 = 11;
+/// Since 0.1.4. An older Moult skips it.
+const SAID: u8 = 12;
 
 fn kind_from(code: u8) -> Option<Kind> {
     for &kind in KINDS.iter() {
@@ -213,6 +215,9 @@ pub fn encode_body(body: &Body) -> Vec<u8> {
     for &id in body.covers.iter() {
         push_number(&mut out, COVERS, id);
     }
+    if body.said != 0 {
+        push_number(&mut out, SAID, body.said);
+    }
     out
 }
 
@@ -254,6 +259,7 @@ fn take_part(body: &mut Body, tag: u8, content: &[u8]) -> Option<()> {
         9 => take_link(&mut body.replaces, content)?,
         10 => take_link(&mut body.disputes, content)?,
         11 => take_link(&mut body.covers, content)?,
+        12 => body.said = number_in(content)?,
         _ => {}
     }
     Some(())

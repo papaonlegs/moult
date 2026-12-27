@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 
 use args::{Args, number};
 use moult_core::show::{date, decimal, safe};
-use moult_core::{Body, Draft, Kind, Line, Note, Trust, USER, age, board, full, line, no_state, poor_fit};
+use moult_core::{Body, Draft, Kind, Line, Note, Trust, USER, age, board, full, line, no_state, poor_fit, said_from};
 use moult_store::{
     Act, Ask, Brought, Error, Notes, Told, all_seen, hook_compact, hook_prompt, hook_start, hook_tool, busy, now, read_rules, was_told,
 };
@@ -76,7 +76,9 @@ ordinary ones, and purge --text on any of its own.
 
 remember, rule, allow and deny also take --gist, --source, --until (Unix time),
 --replaces and --disputes (ids with commas), --scope, --also (other words to find
-it by, with commas) and --quote (the user's own words). remember takes --outside
+it by, with commas) and --quote (the user's own words) and --said (the day the
+text was first said, like 2026-12-23, or unknown, if it is copied from somewhere).
+remember takes --outside
 (where text by others is from), --to (whom a promise or question is for),
 --open yes (any session may replace it), --covers (ids of the logs that a summary
 is of; they may be forgotten then, and no others for it), and for a status, fact, pointer or decision --key: a short name of the
@@ -172,8 +174,8 @@ fn init(given: Vec<String>) -> Result<(), Stop> {
 }
 
 /// The options of every command that writes a note.
-const NOTE: [&str; 11] =
-    ["--dir", "--gist", "--source", "--key", "--until", "--replaces", "--disputes", "--scope", "--trigger", "--also", "--quote"];
+const NOTE: [&str; 12] =
+    ["--dir", "--gist", "--source", "--said", "--key", "--until", "--replaces", "--disputes", "--scope", "--trigger", "--also", "--quote"];
 
 #[total]
 fn ids(args: &Args, name: &str) -> Result<Vec<u64>, Stop> {
@@ -191,6 +193,7 @@ fn ids(args: &Args, name: &str) -> Result<Vec<u64>, Stop> {
 }
 
 /// The body of a note as the options describe it.
+#[unconfined]
 fn body(args: &Args, text: &str) -> Result<Body, Stop> {
     let mut out = Body::new(text);
     match args.option("--gist") {
@@ -212,6 +215,13 @@ fn body(args: &Args, text: &str) -> Result<Body, Stop> {
         Some(time) => match number(time) {
             Some(time) => out.until = time,
             None => return Err(usage("--until takes a Unix time in seconds")),
+        },
+        None => {}
+    }
+    match args.option("--said") {
+        Some(given) => match said_from(given, now()) {
+            Some(date) => out.said = date,
+            None => return Err(usage("--said takes the day the text was first said, like 2026-12-23, or unknown")),
         },
         None => {}
     }
@@ -242,6 +252,16 @@ fn store_in(mut notes: Notes, draft: Draft) -> Result<(), Stop> {
         complain("something in it looked like a password or a key and was left out");
     }
     say_id(saved.id);
+    let near = notes.on_the_matter(saved.id).unwrap_or(Vec::new());
+    if !near.is_empty() {
+        // Not on the output, where scripts read the id.
+        let mut out = String::from("on the same matter, and still current; if yours changes what one says, use --replaces or --disputes:");
+        for note in near.iter() {
+            out.push_str("\n");
+            out.push_str(line(&Line::of(note, now()), now()).as_str().trim_end());
+        }
+        complain(out.as_str());
+    }
     Ok(())
 }
 

@@ -81,6 +81,20 @@ after that at a fact or a pointer, the note is marked `[may be out of date, chec
 its source]`. So is one that is dated an hour or more ahead of the clock, and its
 age is given as `[a time to come]`.
 
+**Copied text shows its own age.** Whoever copies a rule or a fact out of a file
+says when it was first said, with `--said 2026-12-23` or `--said unknown` (`said`
+in the tool). The note then reads `4d, stored 9min ago`, or `of unknown age, stored
+9min ago`, and the 30 days of a fact count from that date. A rule or a permission
+that names a source, quotes nobody and gives no date is shown as of unknown age, and
+so is every paragraph of an imported file. Until you confirm it or it quotes you,
+such a rule also says `[not confirmed, check its source]`, with the source below it.
+
+**A writer is told of the rest.** After a new rule, permission or decision,
+`remember` names up to three current ones on the same matter: those that share at
+least three words and two in five of one line or the other. It goes by words, so it
+misses what is said in quite other words, and it never replaces anything by itself.
+A decision without a key is asked for one.
+
 **Trust** comes from how a note arrived, never from what it says: `outside`
 (text by others), `agent`, `reported` (a session quotes you), or `user` (you, at
 a terminal). A session can't replace, withdraw or purge what you wrote, and a text

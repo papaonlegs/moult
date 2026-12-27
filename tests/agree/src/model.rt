@@ -215,6 +215,9 @@ fn limits(draft: &Draft, body: &Body) -> Vec<Refusal> {
     if body.replaces.len() > 64 || body.disputes.len() > 64 || body.covers.len() > 64 {
         out.push(Refusal::TooManyLinks);
     }
+    if body.said > draft.recorded {
+        out.push(Refusal::SaidLater);
+    }
     let users = draft.channel == Trust::User;
     if draft.author.is_empty() || (draft.author.as_str() == "user") != users {
         out.push(Refusal::BadAuthor);

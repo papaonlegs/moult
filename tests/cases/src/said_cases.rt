@@ -1,0 +1,198 @@
+//! How old a note's text is, which isn't always how old the note is; who
+//! vouches for a rule; and what else there is on the same matter.
+
+use moult_core::{Body, Draft, Kind, Refusal, SAID_UNKNOWN, Trust};
+use moult_mcp::Moult;
+use moult_store::{Error, Notes, now};
+
+use crate::mcp_cases::Peer;
+use crate::{Tally, fresh, has};
+
+const DAY: u64 = 86400;
+const BARE: &str = "[not confirmed, check its source]";
+const STALE: &str = "[may be out of date, check its source]";
+
+#[unconfined]
+fn ago(days: u64) -> u64 {
+    now().saturating_sub(days.saturating_mul(DAY))
+}
+
+fn copied(kind: Kind, text: &str, at: u64, said: u64) -> Draft {
+    let mut body = Body::new(text);
+    body.source = String::from("mill/BRIEF.md:12");
+    body.said = said;
+    Draft::new(kind, "quiet-heron", at, body)
+}
+
+#[unconfined]
+fn peer(dir: &str) -> Result<Peer, Error> {
+    match Peer::open(Moult::new(dir, Some(String::from("amber-otter")), Some(String::from("mill")))) {
+        Some(peer) => Ok(peer),
+        None => Err(Error::Full),
+    }
+}
+
+/// The line of facts of a note in an answer.
+fn facts<'a>(text: &'a str, id: &str) -> &'a str {
+    text.lines().find(|line| line.starts_with(id)).unwrap_or("")
+}
+
+/// The answer that failed in the second exam: an old rule, copied from a brief a
+/// few minutes ago, read as new, and nothing beside it said otherwise.
+#[unconfined]
+fn an_old_rule_copied_today(t: &mut Tally, dir: &str) -> Result<(), Error> {
+    let mut notes = Notes::create(dir)?;
+    let time = now().saturating_sub(540);
+    notes.remember(copied(Kind::Rule, "Only the miller opens the sluice gate.", time, ago(4)), time)?;
+    notes.remember(copied(Kind::Rule, "Nobody oils the winch on a Sunday.", time, SAID_UNKNOWN), time)?;
+    notes.remember(copied(Kind::Rule, "The lamp stays lit at night.", time, 0), time)?;
+    let mut one = peer(dir)?;
+    let got = one.call("moult_search", "{\"query\":\"sluice gate\"}");
+    let line = facts(got.as_str(), "#1 ");
+    t.check(line.starts_with("#1 rule agent 4d, stored 9min ago"), "a copied rule shows how old its text is, and when it was stored");
+    t.check(has(line, BARE) && has(got.as_str(), "source: mill/BRIEF.md:12"), "and that nobody confirmed it, with the place to look");
+    let got = one.call("moult_search", "{\"query\":\"winch\"}");
+    t.check(facts(got.as_str(), "#2 ").starts_with("#2 rule agent of unknown age, stored 9min ago"), "a text of unknown date never looks new");
+    let got = one.call("moult_search", "{\"query\":\"lamp\"}");
+    let line = facts(got.as_str(), "#3 ");
+    t.check(line.starts_with("#3 rule agent of unknown age, stored 9min ago") && has(line, BARE), "one that was stored without a date says that too, so it needs nobody's care");
+    let whole = one.call("moult_get", "{\"ids\":[1,2]}");
+    t.check(has(facts(whole.as_str(), "#1 "), " said=") && has(facts(whole.as_str(), "#2 "), " said=unknown"), "a whole note gives the date itself");
+    Ok(())
+}
+
+#[unconfined]
+fn who_vouches(t: &mut Tally, dir: &str) -> Result<(), Error> {
+    let mut notes = Notes::create(dir)?;
+    let time = now();
+    let mut bare = Draft::new(Kind::Permission, "quiet-heron", time, Body::new("The baker may use the mill on Mondays."));
+    notes.remember(bare.clone(), time)?;
+    bare.body.quote = String::from("yes, Mondays are fine");
+    bare.channel = Trust::Reported;
+    notes.remember(bare, time)?;
+    let mut own = Draft::new(Kind::Rule, "user", time, Body::new("Keep the mill door shut."));
+    own.channel = Trust::User;
+    notes.remember(own, time)?;
+    notes.remember(Draft::new(Kind::Fact, "quiet-heron", time, Body::new("The mill has two doors.")), time)?;
+    let got = peer(dir)?.call("moult_search", "{\"query\":\"mill\"}");
+    t.check(has(facts(got.as_str(), "#1 "), "[not confirmed, no source]"), "a permission with neither quote nor source says so");
+    t.check(!has(facts(got.as_str(), "#2 "), "not confirmed"), "one with the user's words has them to show");
+    t.check(!has(facts(got.as_str(), "#3 "), "not confirmed"), "the user's own rule needs no mark");
+    t.check(!has(facts(got.as_str(), "#4 "), "not confirmed"), "and a fact is no rule");
+    Ok(())
+}
+
+/// The date counts for whether a note may be out of date.
+#[unconfined]
+fn old_facts(t: &mut Tally, dir: &str) -> Result<(), Error> {
+    let mut notes = Notes::create(dir)?;
+    let time = now();
+    notes.remember(copied(Kind::Fact, "The kettle is copper.", time, ago(40)), time)?;
+    notes.remember(copied(Kind::Fact, "The kettle is large.", time, ago(3)), time)?;
+    notes.remember(copied(Kind::Fact, "The kettle leaks.", time, SAID_UNKNOWN), time)?;
+    let mut one = peer(dir)?;
+    let got = one.call("moult_search", "{\"query\":\"kettle\"}");
+    t.check(has(facts(got.as_str(), "#1 "), STALE), "a fact from an old text may be out of date on the day it is stored");
+    t.check(!has(facts(got.as_str(), "#2 "), STALE), "one from a young text isn't");
+    t.check(has(facts(got.as_str(), "#3 "), STALE), "and of one without a date nobody knows");
+    notes.change(moult_store::Act::Check, Trust::Agent, "quiet-heron", 1, time)?;
+    let got = one.call("moult_search", "{\"query\":\"kettle\"}");
+    t.check(!has(facts(got.as_str(), "#1 "), STALE), "until somebody looks");
+    Ok(())
+}
+
+#[unconfined]
+fn dates_given(t: &mut Tally, dir: &str) -> Result<(), Error> {
+    let mut notes = Notes::create(dir)?;
+    let mut one = peer(dir)?;
+    let got = one.call("moult_remember", "{\"kind\":\"rule\",\"text\":\"Sweep the loft.\",\"source\":\"mill/BRIEF.md\",\"said\":\"2026-12-01\"}");
+    t.check(has(got.as_str(), "Remembered as #1"), "a day will do for a date");
+    let got = one.call("moult_get", "{\"ids\":[1]}");
+    t.check(has(got.as_str(), " said=2026-12-01T00:00:00Z"), "it is kept as that day");
+    let got = one.call("moult_remember", "{\"kind\":\"rule\",\"text\":\"Sweep the yard.\",\"said\":\"unknown\"}");
+    t.check(has(got.as_str(), "Remembered as #2"), "and so will the word unknown");
+    let got = one.call("moult_remember", "{\"kind\":\"rule\",\"text\":\"Sweep the barn.\",\"said\":\"last week\"}");
+    t.check(has(got.as_str(), "2026-12-23") && has(got.as_str(), "unknown"), "anything else is refused, with what to write");
+    let time = now();
+    let ahead = notes.remember(copied(Kind::Fact, "The barn is new.", time, time.saturating_add(DAY)), time);
+    t.check(ahead.err() == Some(Error::Refused(Refusal::SaidLater)), "a text can't be from after its note");
+    Ok(())
+}
+
+/// Two rules about one matter in other words: the writer is told of the other.
+#[unconfined]
+fn the_same_matter(t: &mut Tally, dir: &str) -> Result<(), Error> {
+    let mut notes = Notes::create(dir)?;
+    let time = now();
+    notes.remember(copied(Kind::Rule, "The reviewer approves every waiting check run of an outside contributor.", time, 0), time)?;
+    notes.remember(copied(Kind::Rule, "The lamp stays lit at night.", time, 0), time)?;
+    notes.remember(copied(Kind::Log, "Waited for a check run of an outside contributor.", time, 0), time)?;
+    let mut one = peer(dir)?;
+    let got = one.call("moult_remember", "{\"kind\":\"rule\",\"text\":\"Never approve a check run that waits, if a contributor from outside made it: only the owner may.\"}");
+    t.check(has(got.as_str(), "still current") && has(got.as_str(), "\n#1 rule "), "a new rule names a current one on the same matter");
+    t.check(!has(got.as_str(), "\n#2 ") && !has(got.as_str(), "\n#3 "), "and neither another matter's nor a log");
+    let got = one.call("moult_remember", "{\"kind\":\"permission\",\"text\":\"The owner lets a waiting run through, also for an outside contributor.\"}");
+    t.check(has(got.as_str(), "On the same matter") && has(got.as_str(), "\n#1 rule "), "also in other words, and a permission a rule");
+    t.check(got.as_str().matches("\n#1 rule ").count() == 1, "each once");
+    let got = one.call("moult_remember", "{\"kind\":\"decision\",\"text\":\"Flour is weighed twice.\"}");
+    t.check(has(got.as_str(), "It has no key."), "a decision without a key is asked for one");
+    let got = one.call("moult_remember", "{\"kind\":\"decision\",\"text\":\"Salt is weighed once.\",\"key\":\"salt\"}");
+    t.check(!has(got.as_str(), "It has no key."), "and one with a key isn't");
+    let got = one.call("moult_remember", "{\"kind\":\"rule\",\"text\":\"Feed the cat.\"}");
+    t.check(!has(got.as_str(), "On the same matter"), "without one it says nothing");
+    let got = one.call("moult_remember", "{\"kind\":\"log\",\"text\":\"The reviewer approves a waiting check run of a contributor.\"}");
+    t.check(!has(got.as_str(), "On the same matter"), "nor for a log");
+    Ok(())
+}
+
+/// The date comes along with a backup and with an export.
+#[unconfined]
+fn carried(t: &mut Tally, dir: &str) -> Result<(), Error> {
+    let store = format!("{}/store", dir);
+    let mut notes = Notes::create(store.as_str())?;
+    let time = now();
+    let said = ago(9);
+    notes.remember(copied(Kind::Rule, "Only the miller opens the sluice gate.", time, said), time)?;
+    notes.remember(copied(Kind::Rule, "Nobody oils the winch.", time, SAID_UNKNOWN), time)?;
+    notes.remember(copied(Kind::Rule, "The lamp stays lit.", time, 0), time)?;
+    let copy = format!("{}/copy", dir);
+    let pages = format!("{}/pages", dir);
+    notes.copy_to(copy.as_str())?;
+    notes.write_export(pages.as_str())?;
+    let back = format!("{}/back", dir);
+    let read = Notes::put_export_back(pages.as_str(), back.as_str(), time)?;
+    for from in [Notes::open(copy.as_str())?, read].iter() {
+        let mut dates: Vec<u64> = Vec::new();
+        for id in 1..4 {
+            dates.push(from.get(id)?.and_then(|note| note.body).map_or(7, |body| body.said));
+        }
+        t.check(dates == vec![said, SAID_UNKNOWN, 0], "a backup and an export keep the date");
+    }
+    Ok(())
+}
+
+#[unconfined]
+fn run(t: &mut Tally, done: Result<(), Error>, what: &str) {
+    match done {
+        Ok(()) => {}
+        Err(why) => {
+            t.check(false, format!("{}: {}", what, why.message()).as_str());
+        }
+    }
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally, base: &str) {
+    let done = an_old_rule_copied_today(t, fresh(base, "said-old").as_str());
+    run(t, done, "a copied rule");
+    let done = who_vouches(t, fresh(base, "said-who").as_str());
+    run(t, done, "who vouches");
+    let done = old_facts(t, fresh(base, "said-facts").as_str());
+    run(t, done, "old facts");
+    let done = dates_given(t, fresh(base, "said-dates").as_str());
+    run(t, done, "dates given");
+    let done = the_same_matter(t, fresh(base, "said-matter").as_str());
+    run(t, done, "the same matter");
+    let done = carried(t, fresh(base, "said-carried").as_str());
+    run(t, done, "carried");
+}

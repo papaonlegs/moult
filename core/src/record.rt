@@ -68,6 +68,10 @@ pub const MAX_ALSO: usize = 12;
 /// The author of what the user types at a terminal. No session has this name.
 pub const USER: &str = "user";
 
+/// The date of a text of which nobody knows how old it is. It counts as the
+/// oldest there is, so such a text never passes for a new one.
+pub const SAID_UNKNOWN: u64 = 1;
+
 /// The part of a record that never changes: what was said, and what it says
 /// about other records.
 #[derive(Drop, Clone, PartialEq, Eq, Debug)]
@@ -85,6 +89,9 @@ pub struct Body {
     pub until: u64,
     /// A permission that says no.
     pub denies: bool,
+    /// When the text was first said, if it is older than its record: seconds since
+    /// 1970, `SAID_UNKNOWN` if nobody knows, or 0 if nothing was said of it.
+    pub said: u64,
     /// On a rule of the user's: which tool calls it is about.
     pub trigger: String,
     pub replaces: Vec<u64>,
@@ -104,6 +111,7 @@ impl Body {
             also: Vec::new(),
             until: 0,
             denies: false,
+            said: 0,
             trigger: String::new(),
             replaces: Vec::new(),
             disputes: Vec::new(),
@@ -181,6 +189,7 @@ pub enum Refusal {
     TooManyLinks,
     /// A name looks like a password or a key, and names can't be purged.
     SecretName,
+    SaidLater,
 }
 
 impl Refusal {
@@ -204,6 +213,7 @@ impl Refusal {
             Refusal::NoCoversHere => "only a summary covers other records",
             Refusal::TooManyLinks => "a record names at most 64 others that it replaces, disputes or covers",
             Refusal::SecretName => "the author, the scope, the key or the addressee looks like a password or a key of a service",
+            Refusal::SaidLater => "the date of the text is later than now; give the day it was first said, or unknown",
         }
     }
 }

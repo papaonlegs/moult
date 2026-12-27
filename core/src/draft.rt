@@ -71,6 +71,9 @@ fn takes_key(kind: Kind) -> bool {
 /// Whether a draft meets the limits. Who may write it is for `decide` to say.
 pub fn check(draft: &Draft) -> Result<(), Refusal> {
     check_body(&draft.body, draft.kind)?;
+    if draft.body.said > draft.recorded {
+        return Err(Refusal::SaidLater);
+    }
     if !is_name(draft.author.as_str()) || (draft.author.as_str() == USER) != draft.channel.is_user() {
         return Err(Refusal::BadAuthor);
     }

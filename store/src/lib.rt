@@ -36,7 +36,7 @@ use moult_core::show::decimal;
 use moult_core::{
     Among, Answer, Body, Clock, Draft, FORMAT, Finder, Head, Kind, MAX_LINKS, Names, Note, Origin, Place, Refusal, Trust, USER, Why, Writer, accept,
     archive as put_away, channel_of, fit, check, clean, close, decide, decode_body, decode_head, encode_body, encode_head, forget, head_of,
-    covers, gist_of, goes_early, is_current, is_expired, is_here, is_stale, is_under, last_look as latest_look, may_check, plan, state_first, purge, restore, sign, withdraw, without,
+    covers, dated, gist_of, goes_early, is_current, is_expired, is_here, is_stale, is_under, last_look as latest_look, may_check, plan, said_in, state_first, purge, restore, sign, withdraw, without,
 };
 use rattle_journal::crc32c;
 use rattle_store::{Batch, Column, Effect, Refreshed, State, Store, StoreError, TableDef, Value, column, encode_effects, key1};
@@ -66,6 +66,9 @@ const LONG_LOG: usize = 1024 * 1024;
 
 /// From this likeness on, of 1000, a writer is told about a record.
 const ALIKE: u32 = 500;
+
+/// What tells others what to do. Of these a writer is told what else there is.
+const BINDING: [Kind; 3] = [Kind::Rule, Kind::Permission, Kind::Decision];
 
 /// So many states may come before the logs of a search.
 const STATES_FIRST: usize = 3;
@@ -2136,8 +2139,8 @@ impl Notes {
             if has.saturating_mul(2) < of || (ask.at != 0 && is_expired(&note.body, ask.at)) {
                 continue;
             }
-            let holds = ask.at == 0 || !is_stale(&head, note.checked, ask.at);
-            let look = latest_look(head.recorded, note.checked);
+            let holds = ask.at == 0 || !is_stale(&head, said_in(&note.body), note.checked, ask.at);
+            let look = latest_look(dated(head.recorded, said_in(&note.body)), note.checked);
             let until = if holds { u64::MAX } else if look > ask.at { 0 } else { look };
             if newest <= until {
                 out.push((id, until));
@@ -2236,4 +2239,42 @@ impl Notes {
         }
         Ok(out)
     }
+
+    /// Up to three other current rules, permissions and decisions that seem to
+    /// be on the same matter as this one, whatever their words: those with a
+    /// good part of the words of its line, or whose line has them in common with
+    /// it. None for a record of another kind. As with `similar`, it is for the
+    /// writer to say what that means.
+    #[unconfined]
+    pub fn on_the_matter(&mut self, id: u64) -> Result<Vec<Note>, Error> {
+        let mut out: Vec<Note> = Vec::new();
+        let Some(own) = self.get(id)? else {
+            return Ok(out);
+        };
+        if !BINDING.contains(&own.head.kind) {
+            return Ok(out);
+        }
+        let Some(gist) = own.body.as_ref().map(|body| body.gist.clone()) else {
+            return Ok(out);
+        };
+        let mut ask = Ask::new(gist.as_str(), 12);
+        ask.kinds = BINDING.to_vec();
+        for note in self.search(&ask)? {
+            let shared = match &note.body {
+                Some(body) => shares(fit(gist.as_str(), &note)) || shares(fit(body.gist.as_str(), &own)),
+                None => false,
+            };
+            if shared && note.head.id != id && is_current(&note.head) && note.gone == 0 && out.len() < 3 {
+                out.push(note);
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Whether so many words of all are enough to speak of one matter: at least
+/// three, and two in five.
+fn shares(words: (u64, u64)) -> bool {
+    let (has, of) = words;
+    has >= 3 && has.saturating_mul(5) >= of.saturating_mul(2)
 }

@@ -730,6 +730,11 @@ abbrev pub source_in : Option Body → List ℕ
 source_in none = []
 source_in (some body) = body.source
 
+-- The date of a record's text, or 0 if it has none or its text is gone.
+abbrev pub said_in : Option Body → ℕ
+said_in none = 0
+said_in (some body) = body.said
+
 -- How many seconds after the last look a note of this kind may be out of date. 0 is never: only a
 -- new note ends it.
 abbrev pub holds_for : Kind → ℕ
@@ -749,14 +754,20 @@ holds_for Summary = 0
 abbrev pub last_look : (recorded checked : ℕ) → ℕ
 last_look recorded checked = cond (eqb checked 0) recorded checked
 
+-- From when on a record's text counts: from its own date if it has one, or else from when it was
+-- recorded.
+abbrev pub dated : (recorded said : ℕ) → ℕ
+dated recorded said = cond (eqb said 0) recorded said
+
 -- A current record that nobody has recorded or checked within the time for which its kind is
--- believed, or whose last look is an hour or more ahead of now.
-abbrev pub is_stale : Head → (checked now : ℕ) → Bool
-is_stale head checked now =
+-- believed, or whose last look is an hour or more ahead of now. A text with a date of its own counts
+-- from that date until somebody checks it.
+abbrev pub is_stale : Head → (said checked now : ℕ) → Bool
+is_stale head said checked now =
     not (eqb (holds_for head.kind) 0)
     && (is_current head
-        && (old (last_look head.recorded checked) (holds_for head.kind) now
-            || old now 3600 (last_look head.recorded checked)))
+        && (old (last_look (dated head.recorded said) checked) (holds_for head.kind) now
+            || old now 3600 (last_look (dated head.recorded said) checked)))
 
 -- A time to end at is set and has come.
 abbrev pub is_past : (until now : ℕ) → Bool
@@ -780,7 +791,8 @@ LineOf note now line =
     × (line.gone ≡ note.gone)
     × (line.source ≡ source_in note.body)
     × (line.checked ≡ note.checked)
-    × (line.stale ≡ is_stale note.head note.checked now)
+    × (line.said ≡ said_in note.body)
+    × (line.stale ≡ is_stale note.head (said_in note.body) note.checked now)
 
 -- ---- What a hook prints
 --

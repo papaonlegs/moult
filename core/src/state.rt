@@ -52,11 +52,20 @@ pub fn is_ahead(then: u64, now: u64) -> bool {
     old(now, SLACK, then)
 }
 
+/// From when on a record's text counts: from its own date if it has one, or
+/// else from when it was recorded.
+pub fn dated(recorded: u64, said: u64) -> u64
+    ensures { result ≡ specs.dated recorded said }
+{
+    if said == 0 { recorded } else { said }
+}
+
 /// Whether a current record is past the time for which its kind is believed, or
 /// its last look is an hour or more ahead of now: then a clock was wrong, and
 /// nobody knows how old it is.
-pub fn is_stale(head: &Head, checked: u64, now: u64) -> bool
-    ensures { result ≡ specs.is_stale head.now checked now }
+/// `said` is the date of its text, or 0.
+pub fn is_stale(head: &Head, said: u64, checked: u64, now: u64) -> bool
+    ensures { result ≡ specs.is_stale head.now said checked now }
 {
     let limit = holds_for(head.kind);
     if limit == 0 {
@@ -65,7 +74,7 @@ pub fn is_stale(head: &Head, checked: u64, now: u64) -> bool
     if !is_current(head) {
         return false;
     }
-    let look = last_look(head.recorded, checked);
+    let look = last_look(dated(head.recorded, said), checked);
     if old(look, limit, now) {
         return true;
     }

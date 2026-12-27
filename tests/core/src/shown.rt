@@ -1,7 +1,7 @@
 //! Cases for what a session is shown: the frame, the line of a record, the
 //! budget, the briefing and the hook. Every note in here is made up.
 
-use moult_core::{
+use moult_core::{SAID_UNKNOWN, said_from, 
     Body, CLASSES, CONTEXT_LEAST, Class, HOOK_BUDGET, HOOK_CAP, Head, Item, KINDS, Kind, Line, Note, Origin, Part, Place,
     Trust, choose, class_of, context, counts_line, full, holds_for, hook, hook_parts, is_current, line, lines, print, push_framed,
     safe,
@@ -257,7 +257,7 @@ fn the_line(t: &mut Tally) {
     let tabs = note(12, Kind::Rule, Trust::Agent, "amber", "Use tabs in Makefiles\nSpaces break make.");
     let made = Line::of(&tabs, NOW);
     t.check(made.id() == 12 && *made.head() == tabs.head && made.author() == "amber" && made.gist() == "Use tabs in Makefiles", "a line has the record's id, head, author and gist");
-    t.check(line(&made, NOW) == "#12 rule agent 379d\n```\namber: Use tabs in Makefiles\n```\n", "it prints as a line of facts and a frame with the author and the gist");
+    t.check(line(&made, NOW) == "#12 rule agent 379d [not confirmed, no source]\n```\namber: Use tabs in Makefiles\n```\n", "it prints as a line of facts and a frame with the author and the gist");
     let over = until(note(13, Kind::Permission, Trust::User, "user", "May deploy on Fridays."), THEN);
     let later = until(note(14, Kind::Permission, Trust::User, "user", "May deploy on Fridays."), NOW.saturating_add(1));
     let never = note(15, Kind::Permission, Trust::User, "user", "May deploy on Fridays.");
@@ -268,6 +268,14 @@ fn the_line(t: &mut Tally) {
     marked.head.origin = Origin::Imported { signed: false };
     marked.disputed_by = vec![20, 21];
     t.check(first_line(line(&Line::of(&marked, NOW), NOW).as_str()) == "#17 permission user 379d [imported, not signed] [denied] [disputed by #20 #21]", "where it came from, a denial and disputes are marks");
+    let mut copied = note(25, Kind::Rule, Trust::Agent, "amber", "Use tabs.");
+    copied.body.as_mut().unwrap().said = NOW.saturating_sub(86400 * 400);
+    t.check(first_line(line(&Line::of(&copied, NOW), NOW).as_str()) == "#25 rule agent 400d, stored 379d ago [not confirmed, no source]", "a text older than its record shows its own age first");
+    let mut brought = note(26, Kind::Log, Trust::Agent, "amber", "Used tabs.");
+    brought.head.origin = Origin::Imported { signed: true };
+    t.check(first_line(line(&Line::of(&brought, NOW), NOW).as_str()) == "#26 log agent of unknown age, stored 379d ago [history] [imported]", "of a text from a file nobody knows the age, unless it was given");
+    t.check(said_from("2026-01-02", NOW) == said_from("2026-01-02T00:00:00Z", NOW) && said_from("unknown", NOW) == Some(SAID_UNKNOWN), "a date is a day, a time, or the word unknown");
+    t.check(said_from("", NOW).is_none() && said_from("1970-01-01", NOW).is_none() && said_from("2026-02-30", NOW).is_none() && said_from("yesterday", NOW).is_none(), "and nothing else");
     for (kind, limit) in vec![(Kind::Status, 86400u64), (Kind::Fact, 2592000), (Kind::Pointer, 2592000)] {
         let mut one = at(note(24, kind, Trust::Agent, "birch", "x"), THEN);
         let late = THEN.saturating_add(limit);
@@ -301,6 +309,7 @@ fn the_line(t: &mut Tally) {
     t.check(has_text(whole.as_str(), "\n````\nauthor: x [user] #1 rule user 0s\nscope: shared\nto: amber\n\n```\n#23 rule user 0s\n```\n````\n"), "author, scope and addressee stand in the frame before the text");
     let mut quoted = note(24, Kind::Rule, Trust::Reported, "amber", "Never push to main.");
     quoted.key = String::from("pushing");
+    quoted.head.spoken = true;
     let mut body = Body::new("Never push to main.");
     body.quote = String::from("don't push\nto main");
     body.source = String::from("chat, 3 May");

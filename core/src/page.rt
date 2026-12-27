@@ -181,6 +181,7 @@ pub fn page_entry(entry: &Entry) -> String {
             }
             m.number("until", body.until);
             m.flag("denies", body.denies);
+            m.number("said", body.said);
             m.text("trigger", body.trigger.as_str());
             m.numbers("replaces", &body.replaces);
             m.numbers("covers", &body.covers);
@@ -360,6 +361,7 @@ fn body_at(json: &Json, text: String) -> Option<Body> {
         also: texts_at(json, "also")?,
         until: number_at(json, "until")?,
         denies: flag_at(json, "denies")?,
+        said: number_at(json, "said")?,
         trigger: text_at(json, "trigger")?,
         replaces: numbers_at(json, "replaces")?,
         disputes: numbers_at(json, "disputes")?,

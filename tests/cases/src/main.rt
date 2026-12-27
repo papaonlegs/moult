@@ -17,6 +17,7 @@ mod mcp_cases;
 mod now_cases;
 mod red_cases;
 mod review_cases;
+mod said_cases;
 mod store_cases;
 mod trial_cases;
 
@@ -94,6 +95,7 @@ fn main() -> u8 {
     trial_cases::all(&mut t, base.as_str());
     now_cases::all(&mut t, base.as_str());
     codex_cases::all(&mut t, base.as_str());
+    said_cases::all(&mut t, base.as_str());
     if t.failed.is_empty() {
         println!("\nPASS: {} cases", t.passes);
         0

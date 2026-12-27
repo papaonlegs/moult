@@ -7,12 +7,12 @@
 //! hide a letter or turn the direction of writing spelled out. It is escaped
 //! first and the fence is measured afterwards, on the bytes that are printed.
 
-use rattle_time::format_rfc3339;
+use rattle_time::{format_rfc3339, parse_rfc3339};
 
 use crate::draft::Note;
 use crate::frame::push_framed;
 use crate::head::{Head, Origin, Place, closes, is_current};
-use crate::record::{Body, Kind, is_control};
+use crate::record::{Body, Kind, SAID_UNKNOWN, is_control};
 use crate::state::{is_ahead, is_stale};
 
 /// The decimal digits of `n`.
@@ -113,6 +113,16 @@ fn source_in(body: &Option<Body>) -> String
     }
 }
 
+/// The date of a record's text, or 0 if it has none or its text is gone.
+pub fn said_in(body: &Option<Body>) -> u64
+    ensures { result ≡ specs.said_in body.now }
+{
+    match body {
+        Some(body) => body.said,
+        None => 0,
+    }
+}
+
 /// Whether a time to end at is set and has come.
 pub fn is_past(until: u64, now: u64) -> bool
     ensures { result ≡ specs.is_past until now }
@@ -154,6 +164,7 @@ pub struct Line {
     gone: u64,
     source: String,
     checked: u64,
+    said: u64,
     stale: bool,
 }
 
@@ -161,7 +172,8 @@ impl Line {
     /// The line of a record: its head (with the id, the kind, the trust, the
     /// time it was recorded and where it came from), its author, its gist,
     /// whether its time is over at `now`, since when it is gone from its file,
-    /// its source, when it was last checked, and whether that is too long ago.
+    /// its source, when it was last checked, the date of its text, and whether
+    /// the last look is too long ago.
     pub fn of(note: &Note, now: u64) -> Line
         ensures { specs.LineOf note.now now result }
     {
@@ -175,7 +187,8 @@ impl Line {
             gone: note.gone,
             source: source_in(&note.body),
             checked: note.checked,
-            stale: is_stale(&note.head, note.checked, now),
+            said: said_in(&note.body),
+            stale: is_stale(&note.head, said_in(&note.body), note.checked, now),
         }
     }
 
@@ -212,6 +225,50 @@ pub fn lines(notes: &[Note], now: u64) -> Vec<Line>
     out
 }
 
+/// Whether a record says what the user wants or allows, and nothing in it
+/// bears that out: neither their hand nor their words.
+fn is_bare(head: &Head) -> bool {
+    (head.kind == Kind::Rule || head.kind == Kind::Permission) && is_current(head) && !head.trust.is_user() && !head.spoken
+}
+
+/// The date of a record's text as far as anybody knows: the one it was given;
+/// unknown for what was taken from a file without one; or 0 for a text that is
+/// as old as its record. A rule or a permission that names a source and quotes
+/// nobody was taken from there.
+fn text_date(line: &Line) -> u64 {
+    if line.said != 0 {
+        return line.said;
+    }
+    let copied = match line.head.origin {
+        Origin::Imported { .. } => !line.head.trust.is_user(),
+        Origin::Written => is_bare(&line.head) && !line.source.is_empty(),
+    };
+    if copied { SAID_UNKNOWN } else { 0 }
+}
+
+/// How old a record is. Of a text that is older than its record both ages, the
+/// text's first, so that what was copied today doesn't look new.
+fn push_age(out: &mut String, line: &Line, now: u64) {
+    let recorded = line.head.recorded;
+    let said = text_date(line);
+    if said == 0 {
+        out.push_str(" ");
+        out.push_str(age(now, recorded).as_str());
+        return;
+    }
+    if said == SAID_UNKNOWN {
+        out.push_str(" of unknown age");
+    } else {
+        out.push_str(" ");
+        out.push_str(age(now, said).as_str());
+    }
+    out.push_str(", stored ");
+    out.push_str(age(now, recorded).as_str());
+    if !is_ahead(recorded, now) {
+        out.push_str(" ago");
+    }
+}
+
 /// What to know about a record before its text is read: that it no longer
 /// holds, that it may not, that its file no longer says it, that it is a log,
 /// or that somebody disagrees. It is given a line for its head, flags and
@@ -220,6 +277,9 @@ fn push_marks(out: &mut String, line: &Line) {
     let head = &line.head;
     if line.stale {
         out.push_str(" [may be out of date, check its source]");
+    }
+    if is_bare(head) {
+        out.push_str(if line.source.is_empty() { " [not confirmed, no source]" } else { " [not confirmed, check its source]" });
     }
     if head.kind == Kind::Log {
         out.push_str(" [history]");
@@ -269,8 +329,7 @@ fn push_facts(out: &mut String, line: &Line, now: u64) {
     out.push_str(head.kind.name());
     out.push_str(" ");
     out.push_str(head.trust.name());
-    out.push_str(" ");
-    out.push_str(age(now, head.recorded).as_str());
+    push_age(out, line, now);
     if is_current(head) && line.checked != 0 {
         out.push_str(", checked ");
         out.push_str(age(now, line.checked).as_str());
@@ -297,13 +356,14 @@ pub fn line(line: &Line, now: u64) -> String {
     out
 }
 
-/// The gist, and of what may be out of date also where to look.
+/// The gist, and of what may be out of date or is borne out by nothing also
+/// where to look.
 fn push_gist(inside: &mut String, line: &Line) {
     if !line.gist.is_empty() {
         inside.push_str(": ");
         push_safe(inside, line.gist.as_str(), false);
     }
-    if line.stale && !line.source.is_empty() {
+    if (line.stale || is_bare(&line.head)) && !line.source.is_empty() {
         inside.push_str("\nsource: ");
         push_safe(inside, line.source.as_str(), false);
     }
@@ -328,6 +388,25 @@ pub(crate) fn keyed_line(note: &Note, now: u64) -> String {
     push_gist(&mut inside, &line);
     push_framed(&mut out, inside.as_str());
     out
+}
+
+/// The date of a text as somebody writes it down: a day, a time in UTC, or the
+/// word unknown. A day that has begun somewhere but not yet in UTC is now.
+pub fn said_from(given: &str, now: u64) -> Option<u64> {
+    if given == "unknown" {
+        return Some(SAID_UNKNOWN);
+    }
+    let day = given.len() == 10;
+    let mut whole = String::from(given);
+    if day {
+        whole.push_str("T00:00:00Z");
+    }
+    let seconds = parse_rfc3339(whole.as_bytes())?;
+    if seconds <= SAID_UNKNOWN as i64 {
+        return None;
+    }
+    let seconds = seconds as u64;
+    Some(if day && seconds > now && seconds.saturating_sub(now) < 86400 { now } else { seconds })
 }
 
 /// Seconds since 1970 as a UTC time.
@@ -366,6 +445,13 @@ pub fn full(note: &Note, now: u64) -> String {
     push_facts(&mut out, &line, now);
     out.push_str(" recorded=");
     out.push_str(time(head.recorded).as_str());
+    let said = text_date(&line);
+    if said == SAID_UNKNOWN {
+        out.push_str(" said=unknown");
+    } else if said != 0 {
+        out.push_str(" said=");
+        out.push_str(time(said).as_str());
+    }
     if head.open {
         out.push_str(" open=yes");
     }

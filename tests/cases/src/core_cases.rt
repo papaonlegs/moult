@@ -22,6 +22,7 @@ fn some_body() -> Body {
     body.also.push(String::from("fence"));
     body.also.push(String::from("paint-job"));
     body.until = u64::MAX;
+    body.said = 3;
     body.denies = true;
     body.trigger = String::from("brush *");
     body.replaces.push(7);
@@ -311,7 +312,7 @@ pub fn display(t: &mut Tally) {
     let mut one = shown();
     let text = line(&Line::of(&one, 3605), 3605);
     t.check(
-        text.as_str() == "#42 decision reported 1h [replaced by #6] [archived] [imported] [denied]\n```\namber-otter: Paint the harbor gate cobalt.\n```\n",
+        text.as_str() == "#42 decision reported 1h, stored 1h ago [replaced by #6] [archived] [imported] [denied]\n```\namber-otter: Paint the harbor gate cobalt.\n```\n",
         "a list has id, kind, trust, age and marks, and in a frame the author and the gist",
     );
     one.head.replaced_by = 42;
