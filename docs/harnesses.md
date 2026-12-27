@@ -37,7 +37,17 @@ Before a task and after a compaction, call moult_context with what you are about
 
 ## What we tried
 
-@TRIED@
+| | version | tried how far |
+|---|---|---|
+| Claude Code | 2.1.358 | in a session |
+| Codex CLI | 0.179.0 | in a session |
+| Hermes Agent | 1.0.7 | connects to the server; its own test of hooks takes the text |
+| OpenCode | 1.19.6 | connects to the server |
+| Cursor's CLI | 2026.12.23 | it reads them, and calls the server ready; the hook not tried |
+| GitHub Copilot CLI | 1.0.129 | it reads them; the hook not tried |
+| Antigravity CLI | 1.6.4 | it reads them; the hook not tried |
+| Gemini CLI | 0.74.1 | it reads them, but the server stayed off, because the folder wasn't trusted; the hooks not tried |
+| Copilot in VS Code, Cursor's editor, Claude Desktop | | by their documentation only |
 
 "In a session" means that a model was given the start hook's text, searched and
 stored notes, with the very entries that `moult setup` writes. "It reads them" means
@@ -62,7 +72,8 @@ right for a program on your own machine.
 **GitHub Copilot.** `mcpServers.moult` in `~/.copilot/mcp-config.json`, and
 `~/.copilot/hooks/moult.json`. The terminal and VS Code share them.
 
-**Gemini CLI.** `mcpServers.moult` and two hooks in `~/.gemini/settings.json`.
+**Gemini CLI.** `mcpServers.moult` and two hooks in `~/.gemini/settings.json`. It starts
+no servers in a folder that you haven't told it to trust.
 
 **Antigravity.** `mcpServers.moult` in `~/.gemini/config/mcp_config.json`, and
 `moult` in `hooks.json` there.
