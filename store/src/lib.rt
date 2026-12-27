@@ -1264,9 +1264,17 @@ fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View) -
 }
 
 /// `Changed` if a note isn't any more what somebody was shown.
-fn is_as_shown(heads: &[Head], state: &State, note: &Note) -> Result<(), Error> {
+#[unconfined]
+fn is_as_shown(dir: &str, heads: &[Head], state: &State, note: &Note) -> Result<(), Error> {
     let id = note.head.id;
-    if head_at(heads, id) == Some(note.head) && body_of(state, id)? == note.body { Ok(()) } else { Err(Error::Changed(id)) }
+    if head_at(heads, id) != Some(note.head) {
+        return Err(Error::Changed(id));
+    }
+    let mut body = body_of(state, id)?;
+    if body.is_none() && note.head.place == Place::Archived {
+        body = archived_body(dir, state, id)?;
+    }
+    if body == note.body { Ok(()) } else { Err(Error::Changed(id)) }
 }
 
 /// Of a note that waited in the queue: the row that says it is stored, and the
@@ -1360,9 +1368,13 @@ impl Notes {
     /// as replaced.
     #[unconfined]
     pub fn remember(&mut self, draft: Draft, now: u64) -> Result<Saved, Error> {
-        let mut drafts: Vec<Draft> = Vec::new();
-        drafts.push(draft);
-        match self.remember_all(drafts, now)?.pop() {
+        self.remember_shown(draft, &[], now)
+    }
+
+    /// Stores a note if the records shown with it are still as shown.
+    #[unconfined]
+    pub fn remember_shown(&mut self, draft: Draft, shown: &[Note], now: u64) -> Result<Saved, Error> {
+        match self.keep(vec![draft], None, None, shown, None, now)?.saved.pop() {
             Some(saved) => Ok(saved),
             None => Err(Error::Full),
         }
@@ -1371,7 +1383,7 @@ impl Notes {
     /// Stores several records, all of them or none.
     #[unconfined]
     pub fn remember_all(&mut self, drafts: Vec<Draft>, now: u64) -> Result<Vec<Saved>, Error> {
-        Ok(self.keep(drafts, None, None, None, now)?.saved)
+        Ok(self.keep(drafts, None, None, &[], None, now)?.saved)
     }
 
     /// Stores a note that waited, and notes that it is stored. It is
@@ -1380,7 +1392,7 @@ impl Notes {
     #[unconfined]
     pub(crate) fn remember_waiting(&mut self, draft: Draft, row: u64, own: &BTreeSet<u64>, now: u64) -> Result<u64, Error> {
         let turn = Turn { row, own };
-        match self.keep(vec![draft], None, None, Some(&turn), now)?.saved.pop() {
+        match self.keep(vec![draft], None, None, &[], Some(&turn), now)?.saved.pop() {
             Some(saved) => Ok(saved.id),
             None => Err(Error::Full),
         }
@@ -1455,7 +1467,7 @@ impl Notes {
         let mut draft = asked.draft.clone();
         draft.recorded = now;
         drafts.push(draft);
-        match self.keep(drafts, None, Some(asked), None, now)?.saved.pop() {
+        match self.keep(drafts, None, Some(asked), &[], None, now)?.saved.pop() {
             Some(saved) => Ok(saved),
             None => Err(Error::Full),
         }
@@ -1464,15 +1476,18 @@ impl Notes {
     /// Stores records, and of those that come from a file only the ones that
     /// didn't come from it before. All of them or none.
     #[unconfined]
-    fn keep(&mut self, drafts: Vec<Draft>, from: Option<&Arrival>, asked: Option<&Asked>, turn: Option<&Turn>, now: u64) -> Result<Kept, Error> {
+    fn keep(&mut self, drafts: Vec<Draft>, from: Option<&Arrival>, asked: Option<&Asked>, shown: &[Note], turn: Option<&Turn>, now: u64) -> Result<Kept, Error> {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
         match asked {
             Some(asked) => {
-                is_as_shown(self.view.heads.as_slice(), writer.state(), &asked.note)?;
+                is_as_shown(self.dir.as_str(), self.view.heads.as_slice(), writer.state(), &asked.note)?;
             }
             None => {}
+        }
+        for note in shown.iter() {
+            is_as_shown(self.dir.as_str(), self.view.heads.as_slice(), writer.state(), note)?;
         }
         match turn {
             Some(turn) => {
@@ -1632,9 +1647,22 @@ impl Notes {
     /// Makes one change to a stored record.
     #[unconfined]
     pub fn change(&mut self, act: Act, channel: Trust, author: &str, id: u64, now: u64) -> Result<(), Error> {
+        self.change_one(act, channel, author, id, None, now)
+    }
+
+    #[unconfined]
+    pub fn change_shown(&mut self, act: Act, channel: Trust, author: &str, note: &Note, now: u64) -> Result<(), Error> {
+        self.change_one(act, channel, author, note.head.id, Some(note), now)
+    }
+
+    #[unconfined]
+    fn change_one(&mut self, act: Act, channel: Trust, author: &str, id: u64, shown: Option<&Note>, now: u64) -> Result<(), Error> {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
+        if let Some(note) = shown {
+            is_as_shown(self.dir.as_str(), self.view.heads.as_slice(), writer.state(), note)?;
+        }
         let by = asker(&self.view.names, channel, author);
         let answer = match act {
             Act::Close => close(by, self.view.heads.as_slice(), id, now),
@@ -1693,7 +1721,7 @@ impl Notes {
             may_check(by, self.view.heads.as_slice(), id).map_err(|why| Error::Denied(why))?;
         }
         for note in shown.iter() {
-            is_as_shown(self.view.heads.as_slice(), writer.state(), note)?;
+            is_as_shown(self.dir.as_str(), self.view.heads.as_slice(), writer.state(), note)?;
         }
         finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
         let mut batch = Batch::new();
@@ -1751,9 +1779,22 @@ impl Notes {
     /// anything that may not be forgotten yet.
     #[unconfined]
     pub fn archive(&mut self, channel: Trust, author: &str, id: u64, now: u64) -> Result<(), Error> {
+        self.archive_one(channel, author, id, None, now)
+    }
+
+    #[unconfined]
+    pub fn archive_shown(&mut self, channel: Trust, author: &str, note: &Note, now: u64) -> Result<(), Error> {
+        self.archive_one(channel, author, note.head.id, Some(note), now)
+    }
+
+    #[unconfined]
+    fn archive_one(&mut self, channel: Trust, author: &str, id: u64, shown: Option<&Note>, now: u64) -> Result<(), Error> {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
+        if let Some(note) = shown {
+            is_as_shown(self.dir.as_str(), self.view.heads.as_slice(), writer.state(), note)?;
+        }
         finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
         let by = asker(&self.view.names, channel, author);
         let heads = put_away(by, self.view.heads.as_slice(), id, now).map_err(|why| Error::Denied(why))?;
@@ -1801,9 +1842,22 @@ impl Notes {
     /// write finishes it.
     #[unconfined]
     pub fn purge(&mut self, channel: Trust, author: &str, id: u64, now: u64) -> Result<(), Error> {
+        self.purge_one(channel, author, id, None, now)
+    }
+
+    #[unconfined]
+    pub fn purge_shown(&mut self, channel: Trust, author: &str, note: &Note, now: u64) -> Result<(), Error> {
+        self.purge_one(channel, author, note.head.id, Some(note), now)
+    }
+
+    #[unconfined]
+    fn purge_one(&mut self, channel: Trust, author: &str, id: u64, shown: Option<&Note>, now: u64) -> Result<(), Error> {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
+        if let Some(note) = shown {
+            is_as_shown(self.dir.as_str(), self.view.heads.as_slice(), writer.state(), note)?;
+        }
         let by = asker(&self.view.names, channel, author);
         let heads = purge(by, self.view.heads.as_slice(), id).map_err(|why| Error::Denied(why))?;
         let mut batch = Batch::new();
@@ -1824,9 +1878,22 @@ impl Notes {
     /// protected.
     #[unconfined]
     pub fn blank(&mut self, channel: Trust, author: &str, id: u64, secret: &str, now: u64) -> Result<(), Error> {
+        self.blank_one(channel, author, id, secret, None, now)
+    }
+
+    #[unconfined]
+    pub fn blank_shown(&mut self, channel: Trust, author: &str, note: &Note, secret: &str, now: u64) -> Result<(), Error> {
+        self.blank_one(channel, author, note.head.id, secret, Some(note), now)
+    }
+
+    #[unconfined]
+    fn blank_one(&mut self, channel: Trust, author: &str, id: u64, secret: &str, shown: Option<&Note>, now: u64) -> Result<(), Error> {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
+        if let Some(note) = shown {
+            is_as_shown(self.dir.as_str(), self.view.heads.as_slice(), writer.state(), note)?;
+        }
         let Some(head) = head_at(self.view.heads.as_slice(), id) else {
             return Err(Error::NoSuchNote(id));
         };

@@ -300,12 +300,12 @@ fn draft(args: &Args, kind: Kind, author: &str, body: Body) -> Draft {
 
 #[unconfined]
 fn store(args: &Args, draft: Draft) -> Result<(), Stop> {
-    store_in(open(args)?, draft)
+    store_in(open(args)?, draft, &[])
 }
 
 #[unconfined]
-fn store_in(mut notes: Notes, draft: Draft) -> Result<(), Stop> {
-    let saved = notes.remember(draft, now()).map_err(failed)?;
+fn store_in(mut notes: Notes, draft: Draft, shown: &[Note]) -> Result<(), Stop> {
+    let saved = notes.remember_shown(draft, shown, now()).map_err(failed)?;
     if saved.blanked {
         complain("something in it looked like a password or a key and was left out");
     }
@@ -360,7 +360,7 @@ fn remember(given: Vec<String>) -> Result<(), Stop> {
 /// All that the user agrees to with a new note: its text, every option that was
 /// given, and the notes that it takes the place of.
 #[unconfined]
-fn proposed(args: &Args, notes: &Notes, text: &str) -> Result<String, Stop> {
+fn proposed(args: &Args, notes: &Notes, text: &str, replaces: &[u64]) -> Result<(String, Vec<Note>), Stop> {
     let mut out = String::from(text);
     for &name in NOTE.iter() {
         match args.option(name) {
@@ -375,11 +375,14 @@ fn proposed(args: &Args, notes: &Notes, text: &str) -> Result<String, Stop> {
             None => {}
         }
     }
-    for &id in ids(args, "--replaces")?.iter() {
+    let mut shown_notes: Vec<Note> = Vec::new();
+    for &id in replaces.iter() {
+        let note = shown(notes, id)?;
         out.push_str("\n\nIt takes the place of ");
-        out.push_str(shown(notes, id)?.as_str());
+        out.push_str(full(&note, now()).as_str());
+        shown_notes.push(note);
     }
-    Ok(out)
+    Ok((out, shown_notes))
 }
 
 /// A rule, or a permission given or denied: the user's own if the user types a
@@ -395,11 +398,12 @@ fn decree(given: Vec<String>, kind: Kind, denies: bool, question: &str) -> Resul
     // The same store from the question to the answer: with another one in its
     // place, the ids that were shown are other notes'.
     let notes = open(&args)?;
-    match ask(question, proposed(&args, &notes, text)?.as_str()) {
+    let (proposal, shown) = proposed(&args, &notes, text, body.replaces.as_slice())?;
+    match ask(question, proposal.as_str()) {
         Consent::Given => {
             let mut draft = draft(&args, kind, USER, body);
             draft.channel = Trust::User;
-            store_in(notes, draft)
+            store_in(notes, draft, shown.as_slice())
         }
         Consent::Refused => Err(Stop::Failed(String::from("the code wasn't typed, so nothing was stored"))),
         Consent::NobodyThere => {
@@ -465,7 +469,7 @@ fn retire(given: Vec<String>) -> Result<(), Stop> {
     };
     match ask("This note will no longer hold, and nothing takes its place:", full(&note, now()).as_str()) {
         Consent::Given => {
-            notes.change(Act::Withdraw, Trust::User, USER, id, now()).map_err(failed)?;
+            notes.change_shown(Act::Withdraw, Trust::User, USER, &note, now()).map_err(failed)?;
             say_done(id, " no longer holds");
             Ok(())
         }
@@ -524,11 +528,8 @@ fn forget(given: Vec<String>) -> Result<(), Stop> {
 
 /// What a question about one note shows.
 #[unconfined]
-fn shown(notes: &Notes, id: u64) -> Result<String, Stop> {
-    match notes.get(id).map_err(failed)? {
-        Some(note) => Ok(full(&note, now())),
-        None => Err(failed(Error::NoSuchNote(id))),
-    }
+fn shown(notes: &Notes, id: u64) -> Result<Note, Stop> {
+    notes.get(id).map_err(failed)?.ok_or(failed(Error::NoSuchNote(id)))
 }
 
 #[unconfined]
@@ -536,8 +537,9 @@ fn put_back(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
     let id = one_id(&args)?;
     let mut notes = open(&args)?;
-    let (channel, author) = who("This note comes back from the archive:", shown(&notes, id)?.as_str())?;
-    notes.change(Act::Restore, channel, author.as_str(), id, now()).map_err(failed)?;
+    let note = shown(&notes, id)?;
+    let (channel, author) = who("This note comes back from the archive:", full(&note, now()).as_str())?;
+    notes.change_shown(Act::Restore, channel, author.as_str(), &note, now()).map_err(failed)?;
     say_done(id, " is back from the archive");
     Ok(())
 }
@@ -547,8 +549,9 @@ fn put_away(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
     let id = one_id(&args)?;
     let mut notes = open(&args)?;
-    let (channel, author) = who("This note goes to the archive:", shown(&notes, id)?.as_str())?;
-    notes.archive(channel, author.as_str(), id, now()).map_err(failed)?;
+    let note = shown(&notes, id)?;
+    let (channel, author) = who("This note goes to the archive:", full(&note, now()).as_str())?;
+    notes.archive_shown(channel, author.as_str(), &note, now()).map_err(failed)?;
     say_done(id, " is in the archive");
     Ok(())
 }
@@ -558,22 +561,22 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir", "--text"]).map_err(Stop::Usage)?;
     let id = one_id(&args)?;
     let mut notes = open(&args)?;
-    let text = shown(&notes, id)?;
+    let note = shown(&notes, id)?;
+    let text = full(&note, now());
     let half: Option<String>;
     let gone = match args.option("--text") {
         Some(secret) => {
-            let mut question = text.clone();
+            let mut question = text;
             question.push_str("\nThis piece of it goes:\n");
             question.push_str(secret);
             let (channel, author) = who("A piece of this note is destroyed for good:", question.as_str())?;
-            half = not_everywhere(notes.blank(channel, author.as_str(), id, secret, now()))?;
+            half = not_everywhere(notes.blank_shown(channel, author.as_str(), &note, secret, now()))?;
             String::from(secret)
         }
         None => {
             let (channel, author) = who("The text of this note is destroyed for good:", text.as_str())?;
-            let was = notes.get(id).map_err(failed)?.and_then(|note| note.body).map(|body| body.text).unwrap_or(String::new());
-            half = not_everywhere(notes.purge(channel, author.as_str(), id, now()))?;
-            was
+            half = not_everywhere(notes.purge_shown(channel, author.as_str(), &note, now()))?;
+            note.body.map(|body| body.text).unwrap_or(String::new())
         }
     };
     match &half {

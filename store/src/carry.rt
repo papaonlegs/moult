@@ -242,7 +242,7 @@ impl Notes {
         if self.live_bytes()?.saturating_add(text.len() as u64) > LIVE_BYTES && !self.has_all(&arrival)? {
             return Err(Error::TooMuch);
         }
-        let kept = self.keep(drafts, Some(&arrival), None, None, now)?;
+        let kept = self.keep(drafts, Some(&arrival), None, &[], None, now)?;
         let added = kept.saved.len() as u64;
         Ok(Brought { added, known: all.saturating_sub(added), gone: kept.gone })
     }

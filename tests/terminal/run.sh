@@ -33,7 +33,7 @@ on_a_mac() { # right|wrong|nothing, command
         exit [lindex [wait] 3]' >"$dir/out" 2>&1
 }
 # Runs a command in a terminal and types what `answer` makes of the code shown.
-at_terminal() { # right|wrong|nothing, command...
+at_terminal() { # right|wrong|nothing|after-cut, command...
     local how=$1; shift
     if [ "$(uname)" = Darwin ]; then on_a_mac "$how" "$*"; return; fi
     local in=$dir/in out=$dir/out; rm -f "$in" "$out"; mkfifo "$in"; : >"$out"
@@ -45,6 +45,12 @@ at_terminal() { # right|wrong|nothing, command...
     # A command that asked for nothing has ended, and nobody reads what is typed.
     kill -0 $job 2>/dev/null && case $how in
         right) echo "$code" >&9 ;;
+        after-cut)
+            if "$moult" purge "$cut_id" --text copper </dev/null >"$dir/cut" 2>&1; then
+                echo "$code" >&9
+            else
+                echo >&9
+            fi ;;
         wrong) echo "0000" >&9 ;;
         nothing) echo >&9 ;;
     esac
@@ -203,4 +209,23 @@ printf 'x' | dd of="$month" bs=1 seek=20 conv=notrunc 2>/dev/null
 at_terminal right "$moult" purge 2
 check "control: that purge isn't done everywhere" grep -q "NOT DONE EVERYWHERE" "$dir/out"
 check "and it names the file of the archive that can't be read" grep -q "MAY STILL BE THERE.*archive/" "$dir/out"
+
+export MOULT_DIR=$dir/changed
+"$moult" init >/dev/null
+changed_at_prompt() {
+    local action=$1; shift
+    cut_id=$("$moult" remember --kind log "The copper kettle is by the door." | tr -d '#') || return 1
+    if [ "$action" = unarchive ]; then at_terminal right "$moult" archive "$cut_id" || return 1; fi
+    if [ "$action" = rule ] || [ "$action" = allow ] || [ "$action" = deny ]; then
+        set -- '"The iron kettle is in the shed."' --replaces "$cut_id"
+    else
+        set -- "$cut_id" "$@"
+    fi
+    ! at_terminal after-cut "$moult" "$action" "$@" &&
+        grep -q 'changed since it was shown' "$dir/out" && has "$cut_id" 'kettle is by the door' && hasnt "$cut_id" copper
+}
+for action in retire archive unarchive purge rule allow deny; do
+    check "$action refuses if another process changed the text above the code" changed_at_prompt "$action"
+done
+check "purging part of a note refuses if another process changed its text" changed_at_prompt purge --text '"by the door"'
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi
