@@ -107,9 +107,10 @@ fn copies(t: &mut Tally, base: &str) -> Result<(), Error> {
     let restored = Notes::put_back(backup.as_str(), three.as_str(), TIME + 100)?;
     let mut ask = Ask::new("daffodils", 5);
     ask.archived = true;
-    t.check(third.get(1).is_err(), "an open reader cannot get the new archive under the old author");
-    t.check(third.search(&ask).is_err(), "nor can it search the new archive under the old author's name");
-    t.check(third.summary().is_err(), "nor can it summarize the new archive as part of the old store");
+    t.check(third.get(1)? == restored.get(1)?, "an open reader gets the restored note, and not its text under the old one's author");
+    let found = third.search(&ask)?;
+    t.check(found.len() == 1 && found.first().cloned() == restored.get(1)?, "it finds it so too");
+    t.check(third.summary()?.line() == restored.summary()?.line(), "and counts what was restored");
     let lock = path(three.as_str(), "/store.lock");
     let lock = fs::File::open(lock.as_str()).map_err(|why| Error::Io(why.kind()))?;
     let held = lock.try_lock().is_ok();
@@ -732,6 +733,33 @@ fn checks(t: &mut Tally, base: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Another process deletes an old note for good while this one looks at it.
+#[unconfined]
+fn meanwhile(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-meanwhile");
+    let mut one = Notes::create(dir.as_str())?;
+    for text in ["Yellow daffodils by the gate.", "White daffodils by the pond."] {
+        let id = one.remember(Draft::new(Kind::Log, "wren", TIME, Body::new(text)), TIME)?.id;
+        one.archive(Trust::User, "user", id, TIME + 1)?;
+    }
+    let mut ask = Ask::new("daffodils", 5);
+    ask.archived = true;
+    let mut two = Notes::open(dir.as_str())?;
+    t.check(two.search(&ask)?.len() == 2, "control: both are found in the archive");
+    one.purge(Trust::User, "user", 1, TIME + 2)?;
+    t.check(two.search(&ask)?.len() == 1, "a search finds the other, and doesn't call the store damaged");
+    let mut three = Notes::open(dir.as_str())?;
+    one.purge(Trust::User, "user", 2, TIME + 3)?;
+    t.check(three.get(2)?.is_some_and(|note| note.body.is_none()), "a note that was deleted meanwhile is shown as deleted");
+    t.check(three.summary().is_ok(), "and a summary counts what is there now");
+    let path = path(dir.as_str(), "/archive");
+    one.remember(Draft::new(Kind::Log, "wren", TIME, Body::new("Red daffodils.")), TIME + 3)?;
+    one.archive(Trust::User, "user", 3, TIME + 4)?;
+    fs::remove_dir_all(path.as_str()).map_err(|why| Error::Io(why.kind()))?;
+    t.check(one.get(3).is_err() && one.search(&ask).is_err(), "control: a text that is lost with nothing changed is damage");
+    Ok(())
+}
+
 /// 17. Statuses that may be out of date take no room from one that holds.
 #[unconfined]
 fn searched(t: &mut Tally, base: &str) -> Result<(), Error> {
@@ -813,6 +841,8 @@ pub fn all(t: &mut Tally, base: &str) {
     run(t, done, "mixed exports run through");
     let done = checks(t, base);
     run(t, done, "checks and clocks run through");
+    let done = meanwhile(t, base);
+    run(t, done, "deleting while another looks runs through");
     let done = searched(t, base);
     run(t, done, "stale statuses run through");
     cut(t);

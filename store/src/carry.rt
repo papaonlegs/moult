@@ -223,58 +223,35 @@ fn put_in_place(from: &str, to: &str) -> Result<(), Error> {
     sync_dir(joined(to, "..").as_str()).map_err(io_error)
 }
 
-/// Checks the path as the Linux call expects it, with one zero at the end.
-#[partial]
-fn ends_in_zero(bytes: &[u8]) -> bool
-    ensures { result ≡ specs.linux.ends_at_first_zero bytes.now }
-{
-    let Some((&first, rest)) = bytes.split_first() else {
-        return false;
-    };
-    if first == 0 { rest.is_empty() } else { ends_in_zero(rest) }
-}
-
-/// Gives the export its name only if it has not been taken in the meantime.
+/// Gives the export its name. A folder with something in it isn't replaced: the
+/// system refuses that by itself, also if it came in the meantime.
 #[unconfined]
-fn publish_export(from: &str, to: &str, was_empty: bool) -> Result<(), Error> {
+fn publish_export(from: &str, to: &str) -> Result<(), Error> {
     sync_dir(from).map_err(io_error)?;
-    if was_empty {
-        if !is_free(to)? {
-            return Err(Error::NotEmpty);
-        }
-        fs::rename(from, to).map_err(io_error)?;
-    } else {
-        let mut from_bytes = from.as_bytes().to_vec();
-        let mut to_bytes = to.as_bytes().to_vec();
-        from_bytes.push(0);
-        to_bytes.push(0);
-        let from = from_bytes.as_slice();
-        let to = to_bytes.as_slice();
-        if from.len() > 4096 || to.len() > 4096 || !ends_in_zero(from) || !ends_in_zero(to) {
-            return Err(Error::Io(io::ErrorKind::InvalidInput));
-        }
-        const AT_FDCWD: u32 = 0xffff_ff9c;
-        const NO_REPLACE: u32 = 1;
-        let answer = std::os::linux::renameat2(AT_FDCWD, from, AT_FDCWD, to, NO_REPLACE);
-        if answer != 0 {
-            let errno = i32::try_from(answer.saturating_neg()).map_err(|_| Error::Io(io::ErrorKind::Other))?;
-            let kind = io::Error::from_raw_os_error(errno).kind();
-            return Err(if kind == io::ErrorKind::AlreadyExists { Error::NotEmpty } else { Error::Io(kind) });
-        }
+    if !is_free(to)? {
+        return Err(Error::NotEmpty);
     }
-    Ok(())
+    match fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(why) => Err(if is_free(to).unwrap_or(true) { io_error(why) } else { Error::NotEmpty }),
+    }
 }
 
 impl Notes {
     /// Makes a session's log of each part of a Markdown file that didn't come
     /// from it before. `recorded` is when the file was last changed. The file
-    /// goes by the name that is given.
+    /// goes by the name that is given. The text is taken to be what the file says
+    /// now.
     #[unconfined]
     pub fn bring(&mut self, file: &str, text: &str, author: &str, recorded: u64, now: u64) -> Result<Brought, Error> {
+        self.refresh()?;
         self.bring_text(file, text, author, recorded, now, None)
     }
 
-    /// Imports text read from `path` if the file still contains it.
+    /// The same with a text that was read from `path`, after a `refresh` of these
+    /// notes. It is refused if the file says something else by now, or was brought
+    /// by another process since that `refresh`: an older text would sign off what
+    /// a newer one brought.
     #[unconfined]
     pub fn bring_read(&mut self, file: &str, text: &str, path: &str, author: &str, recorded: u64, now: u64) -> Result<Brought, Error> {
         self.bring_text(file, text, author, recorded, now, Some((path, text)))
@@ -408,11 +385,6 @@ impl Notes {
         if dir.is_empty() {
             return Err(Error::NotEmpty);
         }
-        let was_empty = match fs::symlink_metadata(dir) {
-            Ok(_) => true,
-            Err(why) if why.kind() == io::ErrorKind::NotFound => false,
-            Err(why) => return Err(io_error(why)),
-        };
         if !is_free(dir)? {
             return Err(Error::NotEmpty);
         }
@@ -425,7 +397,7 @@ impl Notes {
         let written = fs::set_permissions(unfinished, fs::Permissions::from_mode(0o700)).map_err(io_error)
             .and_then(|()| self.write_pages(unfinished, &texts))
             .and_then(|notes| {
-                publish_export(unfinished, dir, was_empty)?;
+                publish_export(unfinished, dir)?;
                 Ok(notes)
             });
         if written.is_err() {

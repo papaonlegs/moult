@@ -186,6 +186,9 @@ fn partial_get(base: &str) -> Result<bool, Error> {
     };
     let reply = peer.call("moult_get", r#"{"ids":[1,2,3]}"#);
     let reply = reply.as_str();
+    if !peer.call("moult_get", r#"{"ids":[2]}"#).starts_with("error: #2: ") {
+        return Ok(false);
+    }
     Ok(!reply.starts_with("error: ") && has(reply, "The kettle is copper.") && has(reply, "\n#2: ") && has(reply, "The chair is oak."))
 }
 

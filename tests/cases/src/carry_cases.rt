@@ -146,7 +146,6 @@ fn bringing(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(notes.bring("harbor.md", above.as_str(), "amber-otter", TIME, TIME)? == brought(0, 7, 1) && found(&mut notes, "warden")?.is_empty(), "what was replaced or purged doesn't come back");
     t.check(notes.bring("other.md", FILE, "brisk-heron", TIME, TIME)?.added == 6, "another file is another source");
     t.check(error(notes.bring("bad\nname", FILE, "amber-otter", TIME, TIME)) == Some(Error::BadFile), "a file's name is one line");
-
     t.check(notes.bring("twice.md", "Moss.\n\nMoss.\n", "amber-otter", TIME, TIME)? == brought(1, 1, 0), "the same paragraph twice under one heading is one note");
     t.check(notes.bring("under.md", "# One\n\nMoss.\n\n# Two\n\nMoss.\n", "amber-otter", TIME, TIME)? == brought(2, 0, 0), "under two headings it is two");
 
@@ -170,9 +169,17 @@ fn bringing(t: &mut Tally, base: &str) -> Result<(), Error> {
     notes.bring("kettle.md", old, "amber-otter", TIME, later)?;
     let mut slow = Notes::open(dir)?;
     notes.bring("kettle.md", newer, "amber-otter", TIME, later + 1)?;
-    t.check(slow.bring("kettle.md", old, "amber-otter", TIME, later + 2).is_err(), "an import from an older view of the same path is refused");
+    let kettle = path(dir, "/kettle.md");
+    fs::write(kettle.as_str(), old.as_bytes()).map_err(|why| Error::Io(why.kind()))?;
+    t.check(
+        error(slow.bring_read("kettle.md", old, kettle.as_str(), "amber-otter", TIME, later + 2)) == Some(Error::ImportChanged),
+        "a text that was read before another process brought the file is refused",
+    );
     let current = Notes::open(dir)?;
     let iron = current.list(&Ask::new("", 50), "kettle.md")?;
+    let mut late = Notes::open(dir)?;
+    notes.bring("lamp.md", "The lamp is blue.", "amber-otter", TIME, later + 1)?;
+    t.check(late.bring("lamp.md", "The lamp is blue.", "amber-otter", TIME, later + 2)? == brought(0, 1, 0), "one that only hasn't looked for a while looks, and brings it");
     t.check(iron.iter().any(|note| note.gone == 0 && note.body.as_ref().is_some_and(|body| body.text.as_str() == newer)), "the newer paragraph still holds");
 
     let file = path(dir, "/chair.md");

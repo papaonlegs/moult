@@ -319,7 +319,7 @@ fn own_status(t: &mut Tally, base: &str) -> Result<(), Error> {
     let dir = fresh(base, "own-status-2");
     let dir = dir.as_str();
     let mut notes = Notes::create(dir)?;
-    let id = notes.remember(state("quiet-heron", "session/quiet-heron", "Painting the gate.\nNext: the hinges.", ago(1, HOUR)), ago(1, HOUR))?.id;
+    let id = notes.remember(state("quiet-heron", "session/quiet-heron", "Painting the gate.\nNext: the hinges.", time.saturating_sub(HOUR)), time.saturating_sub(HOUR))?.id;
     let got = hook_start(dir, "quiet-heron", "", time);
     t.check(has(got.as_str(), "Your own status") && has(got.as_str(), "\nNext: the hinges.\n") && has(got.as_str(), "#1 status agent 1h, not checked since") && !has(got.as_str(), ASKS), "a session gets its own status whole, with its age, and isn't asked again");
     t.check(!has(hook_start(dir, "brisk-otter", "", time).as_str(), "hinges"), "another doesn't");

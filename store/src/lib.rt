@@ -1194,7 +1194,7 @@ fn archived_body(dir: &str, state: &State, id: u64) -> Result<Option<Body>, Erro
     };
     let mut out: Option<Body> = None;
     let texts = archive::read(dir, month).map_err(|why| match why {
-        Error::Io(_) => Error::DamagedArchive(month),
+        Error::Io(io::ErrorKind::NotFound) => Error::DamagedArchive(month),
         other => other,
     })?;
     for (other, bytes) in texts.iter() {
@@ -1974,12 +1974,23 @@ impl Notes {
     /// Reads everything once, the archive too, and says what is there.
     #[unconfined]
     pub fn summary(&self) -> Result<Summary, Error> {
-        summed(self.store.state(), &self.read_archive()?)
+        Ok(self.inspect()?.0)
     }
 
     /// The summary and the link check of the same store and archive.
     #[unconfined]
     pub fn inspect(&self) -> Result<(Summary, Option<u64>), Error> {
+        match self.inspect_here() {
+            Err(why) => match self.newer(&why) {
+                Some(newer) => newer.inspect(),
+                None => Err(why),
+            },
+            good => good,
+        }
+    }
+
+    #[unconfined]
+    fn inspect_here(&self) -> Result<(Summary, Option<u64>), Error> {
         let texts = self.read_archive()?;
         Ok((summed(self.store.state(), &texts)?, self.misfit_in(&texts)?))
     }
@@ -2105,6 +2116,31 @@ impl Notes {
 
     #[unconfined]
     pub fn get(&self, id: u64) -> Result<Option<Note>, Error> {
+        match self.get_here(id) {
+            Err(why) => match self.newer(&why) {
+                Some(newer) => newer.get(id),
+                None => Err(why),
+            },
+            good => good,
+        }
+    }
+
+    /// The store as it is by now, if a text wasn't where this one says and that
+    /// may be why: another process put it away or deleted it for good since this
+    /// one looked. `None` if nothing has changed there, and then it is damaged.
+    #[unconfined]
+    fn newer(&self, why: &Error) -> Option<Notes> {
+        let restored = match why {
+            Error::Store(StoreError::Changed) => true,
+            Error::Damaged(_) | Error::DamagedArchive(_) => false,
+            _ => return None,
+        };
+        let opened = if self.damaged { Notes::open_anyway(self.dir.as_str()) } else { Notes::open(self.dir.as_str()) };
+        opened.ok().filter(|newer| restored || newer.store.position() != self.store.position())
+    }
+
+    #[unconfined]
+    fn get_here(&self, id: u64) -> Result<Option<Note>, Error> {
         match head_at(self.view.heads.as_slice(), id) {
             Some(head) => {
                 let mut note = self.view.note(self.store.state(), &head)?;
@@ -2358,6 +2394,17 @@ impl Notes {
     /// Reads the months' files and searches what is there.
     #[unconfined]
     fn search_archive(&self, ask: &Ask) -> Result<Vec<Note>, Error> {
+        match self.search_archive_here(ask) {
+            Err(why) => match self.newer(&why) {
+                Some(newer) => newer.search_archive(ask),
+                None => Err(why),
+            },
+            good => good,
+        }
+    }
+
+    #[unconfined]
+    fn search_archive_here(&self, ask: &Ask) -> Result<Vec<Note>, Error> {
         let mut finder = Finder::once(ask.query.as_str());
         let mut texts = self.archived_texts()?;
         for head in self.view.heads.iter() {

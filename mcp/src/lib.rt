@@ -370,9 +370,19 @@ impl Moult {
                 if ids.len() > 20 {
                     return Err(String::from("at most 20 ids in one call"));
                 }
+                // One that can't be read doesn't hide the others.
+                let mut failed: Vec<String> = Vec::new();
                 for id in ids.iter() {
-                    out.push_str(one_note(&notes, id)?.as_str());
+                    match one_note(&notes, id) {
+                        Ok(text) => out.push_str(text.as_str()),
+                        Err(why) => failed.push(format!("#{}: {}\n", whole(id), why)),
+                    }
                 }
+                let what = failed.concat();
+                if failed.len() == ids.len() {
+                    return Err(what);
+                }
+                out.push_str(what.as_str());
             }
             _ => {
                 let Some(Json::String(key)) = arguments.get("now") else {
@@ -473,17 +483,13 @@ fn put_away(notes: &mut Notes, author: &str, arguments: &Json, time: u64) -> Res
 #[unconfined]
 fn one_note(notes: &Notes, id: &Json) -> Result<String, String> {
     let id = whole(id);
-    match notes.get(id) {
-        Ok(Some(note)) => Ok(full(&note, now())),
-        Ok(None) => {
+    match notes.get(id).map_err(|why| why.message())? {
+        Some(note) => Ok(full(&note, now())),
+        None => {
             let mut out = Error::NoSuchNote(id).message();
             out.push_str("\n");
             Ok(out)
         }
-        Err(why) => match why {
-            Error::Damaged(_) | Error::DamagedArchive(_) => Ok(format!("#{}: {}\n", id, why.message())),
-            other => Err(other.message()),
-        },
     }
 }
 

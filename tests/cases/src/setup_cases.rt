@@ -91,7 +91,7 @@ fn programs(t: &mut Tally) {
                     let (there, all) = count(new.as_str(), want);
                     t.check(there == all && count(old, want).0 == 0, format!("{}: all of it is there, and wasn't before", about).as_str());
                     t.check(applied(new.as_str(), want).as_ref().map(|text| text.as_str()) == Ok(new.as_str()), format!("{}: a second time changes nothing", about).as_str());
-                    t.check(old.split('"').all(|word| !word.contains(|c: char| c.is_ascii_alphabetic()) || new.contains(word)), format!("{}: every old word stays", about).as_str());
+                    t.check(old.split(if want.file.ends_with(".yaml") { '\n' } else { '"' }).all(|word| !word.contains(|c: char| c.is_ascii_alphabetic()) || new.contains(word)), format!("{}: every old word stays", about).as_str());
                     let left = taken_out(new.as_str(), want);
                     let same = dense(left.as_str()) == dense(old) || (old.trim().is_empty() && (dense(left.as_str()) == "{}" || dense(left.as_str()) == "{\"version\":1}"));
                     let same = same || dense(left.as_str()) == dense(old).replace(",}", ",\"version\":1,}").as_str() || (old == "{}\n" && dense(left.as_str()) == "{\"version\":1}");
