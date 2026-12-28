@@ -115,7 +115,9 @@ fresh first "$moult" mcp --as desktop
 check "a store that was moved away is missed, not made anew" test ! -e "$dir/first/.local/share/moult/store"
 fresh bare "$moult" mcp
 first="$dir/quiet"; mkdir -p "$first"
-check "before the first store a plugin's hook alarms nobody" bash -c "[ -z \"\$(env -u MOULT_DIR -u XDG_DATA_HOME HOME='$first' '$moult' hook start --as claude </dev/null)\" ]"
+lone() { env -u MOULT_DIR -u XDG_DATA_HOME HOME="$first" "$moult" hook "$@" </dev/null; }
+check "before the first store the hook at the start says so calmly" bash -c "[ \"\$1\" != \"\${1#*no store yet}\" ]" - "$(lone start --as claude)"
+check "and the others say nothing" test -z "$(lone prompt --as claude; lone tool --as claude; lone compact --as claude)"
 mkdir -p "$first/.local/share/moult"
 check "but it misses one that is gone" bash -c "env -u MOULT_DIR -u XDG_DATA_HOME HOME='$first' '$moult' hook start --as claude </dev/null | grep -q 'NO STORE'"
 fresh named "$moult" mcp --as desktop --dir "$dir/named/gone"

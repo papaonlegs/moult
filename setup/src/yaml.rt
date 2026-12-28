@@ -128,6 +128,21 @@ fn is_foreign(lines: &[&str], outer: Option<usize>) -> bool {
     false
 }
 
+/// Whether the names at the top, or those below this one, are written in a way
+/// that isn't read here.
+pub fn is_strange(text: &str, top: &str) -> bool {
+    let lines = cut(text);
+    is_foreign(lines.as_slice(), places(lines.as_slice(), top, "").0)
+}
+
+/// Whether a line is this name with an empty value written out.
+fn is_empty(line: &str, name: &str) -> bool {
+    match line.trim_end().strip_prefix(name).and_then(|rest| rest.trim_start().strip_prefix(":")) {
+        Some(value) => ["{}", "null", "~"].contains(&value.trim()),
+        None => false,
+    }
+}
+
 /// The text with an entry below a name at the top. `block` is the entry with no
 /// spaces before its first line. `None` if that name isn't in block style, or if
 /// the entry is there already.
@@ -149,7 +164,9 @@ pub fn add(text: &str, top: &str, name: &str, block: &str) -> Option<String> {
             (String::new(), 2usize, String::new())
         }
         Some(at) => {
-            if !opens(lines.get(at).copied()?, top) {
+            let line = lines.get(at).copied()?;
+            let empty = is_empty(line, top);
+            if !opens(line, top) && !empty {
                 return None;
             }
             let mut inside = 2usize;
@@ -160,7 +177,11 @@ pub fn add(text: &str, top: &str, name: &str, block: &str) -> Option<String> {
                     break;
                 }
             }
-            let mut front = joined(lines.get(..at.saturating_add(1))?);
+            let mut front = joined(lines.get(..if empty { at } else { at.saturating_add(1) })?);
+            if empty {
+                front.push_str(top);
+                front.push_str(":");
+            }
             if !front.ends_with("\n") {
                 front.push_str("\n");
             }

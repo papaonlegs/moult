@@ -2,6 +2,7 @@
 //! documentation as of 27 December 2026; `docs/harnesses.md` says where, and
 //! which of them were tried. Pure.
 
+use crate::calls::{behind, call, commands, is_same, speaks};
 use crate::jsonc;
 use crate::toml::{self, quoted};
 use crate::who::under;
@@ -318,11 +319,7 @@ fn dense(text: &str) -> String {
 fn is_there(text: &str, entry: &Entry) -> bool {
     match entry {
         Entry::Json { path, value } => jsonc::value_at(text, path.as_slice()).map(dense) == Some(dense(value.as_str())),
-        Entry::Item { path, item, word } => {
-            let mut own: Vec<String> = jsonc::items_at(text, path.as_slice());
-            own.retain(|other| other.contains(word.as_str()));
-            own.len() == 1 && own.first().map(|other| dense(other.as_str())) == Some(dense(item.as_str()))
-        }
+        Entry::Item { path, item, word } => is_among(jsonc::items_at(text, path.as_slice()).as_slice(), item.as_str(), word.as_str()),
         Entry::Toml(block) => toml::block(text).as_ref() == Some(block),
         Entry::Yaml { top, name, block } => yaml::entry(text, top, name).map(|found| dense(found.as_str())) == Some(dense(block.as_str())),
     }
@@ -337,49 +334,61 @@ pub fn count(text: &str, want: &Want) -> (usize, usize) {
 const NOT_JSON: &str = "this isn't JSON that can be changed safely";
 const NO_ROOM: &str = "something else stands where the entry belongs";
 
-const NOT_OURS: &str = "it has an entry for Moult that this didn't write; take that out first";
+const NOT_OURS: &str = "it has an entry for Moult that this didn't write, or one that may be; take that out first";
 const UNCLEAR: &str = "a name in it stands there twice, or is written with \\u numbers, so it isn't clear what is meant";
+const SHARED: &str = "a hook of Moult's is in it that somebody changed, or that shares its group with another; take that out first";
+const STRANGE: &str = "it is written in a way that this doesn't read";
 const OTHER_VERSION: &str = "it is of a version that Moult doesn't know";
 
 fn is_version(path: &[&str]) -> bool {
     path.len() == 1 && path.first().copied() == Some("version")
 }
 
-/// What a value of setup's says in every version of it, whatever the program's
-/// place and the store: `"mcp","--as","NAME"` of a server, `hook WHICH --as NAME`
-/// of a hook.
-fn call_in(value: &str) -> Option<String> {
-    let text = dense(value);
-    let server = "\"mcp\",\"--as\",\"";
-    let (from, name) = match text.find(server) {
-        Some(at) => (at, at.saturating_add(server.len())),
-        None => {
-            let at = text.find(" hook ")?;
-            (at, at.saturating_add(text.get(at..)?.find(" --as ")?).saturating_add(6))
-        }
-    };
-    let rest = text.get(name..)?;
-    let end = rest.find(|c: char| !c.is_ascii_alphanumeric())?;
-    Some(String::from(text.get(from..name.saturating_add(end))?))
-}
-
-/// How often a name stands before a colon, with quotes or without.
-fn named(text: &str, name: &str) -> usize {
-    text.split(name).skip(1).filter(|rest| rest.trim_start_matches(|c: char| c == '"' || c == '\'' || c == ' ').starts_with(":")).count()
-}
-
-/// Whether what stands there is setup's own: it makes the call that setup would
-/// write, and holds nothing of anybody's beside it. In doubt it isn't.
+/// Whether what stands there is setup's own: the whole of it is the call that
+/// setup would write, and nothing of anybody's is beside it. In doubt it isn't.
 fn is_moults(found: &str, value: &str) -> bool {
-    let Some(call) = call_in(value) else {
+    let (Some(there), Some(wanted)) = (call(found), call(value)) else {
         return false;
     };
-    let same = match call_in(found) {
-        Some(other) => other == call,
-        None => false,
-    };
     let dashes = |text: &str| text.lines().filter(|line| line.trim_start().starts_with("-")).count();
-    same && named(found, "command") == named(value, "command") && named(found, "type") <= named(value, "type") && dashes(found) <= dashes(value)
+    let types = |text: &str| behind(text, "type").len();
+    is_same(there.as_slice(), wanted.as_slice()) && types(found) <= types(value) && dashes(found) <= dashes(value)
+}
+
+/// The same for an entry in YAML, which has to be in block style.
+fn is_moults_block(found: &str, block: &str) -> bool {
+    found.lines().next().is_some_and(|line| line.trim_end().ends_with(":")) && is_moults(found, block)
+}
+
+/// The text without those items of a list that are setup's own.
+fn without_own(text: &str, path: &[&str], item: &str) -> String {
+    let mut out = String::from(text);
+    for _ in 0..text.len() {
+        let items = jsonc::items_at(out.as_str(), path);
+        match items.iter().position(|found| is_moults(found.as_str(), item)) {
+            Some(which) => out = jsonc::remove_item(out.as_str(), path, which),
+            None => return out,
+        }
+    }
+    out
+}
+
+/// Whether the items of a list make this very call once, alone or in a group with
+/// others, and no other call of Moult's for the same.
+fn is_among(items: &[String], item: &str, word: &str) -> bool {
+    let wanted = commands(item);
+    let (mut exact, mut spoken): (usize, usize) = (0, 0);
+    for found in items {
+        for command in commands(found.as_str()).iter() {
+            if wanted.first() == Some(command) {
+                exact = exact.saturating_add(1);
+            }
+            if speaks(command.as_str(), word) {
+                spoken = spoken.saturating_add(1);
+            }
+        }
+    }
+    exact == 1 && spoken <= 1
 }
 
 /// The text of the file with every entry in it. A text that isn't understood is
@@ -407,7 +416,10 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 if jsonc::is_unclear(whole, path.as_slice()) {
                     return Err(UNCLEAR);
                 }
-                let without = jsonc::remove_items(whole, path.as_slice(), word.as_str());
+                let without = without_own(whole, path.as_slice(), item.as_str());
+                if jsonc::items_at(without.as_str(), path.as_slice()).iter().any(|other| speaks(other.as_str(), word.as_str())) {
+                    return Err(SHARED);
+                }
                 jsonc::push(without.as_str(), path.as_slice(), item.as_str())
             }
             Entry::Toml(block) => {
@@ -421,8 +433,11 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 Some(toml::add(out.as_str(), block.as_str()))
             }
             Entry::Yaml { top, name, block } => {
+                if yaml::is_strange(out.as_str(), top) {
+                    return Err(STRANGE);
+                }
                 let there = yaml::entry(out.as_str(), top, name);
-                let own = there.as_ref().is_some_and(|found| is_moults(found.as_str(), block.as_str()));
+                let own = there.as_ref().is_some_and(|found| is_moults_block(found.as_str(), block.as_str()));
                 if there.is_some() && !own {
                     return Err(if *name == "moult" { NOT_OURS } else { NO_ROOM });
                 }
@@ -453,10 +468,10 @@ pub fn taken_out(text: &str, want: &Want) -> String {
                 let own = !is_version(path.as_slice()) && jsonc::value_at(out.as_str(), path.as_slice()).is_some_and(|found| is_moults(found, value.as_str()));
                 if own { jsonc::remove(out.as_str(), path.as_slice()) } else { out }
             }
-            Entry::Item { path, word, .. } => jsonc::remove_items(out.as_str(), path.as_slice(), word.as_str()),
+            Entry::Item { path, item, .. } => without_own(out.as_str(), path.as_slice(), item.as_str()),
             Entry::Toml(_) => toml::remove(out.as_str()),
             Entry::Yaml { top, name, block } => {
-                let own = yaml::entry(out.as_str(), top, name).is_some_and(|found| dense(found.as_str()) == dense(block.as_str()));
+                let own = yaml::entry(out.as_str(), top, name).is_some_and(|found| is_moults_block(found.as_str(), block.as_str()));
                 if own { yaml::remove(out.as_str(), top, name) } else { out }
             }
         };
@@ -498,7 +513,7 @@ pub fn strays(text: &str, name: &str) -> usize {
 pub fn left(text: &str, name: &str) -> usize {
     let mut own = String::from(" --as ");
     own.push_str(name);
-    text.lines().filter(|line| line.contains("hook ") && line.contains(own.as_str())).count()
+    text.lines().filter(|line| line.contains("hook ") && speaks(line, own.as_str())).count()
 }
 
 /// The lines that change from one text to the other, with what is taken out

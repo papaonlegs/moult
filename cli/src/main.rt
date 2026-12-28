@@ -878,6 +878,10 @@ fn export(given: Vec<String>) -> Result<(), Stop> {
     Ok(())
 }
 
+/// Said before there is a store, and after the whole folder was lost: a hook can't
+/// tell the two apart.
+const NOT_YET: &str = "MOULT: there is no store yet, so no rules of the user's are shown. Moult's tools make one when they are first used. If the user had notes before, they are somewhere else: tell the user.\n";
+
 /// Whether there never was a store in the usual place, and no other was named.
 /// The folder above is made with the first store. If it is there and the store
 /// isn't, somebody moved or lost it.
@@ -913,7 +917,17 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     let (dir, session, project) = (dir.as_str(), session.as_str(), project.as_str());
     let program = args.option("--as").unwrap_or("");
     // A plugin's first start: the server is about to make the store.
+    // Or the user's notes are on another machine or were moved, so it says so once.
     if !program.is_empty() && is_first_start(&args, dir) {
+        let mut begins = args.only() == Some("start");
+        if program == "hermes" && args.only() == Some("prompt") {
+            let mut input = String::new();
+            let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input);
+            begins = is_first(program, input.as_str());
+        }
+        if begins {
+            say(NOT_YET);
+        }
         return Ok(());
     }
     let which = args.only().unwrap_or("");

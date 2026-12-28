@@ -421,32 +421,14 @@ pub fn remove(text: &str, path: &[&str]) -> String {
     out
 }
 
-/// Whether an item is the one with this word, and holds no other hook: a person
-/// may have put one of their own in the same group.
-pub fn is_own(item: &str, word: &str) -> bool {
-    let named = |name: &str| item.split(name).skip(1).filter(|rest| rest.trim_start().starts_with(":")).count();
-    item.contains(word) && named("\"command\"") == 1 && named("\"type\"") <= 1
-}
-
-/// The text without the entries of the list under these names that have a word
-/// in them, and without the list if nothing is left in it.
-pub fn remove_items(text: &str, path: &[&str], word: &str) -> String {
-    let mut out = String::from(text);
-    for _ in 0..text.len() {
-        let items = items_at(out.as_str(), path);
-        let Some(which) = items.iter().position(|item| is_own(item.as_str(), word)) else {
-            return out;
-        };
-        if items.len() == 1 {
-            return remove(out.as_str(), path);
-        }
-        let Some((from, _)) = find(out.as_str(), path) else {
-            return out;
-        };
-        match without(out.as_str(), from, which) {
-            Some(shorter) => out = shorter,
-            None => return out,
-        }
+/// The text without one entry of the list under these names, and without the list
+/// if nothing is left in it.
+pub fn remove_item(text: &str, path: &[&str], which: usize) -> String {
+    if items_at(text, path).len() == 1 && which == 0 {
+        return remove(text, path);
     }
-    out
+    match find(text, path).and_then(|place| without(text, place.0, which)) {
+        Some(shorter) => shorter,
+        None => String::from(text),
+    }
 }

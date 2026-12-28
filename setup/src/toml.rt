@@ -40,6 +40,11 @@ fn bare(line: &str) -> String {
     out
 }
 
+/// Whether `mcp_servers.moult` is in it, and not the beginning of a longer name.
+fn is_named(names: &str) -> bool {
+    names.split("mcp_servers.moult").skip(1).any(|rest| rest.is_empty() || rest.starts_with("]") || rest.starts_with("."))
+}
+
 /// Whether a table or a key for Moult stands among the servers, in any way of
 /// writing it. A line of a longer string may be taken for one, and then the user
 /// is asked to look.
@@ -52,7 +57,7 @@ pub fn has_moult(text: &str) -> bool {
             continue;
         }
         let names = if line.starts_with("[") { line } else { line.split('=').next().unwrap_or("") };
-        if names.contains("mcp_servers.moult") || (names.contains("\\") && (inside || line.starts_with("["))) {
+        if is_named(names) || (names.contains("\\") && (inside || line.starts_with("["))) {
             return true;
         }
         if line.starts_with("[") {

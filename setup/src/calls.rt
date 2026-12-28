@@ -1,0 +1,189 @@
+//! Reads how a settings file calls a program, to know setup's own entries again.
+//! The whole of a command is compared: one with anything of the user's in it, a
+//! second command, a variable or a wrapper, isn't setup's. Pure.
+
+use crate::jsonc::items_at;
+
+/// The words of a command as a shell takes them, or `None` if it is more than one
+/// plain call.
+pub fn words(command: &str) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut begun = false;
+    let mut quote = ' ';
+    let mut escaped = false;
+    for c in command.chars() {
+        if escaped {
+            word.push(c);
+            escaped = false;
+        } else if quote == '\'' {
+            if c == '\'' { quote = ' ' } else { word.push(c) }
+        } else if c == '\\' {
+            escaped = true;
+            begun = true;
+        } else if quote == '"' {
+            if c == '$' || c == '`' {
+                return None;
+            }
+            if c == '"' { quote = ' ' } else { word.push(c) }
+        } else if c == '\'' || c == '"' {
+            quote = c;
+            begun = true;
+        } else if c == ' ' {
+            if begun {
+                out.push(word);
+                word = String::new();
+                begun = false;
+            }
+        } else if c.is_ascii_alphanumeric() || !c.is_ascii() || ['/', '.', '_', '-', '+', '@', ':', '=', ',', '%', '~'].contains(&c) {
+            word.push(c);
+            begun = true;
+        } else {
+            return None;
+        }
+    }
+    if escaped || quote != ' ' {
+        return None;
+    }
+    if begun {
+        out.push(word);
+    }
+    Some(out)
+}
+
+/// What stands after the colon in each place where this name has a value, in JSON
+/// or YAML.
+pub fn behind<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+    let mut out: Vec<&'a str> = Vec::new();
+    for rest in text.split(name).skip(1) {
+        let bare = rest.trim_start_matches(|c: char| c == '"' || c == '\'').trim_start();
+        match bare.strip_prefix(":") {
+            Some(value) => out.push(value.trim_start()),
+            None => {}
+        }
+    }
+    out
+}
+
+/// The string at the front of a text: in double quotes, in single ones, or, as
+/// YAML allows, up to the end of the line.
+fn string(text: &str) -> Option<String> {
+    let mut out = String::new();
+    if let Some(rest) = text.strip_prefix("\"") {
+        let mut escaped = false;
+        for c in rest.chars() {
+            if escaped {
+                match c {
+                    '"' | '\\' | '/' => out.push(c),
+                    // Nothing that setup writes needs another.
+                    _ => return None,
+                }
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                return Some(out);
+            } else {
+                out.push(c);
+            }
+        }
+        return None;
+    }
+    if let Some(rest) = text.strip_prefix("'") {
+        let end = rest.find('\'')?;
+        if rest.get(end..)?.starts_with("''") {
+            return None;
+        }
+        return rest.get(..end).map(|inside| String::from(inside));
+    }
+    let line = text.lines().next()?.trim_end();
+    if line.is_empty() || line.starts_with("[") || line.starts_with("{") || line.starts_with("|") || line.starts_with(">") {
+        return None;
+    }
+    Some(String::from(line))
+}
+
+/// The commands in an entry, each as it stands there.
+pub fn commands(entry: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for value in behind(entry, "command").iter() {
+        match string(value) {
+            Some(command) => out.push(command),
+            None => {}
+        }
+    }
+    out
+}
+
+/// The strings of a list on one place, `["a", "b"]`.
+fn list(text: &str) -> Option<Vec<String>> {
+    if !text.starts_with("[") {
+        return None;
+    }
+    let mut out: Vec<String> = Vec::new();
+    for item in items_at(text, &[]).iter() {
+        if !item.starts_with("\"") {
+            return None;
+        }
+        out.push(string(item.as_str())?);
+    }
+    Some(out)
+}
+
+/// The words of the one call that an entry makes: a command for a shell, a
+/// program with `args`, or a list. `None` if there are more, or it is anything
+/// else.
+pub fn call(entry: &str) -> Option<Vec<String>> {
+    let commands = behind(entry, "command");
+    if commands.len() != 1 {
+        return None;
+    }
+    let command = commands.first().copied()?;
+    if command.starts_with("[") {
+        return list(command);
+    }
+    let command = string(command)?;
+    match behind(entry, "args").first() {
+        Some(args) => {
+            let mut out = vec![command];
+            for word in list(args)?.iter() {
+                out.push(word.clone());
+            }
+            Some(out)
+        }
+        None => words(command.as_str()),
+    }
+}
+
+/// The last part of a program's path.
+fn file(path: &str) -> &str {
+    match path.rfind('/') {
+        Some(at) => path.get(at.saturating_add(1)..).unwrap_or(""),
+        None => path,
+    }
+}
+
+/// The words after the program, without the store that may be named at the end.
+fn asked(words: &[String]) -> &[String] {
+    let end = match words.len().checked_sub(2) {
+        Some(at) if at > 0 && words.get(at).is_some_and(|word| word.as_str() == "--dir") => at,
+        _ => words.len(),
+    };
+    words.get(1..end).unwrap_or(&[])
+}
+
+/// Whether both are the same call of Moult, wherever the program and the store
+/// are.
+pub fn is_same(found: &[String], wanted: &[String]) -> bool {
+    let (Some(one), Some(other)) = (found.first(), wanted.first()) else {
+        return false;
+    };
+    let named = file(one.as_str()) == file(other.as_str()) || file(one.as_str()) == "moult";
+    named && asked(found) == asked(wanted)
+}
+
+/// Whether a text speaks of a call of Moult with these words in it. A longer name
+/// after them is another one.
+pub fn speaks(text: &str, words: &str) -> bool {
+    text.contains("moult") && text.split(words).skip(1).any(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+}
