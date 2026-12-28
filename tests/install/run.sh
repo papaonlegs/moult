@@ -98,5 +98,5 @@ else
 fi
 echo 'ok: unavailable destination'
 
-TEST_ARCH=aarch64 reject 'Builds are available for Linux x86-64 and macOS arm64'
+TEST_ARCH=aarch64 reject 'There are programs for Linux x86-64 and, experimental, for macOS arm64'
 echo 'ok: unknown machine'

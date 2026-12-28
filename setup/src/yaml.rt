@@ -26,7 +26,7 @@ fn opens(line: &str, name: &str) -> bool {
 /// Whether a line is this name, with or without something after it.
 fn names(line: &str, name: &str) -> bool {
     match line.trim_start_matches(' ').strip_prefix(name) {
-        Some(rest) => rest.starts_with(":"),
+        Some(rest) => rest.trim_start().starts_with(":"),
         None => false,
     }
 }
@@ -96,13 +96,45 @@ pub fn entry(text: &str, top: &str, name: &str) -> Option<String> {
     lines.get(at..below(lines.as_slice(), at)).map(joined)
 }
 
+/// Whether a line starts with a quote or a bracket, so that a name could stand in
+/// it in another way than this looks for.
+fn is_other(line: &str) -> bool {
+    let text = line.trim_start();
+    ["\"", "'", "{", "[", "?", "!", "&", "*", "<<"].iter().any(|sign| text.starts_with(*sign))
+}
+
+/// Whether this is more than one document, or has names at the top, or right
+/// below the one asked for, that aren't written plainly.
+fn is_foreign(lines: &[&str], outer: Option<usize>) -> bool {
+    let mut said = false;
+    for line in lines {
+        if !is_quiet(line) && spaces(line) == 0 {
+            if is_other(line) || (said && (line.starts_with("---") || line.starts_with("..."))) {
+                return true;
+            }
+            said = said || !(line.starts_with("---") || line.starts_with("%"));
+        }
+    }
+    let Some(at) = outer else {
+        return false;
+    };
+    let mut inside: Option<usize> = None;
+    for i in at.saturating_add(1)..below(lines, at) {
+        let line = lines.get(i).copied().unwrap_or("");
+        if !is_quiet(line) && spaces(line) == *inside.get_or_insert(spaces(line)) && is_other(line) {
+            return true;
+        }
+    }
+    false
+}
+
 /// The text with an entry below a name at the top. `block` is the entry with no
 /// spaces before its first line. `None` if that name isn't in block style, or if
 /// the entry is there already.
 pub fn add(text: &str, top: &str, name: &str, block: &str) -> Option<String> {
     let lines = cut(text);
     let (outer, inner) = places(lines.as_slice(), top, name);
-    if inner.is_some() || text.contains("\t") && text.lines().any(|line| line.starts_with("\t")) {
+    if is_foreign(lines.as_slice(), outer) || inner.is_some() || text.contains("\t") && text.lines().any(|line| line.starts_with("\t")) {
         return None;
     }
     let mut out = String::new();

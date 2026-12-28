@@ -5,7 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Want, any, applied, count, difference, left, plan, strays, taken_out, title};
+use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Want, any, applied, count, difference, left, plan, remains, strays, taken_out, title};
 use moult_setup::who::{above, under};
 use moult_core::show::decimal;
 use moult_store::Notes;
@@ -351,7 +351,7 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
         text.push_str("\n");
     }
     if changes.is_empty() && !missing {
-        say(if undo { "Nothing of Moult's is in its settings.\n" } else { "All of it is there already.\n" });
+        say(if undo { "Nothing that setup wrote is in its settings.\n" } else { "All of it is there already.\n" });
     } else {
         let mut question = String::from(if undo { "Moult takes this out of the settings of " } else { "Moult changes this in the settings of " });
         question.push_str(title(plan.name));
@@ -381,8 +381,12 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
             complain("there are hooks of Moult's that this didn't write; take them out by hand, or both speak:");
             complain(file.as_str());
         }
+        if undo && remains(text.as_str(), want) {
+            complain("an entry named moult was left there, as setup didn't write it, or it was changed since; take it out by hand:");
+            complain(file.as_str());
+        }
         if undo && left(text.as_str(), plan.name) > 0 {
-            complain("a hook of Moult's shares its group with a command of yours, so it was left there; take it out by hand:");
+            complain("a hook of Moult's was left there, as it was changed since or shares its group with one of yours; take it out by hand:");
             complain(file.as_str());
         }
     }

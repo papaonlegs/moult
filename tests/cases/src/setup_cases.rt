@@ -2,7 +2,7 @@
 //! the rest stays byte for byte.
 
 use mcp_core::{Json, read};
-use moult_setup::programs::{Call, Homes, PROGRAMS, any, applied, count, difference, left, plan, strays, taken_out};
+use moult_setup::programs::{Call, Homes, PROGRAMS, any, applied, count, difference, left, plan, remains, strays, taken_out};
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, project_name, session_name, usual_store};
 use moult_setup::jsonc::{is_object, items_at, push, remove, remove_items, set, value_at};
@@ -263,5 +263,54 @@ fn others_stay(t: &mut Tally, homes: &Homes, call: &Call) {
             t.check(applied(shared, &yaml).is_err() && taken_out(shared, &yaml).as_str() == shared, "a list of hooks with one of the user's in it stays whole");
         }
         _ => t.check(false, "there are plans for those three"),
+    }
+    let bell = "{\"type\": \"command\", \"command\": \"/usr/bin/bell\"}";
+    match (file("claude", 0), file("antigravity", 1), file("codex", 0), file("hermes", 0)) {
+        (Some(claude), Some(antigravity), Some(toml), Some(yaml)) => {
+            for odd in ["{\"h\\u006foks\": {\"SessionStart\": []}}", "{\"hooks\": {}, \"hooks\": {}}"] {
+                t.check(applied(odd, &claude).is_err(), "hooks under a name that isn't clear are left alone");
+            }
+            let group = |more: &str| format!("{{\"hooks\": {{\"SessionStart\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"/bin/moult hook start --as claude\"}}, {}]}}]}}}}", more);
+            let asked = group("{\"type\": \"prompt\", \"prompt\": \"Mine.\"}");
+            t.check(taken_out(asked.as_str(), &claude) == asked, "a hook of the user's that is no command keeps its group too");
+            let both = format!("{{\"moult\": {{\"SessionStart\": [{{\"type\": \"command\", \"command\": \"/bin/moult hook start --as antigravity\"}}, {}]}}}}", bell);
+            t.check(taken_out(both.as_str(), &antigravity) == both && applied(both.as_str(), &antigravity).is_err() && remains(both.as_str(), &antigravity), "nor does one under Moult's own name go with it");
+            for odd in [
+                "[mcp_servers]\nmoult = { command = \"mine\" }\n",
+                "[mcp_servers]\nother = { command = \"x\" }\nmoult.command = \"mine\"\n",
+                "[mcp_servers.\"moult\"]\ncommand = \"mine\"\n",
+                "[ mcp_servers . 'moult' ]\ncommand = \"mine\"\n",
+                "mcp_servers.moult.command = \"mine\"\n",
+                "[mcp_servers.\"m\\u006fult\"]\ncommand = \"mine\"\n",
+                "'mcp_servers' = { other = { command = \"x\" } }\n",
+            ] {
+                t.check(applied(odd, &toml).is_err(), format!("no second table beside {}", odd).as_str());
+            }
+            let fine = "[mcp_servers]\nother = { command = \"x\" }\n\n[projects.\"/home/sam/moult\"]\ntrust_level = \"trusted\"\n# moult = 1\n";
+            t.check(applied(fine, &toml).is_ok_and(|new| taken_out(new.as_str(), &toml).as_str() == fine), "another server, a folder and a comment of that name are no hindrance");
+            for odd in [
+                "hooks:\n  pre_llm_call: [{command: /usr/bin/bell}, {command: \"/old/moult hook prompt --as hermes\"}]\n",
+                "hooks:\n  pre_llm_call:\n    -\n      command: /usr/bin/bell\n    - command: \"/old/moult hook prompt --as hermes\"\n",
+                "hooks:\n  pre_llm_call:\n    - command: \"/usr/bin/deploy hook ring --as loud\"\n",
+                "\"hooks\":\n  pre_llm_call:\n    - command: /usr/bin/bell\n",
+                "hooks :\n  pre_llm_call:\n    - command: /usr/bin/bell\n",
+                "hooks:\n  \"pre_llm_call\":\n    - command: /usr/bin/bell\n",
+                "{model: m}\n",
+                "model: m\n---\nmodel: n\n",
+            ] {
+                t.check(applied(odd, &yaml).is_err() && taken_out(odd, &yaml).as_str() == odd, format!("left alone: {}", odd).as_str());
+            }
+            let old = Call { program: String::from("/old place/moult"), store: Some(String::from("/old/store")) };
+            for (name, which) in [("hermes", 0usize), ("antigravity", 1), ("cursor", 0), ("opencode", 0)] {
+                match (plan(name, homes, &old).and_then(|plan| plan.files.get(which).cloned()), file(name, which)) {
+                    (Some(before), Some(after)) => {
+                        let text = applied("", &before).unwrap_or(String::new());
+                        t.check(!text.is_empty() && applied(text.as_str(), &after) == applied("", &after), format!("{}: setup's own entry is renewed when the program or the store moves", name).as_str());
+                    }
+                    _ => t.check(false, "there is a plan for each"),
+                }
+            }
+        }
+        _ => t.check(false, "there are plans for those four"),
     }
 }

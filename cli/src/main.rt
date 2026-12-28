@@ -878,6 +878,15 @@ fn export(given: Vec<String>) -> Result<(), Stop> {
     Ok(())
 }
 
+/// Whether there never was a store in the usual place, and no other was named.
+/// The folder above is made with the first store. If it is there and the store
+/// isn't, somebody moved or lost it.
+#[unconfined]
+fn is_first_start(args: &Args, dir: &str) -> bool {
+    let usual = args.option("--dir").is_none() && variable("MOULT_DIR").is_none();
+    usual && !above(dir).is_none_or(|up| std::fs::exists(up).unwrap_or(true))
+}
+
 /// Said where the session reads it, because a hook that only fails is silence,
 /// and silence reads as "there are no rules".
 const MISCALLED: &str = "MOULT: THIS HOOK IS SET UP WRONGLY, so you have not been given the user's rules. It takes one of start, compact, prompt and tool. Tell the user.\n";
@@ -903,6 +912,10 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     let project = project.unwrap_or(String::new());
     let (dir, session, project) = (dir.as_str(), session.as_str(), project.as_str());
     let program = args.option("--as").unwrap_or("");
+    // A plugin's first start: the server is about to make the store.
+    if !program.is_empty() && is_first_start(&args, dir) {
+        return Ok(());
+    }
     let which = args.only().unwrap_or("");
     let out = match args.only() {
         Some("start") => hook_start(dir, session, project, now()),
@@ -1295,11 +1308,7 @@ fn mcp(given: Vec<String>) -> Result<(), Stop> {
     // Whoever installs this as a plugin or a bundle was never asked for a store.
     // Only in the usual place, and only where nothing is: a store that somebody
     // named and that isn't there has to be missed.
-    let usual = args.option("--as").is_some() && args.option("--dir").is_none() && variable("MOULT_DIR").is_none();
-    // The folder above is made with the first store. If it is there and the store
-    // isn't, somebody moved or lost it.
-    let first = usual && !above(dir.as_str()).is_none_or(|up| std::fs::exists(up).unwrap_or(true));
-    let new = first && Notes::create(dir.as_str()).is_ok();
+    let new = args.option("--as").is_some() && is_first_start(&args, dir.as_str()) && Notes::create(dir.as_str()).is_ok();
     if new {
         complain("a new, empty store for your notes was made in");
         complain(dir.as_str());

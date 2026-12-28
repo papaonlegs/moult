@@ -421,11 +421,11 @@ pub fn remove(text: &str, path: &[&str]) -> String {
     out
 }
 
-/// Whether an item is the one with this word, and holds no command besides: a
-/// person may have put one of their own in the same group.
+/// Whether an item is the one with this word, and holds no other hook: a person
+/// may have put one of their own in the same group.
 pub fn is_own(item: &str, word: &str) -> bool {
-    let commands = item.split("\"command\"").skip(1).filter(|rest| rest.trim_start().starts_with(":")).count();
-    item.contains(word) && commands == 1
+    let named = |name: &str| item.split(name).skip(1).filter(|rest| rest.trim_start().starts_with(":")).count();
+    item.contains(word) && named("\"command\"") == 1 && named("\"type\"") <= 1
 }
 
 /// The text without the entries of the list under these names that have a word

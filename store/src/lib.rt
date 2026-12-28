@@ -93,6 +93,8 @@ pub enum Error {
     NoSuchNote(u64),
     /// It can't be marked as used.
     NotToUse(u64),
+    /// Another wrote it, who alone can mark it as used.
+    NotYoursToUse(u64),
     /// What is stored under this id isn't a record.
     Damaged(u64),
     /// The archive's file for this month can't be read.
@@ -147,6 +149,7 @@ impl Error {
             Error::Denied(why) => denial(*why),
             Error::NoSuchNote(id) => with_number("there is no note #", *id),
             Error::NotToUse(id) => with_number("only a permission that still allows something can be used up, and this isn't one: #", *id),
+            Error::NotYoursToUse(id) => with_number("only the session that wrote it down can use it up; the user ends it with `moult retire`: #", *id),
             Error::Damaged(id) => with_number("the store holds something that isn't a note at #", *id),
             Error::DamagedArchive(month) => with_number("the archive's file is damaged for the month ", *month),
             Error::Clock => {
@@ -2475,8 +2478,11 @@ impl Notes {
         let Some(was) = &old.body else {
             return Err(Error::NotToUse(id));
         };
-        if old.author != author || old.head.kind != Kind::Permission || was.denies || is_expired(&old.body, now) {
+        if old.head.kind != Kind::Permission || was.denies || is_expired(&old.body, now) {
             return Err(Error::NotToUse(id));
+        }
+        if old.author != author {
+            return Err(Error::NotYoursToUse(id));
         }
         let mut text = String::from("Used up: ");
         text.push_str(was.gist.as_str());

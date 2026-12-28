@@ -206,7 +206,7 @@ fn used_up(t: &mut Tally, dir: &str) -> Result<(), Error> {
     let mut open = allowed("quiet-heron", "", "The weir may be mended.");
     open.open = true;
     let open = again.remember(open, time)?;
-    t.check(again.used("amber-otter", open.id, now()).err() == Some(Error::NotToUse(open.id)), "nor another's, though it was left open");
+    t.check(again.used("amber-otter", open.id, now()).err() == Some(Error::NotYoursToUse(open.id)), "nor another's, though it was left open");
     let done = again.used("amber-otter", here.id, now())?;
     t.check(again.get(done.id)?.is_some_and(|note| note.scope == "project:mill"), "what ends a permission of one project stays in that project");
     let mut over = allowed("user", "", "The miller may fish in the pond.");

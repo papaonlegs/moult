@@ -345,12 +345,41 @@ fn is_version(path: &[&str]) -> bool {
     path.len() == 1 && path.first().copied() == Some("version")
 }
 
-/// Whether setup wrote this value: it calls the server or a hook with `--as`,
-/// and holds no second command beside it.
-fn is_moults(found: &str) -> bool {
-    let server = found.contains("\"--as\"") && found.contains("\"mcp\"");
-    let hook = found.contains(" hook ") && found.contains(" --as ") && found.lines().filter(|line| line.trim_start().starts_with("- ")).count() <= 1;
-    server || hook
+/// What a value of setup's says in every version of it, whatever the program's
+/// place and the store: `"mcp","--as","NAME"` of a server, `hook WHICH --as NAME`
+/// of a hook.
+fn call_in(value: &str) -> Option<String> {
+    let text = dense(value);
+    let server = "\"mcp\",\"--as\",\"";
+    let (from, name) = match text.find(server) {
+        Some(at) => (at, at.saturating_add(server.len())),
+        None => {
+            let at = text.find(" hook ")?;
+            (at, at.saturating_add(text.get(at..)?.find(" --as ")?).saturating_add(6))
+        }
+    };
+    let rest = text.get(name..)?;
+    let end = rest.find(|c: char| !c.is_ascii_alphanumeric())?;
+    Some(String::from(text.get(from..name.saturating_add(end))?))
+}
+
+/// How often a name stands before a colon, with quotes or without.
+fn named(text: &str, name: &str) -> usize {
+    text.split(name).skip(1).filter(|rest| rest.trim_start_matches(|c: char| c == '"' || c == '\'' || c == ' ').starts_with(":")).count()
+}
+
+/// Whether what stands there is setup's own: it makes the call that setup would
+/// write, and holds nothing of anybody's beside it. In doubt it isn't.
+fn is_moults(found: &str, value: &str) -> bool {
+    let Some(call) = call_in(value) else {
+        return false;
+    };
+    let same = match call_in(found) {
+        Some(other) => other == call,
+        None => false,
+    };
+    let dashes = |text: &str| text.lines().filter(|line| line.trim_start().starts_with("-")).count();
+    same && named(found, "command") == named(value, "command") && named(found, "type") <= named(value, "type") && dashes(found) <= dashes(value)
 }
 
 /// The text of the file with every entry in it. A text that isn't understood is
@@ -368,18 +397,22 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                     return Err(UNCLEAR);
                 }
                 match jsonc::value_at(whole, path.as_slice()) {
-                    Some(found) if !is_moults(found) => return Err(if is_version(path.as_slice()) { OTHER_VERSION } else { NOT_OURS }),
+                    Some(found) if !is_moults(found, value.as_str()) => return Err(if is_version(path.as_slice()) { OTHER_VERSION } else { NOT_OURS }),
                     _ => {}
                 }
                 jsonc::set(whole, path.as_slice(), value.as_str())
             }
             Entry::Item { path, item, word } => {
-                let without = jsonc::remove_items(json(out.as_str())?, path.as_slice(), word.as_str());
+                let whole = json(out.as_str())?;
+                if jsonc::is_unclear(whole, path.as_slice()) {
+                    return Err(UNCLEAR);
+                }
+                let without = jsonc::remove_items(whole, path.as_slice(), word.as_str());
                 jsonc::push(without.as_str(), path.as_slice(), item.as_str())
             }
             Entry::Toml(block) => {
                 let rest = toml::remove(out.as_str());
-                if rest.contains("mcp_servers.moult") {
+                if toml::has_moult(rest.as_str()) {
                     return Err(NOT_OURS);
                 }
                 if toml::is_closed(rest.as_str()) {
@@ -388,7 +421,11 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 Some(toml::add(out.as_str(), block.as_str()))
             }
             Entry::Yaml { top, name, block } => {
-                let own = yaml::entry(out.as_str(), top, name).is_some_and(|found| is_moults(found.as_str()));
+                let there = yaml::entry(out.as_str(), top, name);
+                let own = there.as_ref().is_some_and(|found| is_moults(found.as_str(), block.as_str()));
+                if there.is_some() && !own {
+                    return Err(if *name == "moult" { NOT_OURS } else { NO_ROOM });
+                }
                 let without = if own { yaml::remove(out.as_str(), top, name) } else { out.clone() };
                 yaml::add(without.as_str(), top, name, block.as_str())
             }
@@ -411,9 +448,9 @@ pub fn taken_out(text: &str, want: &Want) -> String {
     let mut out = String::from(text);
     for entry in want.entries.iter() {
         out = match entry {
-            Entry::Json { path, .. } => {
+            Entry::Json { path, value } => {
                 // The version belongs to the file, and others may need it.
-                let own = !is_version(path.as_slice()) && jsonc::value_at(out.as_str(), path.as_slice()).is_some_and(|found| is_moults(found));
+                let own = !is_version(path.as_slice()) && jsonc::value_at(out.as_str(), path.as_slice()).is_some_and(|found| is_moults(found, value.as_str()));
                 if own { jsonc::remove(out.as_str(), path.as_slice()) } else { out }
             }
             Entry::Item { path, word, .. } => jsonc::remove_items(out.as_str(), path.as_slice(), word.as_str()),
@@ -425,6 +462,17 @@ pub fn taken_out(text: &str, want: &Want) -> String {
         };
     }
     out
+}
+
+/// Whether an entry named after Moult is still in the text: one that the user
+/// wrote, or that somebody changed since.
+pub fn remains(text: &str, want: &Want) -> bool {
+    want.entries.iter().any(|entry| match entry {
+        Entry::Json { path, .. } => !is_version(path.as_slice()) && jsonc::value_at(text, path.as_slice()).is_some(),
+        Entry::Item { .. } => false,
+        Entry::Toml(_) => toml::has_moult(text),
+        Entry::Yaml { top, name, .. } => *name == "moult" && yaml::entry(text, top, name).is_some(),
+    })
 }
 
 /// Hooks of Moult's in the text that would speak beside those of this program,

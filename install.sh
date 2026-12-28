@@ -24,7 +24,7 @@ install_moult() (
             fi
             ;;
         *)
-            fail 'Builds are available for Linux x86-64 and macOS arm64. See https://github.com/papaonlegs/moult/blob/main/docs/building.md'
+            fail 'There are programs for Linux x86-64 and, experimental, for macOS arm64. See https://github.com/papaonlegs/moult/blob/main/docs/building.md'
             ;;
     esac
 

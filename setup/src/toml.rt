@@ -29,15 +29,62 @@ fn place(text: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// Lines between the two comments that belong to tables of the user's.
+/// A line without spaces and quotes, to compare names however they are written.
+fn bare(line: &str) -> String {
+    let mut out = String::new();
+    for c in line.chars() {
+        if !(c == ' ' || c == '\t' || c == '\r' || c == '"' || c == '\'') {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Whether a table or a key for Moult stands among the servers, in any way of
+/// writing it. A line of a longer string may be taken for one, and then the user
+/// is asked to look.
+pub fn has_moult(text: &str) -> bool {
+    let mut inside = false;
+    for line in text.lines() {
+        let line = bare(line);
+        let line = line.as_str();
+        if line.starts_with("#") {
+            continue;
+        }
+        let names = if line.starts_with("[") { line } else { line.split('=').next().unwrap_or("") };
+        if names.contains("mcp_servers.moult") || (names.contains("\\") && (inside || line.starts_with("["))) {
+            return true;
+        }
+        if line.starts_with("[") {
+            inside = line.starts_with("[mcp_servers]");
+        } else if inside && line.contains("=") && (names == "moult" || names.starts_with("moult.")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Lines between the two comments that belong to tables of the user's, with the
+/// comments above them.
 fn others(block: &str) -> String {
     let mut out = String::new();
     let mut own = true;
+    let mut held = String::new();
     for line in block.lines() {
-        let bare = line.trim_start();
-        if bare.starts_with("[") {
-            own = bare.starts_with("[mcp_servers.moult]") || bare.starts_with("[mcp_servers.moult.");
+        let start = line.trim_start();
+        if own && (start.is_empty() || start.starts_with("#")) {
+            held.push_str(line);
+            held.push_str("\n");
+            continue;
         }
+        if start.starts_with("[") {
+            let name = bare(line);
+            own = name.starts_with("[mcp_servers.moult]") || name.starts_with("[mcp_servers.moult.");
+            if !own {
+                out.push_str(held.as_str());
+            }
+        }
+        held.clear();
         if !own {
             out.push_str(line);
             out.push_str("\n");
@@ -50,8 +97,7 @@ fn others(block: &str) -> String {
 /// table may add to.
 pub fn is_closed(text: &str) -> bool {
     text.lines().any(|line| {
-        let bare = line.trim_start().trim_start_matches('"');
-        bare.strip_prefix("mcp_servers").is_some_and(|rest| rest.trim_start_matches('"').trim_start().starts_with("="))
+        bare(line).starts_with("mcp_servers=")
     })
 }
 

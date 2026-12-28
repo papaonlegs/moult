@@ -114,6 +114,10 @@ mkdir -p "$dir/first"; echo "$hello" | env -u MOULT_DIR -u XDG_DATA_HOME HOME="$
 fresh first "$moult" mcp --as desktop
 check "a store that was moved away is missed, not made anew" test ! -e "$dir/first/.local/share/moult/store"
 fresh bare "$moult" mcp
+first="$dir/quiet"; mkdir -p "$first"
+check "before the first store a plugin's hook alarms nobody" bash -c "[ -z \"\$(env -u MOULT_DIR -u XDG_DATA_HOME HOME='$first' '$moult' hook start --as claude </dev/null)\" ]"
+mkdir -p "$first/.local/share/moult"
+check "but it misses one that is gone" bash -c "env -u MOULT_DIR -u XDG_DATA_HOME HOME='$first' '$moult' hook start --as claude </dev/null | grep -q 'NO STORE'"
 fresh named "$moult" mcp --as desktop --dir "$dir/named/gone"
 fresh told env MOULT_DIR="$dir/told/gone" "$moult" mcp --as desktop
 check "but makes none that was named, or without a program's name" bash -c "[ -z \"\$(ls -A '$dir/bare' '$dir/named' '$dir/told' | grep -v ':$' | grep .)\" ]"

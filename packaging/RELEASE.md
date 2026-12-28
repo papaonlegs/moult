@@ -1,7 +1,9 @@
 # Release Moult
 
-Everywhere the Mac program is offered, call it experimental and name the compiler
-and its commit (`MAC_COMPILER` in `tools/pack.py`, `docs/proofs.md`, `README.md`).
+Everywhere the Mac program is offered, call it experimental. The
+compiler and its commit stand beside the download: in `README.md`, the release notes,
+the archive (`MAC_COMPILER` in `tools/pack.py`) and `docs/proofs.md`, to which the
+installer and the formula link.
 
 1. Set `V` to the version without the leading `v`. Check that the source and
    the plugin manifests use that version. Keep both release executables from

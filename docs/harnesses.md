@@ -133,5 +133,9 @@ and in the project's `.mcp.json`:
     "env": { "MOULT_SESSION": "quiet-heron", "MOULT_PROJECT": "mill" } } } }
 ```
 
+`moult setup` writes its own entry anew each time, so what you add to that entry
+goes with the next `setup`, which shows it before. Set such variables for the program
+itself.
+
 The last hook is only of use if one of your rules has a `--trigger`. A session's
 name says who wrote a note: two that share it count as one author.
