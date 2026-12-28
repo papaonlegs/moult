@@ -214,11 +214,18 @@ fn as_called() -> Option<String> {
     None
 }
 
+/// Where Homebrew's lasting links to this program are, if it is in the folder of
+/// one version. There it is a file; a link is one of those that stay.
+#[unconfined]
+fn links_to(path: &str) -> Option<Vec<String>> {
+    if fs::symlink_metadata(path).is_ok_and(|about| about.file_type().is_symlink()) { None } else { lasting(path) }
+}
+
 /// A path that is still there after the next version came. Homebrew deletes the
 /// folder of the old one, and what names it would stop without a word.
 #[unconfined]
 fn to_last(path: String) -> Result<String, Stop> {
-    let Some(mut places) = lasting(path.as_str()) else {
+    let Some(mut places) = links_to(path.as_str()) else {
         return Ok(path);
     };
     let itself = fs::canonicalize(path.as_str()).ok();
@@ -229,7 +236,7 @@ fn to_last(path: String) -> Result<String, Stop> {
     }
     // The name it was called by, for one whose Cellar is elsewhere.
     match as_called() {
-        Some(called) if lasting(called.as_str()).is_none() => places.push(called),
+        Some(called) if links_to(called.as_str()).is_none() => places.push(called),
         _ => {}
     }
     for place in places.iter() {
