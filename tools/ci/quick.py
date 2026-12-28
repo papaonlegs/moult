@@ -136,26 +136,30 @@ def version(_files, errors):
 
 
 def proofs(files, errors):
-    escape_hatches = re.compile(
+    # `admit` closes a goal without a proof in .antt. In Rattle it is a name.
+    hatches = (
         r"\bdialect\s*\(\s*Rust\b|\bproved\s*=\s*False\b|"
-        r"(?<![\w-])(?:axiom|postulate|admit|sorry)(?![\w-])|"
+        r"(?<![\w-])(?:axiom|postulate|{}sorry)(?![\w-])|"
         r"\bPrim\.Axiom\b|\baxioms\s*=\s*\[\s*[^\]\s]|"
         r"\b(?:skip_proofs?|unproved|no_proofs?)\b|"
         r"--define(?:=|\s+)checked=take\b|--output_groups(?:=|\s+)code\b"
     )
+    in_code = re.compile(hatches.replace("{}", ""))
+    in_proofs = re.compile(hatches.replace("{}", "admit|"))
     for path in files:
         if path.suffix not in {".rt", ".antt", ".bzl", ".bazel", ".bazelrc"} and path.name != ".bazelrc":
             continue
         source = path.read_text()
-        # Keep line numbers while ignoring Rattle comments and string literals.
+        # Keep line numbers while ignoring Rattle comments, strings and characters.
+        # A character goes first: the quote in '"' begins no string.
         if path.suffix == ".rt":
-            source = re.sub(r'/\*[\s\S]*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"',
+            source = re.sub(r"""/\*[\s\S]*?\*/|//[^\n]*|'(?:\\[^\n]{1,9}?|[^'\\\n])'|\br(#*)"[\s\S]*?"\1|"(?:\\.|[^"\\])*\"""",
                             lambda match: "\n" * match[0].count("\n")
-                            + ('""' if match[0].startswith('"') else " "), source)
+                            + (" " if match[0].startswith("/") else '""'), source)
         elif path.suffix == ".antt":
             source = re.sub(r"\(\*[\s\S]*?\*\)|--[^\n]*",
                             lambda match: "\n" * match[0].count("\n") + " ", source)
-        for match in escape_hatches.finditer(source):
+        for match in (in_proofs if path.suffix == ".antt" else in_code).finditer(source):
             line = source.count("\n", 0, match.start()) + 1
             errors.append(f"{path}:{line}: proof escape hatch: {match[0]}")
 
