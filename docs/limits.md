@@ -46,10 +46,11 @@ What Moult doesn't do, and what is known to be wrong with it.
   took about a tenth of a second at 1,000 notes and about half a second at 5,000
   (3.6 MB of text). In a local session a search took 2 milliseconds at most. Four
   searches at once took 1.5 seconds and 102 MB at 5,000 notes.
-- Under Hermes a rule for one project (`--scope project:NAME`) doesn't reach the agent
-  by itself; rules for everywhere do. Hermes doesn't tell a hook in which folder the
-  session works. Make it a rule for everywhere, or have the agent call
-  `moult_context` first. [More](harnesses.md#what-each-one-can-do)
+- Hermes doesn't say in which project a session works. Moult gives it your rules of
+  every project, each with the project's name, and the agent has to tell which are
+  meant. What you allow in one project only isn't shown there, and notes kept for one
+  project may not be found. `moult setup hermes --project NAME` ends all that for a
+  Hermes with one project. [More](harnesses.md#what-each-one-can-do)
 - On a Mac Moult can't tell which running Claude Code it belongs to. After `/clear`
   the session still counts as the one from before: it isn't told that an earlier
   conversation wrote a note, and can withdraw or purge it, sign off its import and

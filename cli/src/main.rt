@@ -98,7 +98,10 @@ fn folder(args: &Args) -> Result<String, Stop> {
 fn who_is(args: &Args, dir: &str, wait: Duration) -> Result<(Option<String>, moult_store::projects::Choice), Stop> {
     let mut session = variable("MOULT_SESSION");
     let program = args.option("--as");
-    let project = project::choose(dir, program.is_some(), wait)?;
+    let project = match args.option("--project") {
+        Some(name) => Registry::read(dir).map_err(failed)?.named(name),
+        None => project::choose(dir, program.is_some(), wait)?,
+    };
     if let Some(program) = program {
         if session.is_none() {
             session = project.name.as_ref().map(|name| session_name(program, name.as_str()));
@@ -1025,16 +1028,25 @@ fn is_first_start(args: &Args, dir: &str) -> bool {
 /// and silence reads as "there are no rules".
 const MISCALLED: &str = "MOULT: THIS HOOK IS SET UP WRONGLY, so you have not been given the user's rules. It takes one of start, compact, prompt and tool. Tell the user.\n";
 
-const ASK_FOR_PROJECT: &str = "Moult isn't told here which project you work in, so the rules of your project are missing above. Call moult_context with your task before you begin: it gives them. Keep a status of your work with moult_remember, kind status.\n";
+const ASK_FOR_PROJECT: &str = "Moult isn't told here which project you work in, so the user's rules of every project are above; one that is only for a project holds there. Call moult_context with your task before you begin: it finds what others left. Keep a status of your work with moult_remember, kind status.\n";
 const UNSURE: &str = "Moult couldn't tell for certain which session or project this is, so rules of this project may be missing below. What the user told you still holds. Tell the user if this comes again.\n";
 
 /// The names as they are without the list of projects, which can't be read or
 /// is being written.
 #[unconfined]
-fn plainly(program: &str) -> (Option<String>, Choice) {
-    let choice = project::plain(!program.is_empty());
+fn plainly(program: &str, said: Option<&str>) -> (Option<String>, Choice) {
+    let choice = match said {
+        Some(name) => Choice { name: Some(String::from(name)), scope: Some(String::from(name)) },
+        None => project::plain(!program.is_empty()),
+    };
     let session = variable("MOULT_SESSION").or_else(|| choice.name.as_ref().map(|name| session_name(program, name.as_str())));
     (session, choice)
+}
+
+/// Hermes doesn't say for certain where a conversation works.
+#[unconfined]
+fn is_unplaced(args: &Args) -> bool {
+    args.option("--as") == Some("hermes") && args.option("--project").is_none() && variable("MOULT_SESSION").is_none() && variable("MOULT_PROJECT").is_none()
 }
 
 /// The hooks of Claude Code. It gives the call on standard input, which only
@@ -1078,11 +1090,11 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     let mut unsure = false;
     let (session, choice) = who_is(&args, dir.as_str(), project::for_a_hook()).unwrap_or_else(|_| {
         unsure = true;
-        plainly(program)
+        plainly(program, args.option("--project"))
     });
     let mut session = session.unwrap_or(String::new());
     let mut project = choice.scope.unwrap_or(String::new());
-    let is_unplaced = program == "hermes" && variable("MOULT_SESSION").is_none() && variable("MOULT_PROJECT").is_none();
+    let is_unplaced = is_unplaced(&args);
     if is_unplaced {
         // A wrong project would bring wrong rules, so none is claimed.
         unsure = false;
@@ -1540,7 +1552,7 @@ fn backup(given: Vec<String>) -> Result<(), Stop> {
 
 #[unconfined]
 fn mcp(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir", "--as"]).map_err(Stop::Usage)?;
+    let args = Args::read(given, &["--dir", "--as", "--project"]).map_err(Stop::Usage)?;
     let dir = folder(&args)?;
     // Whoever installs this as a plugin or a bundle was never asked for a store.
     // Only in the usual place, and only where nothing is: a store that somebody
@@ -1552,13 +1564,19 @@ fn mcp(given: Vec<String>) -> Result<(), Stop> {
     }
     let (mut session, project) = who_is(&args, dir.as_str(), project::for_a_command())?;
     let mut scope = project.scope;
+    let unplaced = is_unplaced(&args);
+    if unplaced && !project::is_placed() {
+        scope = None;
+    }
     let lease = session::claim(dir.as_str(), args.option("--as").unwrap_or(""), None,
                                session.as_deref().unwrap_or(""), scope.as_deref().unwrap_or(""), true)?;
     if let Some(lease) = &lease {
         session = Some(lease.name.clone());
-        scope = Some(lease.project.clone());
+        if scope.is_some() {
+            scope = Some(lease.project.clone());
+        }
     }
-    if moult_mcp::serve_leased(dir.as_str(), session, scope, lease, new) {
+    if moult_mcp::serve_leased(dir.as_str(), session, scope, lease, new, unplaced) {
         Ok(())
     } else {
         Err(Stop::Failed(String::from("the other end stopped listening")))

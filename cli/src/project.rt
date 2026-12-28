@@ -159,6 +159,13 @@ fn place() -> Option<Place> {
     Some(Place { path: start, git: None })
 }
 
+/// Whether a tool server of Hermes runs in the project of its conversation. Often
+/// it runs in the home folder, or in that of Hermes itself.
+#[unconfined]
+pub fn is_placed() -> bool {
+    place().is_some_and(|place| place.git.is_some() && !fs::exists(under(place.path.as_str(), "hermes_cli").as_str()).unwrap_or(true))
+}
+
 /// A Mac keeps its number nowhere that can be read as a file, so Moult gives it
 /// one, outside the store: a copied store has to tell the machines apart. Where
 /// there is no store yet, nothing is made.

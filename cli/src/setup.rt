@@ -273,7 +273,7 @@ fn call(dir: Option<&str>) -> Result<Call, Stop> {
         Some(store) if !store.starts_with("/") => return Err(usage("the store has to be named from the top here, like /home/sam/notes")),
         _ => {}
     }
-    Ok(Call { program: program.ok_or(Stop::Failed(String::from("can't tell where this program is")))?, store })
+    Ok(Call { program: program.ok_or(Stop::Failed(String::from("can't tell where this program is")))?, store, project: None })
 }
 
 /// How to call this program from an entry that has to outlive its next version.
@@ -365,6 +365,8 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
     }
     let mut names: Vec<String> = Vec::new();
     let mut dir: Option<String> = None;
+    let mut project: Option<String> = None;
+    let mut wants_project = false;
     let (mut undo, mut only_check, mut yes, mut wants_dir) = (false, false, false, false);
     for word in given {
         match word.as_str() {
@@ -372,19 +374,33 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
                 dir = Some(word.clone());
                 wants_dir = false;
             }
+            _ if wants_project => {
+                project = Some(word.clone());
+                wants_project = false;
+            }
+            "--project" => wants_project = true,
             "--undo" => undo = true,
             "--check" => only_check = true,
             "--yes" => yes = true,
             "--dir" => wants_dir = true,
-            other if other.starts_with("-") => return Err(usage("setup takes a program's name, --check, --undo, --yes and --dir FOLDER")),
+            other if other.starts_with("-") => return Err(usage("setup takes a program's name, --check, --undo, --yes, --dir FOLDER and, for hermes, --project NAME")),
             _ => names.push(word.clone()),
         }
     }
-    if names.len() > 1 || wants_dir || (undo && only_check) {
+    if names.len() > 1 || wants_dir || wants_project || (undo && only_check) {
         return Err(usage("setup takes one program's name, and either --check or --undo"));
+    }
+    if let Some(project) = &project {
+        if names.first().is_none_or(|name| name.as_str() != "hermes") {
+            return Err(usage("the other programs say in which folder they work: go there and type moult project use NAME"));
+        }
+        if !moult_setup::remote::word(project.as_str()) || project.starts_with('-') {
+            return Err(usage("give a simple project name"));
+        }
     }
     let homes = homes()?;
     let mut call = call(dir.as_deref())?;
+    call.project = project;
     call.program = match to_last(call.program.clone()) {
         Ok(lasting) => lasting,
         // Only what writes the path or prints it to be copied needs one that lasts.

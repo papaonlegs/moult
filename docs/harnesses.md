@@ -64,13 +64,24 @@ to the model:
 | Gemini CLI | yes, not after a compaction | yes | no | no |
 | Antigravity | yes | no | no | no |
 | Cursor | yes, new conversations only | no | no | no |
-| Hermes Agent | with the first prompt, **but not the rules of one project** | the same | no | no |
+| Hermes Agent | with the first prompt, those of every project | yes, also of every project | no | no |
 | OpenCode | no | no | no | no |
 
-**Rules of one project under Hermes** don't come by themselves, because Hermes doesn't
-tell a hook in which folder the session works. Make the rule one for everywhere
-(`moult rule` without `--scope`), or have the agent call `moult_context` first: the
-hook asks it to, but it may not do it.
+**Hermes doesn't say in which project a session works**, neither to a hook nor for
+certain to the tools. So Moult gives it your rules of every project and says which
+one each is for. Rules for everywhere come first; if there isn't room for all, it says
+how many are missing. What you allow in one project only isn't shown, and notes kept
+for one project may not be found.
+
+If a Hermes is for one project, say so and none of that is needed:
+
+```
+moult setup hermes --project mill
+```
+
+It holds for all sessions of that Hermes. For another project take another profile of
+Hermes: `HERMES_HOME=~/.hermes/profiles/barn moult setup hermes --project barn`.
+`moult project use NAME` isn't enough there, because it goes by the folder.
 
 Where it says no, the session has to ask by itself. Put this in the instructions
 that the program always reads (`AGENTS.md`, or the program's own):
@@ -150,9 +161,9 @@ up both, turn that off in its settings, or both speak.
 **Hermes Agent.** `mcp_servers.moult` and one hook in `~/.hermes/config.yaml`. It
 asks once whether the hook may run, in `hermes chat`. Hermes runs its hooks from a
 program that serves all conversations, and doesn't tell them in which folder one
-works. So the hook gives the rules that hold everywhere and tells the agent to call
-`moult_context`, which knows the folder, for the rules of its project. If you set
-`MOULT_PROJECT` for Hermes, the hook gives that project's rules too.
+works. Its tool servers often run in the home folder. So Moult gives the rules of
+every project there, as said [above](#what-each-one-can-do), and the tools keep notes
+for a project only if they run in its repository.
 
 **OpenCode.** `mcp.servers.moult` in `~/.config/opencode/opencode.json`. It runs no
 commands as hooks, so use the line for `AGENTS.md` above.

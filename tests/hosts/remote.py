@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -39,6 +40,12 @@ def hook_formats(moult, root):
     for program in ("claude", "codex", "copilot", "gemini", "antigravity", "cursor", "hermes", "opencode"):
         settings = run(moult, "setup", program, "--remote", "moult-test", "--project", "mill")
         assert "moult-test" in settings, settings
+        if program == "hermes":
+            # It splits the line itself and starts the first word, without a shell.
+            line = json.loads(re.search(r'- command: (".*")', settings).group(1))
+            result = subprocess.run(shlex.split(line), env=env, input="", text=True, capture_output=True, check=True)
+            assert FAILURE in json.loads(result.stdout)["context"], result
+            continue
         commands = re.findall(r'"(if moult_context=\$\((?:[^"\\]|\\.)*)"', settings)
         if program == "opencode":
             assert not commands, settings

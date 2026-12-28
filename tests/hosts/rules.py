@@ -9,6 +9,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -157,6 +158,14 @@ def hermes_has_no_folder(moult, root):
     typed(moult, "rule", RULE)
     typed(moult, "rule", "--scope", "project:hermes-agent", "Only for work on Hermes itself.")
     typed(moult, "rule", "--scope", "project:mill", OWN)
+    typed(moult, "allow", "--scope", "project:mill", "In the mill, the sacks may be sold.")
+    typed(moult, "allow", "The yard may be swept.")
+
+    def is_right(out):
+        """Every rule with its project. What is allowed in one project isn't said, as it could seem to hold here."""
+        whole = all(words in out for words in (RULE, "Hermes itself", OWN, "yard may be swept"))
+        assert whole and "#3 is only for the project mill." in out and "#2 is only for the project hermes-agent." in out, out
+        assert "sacks" not in out and "#4" not in out, out
     install = root / "hermes-agent"
     (install / ".git").mkdir(parents=True)
 
@@ -168,15 +177,72 @@ def hermes_has_no_folder(moult, root):
 
     for talk in ("one", "two"):
         out = prompt(talk, True)
-        assert RULE in out and "Call moult_context with your task" in out, out
-        assert "Hermes itself" not in out and OWN not in out and "session/hermes" not in out, out
+        is_right(out)
+        assert "Call moult_context with your task" in out and "session/hermes" not in out, out
         assert not prompt(talk, False), "nothing is new"
-    typed(moult, "rule", "The upper gate stays shut.")
+    typed(moult, "rule", "--scope", "project:mill", "The upper gate stays shut.")
     for talk in ("one", "two"):
-        assert "upper gate" in prompt(talk, False), f"{talk} doesn't hear of the new rule"
+        out = prompt(talk, False)
+        assert "upper gate" in out and "#6 is only for the project mill." in out, f"{talk} doesn't hear of the new rule: {out}"
         assert not prompt(talk, False), "it is told once"
     out = prompt("three", True, MOULT_PROJECT="mill")
-    assert OWN in out and "Call moult_context with your task before" not in out, out
+    assert OWN in out and "Hermes itself" not in out and "Call moult_context with your task before" not in out, out
+
+    def tools(folder, *calls, words=("mcp", "--as", "hermes")):
+        """The answers of a tool server that Hermes starts in this folder."""
+        asked = [dict(id=1, method="initialize", params=dict(protocolVersion="2025-06-18", capabilities={}, clientInfo=dict(name="hermes", version="1"))),
+                 dict(method="notifications/initialized")]
+        asked += [dict(id=n + 2, method="tools/call", params=dict(name=name, arguments=arguments)) for n, (name, arguments) in enumerate(calls)]
+        out = subprocess.run([moult, *words], cwd=folder, text=True, capture_output=True, timeout=20, check=True,
+                             input="".join(json.dumps(dict(jsonrpc="2.0", **one)) + "\n" for one in asked)).stdout
+        answers = [json.loads(line) for line in out.splitlines()]
+        return [one["result"]["content"][0]["text"] for one in answers if one.get("id", 0) > 1]
+
+    mill = root / "work" / "mill"
+    (mill / ".git").mkdir(parents=True)
+    (install / "hermes_cli").mkdir()
+    note = ("moult_remember", dict(kind="fact", text="The gear has 40 teeth.", scope="project"))
+    # The user says which project this Hermes is for.
+    home = root / "home"
+    home.mkdir()
+    env = dict(os.environ, HOME=str(home), PATH=f"{Path(moult).parent}:{os.environ['PATH']}")
+    env.pop("HERMES_HOME", None)
+    for project in ("other", "mill"):
+        subprocess.run([moult, "setup", "hermes", "--yes", "--project", project], env=env, check=True, capture_output=True)
+    settings = (home / ".hermes" / "config.yaml").read_text()
+    assert settings.count("--project") == 2 and "other" not in settings, settings
+    subprocess.run([moult, "setup", "hermes", "--check", "--project", "mill"], env=env, check=True, capture_output=True)
+    line = shlex.split(json.loads(re.search(r'- command: (".*")', settings).group(1)))
+    data = dict(hook_event_name="pre_llm_call", session_id="four", cwd=str(install), extra=dict(is_first_turn=True))
+    out = json.loads(subprocess.run(line, cwd=install, input=json.dumps(data), text=True, capture_output=True, check=True).stdout)["context"]
+    assert OWN in out and "sacks" in out and "Hermes itself" not in out and "isn't told" not in out, out
+    served = json.loads(re.search(r"args: (\[.*\])", settings).group(1))
+    out, stored = tools(root, ("moult_context", dict(task="oil the gear")), note, words=served)
+    assert OWN in out and "sacks" in out and "Hermes itself" not in out and stored.startswith("Remembered"), (out, stored)
+    subprocess.run([moult, "setup", "hermes", "--yes", "--undo"], env=env, check=True, capture_output=True)
+    assert "moult" not in (home / ".hermes" / "config.yaml").read_text()
+    assert subprocess.run([moult, "setup", "claude", "--project", "mill"], env=env, capture_output=True).returncode == 2
+    for folder in (root, install):
+        out, stored = tools(folder, ("moult_context", dict(task="oil the gear")), note)
+        is_right(out)
+        assert "isn't told which project" in out and "no project scope" in stored, (out, stored)
+    note = ("moult_remember", dict(kind="fact", text="The wheel has 12 blades.", scope="project"))
+    out, stored = tools(mill, ("moult_context", dict(task="oil the gear")), note)
+    assert "sacks" in out and "Hermes itself" in out and "isn't told which project" not in out and stored.startswith("Remembered"), (out, stored)
+
+    # With many projects: inside the hook's size, and every rule that has no room is named.
+    os.environ["MOULT_DIR"] = str(root / "many")
+    subprocess.run([moult, "init"], check=True, capture_output=True)
+    typed(moult, "rule", RULE)
+    for n in range(2, 42):
+        typed(moult, "rule", "--scope", f"project:mill-{n}", f"In mill {n} " + "the gate and the wheel are never moved at night " * 6)
+    out = prompt("five", True)
+    given = [n for n in range(2, 42) if f"In mill {n} the" in out]
+    assert len(out.encode()) < 10000 and RULE in out and 5 < len(given) < 40, (len(out), given)
+    assert "for want of room: #" in out and f"and more, {40 - len(given)} in all" in out, out
+    assert all(f"#{n} is only for the project mill-{n}." in out for n in given), out
+    said = tools(root, ("moult_context", dict(task="oil the gear")))[0]
+    assert RULE in said and re.search(r"shown/all: the user's \d+/41", said), said
 
 
 if __name__ == "__main__":

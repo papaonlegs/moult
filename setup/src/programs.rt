@@ -79,6 +79,8 @@ pub fn title(name: &str) -> &'static str {
 pub struct Call {
     pub program: String,
     pub store: Option<String>,
+    /// For a program that doesn't say in which project it works.
+    pub project: Option<String>,
 }
 
 /// A word as a shell takes it.
@@ -97,6 +99,7 @@ fn shell(word: &str) -> String {
 struct Invocation<'a> {
     program: &'a str,
     store: Option<&'a str>,
+    project: Option<&'a str>,
     remote: Option<&'a Remote>,
     far: Option<&'a Far>,
 }
@@ -115,6 +118,10 @@ impl<'a> Invocation<'a> {
         }
         out.push(String::from("--as"));
         out.push(String::from(name));
+        if let Some(project) = self.project {
+            out.push(String::from("--project"));
+            out.push(String::from(project));
+        }
         match self.store {
             Some(store) => {
                 out.push(String::from("--dir"));
@@ -142,8 +149,10 @@ impl<'a> Invocation<'a> {
         }
         if self.remote.is_some() {
             let fallback = local_failure(name, which);
-            return format!("if moult_context=$({}); then if [ -n \"$moult_context\" ]; then printf '%s\\n' \"$moult_context\"; fi; else printf '%s\\n' {}; fi",
-                           out, shell(fallback.trim_end_matches('\n')));
+            let line = format!("if moult_context=$({}); then if [ -n \"$moult_context\" ]; then printf '%s\\n' \"$moult_context\"; fi; else printf '%s\\n' {}; fi",
+                               out, shell(fallback.trim_end_matches('\n')));
+            // Hermes starts the first word itself, without a shell.
+            return if name == "hermes" { format!("sh -c {}", shell(line.as_str())) } else { line };
         }
         out
     }
@@ -225,17 +234,17 @@ fn folder(own: &Option<String>, home: &str, usual: &str) -> String {
 
 /// What has to be done for a program, or `None` if Moult doesn't know it.
 pub fn plan(name: &str, homes: &Homes, call: &Call) -> Option<Plan> {
-    plan_for(name, homes, &Invocation { program: call.program.as_str(), store: call.store.as_deref(), remote: None, far: None })
+    plan_for(name, homes, &Invocation { program: call.program.as_str(), store: call.store.as_deref(), project: call.project.as_deref(), remote: None, far: None })
 }
 
 pub fn remote_plan(name: &str, homes: &Homes, remote: &Remote) -> Option<Plan> {
-    plan_for(name, homes, &Invocation { program: "ssh", store: None, remote: Some(remote), far: None })
+    plan_for(name, homes, &Invocation { program: "ssh", store: None, project: None, remote: Some(remote), far: None })
 }
 
 /// The same over HTTP. The tools take the credential from MOULT_KEY, so it
 /// stands in no settings file; the hooks read it from its own file.
 pub fn http_plan(name: &str, homes: &Homes, far: &Far) -> Option<Plan> {
-    let mut plan = plan_for(name, homes, &Invocation { program: "moult", store: None, remote: None, far: Some(far) })?;
+    let mut plan = plan_for(name, homes, &Invocation { program: "moult", store: None, project: None, remote: None, far: Some(far) })?;
     plan.by_hand.push(String::from("install Moult on this host for the hooks, put the credential into ~/.config/moult/key with mode 0600, and start the program with MOULT_KEY=\"$(cat ~/.config/moult/key)\""));
     Some(plan)
 }
@@ -368,7 +377,7 @@ fn finish(name: &str, folder: String, files: Vec<Want>, by_hand: Vec<String>) ->
 
 /// The entry for any other program that takes the usual shape.
 pub fn any(call: &Call) -> String {
-    let call = Invocation { program: call.program.as_str(), store: call.store.as_deref(), remote: None, far: None };
+    let call = Invocation { program: call.program.as_str(), store: call.store.as_deref(), project: call.project.as_deref(), remote: None, far: None };
     let mut out = String::from("{\n  \"mcpServers\": {\n    \"moult\": ");
     out.push_str(call.server("agent", "").replace("\n", "\n    ").as_str());
     out.push_str("\n  }\n}");

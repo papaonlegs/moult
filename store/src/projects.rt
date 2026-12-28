@@ -400,14 +400,19 @@ impl History {
                 continue;
             }
             let id = format!("#{}", note.head.id);
-            if printed.match_indices(id.as_str()).any(|(at, text)| {
-                !printed.get(at.saturating_add(text.len())..).is_some_and(|after| after.starts_with(|c: char| c.is_ascii_digit()))
-            }) && ids.len() < 20 && !ids.contains(&id) {
+            if names(printed, id.as_str()) && ids.len() < 20 && !ids.contains(&id) {
                 ids.push(id);
             }
         }
         if ids.is_empty() { String::new() } else { format!("{} {}.\n", ids.join(", "), EARLIER) }
     }
+}
+
+/// Whether a text has this `#7` in it, and not only a `#70`.
+pub(crate) fn names(printed: &str, id: &str) -> bool {
+    printed.match_indices(id).any(|(at, text)| {
+        !printed.get(at.saturating_add(text.len())..).is_some_and(|after| after.starts_with(|c: char| c.is_ascii_digit()))
+    })
 }
 
 impl Registry {

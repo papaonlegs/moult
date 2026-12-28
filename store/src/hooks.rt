@@ -6,7 +6,7 @@ use std::fs;
 
 use moult_core::show::{decimal, is_expired, is_spent};
 use moult_core::{
-    HOOK_BUDGET, HOOK_CAP, Label, Line, Note, Part, call_text, encode_body, fires, full, hook, is_ahead, is_name, last_look as latest_look, line, news,
+    HOOK_BUDGET, HOOK_CAP, Kind, Label, Line, Note, Part, call_text, encode_body, fires, full, hook, is_ahead, is_name, last_look as latest_look, line, news,
     open_items, hook_parts, print, safe, shown_at_start, shown_in_news, tool_answer, users_ids,
 };
 use rattle_journal::crc32c;
@@ -15,7 +15,7 @@ use crate::rules_now;
 use crate::rules::{OWN, Rules, Seen, mark_seen_for, mark_warned, seen, was_warned};
 use crate::given::{changes_for, mark_given, notice};
 use crate::Error;
-use crate::projects::History;
+use crate::projects::{History, names};
 use crate::runs::{earlier, earlier_shown, mark_name, stray};
 
 /// A session's own status is given whole up to so many bytes, and else its line.
@@ -38,6 +38,51 @@ pub fn scopes_of(session: &str, project: &str) -> Vec<String> {
         out.push(scope);
     }
     out
+}
+
+/// For a session that isn't told its project: what the user forbids or corrects in
+/// any project comes into its reach, and `whose` says for which one it is. What the
+/// user permits in one project stays out, as it could be taken to hold in another.
+pub fn reach_all(notes: &mut Vec<Note>, scopes: &mut Vec<String>) {
+    let mut found: Vec<String> = Vec::new();
+    notes.retain(|note| {
+        if !note.scope.starts_with("project:") || scopes.contains(&note.scope) {
+            return true;
+        }
+        if !note.head.trust.is_user() || note.head.kind != Kind::Rule && note.head.kind != Kind::Correction {
+            return false;
+        }
+        if !found.contains(&note.scope) {
+            found.push(note.scope.clone());
+        }
+        true
+    });
+    // Where there isn't room for all, what holds everywhere has it first.
+    notes.sort_by_key(|note| found.contains(&note.scope));
+    scopes.append(&mut found);
+}
+
+/// Which of the printed notes are for one project only.
+pub fn whose(notes: &[Note], printed: &str) -> String {
+    let mut out = String::new();
+    for note in notes {
+        let Some(project) = note.scope.strip_prefix("project:") else { continue; };
+        let id = format!("#{}", note.head.id);
+        if names(printed, id.as_str()) {
+            out.push_str(format!("{} is only for the project {}.\n", id, safe(project, false)).as_str());
+        }
+    }
+    out
+}
+
+/// The same where there may be no room for it: then a line that says so.
+fn add_whose(out: &mut String, notes: &[Note], printed: &str) {
+    let text = whose(notes, printed);
+    if out.len().saturating_add(text.len()) <= HOOK_CAP {
+        out.push_str(text.as_str());
+    } else {
+        add(out, "Some of these are only for one project: moult_get says which.\n");
+    }
 }
 
 const NOTHING_THERE: &str =
@@ -193,6 +238,9 @@ pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &s
     let mut scopes = scopes_of(session, project);
     history.add_scopes(&mut scopes);
     apply_history(&history, &mut rules.notes);
+    if session == UNPLACED {
+        reach_all(&mut rules.notes, &mut scopes);
+    }
     let mut out = String::from(if rules.damaged { DAMAGED } else if rules.behind { BEHIND } else { "" });
     out.push_str(warning);
     let mut open = rules.notes.clone();
@@ -201,6 +249,9 @@ pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &s
     // still be recalled both at compaction and at the call they apply to.
     let triggered = |note: &Note| note.head.trust.is_user() && note.body.as_ref().is_some_and(|body| !body.trigger.is_empty());
     open.sort_by(|a, b| triggered(b).cmp(&triggered(a)));
+    if session == UNPLACED {
+        open.sort_by_key(|note| note.scope.starts_with("project:"));
+    }
     let parts = hook_parts(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET);
     let briefing = print(parts.as_slice());
     let mut given: Vec<u64> = Vec::new();
@@ -217,6 +268,9 @@ pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &s
         let fallback = hook(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET);
         // Even if it's too long together with a warning: never no rules.
         out.push_str(fallback.as_str());
+    }
+    if session == UNPLACED {
+        add_whose(&mut out, open.as_slice(), briefing.as_str());
     }
     add(&mut out, history.label(open.as_slice(), briefing.as_str()).as_str());
     add(&mut out, earlier_shown(open.as_slice(), briefing.as_str(), session, run, now).as_str());
@@ -242,7 +296,7 @@ pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &s
 
 /// The name for a session of Hermes: its hooks run in the folder of a program that
 /// serves all conversations, and aren't told where a conversation works. Its tools
-/// are, and sign with another name, so no status is asked for under this one.
+/// sign with another name, so no status is asked for under this one.
 pub const UNPLACED: &str = "hermes, project unknown";
 
 /// The status that a session wrote of itself.
@@ -410,6 +464,9 @@ fn prompt_rules(dir: &str, session: &str, project: &str, run: u64, talk: &str, n
     let mut scopes = scopes_of(session, project);
     history.add_scopes(&mut scopes);
     apply_history(&history, &mut notes);
+    if session == UNPLACED {
+        reach_all(&mut notes, &mut scopes);
+    }
     let all = said_now(notes.as_slice(), scopes.as_slice());
     let mut gone: Vec<u64> = Vec::new();
     for &(id, _) in before.told.iter().chain(before.named.iter()) {
@@ -462,6 +519,10 @@ fn prompt_rules(dir: &str, session: &str, project: &str, run: u64, talk: &str, n
     }
     let mut out = news(fresh.as_slice(), gone.as_slice(), scopes.as_slice(), now, HOOK_BUDGET, Label::Changed);
     let label = history.label(fresh.as_slice(), out.as_str());
+    if session == UNPLACED {
+        let printed = out.clone();
+        add_whose(&mut out, fresh.as_slice(), printed.as_str());
+    }
     add(&mut out, label.as_str());
     add(&mut out, warning);
     if out.len().saturating_add(ended.len()) <= HOOK_CAP {

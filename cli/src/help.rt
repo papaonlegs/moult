@@ -40,7 +40,8 @@ writes. Everything else in them stays as it is.
   --yes     don't ask
   --remote HOST   print the settings for an agent on another machine, over SSH;
                   with http://HOST:PORT for `moult serve`
-  --project NAME  the project those settings send along
+  --project NAME  the project those settings send along; for Hermes also here,
+                  as it doesn't say in which folder it works
 
   moult setup claude
   moult setup claude --check
