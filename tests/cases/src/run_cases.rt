@@ -1,0 +1,49 @@
+//! A successor can close a promise, while destructive changes require the run
+//! that wrote the note or the user's authority.
+
+use moult_core::{Kind, Origin, Trust, USER};
+use moult_store::{Act, Error, Notes, runs::claim};
+
+use crate::{TIME, Tally, fresh, note};
+
+#[unconfined]
+fn succession(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "run-ownership");
+    let mut first = Notes::create(dir.as_str())?.in_run(41);
+    let saved = first.remember(note(Kind::Fact, "The linen is dry."), TIME)?;
+    let promise = first.remember(note(Kind::Promise, "I will fold the linen."), TIME)?;
+    first.bring("linen.md", "The linen is in the left chest.", "amber-otter", TIME, TIME)?;
+    let imported = first.heads().iter().find(|head| head.origin == Origin::Imported { signed: false })
+        .map(|head| head.id).ok_or(Error::NotRead)?;
+    let mut next = Notes::open(dir.as_str())?.in_run(42);
+    let purged = next.purge(Trust::Agent, "amber-otter", saved.id, TIME + 1);
+    t.check(purged == Err(Error::EarlierRun(saved.id)), "a successor cannot purge a predecessor's fact");
+    let signed = next.sign(Trust::Agent, "amber-otter", &vec![imported], TIME + 1);
+    t.check(signed == Err(Error::EarlierRun(imported)), "a successor cannot sign a predecessor's import");
+    let closed = next.change(Act::Close, Trust::Agent, "amber-otter", promise.id, TIME + 1);
+    t.check(closed.is_ok(), "a successor can close the earlier promise");
+    let user = next.purge(Trust::User, USER, saved.id, TIME + 1);
+    t.check(user.is_ok(), "the user's authority can purge either run's note");
+    Ok(())
+}
+
+#[unconfined]
+fn reserve(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "hook-reservation");
+    let _notes = Notes::create(dir.as_str())?;
+    let first = claim(dir.as_str(), "one", "claude-mill", "mill", "", false, false, TIME)?;
+    let inside = claim(dir.as_str(), "two", "claude-mill", "mill", "", false, false, TIME + 119)?;
+    let after = claim(dir.as_str(), "three", "claude-mill", "mill", "", false, false, TIME + 120)?;
+    t.check(first.name.as_str() == "claude-mill", "the first hook reserves the base name");
+    t.check(inside.name.as_str() == "claude-mill-2", "another hook cannot take a name after only 119 seconds");
+    t.check(after.name.as_str() == first.name.as_str() && after.run != first.run, "a hook's reservation gives way after two minutes");
+    Ok(())
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally, base: &str) {
+    let result = succession(t, base);
+    t.check(result.is_ok(), "the run ownership fixture ran");
+    let reserved = reserve(t, base);
+    t.check(reserved.is_ok(), "the hook reservation fixture ran");
+}

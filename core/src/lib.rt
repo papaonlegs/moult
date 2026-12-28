@@ -23,6 +23,7 @@ pub mod moves;
 pub mod names;
 pub mod page;
 pub mod record;
+pub mod run;
 pub mod secret;
 pub mod seek;
 pub mod show;

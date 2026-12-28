@@ -19,6 +19,7 @@ use rattle_journal::{Stopped, crc32c, frame_all, read_first, read_from, scratch_
 use rattle_store::State;
 
 use crate::{carry, given};
+use crate::projects::{History, Registry};
 use crate::{Error, Notes, View, body_of, is_state, patience, refusal};
 
 /// So long a hook waits for whoever has the store. The session waits with it.
@@ -120,12 +121,13 @@ fn beginning(count: usize) -> Vec<u8> {
 }
 
 /// The records of the file for this state, the newest first behind its beginning.
-fn records_for(state: &State, view: &View) -> Result<Vec<Vec<u8>>, Error> {
+fn records_for(state: &State, view: &View, projects: Option<&Registry>) -> Result<Vec<Vec<u8>>, Error> {
     let mut records: Vec<Vec<u8>> = Vec::new();
-    records.push(beginning(view.heads.iter().filter(|head| is_told(head) || is_own_state(head, view)).count()));
+    records.push(Vec::new());
     for head in view.heads.iter().rev() {
         let own = is_own_state(head, view);
-        if !own && !is_told(head) {
+        let inherited = projects.is_some_and(|registry| registry.keeps_rule(view.names.text(head.scope), head));
+        if !own && !is_told(head) && !inherited {
             continue;
         }
         let mut out: Vec<u8> = Vec::new();
@@ -134,6 +136,9 @@ fn records_for(state: &State, view: &View) -> Result<Vec<Vec<u8>>, Error> {
         push_part(&mut out, view.names.text(head.scope).as_bytes());
         push_part(&mut out, view.names.text(head.to).as_bytes());
         let body = if own || is_quoted(head) { body_of(state, head.id)? } else { None };
+        if inherited && head.kind == Kind::Permission && !body.as_ref().is_some_and(|body| body.denies) {
+            continue;
+        }
         match body {
             Some(body) => push_part(&mut out, encode_body(&body).as_slice()),
             None => push_part(&mut out, &[]),
@@ -144,6 +149,10 @@ fn records_for(state: &State, view: &View) -> Result<Vec<Vec<u8>>, Error> {
             push_part(&mut out, decimal(view.checked.get(&head.id).copied().unwrap_or(0)).as_bytes());
         }
         records.push(out);
+    }
+    let count = records.len().saturating_sub(1);
+    if let Some(first) = records.first_mut() {
+        *first = beginning(count);
     }
     Ok(records)
 }
@@ -157,7 +166,8 @@ pub(crate) fn publish(dir: &str, state: &State, view: &View) {
     carry::note_ids(dir, state);
     given::publish(dir, state, view);
     let path = joined(dir, RULES);
-    let written = match records_for(state, view).and_then(|records| frame_all(&records).ok_or(Error::Full)) {
+    let projects = Registry::read(dir).ok();
+    let written = match records_for(state, view, projects.as_ref()).and_then(|records| frame_all(&records).ok_or(Error::Full)) {
         Ok(bytes) => {
             let same = match fs::read(path.as_str()) {
                 Ok(there) => there == bytes,
@@ -331,7 +341,8 @@ pub fn rules_now(dir: &str) -> Result<Rules, Error> {
         Ok(mut notes) => {
             // If somebody has the store, the next hook or writer does this.
             let _ = notes.republish_within(Duration::from_millis(0));
-            return rules_in(&records_for(notes.store.state(), &notes.view)?, false);
+            let projects = Registry::read(dir).ok();
+            return rules_in(&records_for(notes.store.state(), &notes.view, projects.as_ref())?, false);
         }
         Err(Error::Busy) => {}
         // This leaves word if the store is damaged.
@@ -418,6 +429,11 @@ pub(crate) fn write_mark(dir: &str, path: &str, text: &str) -> Result<(), Error>
 /// the mark of its words, and a `-` if only the id was given.
 #[unconfined]
 pub fn mark_seen(dir: &str, seen: &Seen) -> Result<(), Error> {
+    mark_seen_for(dir, seen.session.as_str(), seen)
+}
+
+#[unconfined]
+pub(crate) fn mark_seen_for(dir: &str, key: &str, seen: &Seen) -> Result<(), Error> {
     let mut out = String::from(seen.session.as_str());
     out.push_str("\n");
     out.push_str(seen.project.as_str());
@@ -430,7 +446,7 @@ pub fn mark_seen(dir: &str, seen: &Seen) -> Result<(), Error> {
     for &(id, mark) in seen.named.iter() {
         out.push_str(format!("{} {:08x} -\n", id, mark).as_str());
     }
-    write_mark(dir, mark_file(dir, seen.session.as_str(), ".told").as_str(), out.as_str())
+    write_mark(dir, mark_file(dir, key, ".told").as_str(), out.as_str())
 }
 
 fn read_seen(text: &str) -> Option<Seen> {
@@ -525,13 +541,23 @@ impl Notes {
     /// like, what is open, and what was recorded after `since`.
     #[unconfined]
     pub fn to_brief(&self, since: u64) -> Result<Vec<Note>, Error> {
+        self.project_brief(since, &History::empty())
+    }
+
+    #[unconfined]
+    pub fn project_brief(&self, since: u64, history: &History) -> Result<Vec<Note>, Error> {
         let mut out: Vec<Note> = Vec::new();
         for head in self.view.heads.iter().rev() {
             let news = head.kind != Kind::Log && head.recorded > since;
-            if is_current(head) && (is_restriction(head.kind) || closes(head.kind) || news) {
-                match self.get(head.id)? {
-                    Some(note) => out.push(note),
-                    None => {}
+            let scope = self.view.names.text(head.scope);
+            let denial = head.kind == Kind::Permission && head.trust.is_user() && history.was_replaced_after(scope, head);
+            if history.allows(scope, head.id) && (is_current(&history.head(scope, head)) || denial)
+                && (is_restriction(head.kind) || closes(head.kind) || news) {
+                if let Some(mut note) = self.get(head.id)? {
+                    history.show(&mut note);
+                    if is_current(&note.head) {
+                        out.push(note);
+                    }
                 }
             }
         }

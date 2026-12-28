@@ -404,6 +404,11 @@ impl crate::Notes {
         self.reader = String::from(session);
     }
 
+    /// By what name the marks of this caller are kept.
+    pub fn reader(&self) -> String {
+        self.reader.clone()
+    }
+
     #[unconfined]
     pub fn shown_note(&self, note: &moult_core::Note, now: u64) -> String {
         let mut text = moult_core::full(note, now);

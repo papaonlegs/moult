@@ -1,0 +1,399 @@
+//! Project names and folder choices belong to one store. The file contains
+//! checksums and display names, and is changed under the store's writer lock.
+
+use std::fs;
+use std::io;
+use std::time::Duration;
+
+use moult_core::is_name;
+use rattle_crypto::sha256;
+use rattle_journal::{scratch_name, write_atomically};
+
+use crate::{Error, HEADS, Notes, patience, refusal};
+
+#[derive(Drop, PartialEq, Eq)]
+struct Project {
+    identity: String,
+    base: String,
+    name: String,
+    scope: String,
+    /// The first id in the original scope that belongs only to that scope.
+    split: u64,
+    announced: bool,
+}
+
+#[derive(Drop, PartialEq, Eq)]
+pub struct Registry {
+    projects: Vec<Project>,
+    folders: Vec<(String, String)>,
+    joins: Vec<(String, String)>,
+}
+
+#[derive(Drop)]
+pub struct Choice {
+    pub name: Option<String>,
+    pub scope: Option<String>,
+}
+
+impl Choice {
+    pub fn none() -> Choice {
+        Choice { name: None, scope: None }
+    }
+}
+
+fn checksum(identity: &str) -> String {
+    let mut out = String::new();
+    for &byte in sha256(identity.as_bytes()).iter() {
+        out.push_str(format!("{:02x}", byte).as_str());
+    }
+    out
+}
+
+fn is_checksum(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b >= b'a' && b <= b'f'))
+}
+
+fn name_ok(name: &str) -> bool {
+    is_name(name) && name.len() <= 120 && !name.contains('\t')
+}
+
+/// In the store's own folder, so that it goes wherever the notes go: which of
+/// two projects of one name a note is of can only be told with it.
+pub(crate) const FILE: &str = "projects";
+
+fn location(dir: &str) -> String {
+    format!("{}/{}", dir.trim_end_matches('/'), FILE)
+}
+
+/// Takes the list along to a copy, as it is. A damaged one too: it is for a
+/// person to look at, and the copy says the same of it as the store.
+#[unconfined]
+pub(crate) fn copy_list(from: &str, to: &str) -> Result<(), Error> {
+    match fs::read(location(from).as_str()) {
+        Ok(bytes) => {
+            let path = location(to);
+            write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), to, bytes.as_slice()).map_err(|why| Error::Io(why.kind()))
+        }
+        Err(why) => if why.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(Error::Io(why.kind())) },
+    }
+}
+
+impl Registry {
+    #[unconfined]
+    pub fn read(dir: &str) -> Result<Registry, Error> {
+        let mut out = Registry { projects: Vec::new(), folders: Vec::new(), joins: Vec::new() };
+        let path = location(dir);
+        let text = match fs::read_to_string(path.as_str()) {
+            Ok(text) => text,
+            Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(out),
+            Err(why) => return Err(Error::Io(why.kind())),
+        };
+        let mut lines = text.lines();
+        if lines.next() != Some("moult projects 1") {
+            return Err(Error::NotRead);
+        }
+        for line in lines {
+            let fields: Vec<&str> = line.split('\t').collect();
+            match fields.as_slice() {
+                [kind, identity, base, name, scope, split] if (*kind == "project" || *kind == "announced")
+                    && is_checksum(identity) && name_ok(base) && name_ok(name) && name_ok(scope) => {
+                    out.projects.push(Project {
+                        identity: String::from(*identity),
+                        base: String::from(*base),
+                        name: String::from(*name),
+                        scope: String::from(*scope),
+                        split: split.parse::<u64>().map_err(|_| Error::NotRead)?,
+                        announced: *kind == "announced",
+                    });
+                }
+                ["folder", identity, name] if is_checksum(identity) && name_ok(name) => {
+                    out.folders.push((String::from(*identity), String::from(*name)));
+                }
+                ["join", from, into] if name_ok(from) && name_ok(into) => {
+                    out.joins.push((String::from(*from), String::from(*into)));
+                }
+                _ => return Err(Error::NotRead),
+            }
+        }
+        Ok(out)
+    }
+
+    #[unconfined]
+    fn write(&self, dir: &str) -> Result<(), Error> {
+        let path = location(dir);
+        let mut out = String::from("moult projects 1\n");
+        for p in self.projects.iter() {
+            let kind = if p.announced { "announced" } else { "project" };
+            out.push_str(format!("{}\t{}\t{}\t{}\t{}\t{}\n", kind, p.identity, p.base, p.name, p.scope, p.split).as_str());
+        }
+        for (identity, name) in self.folders.iter() {
+            out.push_str(format!("folder\t{}\t{}\n", identity, name).as_str());
+        }
+        for (from, into) in self.joins.iter() {
+            out.push_str(format!("join\t{}\t{}\n", from, into).as_str());
+        }
+        write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), dir, out.as_bytes()).map_err(|why| Error::Io(why.kind()))
+    }
+
+    fn root<'a>(&'a self, scope: &'a str) -> &'a str {
+        self.joins.iter().find(|(old, _)| old.as_str() == scope).map(|(_, into)| into.as_str()).unwrap_or(scope)
+    }
+
+    fn project(&self, name: &str) -> Option<&Project> {
+        self.projects.iter().find(|p| p.name.as_str() == name || p.scope.as_str() == name)
+    }
+
+    pub fn named(&self, name: &str) -> Choice {
+        let Some(project) = self.project(name) else {
+            return Choice { name: Some(String::from(name)), scope: Some(String::from(name)) };
+        };
+        let scope = self.root(project.scope.as_str());
+        let name = self.project(scope).map(|p| p.name.as_str()).unwrap_or(scope);
+        Choice { name: Some(String::from(name)), scope: Some(String::from(scope)) }
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.projects.iter().filter(|p| self.root(p.scope.as_str()) == p.scope.as_str()).map(|p| p.name.clone()).collect();
+        names.sort();
+        names
+    }
+
+    /// The announcement belongs to the startup hook, even if an MCP server
+    /// discovered the collision first. Only one hook claims it.
+    #[unconfined]
+    pub fn announce(dir: &str, scope: &str) -> Result<Option<String>, Error> {
+        if scope.is_empty() {
+            return Ok(None);
+        }
+        let initial = Registry::read(dir)?;
+        if !initial.projects.iter().any(|p| p.scope.as_str() == scope && p.split != 0 && !p.announced) {
+            return Ok(None);
+        }
+        let _lock = crate::carry::hold(dir, std::time::Duration::from_millis(10))?;
+        let mut registry = Registry::read(dir)?;
+        if let Some(project) = registry.projects.iter_mut().find(|p| p.scope.as_str() == scope && p.split != 0 && !p.announced) {
+            project.announced = true;
+            let name = project.name.clone();
+            registry.write(dir)?;
+            return Ok(Some(name));
+        }
+        Ok(None)
+    }
+
+    /// Apply exactly the edit that the user saw, against the same registry.
+    #[unconfined]
+    pub fn revise(&self, dir: &str, operation: &str, from: &str, into: &str) -> Result<(), Error> {
+        let mut notes = Notes::open(dir)?;
+        let _writer = notes.store.write(patience()).map_err(refusal)?;
+        let mut current = Registry::read(dir)?;
+        if current != *self {
+            return Err(Error::ProjectsChanged);
+        }
+        let old = self.project(from).ok_or(Error::NotRead)?;
+        if self.root(old.scope.as_str()) != old.scope.as_str() || !name_ok(into) {
+            return Err(Error::NotRead);
+        }
+        if operation == "rename" && self.project(into).is_none() {
+            for project in current.projects.iter_mut() {
+                if project.scope == old.scope {
+                    project.name = String::from(into);
+                }
+            }
+        } else if operation == "join" {
+            let target = self.project(into).ok_or(Error::NotRead)?;
+            let scope = self.root(target.scope.as_str());
+            if scope == old.scope.as_str() {
+                return Err(Error::NotRead);
+            }
+            for (_, into) in current.joins.iter_mut() {
+                if *into == old.scope {
+                    *into = String::from(scope);
+                }
+            }
+            current.joins.push((old.scope.clone(), String::from(scope)));
+        } else {
+            return Err(Error::NotRead);
+        }
+        current.write(dir)
+    }
+
+    pub fn folder(&self, path: &str) -> Option<String> {
+        let key = checksum(path);
+        self.folders.iter().find(|(identity, _)| *identity == key).map(|(_, name)| name.clone())
+    }
+
+    #[unconfined]
+    pub fn set_folder(dir: &str, path: &str, name: &str) -> Result<(), Error> {
+        if !name.is_empty() && !name_ok(name) {
+            return Err(Error::NotRead);
+        }
+        let mut notes = Notes::open(dir)?;
+        let _writer = notes.store.write(patience()).map_err(refusal)?;
+        let mut registry = Registry::read(dir)?;
+        let key = checksum(path);
+        registry.folders.retain(|(identity, _)| *identity != key);
+        if !name.is_empty() {
+            let choice = registry.named(name);
+            registry.folders.push((key, choice.scope.unwrap_or(String::from(name))));
+        }
+        registry.write(dir)
+    }
+
+    #[unconfined]
+    pub fn resolve(&self, dir: &str, identity: &str, base: &str, wait: Duration) -> Result<Choice, Error> {
+        let key = checksum(identity);
+        if let Some(project) = self.projects.iter().find(|p| p.identity == key) {
+            return Ok(self.named(project.name.as_str()));
+        }
+        let mut notes = Notes::open_within(dir, wait)?;
+        let writer = notes.store.write(wait).map_err(refusal)?;
+        let mut registry = Registry::read(dir)?;
+        if let Some(project) = registry.projects.iter().find(|p| p.identity == key) {
+            return Ok(registry.named(project.name.as_str()));
+        }
+        let mut name = String::from(base);
+        let mut number: u64 = 1;
+        while registry.project(name.as_str()).is_some() {
+            number = number.checked_add(1).ok_or(Error::Full)?;
+            let tail = format!("-{}", number);
+            let room = 60usize.saturating_sub(tail.len());
+            name = String::new();
+            for c in base.chars() {
+                if name.len().saturating_add(c.len_utf8()) > room {
+                    break;
+                }
+                name.push(c);
+            }
+            name.push_str(tail.as_str());
+        }
+        let split = if number > 1 && registry.projects.iter().any(|p| p.base.as_str() == base) {
+            let next = writer.state().next_id(HEADS).map_err(refusal)?.ok_or(Error::Full)?;
+            u64::try_from(next).map_err(|_| Error::Full)?
+        } else {
+            0
+        };
+        let choice = Choice { name: Some(name.clone()), scope: Some(name.clone()) };
+        registry.projects.push(Project { identity: key, base: String::from(base), scope: name.clone(), name, split, announced: false });
+        registry.write(dir)?;
+        Ok(choice)
+    }
+}
+
+/// Earlier scopes that this project may read, ending immediately before a
+/// split. A scope with no split is part of this project after a join.
+#[derive(Drop, Clone)]
+pub struct History {
+    spans: Vec<(String, u64)>,
+}
+
+pub const EARLIER: &str = "from before the two were told apart";
+
+impl History {
+    pub fn empty() -> History {
+        History { spans: Vec::new() }
+    }
+
+    #[unconfined]
+    pub fn read(dir: &str, project: &str) -> Result<History, Error> {
+        if project.is_empty() {
+            return Ok(History::empty());
+        }
+        Ok(Registry::read(dir)?.history(project))
+    }
+
+    fn include(&mut self, scope: String, end: u64) {
+        if let Some((_, known)) = self.spans.iter_mut().find(|(name, _)| *name == scope) {
+            *known = if *known == 0 || end == 0 { 0 } else { (*known).max(end) };
+        } else {
+            self.spans.push((scope, end));
+        }
+    }
+
+    pub fn add_scopes(&self, scopes: &mut Vec<String>) {
+        for (scope, _) in self.spans.iter() {
+            if !scopes.contains(scope) {
+                scopes.push(scope.clone());
+            }
+        }
+    }
+
+    pub fn allows(&self, scope: &str, id: u64) -> bool {
+        self.spans.iter().find(|(older, _)| older.as_str() == scope)
+            .is_none_or(|(_, end)| *end == 0 || id < *end)
+    }
+
+    fn end(&self, scope: &str) -> Option<u64> {
+        self.spans.iter().find(|(older, _)| older.as_str() == scope).map(|(_, end)| *end)
+    }
+
+    /// Hold a rule from a shared past across replacements in another project.
+    /// A withdrawal, purge, or expiry still applies. A superseded permission
+    /// cannot be used as a grant.
+    pub(crate) fn head(&self, scope: &str, head: &moult_core::Head) -> moult_core::Head {
+        let mut head = *head;
+        if head.kind != moult_core::Kind::Permission && self.was_replaced_after(scope, &head) {
+            head.replaced_by = 0;
+            head.replaced_at = 0;
+        }
+        head
+    }
+
+    pub(crate) fn was_replaced_after(&self, scope: &str, head: &moult_core::Head) -> bool {
+        self.end(scope).is_some_and(|end| end != 0 && head.id < end && head.replaced_by >= end)
+            && head.replaced_by != head.id
+    }
+
+    pub fn show(&self, note: &mut moult_core::Note) {
+        note.head = self.head(note.scope.as_str(), &note.head);
+        if note.head.kind == moult_core::Kind::Permission && note.head.trust.is_user()
+            && note.body.as_ref().is_some_and(|body| body.denies)
+            && self.was_replaced_after(note.scope.as_str(), &note.head) {
+            note.head.replaced_by = 0;
+            note.head.replaced_at = 0;
+        }
+    }
+
+    pub fn label(&self, notes: &[moult_core::Note], printed: &str) -> String {
+        let mut ids: Vec<String> = Vec::new();
+        for note in notes {
+            if !self.end(note.scope.as_str()).is_some_and(|end| end != 0 && note.head.id < end) {
+                continue;
+            }
+            let id = format!("#{}", note.head.id);
+            if printed.match_indices(id.as_str()).any(|(at, text)| {
+                !printed.get(at.saturating_add(text.len())..).is_some_and(|after| after.starts_with(|c: char| c.is_ascii_digit()))
+            }) && ids.len() < 20 && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if ids.is_empty() { String::new() } else { format!("{} {}.\n", ids.join(", "), EARLIER) }
+    }
+}
+
+impl Registry {
+    fn history(&self, project: &str) -> History {
+        let mut out = History::empty();
+        let our_root = self.root(project);
+        for p in self.projects.iter() {
+            if self.root(p.scope.as_str()) == our_root {
+                if p.scope.as_str() != project {
+                    out.include(format!("project:{}", p.scope), 0);
+                }
+                if p.split != 0 && p.base.as_str() != project {
+                    out.include(format!("project:{}", p.base), p.split);
+                }
+            }
+        }
+        out
+    }
+
+    /// The hook cache must retain superseded rules that still hold in another
+    /// project. The head is stored unchanged for old readers of the cache.
+    pub(crate) fn keeps_rule(&self, scope: &str, head: &moult_core::Head) -> bool {
+        if !head.trust.is_user() || head.replaced_by == 0 || head.replaced_by == head.id || !moult_core::is_restriction(head.kind)
+            || head.place != moult_core::Place::Here {
+            return false;
+        }
+        self.projects.iter().any(|p| p.split != 0 && head.id < p.split && p.split <= head.replaced_by && scope.strip_prefix("project:") == Some(p.base.as_str()))
+    }
+}

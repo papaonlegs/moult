@@ -1,0 +1,158 @@
+//! OpenSSH administration and the forced command. The client command is read
+//! as data directly from SSH_ORIGINAL_COMMAND.
+
+use std::fs;
+use std::io::{self, Read};
+
+use moult_core::{USER, age};
+use moult_setup::programs::{Homes, applied, remote_plan};
+use moult_setup::remote::{Action, Remote, author, host, request, word};
+use moult_setup::spoken::{is_first, spoken};
+use moult_store::credentials::{self, Grant};
+use moult_store::projects::Registry;
+use moult_store::{Notes, hook_tool, now, session_compact, session_prompt, session_start};
+
+use crate::args::Args;
+use crate::terminal::{Consent, ask};
+use crate::{Stop, failed, folder, say, usage, variable};
+
+#[unconfined]
+fn ssh_folder() -> Result<(String, String), Stop> {
+    let home = variable("HOME").ok_or(usage("the SSH account needs a home directory"))?;
+    let real = fs::canonicalize(home.as_str()).map_err(|_| usage("the SSH account home directory could not be read"))?;
+    let home = real.to_str().ok_or(usage("the SSH account home directory has to be UTF-8"))?;
+    Ok((String::from(home), format!("{}/.ssh", home.trim_end_matches('/'))))
+}
+
+#[unconfined]
+fn confirm(question: &str, detail: &str) -> Result<(), Stop> {
+    if ask(question, detail) != Consent::Given {
+        return Err(usage("change remote credentials at a terminal and type the code"));
+    }
+    Ok(())
+}
+
+#[unconfined]
+pub fn command(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir", "--project", "--from"]).map_err(Stop::Usage)?;
+    let (home, ssh) = ssh_folder()?;
+    match args.rest.as_slice() {
+        [action] if action.as_str() == "list" && args.option("--project").is_none() && args.option("--from").is_none() => {
+            if !fs::exists(ssh.as_str()).unwrap_or(false) {
+                return Ok(());
+            }
+            for credential in credentials::list(ssh.as_str()).map_err(Stop::Failed)? {
+                let used = if credential.revoked { String::from("revoked, key removal pending") }
+                    else if credential.last == 0 { String::from("never used") } else { format!("used {} ago", age(now(), credential.last)) };
+                say(format!("{} {} {}\n", credential.author, credential.fingerprint, used).as_str());
+            }
+        }
+        [action, name, public] if action.as_str() == "add" => {
+            let source = args.option("--from").ok_or(usage("add takes --from with the agent's address, a network like 10.1.0.0/16, or the word any"))?;
+            let project = args.option("--project").unwrap_or("");
+            if !word(name.as_str()) || name.as_str() == USER || !project.is_empty() && (!word(project) || project.starts_with('-')) {
+                return Err(usage("use a simple name for the credential and its project"));
+            }
+            let store = folder(&args)?;
+            Notes::open(store.as_str()).map_err(failed)?;
+            let store = fs::canonicalize(store.as_str()).map_err(|_| usage("the store path could not be read"))?;
+            let store = store.to_str().ok_or(usage("the store path has to be UTF-8"))?;
+            if store == "/" || ssh.as_str() == store || ssh.as_str().strip_prefix(store).is_some_and(|rest| rest.starts_with('/')) {
+                return Err(usage("the SSH credential directory has to be outside the store"));
+            }
+            let key_file = fs::File::open(public.as_str()).map_err(|_| usage("give one readable OpenSSH public key file"))?;
+            let mut text = String::new();
+            key_file.take(64 * 1024).read_to_string(&mut text).map_err(|_| usage("the public key file could not be read"))?;
+            let key = credentials::key(text.as_str()).ok_or(usage("give one OpenSSH public key without authorized_keys options"))?;
+            // The entry has to work after an upgrade too, like those of `setup`.
+            let executable = crate::setup::lasting_program()?;
+            let credential = credentials::issue(name.as_str(), project, store, &key).map_err(Stop::Failed)?;
+            let line = credentials::authorized(ssh.as_str(), executable.as_str(), source, &credential, &key).map_err(Stop::Failed)?;
+            confirm(if source == credentials::ANYWHERE {
+                "Moult will add this restricted SSH key. It works from any address, so whoever has the key gets in."
+            } else {
+                "Moult will add this restricted SSH key."
+            }, line.as_str())?;
+            credentials::prepare(home.as_str()).map_err(Stop::Failed)?;
+            credentials::add(ssh.as_str(), credential, &key, line.as_str()).map_err(Stop::Failed)?;
+        }
+        [action, name] if action.as_str() == "revoke" && args.option("--project").is_none() && args.option("--from").is_none() => {
+            confirm("Moult will revoke this credential.", name.as_str())?;
+            credentials::revoke(ssh.as_str(), name.as_str()).map_err(Stop::Failed)?;
+        }
+        _ => return Err(usage("remote add NAME KEYFILE --from ADDRESS [--project NAME] | remote list | remote revoke NAME")),
+    }
+    Ok(())
+}
+
+#[unconfined]
+pub fn gate(given: Vec<String>) -> Result<(), Stop> {
+    let [dir, id] = given.as_slice() else { return Err(usage("this command is for OpenSSH")); };
+    let original = variable("SSH_ORIGINAL_COMMAND").ok_or(usage("missing SSH request"))?;
+    let wanted = request(original.as_str()).ok_or(usage("unrecognized SSH request"))?;
+    let grant = Grant { folder: dir.clone(), id: id.clone() };
+    let credential = grant.admit(now(), 0).map_err(Stop::Failed)?;
+    let authorized = author(&wanted, credential.author.as_str());
+    let name = authorized.as_str();
+    let store = credential.store.as_str();
+    let run = credential.run();
+    let project = if credential.project.is_empty() { wanted.project.as_deref() } else { Some(credential.project.as_str()) };
+    let project = match project {
+        Some(name) => Registry::read(store).map_err(failed)?.named(name).scope,
+        None => None,
+    };
+    match wanted.action {
+        Action::Mcp => {
+            if !moult_mcp::serve_remote(store, String::from(name), project, grant, run) {
+                return Err(Stop::Failed(String::from("the remote tool connection ended")));
+            }
+        }
+        Action::Hook { program, event } => {
+            let project = project.as_deref().unwrap_or("");
+            let program = program.as_str();
+            let event = event.as_str();
+            let time = now();
+            let mut input = String::new();
+            if event == "tool" || program == "hermes" && event == "prompt" {
+                io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input).map_err(|_| usage("the hook input could not be read"))?;
+            }
+            let mut out = match event {
+                "start" => session_start(store, name, project, run, time),
+                "compact" => session_compact(store, name, project, run, time),
+                "prompt" if is_first(program, input.as_str()) => session_start(store, name, project, run, time),
+                "prompt" => session_prompt(store, name, project, run, time),
+                "tool" => hook_tool(store, name, project, input.as_str(), time),
+                _ => return Err(usage("unrecognized SSH hook")),
+            };
+            if event == "start" || event == "prompt" && is_first(program, input.as_str()) {
+                if let Ok(Some(name)) = Registry::announce(store, project) {
+                    out.push_str(format!("Moult calls this project {}. Its earlier notes are from before the two were told apart.\n", name).as_str());
+                }
+            }
+            say(spoken(program, event, out.as_str()).as_str());
+        }
+    }
+    Ok(())
+}
+
+#[unconfined]
+pub fn setup(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--remote", "--project"]).map_err(Stop::Usage)?;
+    let program = args.only().ok_or(usage("setup PROGRAM --remote HOST [--project NAME]"))?;
+    let target = args.option("--remote").ok_or(usage("give the server's SSH host"))?;
+    let project = args.option("--project");
+    if !host(target) || project.is_some_and(|name| !word(name) || name.starts_with('-')) {
+        return Err(usage("give an SSH host or alias and a simple project name"));
+    }
+    let call = Remote { host: String::from(target), project: project.map(String::from) };
+    let homes = Homes { home: String::from("~"), codex: None, copilot: None, hermes: None, config: None };
+    let plan = remote_plan(program, &homes, &call).ok_or(usage("give a supported program for remote setup"))?;
+    for file in plan.files.iter() {
+        let settings = applied("", file).map_err(usage)?;
+        say(format!("{}\n{}\n", file.file, settings).as_str());
+    }
+    for line in plan.by_hand.iter() {
+        say(format!("{}\n", line).as_str());
+    }
+    Ok(())
+}

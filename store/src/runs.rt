@@ -1,0 +1,415 @@
+//! Session name leases. The store lock serializes allocation, and only the
+//! server keeps a name's kernel lock after allocation.
+
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::time::Duration;
+
+use moult_core::{Trust, is_name, show::{age, decimal}};
+use rattle_crypto::sha256;
+use rattle_journal::{scratch_name, write_atomically};
+use rattle_store::State;
+
+use crate::{Error, archived_body, body_of, carry, private_folder, random};
+
+#[derive(Drop)]
+pub struct Lease {
+    pub name: String,
+    pub project: String,
+    pub run: u64,
+    /// The OS drops this even if the MCP process is killed.
+    lock: Option<File>,
+    watch: Option<(String, String)>,
+    seat: Option<Asks>,
+}
+
+#[derive(Drop)]
+struct Entry {
+    hint: String,
+    name: String,
+    project: String,
+    run: u64,
+    until: u64,
+    process: String,
+}
+
+fn joined(dir: &str, name: &str) -> String {
+    format!("{}/{}", dir, name)
+}
+
+fn tag(text: &str) -> String {
+    let mut out = String::new();
+    for &byte in sha256(text.as_bytes()).iter() {
+        out.push_str(format!("{:02x}", byte).as_str());
+    }
+    out
+}
+
+fn io_error(why: io::Error) -> Error {
+    Error::Io(why.kind())
+}
+
+#[unconfined]
+fn read(path: &str) -> Result<Option<String>, Error> {
+    match fs::read_to_string(path) {
+        Ok(value) => Ok(Some(value)),
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(why) => Err(io_error(why)),
+    }
+}
+
+#[unconfined]
+fn write(dir: &str, path: &str, text: &str) -> Result<(), Error> {
+    write_atomically(path, scratch_name(path).as_str(), dir, text.as_bytes()).map_err(io_error)
+}
+
+fn entry(text: &str) -> Option<Entry> {
+    let mut lines = text.lines();
+    Some(Entry {
+        hint: String::from(lines.next()?),
+        name: String::from(lines.next()?),
+        project: String::from(lines.next()?),
+        run: lines.next()?.parse::<u64>().ok()?,
+        until: lines.next()?.parse::<u64>().ok()?,
+        process: String::from(lines.next().unwrap_or("")),
+    })
+}
+
+#[unconfined]
+fn new_run() -> Result<u64, Error> {
+    let bytes = random()?;
+    let mut n: u64 = 0;
+    for &byte in bytes.iter().take(8) {
+        n = (n << 8) | byte as u64;
+    }
+    Ok(n.max(1))
+}
+
+fn numbered(base: &str, number: u64) -> String {
+    if number == 1 {
+        return String::from(base);
+    }
+    let suffix = format!("-{}", number);
+    let mut out = String::new();
+    let room = 120usize.saturating_sub(suffix.len());
+    for c in base.chars() {
+        if out.len().saturating_add(c.len_utf8()) > room {
+            break;
+        }
+        out.push(c);
+    }
+    out.push_str(suffix.as_str());
+    out
+}
+
+/// Who asks for a name: the conversation decides the name and the run, and the
+/// process only which hook, server and shell belong together.
+#[derive(Drop, Clone)]
+struct Asks {
+    hint: String,
+    base: String,
+    project: String,
+    process: String,
+    fixed: bool,
+}
+
+impl Asks {
+    /// Whether what stands in a slot is of the one that asks. The same
+    /// conversation can be open in two processes, and those are two sessions.
+    #[unconfined]
+    fn is_mine(&self, old: &Entry) -> bool {
+        old.hint == self.hint
+            && (self.process.is_empty() || old.process.is_empty() || old.process == self.process || !process_alive(old.process.as_str()))
+    }
+
+    /// Whether the slot is of an earlier conversation of this process, which
+    /// ended with /clear.
+    fn is_ended(&self, old: &Entry) -> bool {
+        old.hint != self.hint && !self.process.is_empty() && old.process == self.process
+    }
+
+    /// A slot and the name in it. Sessions that were given the same name by
+    /// their user share it, and each has a slot and a run of its own.
+    fn slot(&self, number: u64) -> (String, String) {
+        if self.fixed {
+            (tag(format!("{}\n{}\n{}", self.base, self.hint, number).as_str()), self.base.clone())
+        } else {
+            let name = numbered(self.base.as_str(), number);
+            (tag(name.as_str()), name)
+        }
+    }
+}
+
+#[unconfined]
+fn try_slot(folder: &str, key: &str, name: &str, asks: &Asks, server: bool, now: u64) -> Result<Option<Lease>, Error> {
+    let record = joined(folder, format!("{}.slot", key).as_str());
+    // What can't be read is of nobody. The name's lock says whether it is taken.
+    let old = read(record.as_str())?.and_then(|text| entry(text.as_str()));
+    let lock = OpenOptions::new().read(true).write(true).create(true).open(joined(folder, format!("{}.lock", key).as_str()).as_str()).map_err(io_error)?;
+    let held = match lock.try_lock() {
+        Ok(()) => false,
+        Err(fs::TryLockError::WouldBlock) => true,
+        Err(fs::TryLockError::Error(why)) => return Err(io_error(why)),
+    };
+    let (run, project) = match old {
+        Some(old) if asks.is_mine(&old) => {
+            if held {
+                if server {
+                    return Ok(None);
+                }
+                return Ok(Some(Lease { name: old.name, project: old.project, run: old.run, lock: None, watch: None, seat: None }));
+            }
+            (old.run, old.project)
+        }
+        // The server of the ended conversation follows to this one.
+        Some(old) if asks.is_ended(&old) && !(held && server) => (new_run()?, asks.project.clone()),
+        _ if held => return Ok(None),
+        Some(old) if now < old.until && old.until <= now.saturating_add(120)
+            && (old.process.is_empty() || process_alive(old.process.as_str())) => return Ok(None),
+        _ => (new_run()?, asks.project.clone()),
+    };
+    let until = if server { 0 } else { now.saturating_add(120) };
+    write(folder, record.as_str(), format!("{}\n{}\n{}\n{}\n{}\n{}\n", asks.hint, name, project, run, until, asks.process).as_str())?;
+    Ok(Some(Lease { name: String::from(name), project, run, lock: if server { Some(lock) } else { None }, watch: None, seat: None }))
+}
+
+fn process_file(folder: &str, process: &str) -> String {
+    joined(folder, format!("{}.process", tag(process)).as_str())
+}
+
+/// Where the last slot of a conversation is written, in one process or in any.
+fn last_file(folder: &str, hint: &str, process: &str) -> String {
+    let of = if process.is_empty() { String::from(hint) } else { tag(format!("{}\n{}", hint, process).as_str()) };
+    joined(folder, format!("{}.last", of).as_str())
+}
+
+/// A slot's file name and the session's name.
+#[unconfined]
+fn last_slot(path: &str) -> Result<Option<(String, String)>, Error> {
+    Ok(read(path)?.and_then(|text| {
+        let (key, name) = text.split_once('\n')?;
+        if key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) && is_name(name) {
+            Some((String::from(key), String::from(name)))
+        } else {
+            None
+        }
+    }))
+}
+
+/// A hook may reserve a name before a server starts. When a server is there,
+/// its lock determines liveness. A resumed conversation tries its last slot.
+#[unconfined]
+pub fn claim(dir: &str, hint: &str, base: &str, project: &str, process: &str, server: bool, fixed: bool, now: u64) -> Result<Lease, Error> {
+    if !is_name(base) || !is_name(project) {
+        return Err(Error::NotRead);
+    }
+    let _store = carry::hold(dir, if server { Duration::from_secs(5) } else { Duration::from_millis(10) })?;
+    let folder = joined(dir, "runs");
+    private_folder(folder.as_str())?;
+    if server {
+        clear_away(folder.as_str(), now);
+        clear_away(joined(dir, "seen").as_str(), now);
+    }
+    let asks = Asks { hint: tag(hint), base: String::from(base), project: String::from(project), process: String::from(process), fixed };
+    seat(folder.as_str(), asks, server, now)
+}
+
+/// The caller holds the store's lock.
+#[unconfined]
+fn seat(folder: &str, mut asks: Asks, server: bool, now: u64) -> Result<Lease, Error> {
+    let watch = if asks.process.is_empty() {
+        None
+    } else {
+        let path = process_file(folder, asks.process.as_str());
+        match read(path.as_str())? {
+            // The hook hears which conversation this is. The server only knows
+            // which one it was when the process began.
+            Some(active) if server => asks.hint = active,
+            Some(active) if active == asks.hint => {}
+            _ => write(folder, path.as_str(), asks.hint.as_str())?,
+        }
+        Some((path, asks.hint.clone()))
+    };
+    let mut found: Option<(String, Lease)> = None;
+    for process in [asks.process.as_str(), ""] {
+        if let Some((key, name)) = last_slot(last_file(folder, asks.hint.as_str(), process).as_str())? {
+            if let Some(lease) = try_slot(folder, key.as_str(), name.as_str(), &asks, server, now)? {
+                found = Some((key, lease));
+                break;
+            }
+        }
+    }
+    if found.is_none() {
+        for number in 1..=10000 {
+            let (key, name) = asks.slot(number);
+            if let Some(lease) = try_slot(folder, key.as_str(), name.as_str(), &asks, server, now)? {
+                found = Some((key, lease));
+                break;
+            }
+        }
+    }
+    let Some((key, mut lease)) = found else { return Err(Error::Full); };
+    let last = format!("{}\n{}", key, lease.name);
+    for process in [asks.process.as_str(), ""] {
+        let path = last_file(folder, asks.hint.as_str(), process);
+        if read(path.as_str())?.as_ref() != Some(&last) {
+            write(folder, path.as_str(), last.as_str())?;
+        }
+    }
+    lease.watch = watch;
+    lease.seat = Some(asks);
+    Ok(lease)
+}
+
+/// So long what is kept of a session stays without use.
+const KEPT: u64 = 60 * 24 * 60 * 60;
+
+/// Takes away what sessions of long ago left behind. If a file of one that
+/// still runs goes, its next hook or call writes it again, and a name that a
+/// server holds is never touched.
+#[unconfined]
+fn clear_away(folder: &str, now: u64) {
+    let Ok(files) = fs::read_dir(folder) else { return; };
+    for file in files {
+        let Ok(file) = file else { continue; };
+        let path = file.path();
+        let old = file.metadata().ok().filter(|about| about.is_file()).and_then(|about| about.modified().ok())
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .is_some_and(|at| at.as_secs().saturating_add(KEPT) < now);
+        let Some(path) = path.to_str() else { continue; };
+        if !old {
+            continue;
+        }
+        let name = path.strip_suffix(".slot").or_else(|| path.strip_suffix(".lock"));
+        if let Some(name) = name {
+            if let Ok(lock) = File::open(format!("{}.lock", name).as_str()) {
+                if lock.try_lock().is_err() {
+                    continue;
+                }
+            }
+        }
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[unconfined]
+pub(crate) fn need_owner(dir: &str, state: &State, channel: Trust, run: u64, id: u64) -> Result<(), Error> {
+    if channel.is_user() {
+        return Ok(());
+    }
+    let body = match body_of(state, id)? {
+        Some(body) => Some(body),
+        None => archived_body(dir, state, id)?,
+    };
+    let written = body.as_ref().map(|body| body.run).unwrap_or(0);
+    if moult_core::run::owns_run(channel, run, written) { Ok(()) } else { Err(Error::EarlierRun(id)) }
+}
+
+/// The file key for a run's hook marks. The author in the mark stays readable.
+pub fn mark_name(name: &str, run: u64) -> String {
+    if run == 0 { String::from(name) } else { format!("{}\n{}", name, run) }
+}
+
+pub fn earlier(note: &moult_core::Note, author: &str, run: u64, now: u64) -> String {
+    if run != 0 && note.author.as_str() == author && note.body.as_ref().is_some_and(|body| body.run != run) {
+        format!("#{} is from an earlier session of this name, last seen {} ago. Check before you go on.\n",
+                decimal(note.head.id), age(now, note.checked.max(note.head.recorded)))
+    } else {
+        String::new()
+    }
+}
+
+impl Lease {
+    /// The same Claude process can start another conversation on /clear.
+    #[unconfined]
+    pub fn valid(&self) -> bool {
+        self.watch.as_ref().is_none_or(|(path, expected)| match read(path.as_str()) {
+            Ok(Some(there)) => there == *expected,
+            Ok(None) => true,
+            Err(_) => false,
+        })
+    }
+
+    /// Takes the server to the conversation that its process has now. What it
+    /// wrote before is then of an earlier session.
+    #[unconfined]
+    pub fn follow(&mut self, dir: &str, now: u64) -> Result<(), Error> {
+        let Some(asks) = self.seat.clone() else { return Ok(()); };
+        let _store = carry::hold(dir, Duration::from_secs(5))?;
+        // Nobody else can take the name in between, because of the store's lock.
+        self.lock = None;
+        *self = seat(joined(dir, "runs").as_str(), asks, true, now)?;
+        Ok(())
+    }
+}
+
+#[unconfined]
+fn proc_fields(pid: u64) -> Option<(u64, u64)> {
+    let stat = fs::read_to_string(format!("/proc/{}/stat", pid).as_str()).ok()?;
+    let (_, rest) = stat.rsplit_once(") ")?;
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    Some((fields.get(1)?.parse::<u64>().ok()?, fields.get(19)?.parse::<u64>().ok()?))
+}
+
+/// Only a verified Claude executable is used as a shared process. Ancestors
+/// with a generic executable name can host multiple conversations.
+#[unconfined]
+pub fn claude_process() -> Option<String> {
+    let mut pid = std::process::id() as u64;
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    for _ in 0..16 {
+        let (parent, start) = proc_fields(pid)?;
+        if parent == 0 || parent == pid {
+            break;
+        }
+        let exe = fs::read_link(format!("/proc/{}/exe", pid).as_str());
+        if exe.is_ok_and(|path| path.file_name().and_then(|name| name.to_str()) == Some("claude")) {
+            return Some(format!("{}:{}:{}", pid, start, boot.trim()));
+        }
+        pid = parent;
+    }
+    None
+}
+
+#[unconfined]
+fn process_alive(stamp: &str) -> bool {
+    let Some((pid, rest)) = stamp.split_once(':') else { return false; };
+    let Some((start, boot)) = rest.split_once(':') else { return false; };
+    let (Ok(pid), Ok(start)) = (pid.parse::<u64>(), start.parse::<u64>()) else { return false; };
+    fs::read_to_string("/proc/sys/kernel/random/boot_id").is_ok_and(|id| id.trim() == boot)
+        && proc_fields(pid).is_some_and(|(_, found)| found == start)
+}
+
+/// The session whose shell this is, if its server runs.
+#[unconfined]
+pub fn active(dir: &str, hint: &str, process: &str) -> Option<Lease> {
+    let folder = joined(dir, "runs");
+    let hint = read(process_file(folder.as_str(), process).as_str()).ok()?.unwrap_or(tag(hint));
+    let (key, _) = last_slot(last_file(folder.as_str(), hint.as_str(), process).as_str()).ok()??;
+    let lock = File::open(joined(folder.as_str(), format!("{}.lock", key).as_str()).as_str()).ok()?;
+    match lock.try_lock() {
+        Err(fs::TryLockError::WouldBlock) => {
+            let old = entry(read(joined(folder.as_str(), format!("{}.slot", key).as_str()).as_str()).ok()??.as_str())?;
+            if old.hint != hint || old.process.as_str() != process {
+                return None;
+            }
+            Some(Lease { name: old.name, project: old.project, run: old.run, lock: None, watch: None, seat: None })
+        }
+        _ => None,
+    }
+}
+
+pub fn earlier_shown(notes: &[moult_core::Note], shown: &str, name: &str, run: u64, now: u64) -> String {
+    let mut out = String::new();
+    if run != 0 {
+        for note in notes {
+            let id = format!("#{}", note.head.id);
+            if shown.match_indices(id.as_str()).any(|(at, text)| {
+                !shown.get(at.saturating_add(text.len())..).is_some_and(|after| after.starts_with(|c: char| c.is_ascii_digit()))
+            }) {
+                out.push_str(earlier(note, name, run, now).as_str());
+            }
+        }
+    }
+    out
+}

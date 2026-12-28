@@ -58,6 +58,9 @@ moult search "cedar kettle"
 moult remember --kind status --key pr/mill/7 "Tests pass. Next: a review."
 moult now                               # where each piece of work stands
 moult status                            # what you said last, and which sessions were told
+moult project                           # which projects have names
+moult project use mill                  # choose the project for this folder at a terminal
+moult remote list                       # list SSH credentials
 ```
 
 `moult help` lists the rest. Your agents have the same as six tools. Most programs
@@ -69,8 +72,8 @@ the agent has to ask ([which](docs/harnesses.md#what-each-one-can-do)).
 - It doesn't understand. Search goes by words: "car" doesn't find "vehicle".
 - It doesn't make a model obey. A session reads your rules; nothing forces it to
   keep them.
-- It doesn't leave this machine. There is no sync, and it is made for one person's
-  account.
+- The store lives under one Unix account on one machine. Agents on other
+  machines can use it over SSH.
 - It isn't a place for secrets. It knows some shapes of passwords and leaves those
   out; others pass.
 - It doesn't replace your files, nor save time or tokens that we could show. Each
@@ -82,6 +85,7 @@ All of them, and the faults that we know of: [docs/limits.md](docs/limits.md).
 
 - [How it works](docs/notes.md): notes, what is true now, age, trust, forgetting
 - [Your program](docs/harnesses.md): what `moult setup` writes, and by hand
+- [Moult over SSH](docs/remote.md)
 - [What is proved, tested and assumed](docs/proofs.md)
 - [Backups](docs/backups.md)
 - [Building it yourself](docs/building.md)

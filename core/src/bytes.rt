@@ -30,8 +30,10 @@ const DISPUTES: u8 = 10;
 const COVERS: u8 = 11;
 /// Since 0.3.0. An older Moult skips it.
 const SAID: u8 = 12;
-/// Since 0.4.0. Older readers skip these four numbers.
+/// Since 0.4.0. Older readers skip these.
 const FORGETTING: u8 = 13;
+const RUN: u8 = 14;
+const RETRY: u8 = 15;
 
 fn kind_from(code: u8) -> Option<Kind> {
     for &kind in KINDS.iter() {
@@ -228,6 +230,12 @@ pub fn encode_body(body: &Body) -> Vec<u8> {
         }
         push_part(&mut out, FORGETTING, content.as_slice());
     }
+    if body.run != 0 {
+        push_number(&mut out, RUN, body.run);
+    }
+    if body.retry.len() == 32 {
+        push_part(&mut out, RETRY, body.retry.as_slice());
+    }
     out
 }
 
@@ -284,6 +292,11 @@ fn take_part(body: &mut Body, tag: u8, content: &[u8]) -> Option<()> {
         11 => take_link(&mut body.covers, content)?,
         12 => body.said = number_in(content)?,
         13 => body.forgetting = Some(stays_in(content)?),
+        14 => body.run = number_in(content)?,
+        15 => {
+            if content.len() != 32 { return None; }
+            body.retry = content.to_vec();
+        }
         _ => {}
     }
     Some(())

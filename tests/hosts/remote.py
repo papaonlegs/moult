@@ -1,0 +1,163 @@
+"""Credential editing, request binding, revocation and hook failure formats."""
+from concurrent.futures import ProcessPoolExecutor
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+from history import confirm, run
+from sessions import Session, stored
+
+
+FAILURE = "Moult can't be reached. Rules you were given still hold; there may be newer ones. Tell the user."
+
+
+class RemoteSession(Session):
+    def __init__(self, moult, ssh, credential, project):
+        self.next_id = 1
+        self.process = subprocess.Popen(
+            [moult, "remote-gate", str(ssh), credential],
+            env=dict(os.environ, SSH_ORIGINAL_COMMAND=f"mcp {project}"),
+            text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.send("initialize", dict(
+            protocolVersion="2025-11-25", capabilities={},
+            clientInfo=dict(name="remote-test", version="1"),
+        ))
+        self.send("notifications/initialized", {}, notify=True)
+
+
+def hook_formats(moult, root):
+    fail = root / "ssh"
+    fail.write_text("#!/bin/sh\nexit 255\n")
+    fail.chmod(0o700)
+    env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}")
+    for program in ("claude", "codex", "copilot", "gemini", "antigravity", "cursor", "hermes", "opencode"):
+        settings = run(moult, "setup", program, "--remote", "moult-test", "--project", "mill")
+        assert "moult-test" in settings, settings
+        commands = re.findall(r'"(if moult_context=\$\((?:[^"\\]|\\.)*)"', settings)
+        if program == "opencode":
+            assert not commands, settings
+            continue
+        assert commands, settings
+        for command in commands:
+            shell = json.loads(f'"{command}"')
+            result = subprocess.run(["sh", "-c", shell], env=env, input="", text=True, capture_output=True, check=True)
+            if program in ("claude", "codex") and " hook " in shell and " tool " not in shell:
+                assert result.stdout.strip() == FAILURE, result.stdout
+            else:
+                packet = json.loads(result.stdout)
+                assert FAILURE in json.dumps(packet), packet
+
+
+def main(moult):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        home = root / "home"
+        ssh = home / ".ssh"
+        ssh.mkdir(parents=True, mode=0o700)
+        os.environ.update(HOME=str(home), MOULT_DIR=str(root / "store"))
+        run(moult, "init")
+        key = root / "test-key"
+        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key))
+        auth = ssh / "authorized_keys"
+        other = b"# Unrelated byte \xff\n# Missing newline at EOF"
+        auth.write_bytes(other)
+        auth.chmod(0o600)
+        address = "100.64.0.17"
+        confirm(moult, "remote", "add", "client-one", str(key) + ".pub",
+                "--from", address, "--project", "mill")
+        installed = auth.read_bytes()
+        assert installed.endswith(other), installed
+        assert b'restrict,from="100.64.0.17",command=' in installed
+        assert (ssh / "authorized_keys.moult-before").read_bytes() == other
+        assert stat.S_IMODE(auth.stat().st_mode) == 0o600
+        credential = re.search(rb"moult:([0-9a-f]{64})\n", installed)[1].decode()
+        listed = run(moult, "remote", "list")
+        fingerprint = run("ssh-keygen", "-lf", str(key) + ".pub").split()[1]
+        assert f"client-one {fingerprint}" in listed and "never used" in listed, listed
+        run(moult, "remember", "--kind", "fact", "--scope", "project:island", "The amber beacon holds.")
+
+        session = RemoteSession(moult, ssh, credential, "another")
+        try:
+            first = stored(session.tool("moult_remember", kind="fact", scope="project", text="The green candle is gone."))
+            note = run(moult, "get", first)
+            assert "author: client-one" in note and "scope: project:mill" in note, note
+            assert "amber beacon" in session.tool("moult_search", query="beacon", everywhere=True)
+            for operation in ("backup", "export"):
+                target = root / operation
+                run(moult, operation, str(target))
+                for info in target.rglob("*"):
+                    if info.is_file():
+                        assert info.name != "moult-credentials", info
+                        content = info.read_bytes()
+                        assert credential.encode() not in content and fingerprint.encode() not in content, info
+            for count in range(59):
+                session.tool("moult_remember", kind="log", text=f"Test spool {count}.")
+            limited = session.tool("moult_remember", kind="log", text="The limit is reached.", error=True)
+            assert "60 writes" in limited, limited
+            assert "used" in run(moult, "remote", "list")
+            confirm(moult, "remote", "revoke", "client-one")
+            assert auth.read_bytes() == other
+            session.process.stdin.write(json.dumps(dict(
+                jsonrpc="2.0", id=982, method="tools/call",
+                params=dict(name="moult_search", arguments=dict(query="candle")),
+            )) + "\n")
+            session.process.stdin.flush()
+            denied = json.loads(session.process.stdout.readline())
+            assert denied["id"] == 982 and "revoked" in denied["error"]["message"], denied
+            session.process.wait(timeout=5)
+        finally:
+            session.close()
+
+        more = [root / f"parallel-{n}" for n in range(2)]
+        for test_key in more:
+            run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(test_key))
+        with ProcessPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(confirm, moult, "remote", "add", test_key.name,
+                                str(test_key) + ".pub", "--from", address) for test_key in more]
+            for job in jobs:
+                job.result(timeout=15)
+        assert auth.read_bytes().count(b"restrict,") == 2 and auth.read_bytes().endswith(other)
+        for test_key in more:
+            confirm(moult, "remote", "revoke", test_key.name)
+        assert auth.read_bytes() == other
+
+        # One address, a network, or anywhere if that is said; nothing that
+        # OpenSSH would read as a pattern, or not at all.
+        for place in ("192.168.1.7", "10.1.0.0/16", "2001:db8::/32", "fd7a::1", "any"):
+            confirm(moult, "remote", "add", "placed", str(key) + ".pub", "--from", place)
+            begin = b"restrict,command=" if place == "any" else f'restrict,from="{place}",command='.encode()
+            assert auth.read_bytes().startswith(begin), auth.read_bytes()
+            confirm(moult, "remote", "revoke", "placed")
+        assert auth.read_bytes() == other
+        for place in ("*", "10.1.2.0/16", "10.1.0.0/016", "0.0.0.0/0", "10.0.0.1,!10.0.0.2", '1.2.3.4",command="sh', "mill.example", ""):
+            try:
+                confirm(moult, "remote", "add", "placed", str(key) + ".pub", "--from", place)
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError(f"--from {place} was accepted")
+        assert auth.read_bytes() == other
+
+        # A symlink is neither read nor overwritten by an addition.
+        auth.unlink()
+        target = root / "unrelated"
+        target.write_bytes(other)
+        auth.symlink_to(target)
+        try:
+            confirm(moult, "remote", "add", "client-two", str(key) + ".pub", "--from", address)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("a linked authorized_keys was accepted")
+        assert auth.is_symlink() and target.read_bytes() == other
+        hook_formats(moult, root)
+
+
+if __name__ == "__main__":
+    main(str(Path(sys.argv[1]).resolve()))

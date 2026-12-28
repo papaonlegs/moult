@@ -276,6 +276,12 @@ fn call(dir: Option<&str>) -> Result<Call, Stop> {
     Ok(Call { program: program.ok_or(Stop::Failed(String::from("can't tell where this program is")))?, store })
 }
 
+/// How to call this program from an entry that has to outlive its next version.
+#[unconfined]
+pub fn lasting_program() -> Result<String, Stop> {
+    to_last(call(None)?.program)
+}
+
 /// The state of one file in a line.
 #[unconfined]
 fn state(want: &Want) -> Result<(bool, String), Stop> {
@@ -354,6 +360,9 @@ fn overview(homes: &Homes, call: &Call) -> Result<(), Stop> {
 
 #[unconfined]
 pub fn setup(given: Vec<String>) -> Result<(), Stop> {
+    if given.iter().any(|word| word.as_str() == "--remote" || word.starts_with("--remote=")) {
+        return crate::remote::setup(given);
+    }
     let mut names: Vec<String> = Vec::new();
     let mut dir: Option<String> = None;
     let (mut undo, mut only_check, mut yes, mut wants_dir) = (false, false, false, false);

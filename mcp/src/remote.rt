@@ -1,0 +1,62 @@
+//! SSH stdio with a way to end the channel after revocation. Protocol parsing
+//! and response framing still come from rattle_mcp.
+
+use mcp_core::rpc::{ErrorCode, Message, failure, interpret};
+use mcp_core::{ Line, LineBuffer, MAX_LINE, Server, Session, read, write};
+use mcp_io::{CallContext, handle_message};
+use moult_store::credentials::REVOKED;
+
+use crate::Moult;
+
+#[unconfined]
+fn one(server: &Server, session: &mut Session, moult: &mut Moult, context: &CallContext, line: Line) -> bool {
+    let answer = match line {
+        Line::Message(bytes) => {
+            if moult.remote.as_ref().is_some_and(|grant| !grant.live()) {
+                moult.remote_ended = true;
+                match read(bytes.as_slice()).as_ref().map(interpret) {
+                    Some(Ok(Message::Request(call))) => Some(write(&failure(Some(&call.id), ErrorCode::InternalError, REVOKED, None))),
+                    Some(Ok(_)) => None,
+                    Some(Err(reply)) => Some(write(&reply)),
+                    None => Some(write(&failure(None, ErrorCode::ParseError, REVOKED, None))),
+                }
+            } else {
+                handle_message(server, session, moult, context, bytes.as_slice())
+            }
+        }
+        Line::TooLong => Some(write(&failure(None, ErrorCode::InvalidRequest, "Invalid Request: message too large", None))),
+    };
+    if let Some(mut answer) = answer {
+        answer.push(b'\n');
+        if std::io::write_all(1, answer.as_slice()).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+#[unconfined]
+pub(crate) fn serve(server: &Server, moult: &mut Moult) -> bool {
+    let mut session = Session::new();
+    let context = CallContext::empty();
+    let mut lines = LineBuffer::new(MAX_LINE);
+    let mut buffer = [0; 65536];
+    loop {
+        let Ok(n) = std::io::read(0, &mut buffer) else { return false; };
+        if n == 0 {
+            break;
+        }
+        for line in lines.push(buffer.get(..n).unwrap_or(&[])) {
+            if !one(server, &mut session, moult, &context, line) {
+                return false;
+            }
+            if moult.remote_ended {
+                return true;
+            }
+        }
+    }
+    match lines.end() {
+        Some(line) => one(server, &mut session, moult, &context, line),
+        None => true,
+    }
+}

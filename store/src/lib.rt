@@ -17,15 +17,19 @@
 
 mod archive;
 mod carry;
+pub mod credentials;
 mod damage;
 mod hooks;
 mod given;
+pub mod projects;
 mod rules;
+pub mod retry;
+pub mod runs;
 
 pub use carry::{Brought, LIVE_BYTES, Source};
 pub use damage::{Replayed, Salvaged};
 pub use given::{changed_notice, mark_answer, mark_given, reset_given};
-pub use hooks::{Told, hook_compact, hook_prompt, hook_start, hook_tool, scopes_of, was_told};
+pub use hooks::{Told, hook_compact, hook_prompt, hook_start, hook_tool, scopes_of, session_compact, session_prompt, session_start, was_told, was_told_in};
 pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, seen};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -103,6 +107,9 @@ pub enum Error {
     Busy,
     /// The store has no format number, so Moult didn't make it.
     NotRead,
+    ProjectsChanged,
+    EarlierRun(u64),
+    RetryDenied(Why, retry::Previous),
     /// Another version of Moult made it.
     OtherFormat(u64),
     /// The record is not written as records have to be.
@@ -162,6 +169,9 @@ impl Error {
             ),
             Error::Exists => String::from("there is a store here already"),
             Error::Busy => String::from("busy: another process has had the store open for 5 seconds"),
+            Error::RetryDenied(why, earlier) => format!("{} {}", denial(*why), earlier.say()),
+            Error::EarlierRun(id) => with_number("an earlier session wrote #", *id),
+            Error::ProjectsChanged => String::from("the project registry changed while you were asked"),
             Error::NotRead => String::from("the store has no format number; Moult didn't make it"),
             Error::OtherFormat(found) => with_number("the store has a format this version can't read: ", *found),
             Error::Refused(why) => String::from(why.message()),
@@ -854,7 +864,9 @@ impl View {
         let author = self.names.number(ask.author.as_str());
         let mut out = Among::new();
         for head in self.heads.iter() {
-            let fits = is_wanted(head, ask.archived)
+            let scope = self.names.text(head.scope);
+            let projected = ask.history.head(scope, head);
+            let fits = ask.history.allows(scope, head.id) && is_wanted(&projected, ask.archived)
                 && (ask.scopes.is_empty() || scopes.contains(&head.scope))
                 && (ask.kinds.is_empty() || ask.kinds.contains(&head.kind))
                 && (ask.author.is_empty() || head.author == author)
@@ -862,7 +874,7 @@ impl View {
                     Which::All => true,
                     Which::Gone => self.gone_since(head) != 0,
                     Which::Holding => self.gone_since(head) == 0,
-                    Which::State => is_state(head),
+                    Which::State => is_state(&projected),
                 };
             if fits {
                 out.add(head.id);
@@ -894,6 +906,7 @@ pub struct Ask {
     pub query: String,
     pub limit: usize,
     pub scopes: Vec<String>,
+    pub history: projects::History,
     pub kinds: Vec<Kind>,
     pub author: String,
     /// Look among the archived records instead.
@@ -906,7 +919,7 @@ pub struct Ask {
 
 impl Ask {
     pub fn new(query: &str, limit: usize) -> Ask {
-        Ask { query: String::from(query), limit, scopes: Vec::new(), kinds: Vec::new(), author: String::new(), archived: false, at: 0 }
+        Ask { query: String::from(query), limit, scopes: Vec::new(), history: projects::History::empty(), kinds: Vec::new(), author: String::new(), archived: false, at: 0 }
     }
 }
 
@@ -918,6 +931,7 @@ pub struct Saved {
     pub replaced: Vec<u64>,
     /// Something in it looked like a password or a key and was left out.
     pub blanked: bool,
+    pub previous: Option<retry::Previous>,
 }
 
 /// A change to a record that is there.
@@ -1372,6 +1386,7 @@ pub struct Notes {
     restored: Option<carry::Reserved>,
     /// A part of its log can't be read.
     damaged: bool,
+    run: u64,
 }
 
 impl Notes {
@@ -1404,7 +1419,7 @@ impl Notes {
             writer.commit(&batch).map_err(refusal)?;
         }
         let view = View::read(store.state())?;
-        let mut notes = Notes { dir: String::from(dir), reader: String::new(), store, view, restored, damaged: false };
+        let mut notes = Notes { dir: String::from(dir), reader: String::new(), store, view, restored, damaged: false, run: 0 };
         notes.republish()?;
         Ok(notes)
     }
@@ -1428,7 +1443,13 @@ impl Notes {
             None => return Err(Error::NotRead),
         }
         let view = View::read(store.state())?;
-        Ok(Notes { dir: String::from(dir), reader: String::new(), store, view, restored, damaged: false })
+        Ok(Notes { dir: String::from(dir), reader: String::new(), store, view, restored, damaged: false, run: 0 })
+    }
+
+    /// The run is fixed by the shell when it opens the store for a session.
+    pub fn in_run(mut self, run: u64) -> Notes {
+        self.run = run;
+        self
     }
 
     /// Reads what other processes have written since the last look.
@@ -1451,7 +1472,16 @@ impl Notes {
     /// Stores a note if the records shown with it are still as shown.
     #[unconfined]
     pub fn remember_shown(&mut self, draft: Draft, shown: &[Note], now: u64) -> Result<Saved, Error> {
-        match self.keep(vec![draft], None, None, shown, None, now)?.saved.pop() {
+        match self.keep(vec![draft], None, None, shown, None, false, now)?.saved.pop() {
+            Some(saved) => Ok(saved),
+            None => Err(Error::Full),
+        }
+    }
+
+    /// Remembering through MCP can repeat a write that was already committed.
+    #[unconfined]
+    pub fn remember_retry(&mut self, draft: Draft, now: u64) -> Result<Saved, Error> {
+        match self.keep(vec![draft], None, None, &[], None, true, now)?.saved.pop() {
             Some(saved) => Ok(saved),
             None => Err(Error::Full),
         }
@@ -1460,7 +1490,7 @@ impl Notes {
     /// Stores several records, all of them or none.
     #[unconfined]
     pub fn remember_all(&mut self, drafts: Vec<Draft>, now: u64) -> Result<Vec<Saved>, Error> {
-        Ok(self.keep(drafts, None, None, &[], None, now)?.saved)
+        Ok(self.keep(drafts, None, None, &[], None, false, now)?.saved)
     }
 
     /// Stores a note that waited, and notes that it is stored. It is
@@ -1469,7 +1499,7 @@ impl Notes {
     #[unconfined]
     pub(crate) fn remember_waiting(&mut self, draft: Draft, row: u64, own: &BTreeSet<u64>, now: u64) -> Result<u64, Error> {
         let turn = Turn { row, own };
-        match self.keep(vec![draft], None, None, &[], Some(&turn), now)?.saved.pop() {
+        match self.keep(vec![draft], None, None, &[], Some(&turn), false, now)?.saved.pop() {
             Some(saved) => Ok(saved.id),
             None => Err(Error::Full),
         }
@@ -1547,7 +1577,7 @@ impl Notes {
         let mut draft = asked.draft.clone();
         draft.recorded = now;
         drafts.push(draft);
-        match self.keep(drafts, None, Some(asked), &[], None, now)?.saved.pop() {
+        match self.keep(drafts, None, Some(asked), &[], None, false, now)?.saved.pop() {
             Some(saved) => Ok(saved),
             None => Err(Error::Full),
         }
@@ -1556,7 +1586,7 @@ impl Notes {
     /// Stores records, and of those that come from a file only the ones that
     /// didn't come from it before. All of them or none.
     #[unconfined]
-    fn keep(&mut self, drafts: Vec<Draft>, from: Option<&Arrival<'_>>, asked: Option<&Asked>, shown: &[Note], turn: Option<&Turn>, now: u64) -> Result<Kept, Error> {
+    fn keep(&mut self, drafts: Vec<Draft>, from: Option<&Arrival<'_>>, asked: Option<&Asked>, shown: &[Note], turn: Option<&Turn>, retries: bool, now: u64) -> Result<Kept, Error> {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
@@ -1631,6 +1661,9 @@ impl Notes {
                 },
                 None => {}
             }
+            if turn.is_none() {
+                draft.body.run = if draft.channel.is_user() { 0 } else { self.run };
+            }
             let mut blanked = false;
             match clean(&draft.body) {
                 Some(body) => {
@@ -1640,6 +1673,20 @@ impl Notes {
                 None => {}
             }
             check(&draft).map_err(|why| Error::Refused(why))?;
+            draft.body.retry.clear();
+            let previous = if retries && !blanked {
+                let mark = retry::mark(writer.state(), &draft)?;
+                let author = names.number(draft.author.as_str());
+                let previous = retry::previous(self.dir.as_str(), writer.state(), heads.as_slice(), author, mark.as_slice(), now)?;
+                draft.body.retry = mark;
+                previous
+            } else {
+                None
+            };
+            if let Some(retry::Previous::Holds(old)) = previous {
+                out.push(Saved { id: old, replaced: Vec::new(), blanked: false, previous });
+                continue;
+            }
             for name in [&draft.author, &draft.scope, &draft.key, &draft.to].iter() {
                 match names.learn(name.as_str()) {
                     Some(number) => put(&mut batch, NAMES, number, rattle_store::text(name.as_str()))?,
@@ -1651,7 +1698,7 @@ impl Notes {
             let by = Writer { channel, author: head.author };
             let answer = decide(by, &head, draft.body.replaces.as_slice(), draft.body.disputes.as_slice(), heads.as_slice());
             match answer {
-                Answer::Refused(why) => return Err(Error::Denied(why)),
+                Answer::Refused(why) => return Err(previous.map(|old| Error::RetryDenied(why, old)).unwrap_or(Error::Denied(why))),
                 Answer::Accepted { replaces, disputes } => {
                     // The terminal showed which settings this would replace.
                     if draft.key.as_str() == FORGETTING_KEY && draft.scope.as_str() == "shared"
@@ -1708,13 +1755,13 @@ impl Notes {
                             own.push(given::Change { id: old, at: head.recorded, kind: "disputed", by: id });
                         }
                     }
-                    out.push(Saved { id, replaced: replaces, blanked });
+                    out.push(Saved { id, replaced: replaces, blanked, previous });
                 }
             }
             id = id.saturating_add(1);
         }
         let mut left: u64 = 0;
-        let mut moved = !out.is_empty();
+        let mut moved = out.iter().any(|saved| !matches!(saved.previous, Some(retry::Previous::Holds(_))));
         let mut turned: Vec<(u64, u64)> = Vec::new();
         for (mark, (id, gone, there)) in known.iter() {
             if !*there {
@@ -1733,7 +1780,7 @@ impl Notes {
                 return Err(Error::ImportChanged);
             }
         }
-        if from.is_some() && !moved {
+        if (from.is_some() || retries) && !moved {
             return Ok(kept);
         }
         let changed = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
@@ -1782,6 +1829,9 @@ impl Notes {
             Act::Check => may_check(by, self.view.heads.as_slice(), id).map(|_| self.view.heads.clone()),
         };
         let heads = answer.map_err(|why| Error::Denied(why))?;
+        if act == Act::Withdraw {
+            runs::need_owner(self.dir.as_str(), writer.state(), channel, self.run, id)?;
+        }
         finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
         let mut batch = Batch::new();
         if act == Act::Restore && body_of(writer.state(), id)?.is_none() {
@@ -1971,6 +2021,9 @@ impl Notes {
         finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
         let by = asker(&self.view.names, channel, author);
         let heads = sign(by, self.view.heads.as_slice(), ids.as_slice()).map_err(|why| Error::Denied(why))?;
+        for &id in ids.iter() {
+            runs::need_owner(self.dir.as_str(), writer.state(), channel, self.run, id)?;
+        }
         let mut batch = Batch::new();
         let _ = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
         put_clock(&mut batch, writer.state(), now)?;
@@ -2004,6 +2057,7 @@ impl Notes {
         }
         let by = asker(&self.view.names, channel, author);
         let heads = purge(by, self.view.heads.as_slice(), id).map_err(|why| Error::Denied(why))?;
+        runs::need_owner(self.dir.as_str(), writer.state(), channel, self.run, id)?;
         let mut batch = Batch::new();
         let changed = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
         drop_row(&mut batch, writer.state(), BODIES, id)?;
@@ -2053,6 +2107,9 @@ impl Notes {
         let Some(body) = body else {
             return Err(Error::Denied(Why::Gone(id)));
         };
+        if !moult_core::run::owns_run(channel, self.run, body.run) {
+            return Err(Error::EarlierRun(id));
+        }
         let Some(left) = without(&body, secret) else {
             return Err(Error::NotInIt(id));
         };
@@ -2205,6 +2262,7 @@ impl Notes {
         for (&month, texts) in by_month.iter() {
             archive::add(dir, month, texts)?;
         }
+        projects::copy_list(self.dir.as_str(), dir)?;
         rules::publish(dir, self.store.state(), &self.view);
         Ok(out)
     }
@@ -2271,6 +2329,22 @@ impl Notes {
     pub fn search(&mut self, ask: &Ask) -> Result<Vec<Note>, Error> {
         if ask.archived {
             return self.search_archive(ask);
+        }
+        let mut earlier = Finder::new();
+        let mut extra = false;
+        for head in self.view.heads.iter() {
+            if head.replaced_by != 0 && is_wanted(&ask.history.head(self.view.names.text(head.scope), head), false) {
+                extra = true;
+                break;
+            }
+        }
+        if extra {
+            for head in self.view.heads.iter() {
+                if is_wanted(&ask.history.head(self.view.names.text(head.scope), head), false) {
+                    self.view.index_one(&mut earlier, self.store.state(), head)?;
+                }
+            }
+            return self.found(&earlier, ask);
         }
         self.view.with_finder(self.store.state())?;
         match &self.view.finder {
@@ -2370,8 +2444,9 @@ impl Notes {
             if !fits.has(head.id) {
                 continue;
             }
-            if let Some(note) = self.get(head.id)? {
+            if let Some(mut note) = self.get(head.id)? {
                 if from.is_empty() || note.body.as_ref().is_some_and(|body| body.source.contains(from)) {
+                    ask.history.show(&mut note);
                     out.push(note);
                 }
             }
@@ -2404,13 +2479,18 @@ impl Notes {
     /// none is named.
     #[unconfined]
     pub fn board(&self, key: &str, scopes: &[String]) -> Result<Vec<Note>, Error> {
+        self.project_board(key, scopes, &projects::History::empty())
+    }
+
+    #[unconfined]
+    pub fn project_board(&self, key: &str, scopes: &[String], history: &projects::History) -> Result<Vec<Note>, Error> {
         let mut found: Vec<(String, u64)> = Vec::new();
         for head in self.view.heads.iter() {
-            if head.key == 0 || !is_current(head) || self.view.gone_since(head) != 0 {
+            let scope = self.view.names.text(head.scope);
+            if head.key == 0 || !history.allows(scope, head.id) || !is_current(&history.head(scope, head)) || self.view.gone_since(head) != 0 {
                 continue;
             }
             let own = self.view.names.text(head.key);
-            let scope = self.view.names.text(head.scope);
             if is_under(own, key) && (scopes.is_empty() || scopes.iter().any(|one| one.as_str() == scope)) {
                 found.push((String::from(own), head.id));
             }
@@ -2419,7 +2499,7 @@ impl Notes {
         let mut out: Vec<Note> = Vec::new();
         for (_, id) in found.iter() {
             match self.get(*id)? {
-                Some(note) => out.push(note),
+                Some(mut note) => { history.show(&mut note); out.push(note); }
                 None => {}
             }
         }
@@ -2489,7 +2569,7 @@ impl Notes {
         let mut out: Vec<Note> = Vec::new();
         for id in ids {
             match self.get(id)? {
-                Some(note) => out.push(note),
+                Some(mut note) => { ask.history.show(&mut note); out.push(note); }
                 None => {}
             }
         }
@@ -2585,6 +2665,9 @@ impl Notes {
         }
         if old.author != author {
             return Err(Error::NotYoursToUse(id));
+        }
+        if !moult_core::run::owns_run(Trust::Agent, self.run, was.run) {
+            return Err(Error::EarlierRun(id));
         }
         let mut text = String::from("Used up: ");
         text.push_str(was.gist.as_str());

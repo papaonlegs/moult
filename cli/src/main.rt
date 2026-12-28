@@ -4,23 +4,29 @@
 
 mod args;
 mod help;
+mod project;
+mod remote;
 mod sample;
 mod selftest;
+mod session;
 mod setup;
 mod terminal;
 
 use std::io::{self, Read, Write};
+use std::time::Duration;
 
 use args::{Args, number};
 use moult_mcp::VERSION;
 use moult_core::hook::fresh_session;
 use moult_core::show::{date, decimal, safe};
 use moult_core::{Body, Draft, FORGETTING_KEY, Kind, Line, NEVER, Note, Stays, Trust, USER, age, board, full, line, no_state, poor_fit, said_from};
+use moult_store::projects::{Choice, History, Registry};
+use moult_store::runs::mark_name;
 use moult_store::{
-    Act, Ask, Brought, Error, Notes, Told, all_seen, hook_compact, hook_prompt, hook_start, hook_tool, busy, now, read_rules, reset_given, was_told,
+    Act, Ask, Brought, Error, Notes, Told, all_seen, hook_tool, busy, now, read_rules, reset_given, session_compact, session_prompt, session_start, was_told_in,
 };
 use moult_setup::spoken::{is_first, spoken};
-use moult_setup::who::{above, project_name, session_name, under, usual_store};
+use moult_setup::who::{above, session_name, under, usual_store};
 use sample::Dice;
 use terminal::{Consent, ask, is_typed};
 
@@ -83,53 +89,30 @@ fn folder(args: &Args) -> Result<String, Stop> {
     }
 }
 
-/// The folder of the project that this runs in: the nearest one with a `.git`
-/// from here up, or else the folder itself.
+/// The server fixes its write scope when it starts. The hook resolves the same
+/// identity without keeping the store open.
 #[unconfined]
-fn project_folder() -> Option<String> {
-    // Claude Code says where its session began; a hook may run further down.
-    let start = match variable("CLAUDE_PROJECT_DIR") {
-        Some(dir) => dir,
-        None => String::from(std::env::current_dir().ok()?.to_str()?),
-    };
-    let mut at = String::from(start.as_str());
-    for _ in 0..64 {
-        if std::fs::exists(under(at.as_str(), ".git").as_str()).unwrap_or(false) {
-            return Some(at);
-        }
-        match above(at.as_str()) {
-            Some(next) if next != at.as_str() => at = String::from(next),
-            _ => return Some(start),
-        }
-    }
-    Some(start)
-}
-
-/// Who writes, and for which project: as the environment says, or, of a program
-/// that was set up with `--as`, by its name and the folder it works in.
-#[unconfined]
-fn who_is(args: &Args) -> (Option<String>, Option<String>) {
+fn who_is(args: &Args, dir: &str, wait: Duration) -> Result<(Option<String>, moult_store::projects::Choice), Stop> {
     let mut session = variable("MOULT_SESSION");
-    let mut project = variable("MOULT_PROJECT");
-    match args.option("--as") {
-        Some(program) => {
-            if project.is_none() {
-                project = project_folder().map(|folder| project_name(folder.as_str(), variable("HOME").unwrap_or(String::new()).as_str()));
-            }
-            if session.is_none() {
-                session = project.as_ref().map(|name| session_name(program, name.as_str()));
-            }
+    let program = args.option("--as");
+    let project = project::choose(dir, program.is_some(), wait)?;
+    if let Some(program) = program {
+        if session.is_none() {
+            session = project.name.as_ref().map(|name| session_name(program, name.as_str()));
         }
-        None => {}
     }
-    (session, project)
+    Ok((session, project))
 }
 
 #[unconfined]
 fn open(args: &Args) -> Result<Notes, Stop> {
-    let mut notes = Notes::open(folder(args)?.as_str()).map_err(failed)?;
-    if let Some(session) = variable("MOULT_SESSION") {
-        notes.watch(session.as_str());
+    let dir = folder(args)?;
+    let lease = session::shell(dir.as_str());
+    let run = lease.as_ref().map(|lease| lease.run).unwrap_or(0);
+    let mut notes = Notes::open(dir.as_str()).map(|notes| notes.in_run(run)).map_err(failed)?;
+    let name = lease.map(|lease| lease.name.clone()).or_else(|| variable("MOULT_SESSION"));
+    if let Some(name) = name {
+        notes.watch(mark_name(name.as_str(), run).as_str());
     }
     Ok(notes)
 }
@@ -231,16 +214,43 @@ fn body(args: &Args, text: &str) -> Result<Body, Stop> {
     Ok(out)
 }
 
-fn session() -> String {
-    variable("MOULT_SESSION").unwrap_or(String::from("terminal"))
+#[unconfined]
+fn session(args: &Args) -> String {
+    if let Some(name) = variable("MOULT_SESSION") {
+        return name;
+    }
+    folder(args).ok().and_then(|dir| session::shell(dir.as_str())).map(|lease| lease.name.clone()).unwrap_or(String::from("terminal"))
 }
 
 #[unconfined]
-fn draft(args: &Args, kind: Kind, author: &str, body: Body) -> Draft {
+fn draft(args: &Args, kind: Kind, author: &str, body: Body) -> Result<Draft, Stop> {
     let mut out = Draft::new(kind, author, now(), body);
     out.key = String::from(args.option("--key").unwrap_or(""));
-    out.scope = String::from(args.option("--scope").unwrap_or("shared"));
-    out
+    let scope = args.option("--scope").unwrap_or("shared");
+    out.scope = if scope == "project" || scope.starts_with("project:") {
+        let dir = folder(args)?;
+        let active = session::shell(dir.as_str());
+        let project = match scope.strip_prefix("project:") {
+            Some(name) if !name.is_empty() => {
+                let chosen = Registry::read(dir.as_str()).map_err(failed)?.named(name).scope;
+                if let Some(lease) = &active {
+                    if chosen.as_deref() != Some(lease.project.as_str()) {
+                        return Err(usage("this shell already belongs to another project"));
+                    }
+                }
+                chosen
+            }
+            Some(_) => None,
+            None => match active {
+                Some(lease) => Some(lease.project.clone()),
+                None => project::choose(dir.as_str(), true, project::FOR_A_COMMAND)?.scope,
+            },
+        }.ok_or(usage("there is no project for this note"))?;
+        format!("project:{}", project)
+    } else {
+        String::from(scope)
+    };
+    Ok(out)
 }
 
 #[unconfined]
@@ -252,7 +262,7 @@ fn store(args: &Args, draft: Draft) -> Result<(), Stop> {
 fn store_in(mut notes: Notes, draft: Draft, shown: &[Note]) -> Result<(), Stop> {
     let time = now();
     let saved = notes.remember_shown(draft, shown, time).map_err(failed)?;
-    let reader = variable("MOULT_SESSION").unwrap_or(String::new());
+    let reader = notes.reader();
     notes.gave(reader.as_str(), &[saved.id]);
     if saved.blanked {
         complain("something in it looked like a password or a key and was left out");
@@ -291,7 +301,7 @@ fn remember(given: Vec<String>) -> Result<(), Stop> {
             "say what kind of note it is, as in: moult remember --kind fact \"The kettle is copper.\"\n  Kinds: fact, status, decision, pointer, log, promise, question, correction, summary, rule, permission",
         ));
     };
-    let mut draft = draft(&args, kind, session().as_str(), body(&args, text)?);
+    let mut draft = draft(&args, kind, session(&args).as_str(), body(&args, text)?)?;
     match args.option("--outside") {
         Some(from) => {
             if !draft.body.quote.is_empty() {
@@ -358,7 +368,7 @@ fn decree(given: Vec<String>, kind: Kind, denies: bool, question: &str) -> Resul
     let (proposal, shown) = proposed(&args, &notes, text, body.replaces.as_slice())?;
     match ask(question, proposal.as_str()) {
         Consent::Given => {
-            let mut draft = draft(&args, kind, USER, body);
+            let mut draft = draft(&args, kind, USER, body)?;
             draft.channel = Trust::User;
             store_in(notes, draft, shown.as_slice())
         }
@@ -367,7 +377,7 @@ fn decree(given: Vec<String>, kind: Kind, denies: bool, question: &str) -> Resul
             if body.quote.is_empty() {
                 body.quote = String::from(text);
             }
-            store(&args, draft(&args, kind, session().as_str(), body))?;
+            store(&args, draft(&args, kind, session(&args).as_str(), body)?)?;
             complain("stored as reported by this session: there is no terminal for the user to confirm it");
             Ok(())
         }
@@ -390,8 +400,8 @@ fn used(given: Vec<String>) -> Result<(), Stop> {
     let id = one_id(&args)?;
     let mut notes = open(&args)?;
     let time = now();
-    let saved = notes.used(session().as_str(), id, time).map_err(failed)?;
-    let reader = variable("MOULT_SESSION").unwrap_or(String::new());
+    let saved = notes.used(session(&args).as_str(), id, time).map_err(failed)?;
+    let reader = notes.reader();
     notes.gave(reader.as_str(), &[saved.id]);
     say_done(id, " is used up");
     Ok(())
@@ -418,7 +428,7 @@ fn confirm(given: Vec<String>) -> Result<(), Stop> {
     }
     let time = now();
     let saved = notes.confirm(&asked, time).map_err(failed)?;
-    let reader = variable("MOULT_SESSION").unwrap_or(String::new());
+    let reader = notes.reader();
     notes.gave(reader.as_str(), &[saved.id]);
     say_id(saved.id);
     Ok(())
@@ -446,11 +456,11 @@ fn retire(given: Vec<String>) -> Result<(), Stop> {
 
 /// The user, if a code is typed at a terminal, and else the session.
 #[unconfined]
-fn who(question: &str, text: &str) -> Result<(Trust, String), Stop> {
+fn who(args: &Args, question: &str, text: &str) -> Result<(Trust, String), Stop> {
     match ask(question, text) {
         Consent::Given => Ok((Trust::User, String::from(USER))),
         Consent::Refused => Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
-        Consent::NobodyThere => Ok((Trust::Agent, session())),
+        Consent::NobodyThere => Ok((Trust::Agent, session(args))),
     }
 }
 
@@ -593,12 +603,12 @@ fn put_back(given: Vec<String>) -> Result<(), Stop> {
     let id = one_id(&args)?;
     let mut notes = open(&args)?;
     let note = shown(&notes, id)?;
-    let (channel, author) = who("This note comes back from the archive:", full(&note, now()).as_str())?;
+    let (channel, author) = who(&args, "This note comes back from the archive:", full(&note, now()).as_str())?;
     notes.change_shown(Act::Restore, channel, author.as_str(), &note, now()).map_err(failed)?;
     say_done(id, " is back from the archive");
     if let Some(note) = notes.get(id).map_err(failed)? {
         // It may have been replaced meanwhile, and its line says so.
-        notes.gave(variable("MOULT_SESSION").unwrap_or(String::new()).as_str(), &[id]);
+        notes.gave(notes.reader().as_str(), &[id]);
         say(line(&Line::of(&note, now()), now()).as_str());
     }
     Ok(())
@@ -610,7 +620,7 @@ fn put_away(given: Vec<String>) -> Result<(), Stop> {
     let id = one_id(&args)?;
     let mut notes = open(&args)?;
     let note = shown(&notes, id)?;
-    let (channel, author) = who("This note goes to the archive:", full(&note, now()).as_str())?;
+    let (channel, author) = who(&args, "This note goes to the archive:", full(&note, now()).as_str())?;
     notes.archive_shown(channel, author.as_str(), &note, now()).map_err(failed)?;
     say_done(id, " is in the archive");
     Ok(())
@@ -655,12 +665,12 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
             let mut question = text;
             question.push_str("\nThis piece of it goes:\n");
             question.push_str(secret);
-            let (channel, author) = who("A piece of this note is destroyed for good:", question.as_str())?;
+            let (channel, author) = who(&args, "A piece of this note is destroyed for good:", question.as_str())?;
             half = not_everywhere(notes.blank_shown(channel, author.as_str(), &note, secret, now()))?;
             String::from(secret)
         }
         None => {
-            let (channel, author) = who("The text of this note is destroyed for good:", text.as_str())?;
+            let (channel, author) = who(&args, "The text of this note is destroyed for good:", text.as_str())?;
             let time = now();
             half = not_everywhere(notes.purge_shown(channel, author.as_str(), &note, time))?;
             note.body.map(|body| body.text).unwrap_or(String::new())
@@ -743,7 +753,7 @@ fn sign(given: Vec<String>) -> Result<(), Stop> {
     let Some(file) = args.only() else {
         return Err(usage("sign takes one file, by the name that `moult files` shows"));
     };
-    let (channel, author) = who("The notes imported from this file may be forgotten in time:", file)?;
+    let (channel, author) = who(&args, "The notes imported from this file may be forgotten in time:", file)?;
     let signed = open(&args)?.sign_file(channel, author.as_str(), file, now()).map_err(failed)?;
     let mut out = String::from("signed off ");
     out.push_str(decimal(signed).as_str());
@@ -778,7 +788,7 @@ fn bring(given: Vec<String>) -> Result<(), Stop> {
     }
     let author = match args.option("--author") {
         Some(name) => String::from(name),
-        None => session(),
+        None => session(&args),
     };
     let mut under = String::from(args.option("--under").unwrap_or(""));
     if !under.is_empty() && !under.ends_with("/") {
@@ -904,6 +914,9 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
         let mut out = String::from("The store is whole: ");
         out.push_str(notes.summary().map_err(failed)?.line().as_str());
         out.push_str(".\n");
+        if Registry::read(dir.as_str()).is_err() {
+            out.push_str("THE LIST OF PROJECTS CAN'T BE READ. It is the file `projects` in the store's folder, and says which notes are of which project of the same name. Put back the one of the last backup. Without it Moult makes a new one, and two projects of one name may change places.\n");
+        }
         match stuck {
             Some(why) => {
                 out.push_str("NOTES THAT WAIT in the folder `queue` could not all be stored: ");
@@ -999,6 +1012,17 @@ fn is_first_start(args: &Args, dir: &str) -> bool {
 /// and silence reads as "there are no rules".
 const MISCALLED: &str = "MOULT: THIS HOOK IS SET UP WRONGLY, so you have not been given the user's rules. It takes one of start, compact, prompt and tool. Tell the user.\n";
 
+const UNSURE: &str = "Moult couldn't tell for certain which session or project this is, so rules of this project may be missing below. What the user told you still holds. Tell the user if this comes again.\n";
+
+/// The names as they are without the list of projects, which can't be read or
+/// is being written.
+#[unconfined]
+fn plainly(program: &str) -> (Option<String>, Choice) {
+    let choice = project::plain(!program.is_empty());
+    let session = variable("MOULT_SESSION").or_else(|| choice.name.as_ref().map(|name| session_name(program, name.as_str())));
+    (session, choice)
+}
+
 /// The hooks of Claude Code. It gives the call on standard input, which only
 /// `tool` needs. None of them fails, because then nobody would see its text, and
 /// with exit code 2 Claude Code would even stop the prompt or the call.
@@ -1017,22 +1041,9 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
         }
         return Ok(());
     };
-    let (session, project) = who_is(&args);
-    let session = session.unwrap_or(String::new());
-    let project = project.unwrap_or(String::new());
-    let (dir, session, project) = (dir.as_str(), session.as_str(), project.as_str());
-    // Only the programs that say so give the start a word of input. Another one
-    // might never close it, and the session would wait here for its rules.
-    let says_why = ["", "claude", "codex", "gemini", "copilot"].contains(&program);
-    if which == "start" && says_why && !is_typed() {
-        let mut input = String::new();
-        if io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input).is_ok() && fresh_session(input.as_str()) {
-            reset_given(dir, session);
-        }
-    }
     // A plugin's first start: the server is about to make the store.
     // Or the user's notes are on another machine or were moved, so it says so once.
-    if !program.is_empty() && is_first_start(&args, dir) {
+    if !program.is_empty() && is_first_start(&args, dir.as_str()) {
         let mut begins = args.only() == Some("start");
         if program == "hermes" && args.only() == Some("prompt") {
             let mut input = String::new();
@@ -1044,27 +1055,58 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
         }
         return Ok(());
     }
-    let out = match args.only() {
-        Some("start") => hook_start(dir, session, project, now()),
-        Some("prompt") if program == "hermes" => {
-            let mut input = String::new();
-            let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input);
-            if is_first(program, input.as_str()) { hook_start(dir, session, project, now()) } else { hook_prompt(dir, session, project, now()) }
+    // Whatever goes wrong with names, the rules are given: a session that hears
+    // only of a fault would go on as if there were none.
+    let mut unsure = false;
+    let (session, choice) = who_is(&args, dir.as_str(), project::FOR_A_HOOK).unwrap_or_else(|_| {
+        unsure = true;
+        plainly(program)
+    });
+    let mut session = session.unwrap_or(String::new());
+    let mut project = choice.scope.unwrap_or(String::new());
+    let mut input = String::new();
+    // Only the programs that say so give the start a word of input. Another one
+    // might never close it, and the session would wait here for its rules.
+    let says_why = ["", "claude", "codex", "gemini", "copilot"].contains(&program);
+    let has_input = program == "claude" || program == "hermes" && which == "prompt" || which == "start" && says_why;
+    if which == "tool" || has_input && !is_typed() {
+        let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input);
+    }
+    let run = match session::claim(dir.as_str(), program, Some(input.as_str()), session.as_str(), project.as_str(), false) {
+        Ok(Some(lease)) => {
+            session = lease.name.clone();
+            project = lease.project.clone();
+            lease.run
         }
-        Some("compact") => hook_compact(dir, session, project, now()),
-        Some("prompt") => hook_prompt(dir, session, project, now()),
-        Some("tool") => {
-            let mut input = String::new();
-            match io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input) {
-                Ok(_) => hook_tool(dir, session, project, input.as_str(), now()),
-                Err(_) => String::new(),
-            }
+        Ok(None) => 0,
+        Err(_) => {
+            unsure = true;
+            0
         }
+    };
+    if which == "start" && fresh_session(input.as_str()) {
+        reset_given(dir.as_str(), mark_name(session.as_str(), run).as_str());
+    }
+    let (dir, session, project) = (dir.as_str(), session.as_str(), project.as_str());
+    let mut out = match args.only() {
+        Some("start") => session_start(dir, session, project, run, now()),
+        Some("prompt") if is_first(program, input.as_str()) => session_start(dir, session, project, run, now()),
+        Some("compact") => session_compact(dir, session, project, run, now()),
+        Some("prompt") => session_prompt(dir, session, project, run, now()),
+        Some("tool") => hook_tool(dir, session, project, input.as_str(), now()),
         _ => {
             say(spoken(program, which, MISCALLED).as_str());
             return Ok(());
         }
     };
+    if which == "start" || which == "prompt" && is_first(program, input.as_str()) {
+        if let Ok(Some(name)) = moult_store::projects::Registry::announce(dir, project) {
+            out.push_str(format!("Moult calls this project {}. Its earlier notes are from before the two were told apart.\n", name).as_str());
+        }
+    }
+    if unsure && which != "tool" {
+        out.insert_str(0, UNSURE);
+    }
     say(spoken(program, which, out.as_str()).as_str());
     Ok(())
 }
@@ -1100,13 +1142,16 @@ fn status(given: Vec<String>) -> Result<(), Stop> {
     }
     out.push_str(decimal(all as u64).as_str());
     out.push_str(" in all\n\nSessions, and whether they were told the latest of it:\n");
+    if variable("MOULT_SESSION").is_none() && session::shell(dir.as_str()).is_none() {
+        out.push_str("(This shell isn't known as any session's. Sessions of a program that can't be told apart share one name.)\n");
+    }
     let Ok(rules) = read_rules(dir.as_str()) else {
         return Err(Stop::Failed(String::from("the store is there, but its file `rules`, which the hooks read, can't be written or read")));
     };
     for seen in all_seen(dir.as_str()).map_err(failed)? {
         out.push_str(safe(seen.session.as_str(), false).as_str());
         let mut left: Vec<u64> = Vec::new();
-        out.push_str(match was_told(&rules, &seen) {
+        out.push_str(match was_told_in(dir.as_str(), &rules, &seen) {
             Told::All => ": yes, ",
             Told::But(ids) => {
                 left = ids;
@@ -1130,7 +1175,7 @@ fn status(given: Vec<String>) -> Result<(), Stop> {
     if notes.is_purging().map_err(failed)? {
         out.push_str("\nA purge was cut short. The next write finishes it.\n");
     }
-    notes.gave_answer(variable("MOULT_SESSION").unwrap_or(String::new()).as_str(), out.as_str());
+    notes.gave_answer(notes.reader().as_str(), out.as_str());
     say(out.as_str());
     Ok(())
 }
@@ -1192,20 +1237,23 @@ fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
 /// What is true now, by key.
 #[unconfined]
 fn state(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let args = Args::read(given, &["--dir", "--everywhere"]).map_err(Stop::Usage)?;
     if args.rest.len() > 1 {
         return Err(usage("now takes one key, or none for everything"));
     }
     let notes = open(&args)?;
-    let found = notes.board(args.only().unwrap_or(""), &[]).map_err(failed)?;
+    let (scopes, history) = if is_yes(&args, "--everywhere")? { (Vec::new(), History::empty()) } else { session::scopes(folder(&args)?.as_str())? };
+    say_there_is_more(&scopes);
+    let found = notes.project_board(args.only().unwrap_or(""), scopes.as_slice(), &history).map_err(failed)?;
     if !found.is_empty() {
         let text = board(found.as_slice(), now());
-        notes.gave_answer(variable("MOULT_SESSION").unwrap_or(String::new()).as_str(), text.as_str());
+        notes.gave_answer(notes.reader().as_str(), text.as_str());
         say(text.as_str());
+        say(history.label(found.as_slice(), text.as_str()).as_str());
         return Ok(());
     }
     let mut keys: Vec<String> = Vec::new();
-    for note in notes.board("", &[]).map_err(failed)? {
+    for note in notes.project_board("", scopes.as_slice(), &history).map_err(failed)? {
         keys.push(note.key);
     }
     let mut out = no_state(args.only().unwrap_or(""), keys.as_slice(), 0);
@@ -1226,11 +1274,12 @@ fn checked(given: Vec<String>) -> Result<(), Stop> {
     let mut notes = open(&args)?;
     // All of them or none: one that is unknown, unclear, or not for whoever asks
     // to vouch for leaves nothing half done.
+    let (scopes, history) = session::scopes(folder(&args)?.as_str())?;
     let mut ids: Vec<u64> = Vec::new();
     for name in args.rest.iter() {
-        ids.push(meant(&notes, name.as_str())?);
+        ids.push(meant(&notes, name.as_str(), scopes.as_slice(), &history)?);
     }
-    match notes.check_all(Trust::Agent, session().as_str(), ids.as_slice(), now()) {
+    match notes.check_all(Trust::Agent, session(&args).as_str(), ids.as_slice(), now()) {
         Ok(()) => {}
         // What a session can't vouch for, the user can.
         Err(why) => {
@@ -1245,13 +1294,13 @@ fn checked(given: Vec<String>) -> Result<(), Stop> {
                     None => return Err(failed(why)),
                 }
             }
-            match who("Say that this still holds?", shown.as_str())? {
+            match who(&args, "Say that this still holds?", shown.as_str())? {
                 (Trust::User, name) => notes.check_shown(name.as_str(), asked.as_slice(), now()).map_err(failed)?,
                 _ => return Err(failed(why)),
             }
         }
     }
-    notes.gave(variable("MOULT_SESSION").unwrap_or(String::new()).as_str(), ids.as_slice());
+    notes.gave(notes.reader().as_str(), ids.as_slice());
     for &id in ids.iter() {
         say_done(id, " is checked");
         match notes.get(id).map_err(failed)? {
@@ -1264,10 +1313,10 @@ fn checked(given: Vec<String>) -> Result<(), Stop> {
 
 /// The one note that is meant by an id or by a key, or why it isn't clear.
 #[unconfined]
-fn meant(notes: &Notes, name: &str) -> Result<u64, Stop> {
+fn meant(notes: &Notes, name: &str, scopes: &[String], history: &History) -> Result<u64, Stop> {
     // The key as it is written, because `tree` and `tree/` can be two notes'. Only
     // if nothing stands there, a stroke at the end may be one too many.
-    let all = notes.board(name, &[]).map_err(failed)?;
+    let all = notes.project_board(name, scopes, history).map_err(failed)?;
     let mut held: Vec<Note> = all.clone();
     held.retain(|note| note.key.as_str() == name);
     if held.is_empty() {
@@ -1313,7 +1362,7 @@ fn change(given: Vec<String>, act: Act) -> Result<(), Stop> {
     let id = one_id(&args)?;
     let mut notes = open(&args)?;
     let time = now();
-    notes.change(act, Trust::Agent, session().as_str(), id, time).map_err(failed)?;
+    notes.change(act, Trust::Agent, session(&args).as_str(), id, time).map_err(failed)?;
     say_done(id, if act == Act::Close { " is closed" } else { " is withdrawn" });
     Ok(())
 }
@@ -1332,6 +1381,11 @@ fn asked(args: &Args, query: &str) -> Result<Ask, Stop> {
         limit = n as usize;
     }
     let mut ask = Ask::new(query, limit);
+    if !is_yes(args, "--everywhere")? {
+        let (scopes, history) = session::scopes(folder(args)?.as_str())?;
+        ask.scopes = scopes;
+        ask.history = history;
+    }
     ask.at = now();
     ask.archived = is_yes(args, "--archived")?;
     ask.author = String::from(args.option("--author").unwrap_or(""));
@@ -1344,27 +1398,37 @@ fn asked(args: &Args, query: &str) -> Result<Ask, Stop> {
     Ok(ask)
 }
 
+/// In a session's shell only its own project is looked at, like with the tools.
 #[unconfined]
-fn say_lines(store: &Notes, notes: &[Note]) {
+fn say_there_is_more(scopes: &Vec<String>) {
+    if !scopes.is_empty() {
+        complain("only shared notes and those of this session and its project; --everywhere for all");
+    }
+}
+
+#[unconfined]
+fn say_lines(store: &Notes, notes: &[Note], history: &History) {
     let time = now();
     let mut text = String::new();
     for note in notes {
         text.push_str(line(&Line::of(note, time), time).as_str());
     }
-    store.gave_answer(variable("MOULT_SESSION").unwrap_or(String::new()).as_str(), text.as_str());
+    store.gave_answer(store.reader().as_str(), text.as_str());
     say(text.as_str());
+    say(history.label(notes, text.as_str()).as_str());
 }
 
 #[unconfined]
 fn search(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir", "--limit", "--archived", "--author", "--kind"]).map_err(Stop::Usage)?;
+    let args = Args::read(given, &["--dir", "--limit", "--archived", "--author", "--kind", "--everywhere"]).map_err(Stop::Usage)?;
     let Some(query) = args.only() else {
         return Err(usage("search takes one query; put it in quotes"));
     };
     let ask = asked(&args, query)?;
     let mut notes = open(&args)?;
-    let found = notes.search_once(&ask).map_err(failed)?;
-    say_lines(&notes, found.as_slice());
+    let found = if ask.scopes.is_empty() { notes.search_once(&ask) } else { notes.search(&ask) }.map_err(failed)?;
+    say_lines(&notes, found.as_slice(), &ask.history);
+    say_there_is_more(&ask.scopes);
     // Beside the notes and not among them, for whoever reads them by program.
     let poor = poor_fit(query, found.as_slice());
     if found.is_empty() {
@@ -1377,14 +1441,15 @@ fn search(given: Vec<String>) -> Result<(), Stop> {
 
 #[unconfined]
 fn list(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir", "--limit", "--archived", "--author", "--kind", "--from"]).map_err(Stop::Usage)?;
+    let args = Args::read(given, &["--dir", "--limit", "--archived", "--author", "--kind", "--from", "--everywhere"]).map_err(Stop::Usage)?;
     if !args.rest.is_empty() {
         return Err(usage("list takes no words; `moult search` does"));
     }
     let ask = asked(&args, "")?;
     let notes = open(&args)?;
     let found = notes.list(&ask, args.option("--from").unwrap_or("")).map_err(failed)?;
-    say_lines(&notes, found.as_slice());
+    say_lines(&notes, found.as_slice(), &ask.history);
+    say_there_is_more(&ask.scopes);
     Ok(())
 }
 
@@ -1396,7 +1461,7 @@ fn get(given: Vec<String>) -> Result<(), Stop> {
     match notes.get(id).map_err(failed)? {
         Some(note) => {
             let text = notes.shown_note(&note, now());
-            notes.gave_answer(variable("MOULT_SESSION").unwrap_or(String::new()).as_str(), text.as_str());
+            notes.gave_answer(notes.reader().as_str(), text.as_str());
             say(text.as_str());
             Ok(())
         }
@@ -1445,7 +1510,6 @@ fn backup(given: Vec<String>) -> Result<(), Stop> {
 #[unconfined]
 fn mcp(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir", "--as"]).map_err(Stop::Usage)?;
-    let (session, project) = who_is(&args);
     let dir = folder(&args)?;
     // Whoever installs this as a plugin or a bundle was never asked for a store.
     // Only in the usual place, and only where nothing is: a store that somebody
@@ -1455,7 +1519,15 @@ fn mcp(given: Vec<String>) -> Result<(), Stop> {
         complain("a new, empty store for your notes was made in");
         complain(dir.as_str());
     }
-    if moult_mcp::serve(dir.as_str(), session, project, new) {
+    let (mut session, project) = who_is(&args, dir.as_str(), project::FOR_A_COMMAND)?;
+    let mut scope = project.scope;
+    let lease = session::claim(dir.as_str(), args.option("--as").unwrap_or(""), None,
+                               session.as_deref().unwrap_or(""), scope.as_deref().unwrap_or(""), true)?;
+    if let Some(lease) = &lease {
+        session = Some(lease.name.clone());
+        scope = Some(lease.project.clone());
+    }
+    if moult_mcp::serve_leased(dir.as_str(), session, scope, lease, new) {
         Ok(())
     } else {
         Err(Stop::Failed(String::from("the other end stopped listening")))
@@ -1535,6 +1607,9 @@ fn run() -> Result<(), Stop> {
     match command.as_str() {
         "init" => init(rest),
         "setup" => setup::setup(rest),
+        "project" => project::command(rest),
+        "remote" => remote::command(rest),
+        "remote-gate" => remote::gate(rest),
         "remember" => remember(rest),
         "search" => search(rest),
         "list" => list(rest),

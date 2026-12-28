@@ -29,15 +29,17 @@ const ABOUT_NOTE: &str = "  --source S      where it comes from: a file with its
 ";
 
 /// An empty name begins a group.
-pub const COMMANDS: [Command; 41] = [
+pub const COMMANDS: [Command; 43] = [
     Command { name: "", takes: "", about: "Begin", options: "", more: "" },
-    Command { name: "setup", takes: "[PROGRAM]", about: "have a program use Moult; without a name, list them", options: "--check --undo --yes", more: "\
+    Command { name: "setup", takes: "[PROGRAM]", about: "have a program use Moult; without a name, list them", options: "--check --undo --yes --remote --project", more: "\
 It shows what it would change in the program's settings and asks before it
 writes. Everything else in them stays as it is.
 
   --check   only say what is there and what is missing
   --undo    take Moult out of the settings again; the notes stay
   --yes     don't ask
+  --remote HOST   print SSH settings for another machine
+  --project NAME  send this project in the SSH settings
 
   moult setup claude
   moult setup claude --check
@@ -45,6 +47,8 @@ writes. Everything else in them stays as it is.
     Command { name: "init", takes: "", about: "make a store, if you want one without setup", options: "", more: "  moult init                       in the usual place
   moult init --dir /home/sam/notes
 " },
+    Command { name: "project", takes: "[use NAME | use --auto | rename OLD NEW | join FROM INTO]", about: "list projects or change their names and folder choices", options: "--auto", more: "" },
+    Command { name: "remote", takes: "add NAME KEYFILE --from ADDRESS | list | revoke NAME", about: "manage SSH credentials", options: "--from --project", more: "" },
     Command { name: "status", takes: "", about: "what you said last, who was told, what needs you", options: "", more: "" },
     Command { name: "", takes: "", about: "Write", options: "", more: "" },
     Command { name: "remember", takes: "--kind KIND TEXT", about: "store a note", options: "KIND --kind --outside --to --open --covers", more: "\
@@ -67,18 +71,19 @@ summary, rule, permission.
     Command { name: "used", takes: "ID", about: "a permission for one action, which is done now", options: "", more: "" },
     Command { name: "withdraw", takes: "ID", about: "your note was wrong, and nothing takes its place", options: "", more: "" },
     Command { name: "", takes: "", about: "Read", options: "", more: "" },
-    Command { name: "search", takes: "QUERY", about: "the best matches", options: "--limit --archived --author --kind", more: "  --limit N       at most this many, 10 if left out
+    Command { name: "search", takes: "QUERY", about: "the best matches", options: "--limit --archived --author --kind --everywhere", more: "  --limit N       at most this many, 10 if left out
   --kind K        only this kind
   --author S      only this session's
   --archived      among the forgotten ones, and only those
+  --everywhere    in a session's shell: other projects and sessions too
 
 It finds words, not meanings: try another word if one finds nothing.
 " },
-    Command { name: "list", takes: "", about: "the newest notes", options: "--limit --archived --author --kind --from", more: "  --limit, --kind, --author, --archived as for search
+    Command { name: "list", takes: "", about: "the newest notes", options: "--limit --archived --author --kind --from --everywhere", more: "  --limit, --kind, --author, --archived, --everywhere as for search
   --from TEXT     those whose source has it, such as an imported file's name
 " },
     Command { name: "get", takes: "ID", about: "one note, whole", options: "", more: "" },
-    Command { name: "now", takes: "[KEY]", about: "what is true now under a key, and all below it", options: "", more: "  moult now                every key
+    Command { name: "now", takes: "[KEY]", about: "what is true now under a key, and all below it", options: "--everywhere", more: "  moult now                every key
   moult now pr/mill        pr/mill, pr/mill/7 and so on
 " },
     Command { name: "", takes: "", about: "Yours, at a terminal: each asks you to type a code", options: "", more: "" },

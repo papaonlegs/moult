@@ -1,0 +1,12 @@
+//! Destructive changes that require the run that wrote the note.
+
+use crate::head::Trust;
+
+/// Zero is the legacy run. A note written by an identified run cannot be
+/// changed by a legacy caller, and a newly identified caller does not own
+/// legacy notes. Terminal authority comes from the existing writer checks.
+pub fn owns_run(channel: Trust, current: u64, written: u64) -> bool
+    ensures { ¬ (current ≡ written) → specs.is_user channel ≡ false → result ≡ false }
+{
+    channel.is_user() || current == written
+}

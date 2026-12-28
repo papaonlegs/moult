@@ -1,0 +1,251 @@
+//! Repository and folder identity for commands that start an agent session.
+
+use std::fs;
+use std::io::Read;
+use std::time::Duration;
+
+use moult_setup::who::{above, project_name, under};
+use moult_store::projects::{Choice, Registry};
+
+use crate::args::Args;
+use crate::{Stop, failed, folder, say, usage, variable};
+use crate::terminal::{Consent, ask};
+
+/// So long a new project may wait to be written down: a session waits for its
+/// hook, and the next one can do it as well.
+pub const FOR_A_HOOK: Duration = Duration::from_millis(500);
+pub const FOR_A_COMMAND: Duration = Duration::from_secs(5);
+
+const CONFIG_LIMIT: u64 = 256 * 1024;
+
+fn absolute(from: &str, path: &str) -> String {
+    if path.starts_with("/") { String::from(path) } else { under(from, path) }
+}
+
+#[unconfined]
+fn canonical(path: &str) -> Option<String> {
+    Some(String::from(fs::canonicalize(path).ok()?.to_str()?))
+}
+
+#[unconfined]
+fn text(path: &str) -> Option<String> {
+    if !fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut out = String::new();
+    fs::File::open(path).ok()?.take(CONFIG_LIMIT).read_to_string(&mut out).ok()?;
+    if (out.len() as u64) >= CONFIG_LIMIT { None } else { Some(out) }
+}
+
+/// The shared administrative directory is where linked worktrees get origin.
+#[unconfined]
+fn git_dir(root: &str) -> Option<String> {
+    let dot = under(root, ".git");
+    let mut dir = if fs::metadata(dot.as_str()).ok()?.is_dir() {
+        dot
+    } else {
+        let file = text(dot.as_str())?;
+        let path = file.trim_end().strip_prefix("gitdir: ")?;
+        absolute(root, path)
+    };
+    if let Some(common) = text(under(dir.as_str(), "commondir").as_str()) {
+        dir = absolute(dir.as_str(), common.trim_end());
+    }
+    canonical(dir.as_str())
+}
+
+/// Reads the literal origin URL in the repository config. Includes, rewrites
+/// and worktree overrides do not choose the project's identity.
+fn origin(config: &str) -> Option<&str> {
+    let mut in_origin = false;
+    for raw in config.lines() {
+        let line = raw.trim();
+        if let Some(section) = line.strip_prefix('[') {
+            let name = section.split_once(']')?.0.trim();
+            in_origin = name.eq_ignore_ascii_case("remote \"origin\"") || name.eq_ignore_ascii_case("remote.origin");
+        } else if in_origin {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim().eq_ignore_ascii_case("url") {
+                    let value = value.trim();
+                    return if let Some(quoted) = value.strip_prefix('"') {
+                        quoted.split_once('"').map(|(url, _)| url)
+                    } else {
+                        value.split(|c: char| c.is_whitespace()).next()
+                    };
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Hosted Git URLs identify the same host and path across transports. A port
+/// outside the transport's default is part of the otherwise ambiguous address.
+fn address(url: &str) -> Option<String> {
+    let (authority, path, default_port) = match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = rest.split_once('/')?;
+            let port = if scheme.eq_ignore_ascii_case("https") {
+                "443"
+            } else if scheme.eq_ignore_ascii_case("ssh") {
+                "22"
+            } else if scheme.eq_ignore_ascii_case("http") {
+                "80"
+            } else {
+                return None;
+            };
+            (authority, path, port)
+        }
+        None => {
+            let (host, path) = url.split_once(':')?;
+            (host, path, "")
+        }
+    };
+    let authority = authority.rsplit_once('@').map(|(_, host)| host).unwrap_or(authority);
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, port),
+        None => (authority, ""),
+    };
+    if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    if path.is_empty() || path.split('/').any(|p| p.is_empty() || p == "." || p == "..")
+        || !path.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/' || b == b'.' || b == b'-' || b == b'_' || b == b'~') {
+        return None;
+    }
+    let mut out = String::from("git:");
+    out.push_str(host.to_ascii_lowercase().as_str());
+    if !port.is_empty() && port != default_port {
+        out.push_str(":");
+        out.push_str(port);
+    }
+    out.push_str("/");
+    out.push_str(path);
+    Some(out)
+}
+
+#[derive(Drop)]
+struct Place {
+    path: String,
+    git: Option<String>,
+}
+
+#[unconfined]
+fn place() -> Option<Place> {
+    let start = match variable("CLAUDE_PROJECT_DIR") {
+        Some(path) => canonical(path.as_str())?,
+        None => String::from(std::env::current_dir().ok()?.to_str()?),
+    };
+    let mut at = start.as_str();
+    for _ in 0..64 {
+        if let Some(git) = git_dir(at) {
+            return Some(Place { path: String::from(at), git: Some(git) });
+        }
+        let Some(up) = above(at) else { break; };
+        if up == at {
+            break;
+        }
+        at = up;
+    }
+    Some(Place { path: start, git: None })
+}
+
+#[unconfined]
+fn local(path: &str) -> Option<String> {
+    let host = text("/etc/machine-id").or_else(|| text("/proc/sys/kernel/hostname"))?;
+    let host = host.trim();
+    if host.is_empty() {
+        return None;
+    }
+    Some(format!("folder:{}\n{}", host, path))
+}
+
+/// The folder's own name, for a hook that can't wait for the list of projects.
+#[unconfined]
+pub fn plain(auto: bool) -> Choice {
+    let name = variable("MOULT_PROJECT").or_else(|| {
+        if !auto {
+            return None;
+        }
+        let place = place()?;
+        let naming = place.git.as_deref().and_then(|git| git.strip_suffix("/.git")).unwrap_or(place.path.as_str());
+        Some(project_name(naming, variable("HOME").unwrap_or(String::new()).as_str()))
+    });
+    Choice { scope: name.clone(), name }
+}
+
+#[unconfined]
+pub fn choose(dir: &str, auto: bool, wait: Duration) -> Result<Choice, Stop> {
+    let registry = Registry::read(dir).map_err(failed)?;
+    if let Some(name) = variable("MOULT_PROJECT") {
+        return Ok(registry.named(name.as_str()));
+    }
+    if !auto {
+        return Ok(Choice::none());
+    }
+    let Some(place) = place() else { return Ok(Choice::none()); };
+    if let Some(key) = local(place.path.as_str()) {
+        if let Some(name) = registry.folder(key.as_str()) {
+            return Ok(registry.named(name.as_str()));
+        }
+    }
+    let repo = place.git.as_deref().and_then(|git| text(under(git, "config").as_str())).and_then(|config| origin(config.as_str()).and_then(address));
+    let identity = repo.or_else(|| local(place.git.as_deref().unwrap_or(place.path.as_str())));
+    let naming = place.git.as_deref().and_then(|git| git.strip_suffix("/.git")).unwrap_or(place.path.as_str());
+    let name = project_name(naming, variable("HOME").unwrap_or(String::new()).as_str());
+    match identity {
+        Some(identity) => registry.resolve(dir, identity.as_str(), name.as_str(), wait).or_else(|why| {
+            // First plugin starts can arrive before the accompanying server
+            // creates the store. The hook already describes that to the user.
+            if why == moult_store::Error::NoStore { Ok(registry.named(name.as_str())) } else { Err(why) }
+        }).map_err(failed),
+        None => Ok(registry.named(name.as_str())),
+    }
+}
+
+#[unconfined]
+pub fn command(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir", "--auto"]).map_err(Stop::Usage)?;
+    let dir = folder(&args)?;
+    match args.rest.as_slice() {
+        [] if args.option("--auto").is_none() => {
+            for name in Registry::read(dir.as_str()).map_err(failed)?.names() {
+                say(format!("{}\n", name).as_str());
+            }
+        }
+        [action, name] if action.as_str() == "use" && args.option("--auto").is_none() => {
+            change_folder(dir.as_str(), name.as_str())?;
+        }
+        [action] if action.as_str() == "use" && args.option("--auto") == Some("yes") => {
+            change_folder(dir.as_str(), "")?;
+        }
+        [action, from, into] if (action.as_str() == "rename" || action.as_str() == "join") && args.option("--auto").is_none() => {
+            let registry = Registry::read(dir.as_str()).map_err(failed)?;
+            let change = format!("{} project {} to {}.", action, from, into);
+            if ask("Moult will change the project registry.", change.as_str()) != Consent::Given {
+                return Err(usage("change the registry at a terminal and type the code"));
+            }
+            registry.revise(dir.as_str(), action.as_str(), from.as_str(), into.as_str()).map_err(failed)?;
+        }
+        _ => return Err(usage("project [use NAME | use --auto | rename OLD NEW | join FROM INTO]")),
+    }
+    Ok(())
+}
+
+#[unconfined]
+fn change_folder(dir: &str, name: &str) -> Result<(), Stop> {
+    let Some(place) = place() else { return Err(usage("the project folder can't be read")); };
+    let Some(key) = local(place.path.as_str()) else { return Err(usage("the host has no local identity")); };
+    let change = if name.is_empty() {
+        format!("Choose the project automatically in {}.", place.path)
+    } else {
+        format!("Use project {} in {}.", name, place.path)
+    };
+    if ask("Moult will change the project for this folder.", change.as_str()) != Consent::Given {
+        return Err(usage("change the folder's project at a terminal and type the code"));
+    }
+    Registry::set_folder(dir, key.as_str(), name).map_err(failed)
+}

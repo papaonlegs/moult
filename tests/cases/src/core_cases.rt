@@ -131,6 +131,16 @@ pub fn records(t: &mut Tally) {
     t.check(decode_body(settings_bytes.as_slice()) == Some(settings), "the settings part round trips with distinct numbers");
     let tag = settings_bytes.len().saturating_sub(37);
     t.check(settings_bytes.get(tag).copied() == Some(13), "the settings use the next body tag with four eight-byte numbers");
+    // The numbers are in stores by now, so none may ever change.
+    let mut tagged = Body::new("Moss.");
+    let start = encode_body(&tagged).len();
+    tagged.run = 7;
+    let with_run = encode_body(&tagged);
+    tagged.retry = vec![9; 32];
+    let with_both = encode_body(&tagged);
+    t.check(with_run.get(start).copied() == Some(14) && with_both.get(with_run.len()).copied() == Some(15),
+        "the run and the mark of a retry have the tags 14 and 15");
+    t.check(decode_body(with_both.as_slice()) == Some(tagged), "and read back the same");
     if let Some(byte) = settings_bytes.get_mut(tag) {
         *byte = 200;
     }

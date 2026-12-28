@@ -1,0 +1,29 @@
+//! An identical note after the retry window is a new note.
+
+use moult_core::Kind;
+use moult_store::{Error, Notes, retry::Previous};
+
+use crate::{TIME, Tally, fresh, note};
+
+#[unconfined]
+fn timing(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "retry-window");
+    let mut notes = Notes::create(dir.as_str())?;
+    let sent = note(Kind::Fact, "The spun thread is scarlet.");
+    let first = notes.remember_retry(sent.clone(), TIME)?;
+    let mut again = sent.clone();
+    again.recorded = TIME + 599;
+    let retried = notes.remember_retry(again, TIME + 599)?;
+    t.check(retried.id == first.id && retried.previous == Some(Previous::Holds(first.id)), "the first number is reused inside ten minutes");
+    let mut later = sent;
+    later.recorded = TIME + 601;
+    let new = notes.remember_retry(later, TIME + 601)?;
+    t.check(new.id != first.id && new.previous.is_none(), "the same note is new after ten minutes");
+    Ok(())
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally, base: &str) {
+    let result = timing(t, base);
+    t.check(result.is_ok(), "the retry window fixture ran");
+}
