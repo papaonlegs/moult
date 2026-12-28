@@ -7,13 +7,16 @@
 
 #![targets("x86_64-linux")]
 
+mod remote;
+
 use mcp_core::schema::validate;
 use mcp_core::{MAX_SCHEMA_DEPTH, Annotations, CallOutcome, Json, RegisterError, Server, ServerInfo, Tool, ToolResult, read};
 use mcp_io::{CallContext, Tools, serve_stdio};
 use moult_core::show::{date, decimal, safe};
 use moult_core::{Body, Draft, Kind, Line, Note, Trust, board, context, full, gist_of, is_spent, line, no_state, poor_fit, push_framed, said_from};
+use moult_store::credentials::Grant;
 use moult_store::projects::History;
-use moult_store::runs::{Lease, earlier, mark_name};
+use moult_store::runs::{Lease, earlier, earlier_shown, mark_name};
 use moult_store::{Act, Ask, Error, Notes, busy, last_look, mark_look, now, scopes_of};
 
 pub const VERSION: &str = "0.3.1";
@@ -46,6 +49,9 @@ pub struct Moult {
     author: Option<String>,
     project: Option<String>,
     lease: Option<Lease>,
+    remote: Option<Grant>,
+    remote_run: u64,
+    remote_ended: bool,
     /// `None` before the first call, and after one that failed.
     notes: Option<Notes>,
     /// What the next answer has to say first.
@@ -54,7 +60,7 @@ pub struct Moult {
 
 impl Moult {
     pub fn new(dir: &str, author: Option<String>, project: Option<String>) -> Moult {
-        Moult { dir: String::from(dir), author, project, lease: None, notes: None, notice: String::new() }
+        Moult { dir: String::from(dir), author, project, lease: None, remote: None, remote_run: 0, remote_ended: false, notes: None, notice: String::new() }
     }
 
     /// The scopes that this session sees unless it asks for more.
@@ -68,7 +74,7 @@ impl Moult {
     }
 
     fn run(&self) -> u64 {
-        self.lease.as_ref().map(|lease| lease.run).unwrap_or(0)
+        self.lease.as_ref().map(|lease| lease.run).unwrap_or(self.remote_run)
     }
 
     fn name(&self) -> &str {
@@ -259,7 +265,7 @@ impl Moult {
         let mut notes = match self.current() {
             Ok(notes) => notes,
             Err(why) => {
-                if !self.is_damaged() {
+                if self.remote.is_some() || !self.is_damaged() {
                     return Err(why);
                 }
                 let blanked = Notes::queue(self.dir.as_str(), &draft).map_err(|why| why.message())?;
@@ -444,6 +450,7 @@ impl Moult {
         out.push_str(text.as_str());
         out.push_str(history.label(all.as_slice(), text.as_str()).as_str());
         out.push_str(history.label(hits.as_slice(), text.as_str()).as_str());
+        out.push_str(earlier_shown(all.as_slice(), text.as_str(), session.as_str(), self.run(), time).as_str());
         Ok(out)
     }
 
@@ -461,7 +468,7 @@ impl Moult {
                 // One that can't be read doesn't hide the others.
                 let mut failed: Vec<String> = Vec::new();
                 for id in ids.iter() {
-                    match one_note(&notes, id) {
+                    match one_note(&notes, id, self.name(), self.run()) {
                         Ok(text) => out.push_str(text.as_str()),
                         Err(why) => failed.push(format!("#{}: {}\n", whole(id), why)),
                     }
@@ -576,10 +583,15 @@ fn put_away(notes: &mut Notes, author: &str, arguments: &Json, time: u64) -> Res
 }
 
 #[unconfined]
-fn one_note(notes: &Notes, id: &Json) -> Result<String, String> {
+fn one_note(notes: &Notes, id: &Json, author: &str, run: u64) -> Result<String, String> {
     let id = whole(id);
     match notes.get(id).map_err(|why| why.message())? {
-        Some(note) => Ok(full(&note, now())),
+        Some(note) => {
+            let time = now();
+            let mut text = full(&note, time);
+            text.push_str(earlier(&note, author, run, time).as_str());
+            Ok(text)
+        }
         None => {
             let mut out = Error::NoSuchNote(id).message();
             out.push_str("\n");
@@ -678,6 +690,22 @@ impl Tools for Moult {
     fn call(&mut self, name: &str, arguments: &Json, _context: &CallContext) -> CallOutcome {
         if self.lease.as_ref().is_some_and(|lease| !lease.valid()) {
             return CallOutcome::Done(ToolResult::error("This server's conversation ended. Restart its MCP connection."));
+        }
+        if let Some(grant) = &self.remote {
+            let writes = if name == "moult_remember" {
+                match arguments.get("more") {
+                    Some(Json::Array(more)) => more.len().saturating_add(1).min(MOST_AT_ONCE),
+                    _ => 1,
+                }
+            } else if name == "moult_update" || name == "moult_forget" && (is_set(arguments, "apply") || !text_of(arguments, "sign").is_empty()) {
+                1
+            } else {
+                0
+            };
+            if let Err(why) = grant.admit(now(), writes) {
+                self.remote_ended = why.as_str() == moult_store::credentials::REVOKED;
+                return CallOutcome::Done(ToolResult::error(why.as_str()));
+            }
         }
         let answer = if name == "moult_remember" {
             self.remember(arguments)
@@ -784,4 +812,13 @@ pub fn serve_leased(dir: &str, author: Option<String>, project: Option<String>, 
         }
         None => false,
     }
+}
+
+#[unconfined]
+pub fn serve_remote(dir: &str, author: String, project: Option<String>, grant: Grant, run: u64) -> bool {
+    let Some(server) = server() else { return false; };
+    let mut moult = Moult::new(dir, Some(author), project);
+    moult.remote = Some(grant);
+    moult.remote_run = run;
+    remote::serve(&server, &mut moult)
 }

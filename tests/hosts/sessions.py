@@ -63,6 +63,12 @@ def main(moult):
         os.environ["MOULT_PROJECT"] = "mill"
         os.environ.pop("MOULT_SESSION", None)
         run(moult, "init")
+        first_hook = subprocess.run(
+            [moult, "hook", "start", "--as", "claude"], cwd=root,
+            env=dict(os.environ, CLAUDE_CODE_SESSION_ID="thread-0"),
+            input='{"session_id":"thread-0"}', text=True, capture_output=True, check=True, timeout=10,
+        )
+        assert "session/claude-mill" in first_hook.stdout, first_hook.stdout
         with ThreadPoolExecutor(max_workers=20) as pool:
             sessions = list(pool.map(lambda n: Session(moult, f"thread-{n}", root), range(20)))
         try:
@@ -85,6 +91,8 @@ def main(moult):
                                               text="One cut is allowed.", quote="You may make one cut."))
             previous.close(crashed=True)
             sessions[first] = successor = Session(moult, f"thread-{first}", root)
+            earlier = successor.tool("moult_get", ids=[int(fact)])
+            assert "from an earlier session of this name" in earlier, earlier
             successor.tool("moult_update", id=int(fact), action="withdraw", error=True)
             successor.tool("moult_update", id=int(permission), action="used", error=True)
             status = stored(successor.tool("moult_remember", kind="status", key=f"session/{seen[first]}",

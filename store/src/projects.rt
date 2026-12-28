@@ -18,6 +18,7 @@ struct Project {
     scope: String,
     /// The first id in the original scope that belongs only to that scope.
     split: u64,
+    announced: bool,
 }
 
 #[derive(Drop, PartialEq, Eq)]
@@ -31,12 +32,11 @@ pub struct Registry {
 pub struct Choice {
     pub name: Option<String>,
     pub scope: Option<String>,
-    pub split: bool,
 }
 
 impl Choice {
     pub fn none() -> Choice {
-        Choice { name: None, scope: None, split: false }
+        Choice { name: None, scope: None }
     }
 }
 
@@ -87,13 +87,15 @@ impl Registry {
         for line in lines {
             let fields: Vec<&str> = line.split('\t').collect();
             match fields.as_slice() {
-                ["project", identity, base, name, scope, split] if is_checksum(identity) && name_ok(base) && name_ok(name) && name_ok(scope) => {
+                [kind, identity, base, name, scope, split] if (*kind == "project" || *kind == "announced")
+                    && is_checksum(identity) && name_ok(base) && name_ok(name) && name_ok(scope) => {
                     out.projects.push(Project {
                         identity: String::from(*identity),
                         base: String::from(*base),
                         name: String::from(*name),
                         scope: String::from(*scope),
                         split: split.parse::<u64>().map_err(|_| Error::NotRead)?,
+                        announced: *kind == "announced",
                     });
                 }
                 ["folder", identity, name] if is_checksum(identity) && name_ok(name) => {
@@ -113,7 +115,8 @@ impl Registry {
         let (path, parent) = location(dir)?;
         let mut out = String::from("moult projects 1\n");
         for p in self.projects.iter() {
-            out.push_str(format!("project\t{}\t{}\t{}\t{}\t{}\n", p.identity, p.base, p.name, p.scope, p.split).as_str());
+            let kind = if p.announced { "announced" } else { "project" };
+            out.push_str(format!("{}\t{}\t{}\t{}\t{}\t{}\n", kind, p.identity, p.base, p.name, p.scope, p.split).as_str());
         }
         for (identity, name) in self.folders.iter() {
             out.push_str(format!("folder\t{}\t{}\n", identity, name).as_str());
@@ -134,17 +137,39 @@ impl Registry {
 
     pub fn named(&self, name: &str) -> Choice {
         let Some(project) = self.project(name) else {
-            return Choice { name: Some(String::from(name)), scope: Some(String::from(name)), split: false };
+            return Choice { name: Some(String::from(name)), scope: Some(String::from(name)) };
         };
         let scope = self.root(project.scope.as_str());
         let name = self.project(scope).map(|p| p.name.as_str()).unwrap_or(scope);
-        Choice { name: Some(String::from(name)), scope: Some(String::from(scope)), split: false }
+        Choice { name: Some(String::from(name)), scope: Some(String::from(scope)) }
     }
 
     pub fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.projects.iter().filter(|p| self.root(p.scope.as_str()) == p.scope.as_str()).map(|p| p.name.clone()).collect();
         names.sort();
         names
+    }
+
+    /// The announcement belongs to the startup hook, even if an MCP server
+    /// discovered the collision first. Only one hook claims it.
+    #[unconfined]
+    pub fn announce(dir: &str, scope: &str) -> Result<Option<String>, Error> {
+        if scope.is_empty() {
+            return Ok(None);
+        }
+        let initial = Registry::read(dir)?;
+        if !initial.projects.iter().any(|p| p.scope.as_str() == scope && p.split != 0 && !p.announced) {
+            return Ok(None);
+        }
+        let _lock = crate::carry::hold(dir, std::time::Duration::from_millis(10))?;
+        let mut registry = Registry::read(dir)?;
+        if let Some(project) = registry.projects.iter_mut().find(|p| p.scope.as_str() == scope && p.split != 0 && !p.announced) {
+            project.announced = true;
+            let name = project.name.clone();
+            registry.write(dir)?;
+            return Ok(Some(name));
+        }
+        Ok(None)
     }
 
     /// Apply exactly the edit that the user saw, against the same registry.
@@ -239,8 +264,8 @@ impl Registry {
         } else {
             0
         };
-        let choice = Choice { name: Some(name.clone()), scope: Some(name.clone()), split: split > 0 };
-        registry.projects.push(Project { identity: key, base: String::from(base), scope: name.clone(), name, split });
+        let choice = Choice { name: Some(name.clone()), scope: Some(name.clone()) };
+        registry.projects.push(Project { identity: key, base: String::from(base), scope: name.clone(), name, split, announced: false });
         registry.write(dir)?;
         Ok(choice)
     }

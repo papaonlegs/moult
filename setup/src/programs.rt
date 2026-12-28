@@ -4,6 +4,7 @@
 
 use crate::calls::{behind, call, commands, is_same, speaks};
 use crate::jsonc;
+use crate::remote::{Remote, local_failure, ssh_args};
 use crate::toml::{self, quoted};
 use crate::who::under;
 use crate::yaml;
@@ -91,18 +92,31 @@ fn shell(word: &str) -> String {
     out
 }
 
-impl Call {
+#[derive(Drop)]
+struct Invocation<'a> {
+    program: &'a str,
+    store: Option<&'a str>,
+    remote: Option<&'a Remote>,
+}
+
+impl<'a> Invocation<'a> {
     fn words(&self, first: &[&str], name: &str) -> Vec<String> {
+        if let Some(remote) = self.remote {
+            return match first {
+                ["hook", event] => ssh_args(remote, &["hook", name, event]),
+                _ => ssh_args(remote, &["mcp"]),
+            };
+        }
         let mut out: Vec<String> = Vec::new();
         for word in first {
             out.push(String::from(*word));
         }
         out.push(String::from("--as"));
         out.push(String::from(name));
-        match &self.store {
+        match self.store {
             Some(store) => {
                 out.push(String::from("--dir"));
-                out.push(store.clone());
+                out.push(String::from(store));
             }
             None => {}
         }
@@ -111,10 +125,15 @@ impl Call {
 
     /// The command of a hook, for a shell.
     fn hook(&self, which: &str, name: &str) -> String {
-        let mut out = shell(self.program.as_str());
+        let mut out = shell(self.program);
         for word in self.words(&["hook", which], name).iter() {
             out.push_str(" ");
             out.push_str(shell(word.as_str()).as_str());
+        }
+        if self.remote.is_some() {
+            let fallback = local_failure(name, which);
+            return format!("if moult_context=$({}); then if [ -n \"$moult_context\" ]; then printf '%s\\n' \"$moult_context\"; fi; else printf '%s' {}; fi",
+                           out, shell(fallback.as_str()));
         }
         out
     }
@@ -124,7 +143,7 @@ impl Call {
     fn list(&self, name: &str, with_program: bool) -> String {
         let mut out = String::from("[");
         if with_program {
-            out.push_str(quoted(self.program.as_str()).as_str());
+            out.push_str(quoted(self.program).as_str());
             out.push_str(", ");
         }
         for (at, word) in self.words(&["mcp"], name).iter().enumerate() {
@@ -140,7 +159,7 @@ impl Call {
     /// The tool server as most programs take it.
     fn server(&self, name: &str, more: &str) -> String {
         let mut out = String::from("{\n  \"command\": ");
-        out.push_str(quoted(self.program.as_str()).as_str());
+        out.push_str(quoted(self.program).as_str());
         out.push_str(",\n  \"args\": ");
         out.push_str(self.list(name, false).as_str());
         out.push_str(more);
@@ -162,7 +181,7 @@ impl Call {
         let mut item = String::from("{\"hooks\": [{\"type\": \"command\", \"command\": ");
         item.push_str(quoted(self.hook(which, name).as_str()).as_str());
         item.push_str("}]}");
-        Entry::Item { path: vec!["hooks", event], item, word: Call::mark(which, name) }
+        Entry::Item { path: vec!["hooks", event], item, word: Invocation::mark(which, name) }
     }
 
     /// A hook as Copilot and Cursor take it.
@@ -172,7 +191,7 @@ impl Call {
         item.push_str("\"command\": ");
         item.push_str(quoted(self.hook(which, name).as_str()).as_str());
         item.push_str("}");
-        Entry::Item { path: vec!["hooks", event], item, word: Call::mark(which, name) }
+        Entry::Item { path: vec!["hooks", event], item, word: Invocation::mark(which, name) }
     }
 }
 
@@ -185,6 +204,14 @@ fn folder(own: &Option<String>, home: &str, usual: &str) -> String {
 
 /// What has to be done for a program, or `None` if Moult doesn't know it.
 pub fn plan(name: &str, homes: &Homes, call: &Call) -> Option<Plan> {
+    plan_for(name, homes, &Invocation { program: call.program.as_str(), store: call.store.as_deref(), remote: None })
+}
+
+pub fn remote_plan(name: &str, homes: &Homes, remote: &Remote) -> Option<Plan> {
+    plan_for(name, homes, &Invocation { program: "ssh", store: None, remote: Some(remote) })
+}
+
+fn plan_for(name: &str, homes: &Homes, call: &Invocation<'_>) -> Option<Plan> {
     let home = homes.home.as_str();
     let mut files: Vec<Want> = Vec::new();
     let mut by_hand: Vec<String> = Vec::new();
@@ -205,7 +232,7 @@ pub fn plan(name: &str, homes: &Homes, call: &Call) -> Option<Plan> {
             // Claude Code writes ~/.claude.json itself all the time, so that file
             // is left to it.
             let mut add = String::from("claude mcp add --scope user --transport stdio moult -- ");
-            add.push_str(shell(call.program.as_str()).as_str());
+            add.push_str(shell(call.program).as_str());
             for word in call.words(&["mcp"], name).iter() {
                 add.push_str(" ");
                 add.push_str(shell(word.as_str()).as_str());
@@ -216,7 +243,7 @@ pub fn plan(name: &str, homes: &Homes, call: &Call) -> Option<Plan> {
         "codex" => {
             let place = folder(&homes.codex, home, ".codex");
             let mut block = String::from("[mcp_servers.moult]\ncommand = ");
-            block.push_str(quoted(call.program.as_str()).as_str());
+            block.push_str(quoted(call.program).as_str());
             block.push_str("\nargs = ");
             block.push_str(call.list(name, false).as_str());
             files.push(Want { file: under(place.as_str(), "config.toml"), entries: vec![Entry::Toml(block)] });
@@ -260,7 +287,7 @@ pub fn plan(name: &str, homes: &Homes, call: &Call) -> Option<Plan> {
         "hermes" => {
             let place = folder(&homes.hermes, home, ".hermes");
             let mut server = String::from("moult:\n  command: ");
-            server.push_str(quoted(call.program.as_str()).as_str());
+            server.push_str(quoted(call.program).as_str());
             server.push_str("\n  args: ");
             server.push_str(call.list(name, false).as_str());
             let mut hook = String::from("pre_llm_call:\n  - command: ");
@@ -289,6 +316,7 @@ pub fn plan(name: &str, homes: &Homes, call: &Call) -> Option<Plan> {
 
 /// The entry for any other program that takes the usual shape.
 pub fn any(call: &Call) -> String {
+    let call = Invocation { program: call.program.as_str(), store: call.store.as_deref(), remote: None };
     let mut out = String::from("{\n  \"mcpServers\": {\n    \"moult\": ");
     out.push_str(call.server("agent", "").replace("\n", "\n    ").as_str());
     out.push_str("\n  }\n}");

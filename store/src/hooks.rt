@@ -14,7 +14,7 @@ use rattle_journal::crc32c;
 use crate::rules::{OWN, Rules, Seen, mark_seen_for, mark_warned, rules_now, seen, was_warned};
 use crate::Error;
 use crate::projects::History;
-use crate::runs::{earlier, mark_name};
+use crate::runs::{earlier, earlier_shown, mark_name};
 
 /// A session's own status is given whole up to so many bytes, and else its line.
 const STATUS_ROOM: usize = 2000;
@@ -166,6 +166,7 @@ pub fn session_start(dir: &str, session: &str, project: &str, run: u64, now: u64
     let shown_text = hook(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET);
     out.push_str(shown_text.as_str());
     out.push_str(history.label(open.as_slice(), shown_text.as_str()).as_str());
+    out.push_str(earlier_shown(open.as_slice(), shown_text.as_str(), session, run, now).as_str());
     if !session.is_empty() {
         mark_warned(dir, marks.as_str(), rules.damaged);
     }
@@ -247,6 +248,11 @@ fn status_part(rules: &Rules, session: &str, run: u64, now: u64) -> String {
 /// Before a compaction, for the instructions of whoever writes the summary.
 #[unconfined]
 pub fn hook_compact(dir: &str, session: &str, project: &str, now: u64) -> String {
+    session_compact(dir, session, project, 0, now)
+}
+
+#[unconfined]
+pub fn session_compact(dir: &str, session: &str, project: &str, run: u64, now: u64) -> String {
     let mut rules = match rules_now(dir) {
         Ok(rules) => rules,
         Err(_) => return String::new(),
@@ -260,15 +266,21 @@ pub fn hook_compact(dir: &str, session: &str, project: &str, now: u64) -> String
     let items = open_items(rules.notes.as_slice(), session, scopes.as_slice());
     out.push_str(items.as_str());
     out.push_str(history.label(rules.notes.as_slice(), items.as_str()).as_str());
+    out.push_str(earlier_shown(rules.notes.as_slice(), items.as_str(), session, run, now).as_str());
     if !can_have_state(session) || rules.damaged {
         return out;
     }
     // Whoever writes the summary can't write to the store, so the session does it after.
     match own_state(&rules, session) {
         Some(note) => {
-            out.push_str("Your own status: #");
-            out.push_str(decimal(note.head.id).as_str());
-            out.push_str("\n");
+            let previous = earlier(note, session, run, now);
+            if previous.is_empty() {
+                out.push_str("Your own status: #");
+                out.push_str(decimal(note.head.id).as_str());
+                out.push_str("\n");
+            } else {
+                out.push_str(previous.as_str());
+            }
         }
         None => {}
     }

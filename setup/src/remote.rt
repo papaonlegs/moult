@@ -1,0 +1,106 @@
+//! The SSH command grammar and the client settings. The grammar has no author
+//! or store field. The gate supplies both from its credential.
+
+use crate::programs::PROGRAMS;
+use crate::spoken::{json_string, spoken};
+
+pub const UNREACHABLE: &str = "Moult can't be reached. Rules you were given still hold; there may be newer ones. Tell the user.";
+
+#[derive(Drop)]
+pub enum Action {
+    Mcp,
+    Hook { program: String, event: String },
+}
+
+#[derive(Drop)]
+pub struct Request {
+    pub action: Action,
+    pub project: Option<String>,
+}
+
+pub fn word(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 120
+        && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+}
+
+pub fn host(text: &str) -> bool {
+    if text.starts_with('-') || text.len() > 256 {
+        return false;
+    }
+    match text.split_once('@') {
+        Some((user, host)) => word(user) && word(host) && !host.starts_with('-'),
+        None => word(text),
+    }
+}
+
+fn event(name: &str) -> bool {
+    ["start", "compact", "prompt", "tool"].contains(&name)
+}
+
+fn program(name: &str) -> bool {
+    PROGRAMS.iter().any(|(known, _)| *known == name)
+}
+
+fn project(value: Option<&&str>) -> Option<Option<String>> {
+    match value {
+        Some(name) if word(name) && !name.starts_with('-') => Some(Some(String::from(*name))),
+        Some(_) => None,
+        None => Some(None),
+    }
+}
+
+/// The only requests that SSH clients may make. This total parser has no way
+/// to produce the credential that will authorize the resulting action.
+#[total]
+pub fn request(command: &str) -> Option<Request> {
+    if command.len() > 384 {
+        return None;
+    }
+    let args: Vec<&str> = command.split(' ').collect();
+    match args.as_slice() {
+        ["mcp"] | ["mcp", _] => Some(Request { action: Action::Mcp, project: project(args.get(1))? }),
+        ["hook", name, when] | ["hook", name, when, _] if program(name) && event(when) => Some(Request {
+            action: Action::Hook { program: String::from(*name), event: String::from(*when) },
+            project: project(args.get(3))?,
+        }),
+        _ => None,
+    }
+}
+
+/// The decoded request cannot determine the author, even when its project or
+/// program has the same spelling as an author in the credential list.
+#[total]
+pub fn author(_request: &Request, credential_name: &str) -> String
+    ensures { result ≡ credential_name.now }
+{
+    String::from(credential_name)
+}
+
+#[derive(Drop)]
+pub struct Remote {
+    pub host: String,
+    pub project: Option<String>,
+}
+
+pub fn ssh_args(remote: &Remote, action: &[&str]) -> Vec<String> {
+    let mut words: Vec<String> = vec![
+        String::from("-T"), String::from("-oBatchMode=yes"), String::from("-oConnectTimeout=5"),
+        String::from("-oClearAllForwardings=yes"), String::from("-oForwardAgent=no"),
+        String::from("-oServerAliveInterval=5"), String::from("-oServerAliveCountMax=1"),
+        String::from("--"), remote.host.clone(),
+    ];
+    for word in action.iter() {
+        words.push(String::from(*word));
+    }
+    if let Some(project) = &remote.project {
+        words.push(project.clone());
+    }
+    words
+}
+
+pub fn local_failure(program: &str, event: &str) -> String {
+    if event == "tool" {
+        return format!("{{\"hookSpecificOutput\":{{\"hookEventName\":\"PreToolUse\",\"additionalContext\":{}}}}}\n", json_string(UNREACHABLE).as_str());
+    }
+    spoken(program, event, format!("{}\n", UNREACHABLE).as_str())
+}

@@ -280,3 +280,18 @@ pub fn active(dir: &str, hint: &str) -> Option<Lease> {
         _ => None,
     }
 }
+
+pub fn earlier_shown(notes: &[moult_core::Note], shown: &str, name: &str, run: u64, now: u64) -> String {
+    let mut out = String::new();
+    if run != 0 {
+        for note in notes {
+            let id = format!("#{}", note.head.id);
+            if shown.match_indices(id.as_str()).any(|(at, text)| {
+                !shown.get(at.saturating_add(text.len())..).is_some_and(|after| after.starts_with(|c: char| c.is_ascii_digit()))
+            }) {
+                out.push_str(earlier(note, name, run, now).as_str());
+            }
+        }
+    }
+    out
+}

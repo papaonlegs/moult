@@ -17,6 +17,7 @@
 
 mod archive;
 mod carry;
+pub mod credentials;
 mod damage;
 mod hooks;
 pub mod projects;
@@ -26,7 +27,7 @@ pub mod runs;
 
 pub use carry::{Brought, LIVE_BYTES, Source};
 pub use damage::{Replayed, Salvaged};
-pub use hooks::{Told, hook_compact, hook_prompt, hook_start, hook_tool, scopes_of, session_prompt, session_start, was_told, was_told_in};
+pub use hooks::{Told, hook_compact, hook_prompt, hook_start, hook_tool, scopes_of, session_compact, session_prompt, session_start, was_told, was_told_in};
 pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, read_rules, rules_now, seen};
 
 use std::collections::{BTreeMap, BTreeSet};
