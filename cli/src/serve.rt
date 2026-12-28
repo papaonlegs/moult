@@ -23,8 +23,8 @@ use crate::{Stop, complain, failed, folder, on_a_mac, say, usage};
 
 const PORT: u16 = 7717;
 
-/// An open store is read anew after so many seconds. So a purged text doesn't stay in
-/// memory for long, and notes that waited for a repair are taken in.
+/// An open store is read anew by the first call after so many seconds. So notes that
+/// waited for a repair are taken in. A server that nobody calls keeps what it has.
 const KEEP: u64 = 300;
 
 /// The store as the last request for the tools left it, and when it was read.

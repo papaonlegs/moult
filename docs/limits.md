@@ -40,12 +40,13 @@ What Moult doesn't do, and what is known to be wrong with it.
   locks. Remote credentials can read the whole store. Whoever has an agent's
   host has its SSH key or its credential for HTTP. [SSH](remote.md), [HTTP](http.md)
 - `moult serve` has no encryption of its own. It doesn't run on a Mac yet, nor do
-  the hooks over HTTP there; both say so. It reads the store anew for each
-  request, so a large store makes each call slower than in a session of its own.
-  On a small server with two processors and made-up notes, a search or a new note
-  took about a tenth of a second at 1,000 notes and about half a second at 5,000
-  (3.6 MB of text). In a local session a search took 2 milliseconds at most. Four
-  searches at once took 1.5 seconds and 102 MB at 5,000 notes.
+  the hooks over HTTP there; both say so. It keeps the store in
+  memory between tool calls and first catches up with what others wrote. The first
+  call, and the first after every five minutes, reads all of it:
+  about 0.1 seconds at 1,000 made-up notes and 0.4 at 5,000 (3.6 MB of text), on a
+  small server with two processors. The others took 1 to 2 milliseconds for a
+  search and 10 to 16 for a new note. At 5,000 notes the server took 37 MB at most.
+  Tool calls take turns. The hooks read the store anew each time.
 - Hermes doesn't say in which project a session works. Moult gives it your rules and
   refusals of every project, each with the project's name, and the agent has to tell which are
   meant. What you allow in one project only isn't shown there, and notes kept for one
@@ -94,7 +95,9 @@ What Moult doesn't do, and what is known to be wrong with it.
   pass.
 - Purging can't reach backups, exports, or old blocks of the disk. In the
   store's folder it doesn't touch what a restore put aside (`replaced-...`) or
-  notes that were refused after a repair (`queue/*.refused`); it names them.
+  notes that were refused after a repair (`queue/*.refused`); it names them. A
+  program that is running, a session's or `moult serve`, may still have the text in its
+  memory until it is called again, a server up to five minutes longer, or until it ends.
 - A purge can't finish while a month's file of the archive is damaged. The text
   is then out of the store, its log and every file that can be read, and
   `moult purge` names the file that can't. `moult doctor --into NEW_FOLDER`
