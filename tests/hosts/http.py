@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 
-from history import confirm, run
+from history import confirm, replacing, run
 
 SAID = []
 
@@ -48,13 +48,21 @@ class Serving:
         self.address = address
         self.moult = moult
         self.more = more
+        self.said = tempfile.TemporaryFile("w+")
         self.begin()
 
     def begin(self):
         self.process = subprocess.Popen([self.moult, "serve", "--listen", f"{self.address}:{self.port}", *self.more],
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                        stdout=subprocess.PIPE, stderr=self.said, text=True)
         self.line = self.process.stdout.readline()
-        assert self.line, self.process.stderr.read()
+        assert self.line, self.complaints()
+
+    def complaints(self):
+        """What the server said on its error output."""
+        self.said.seek(0)
+        text = self.said.read()
+        self.said.seek(0, os.SEEK_END)
+        return text[-2000:]
 
     def end(self, how=signal.SIGTERM):
         self.process.send_signal(how)
@@ -162,6 +170,19 @@ def whose_note(moult, it, mill, free):
     passed("a rule from a remote agent has no authority of the user's")
 
 
+def whole_request(line):
+    """Head and body: they may come in several pieces."""
+    line.settimeout(5)
+    got = b""
+    while b"\r\n\r\n" not in got:
+        got += line.recv(65536)
+    head, body = got.split(b"\r\n\r\n", 1)
+    length = int(re.search(rb"(?i)content-length: (\d+)", head)[1])
+    while len(body) < length:
+        body += line.recv(65536)
+    return head, body
+
+
 def hooks(moult, it, mill, room):
     home = room / "agent"
     folder = home / ".config" / "moult"
@@ -216,16 +237,22 @@ def hooks(moult, it, mill, room):
             false.listen(1)
 
             def once():
-                line, _ = false.accept()
-                line.recv(65536)
-                try:
-                    line.sendall(answer)
-                except OSError:
-                    pass
-                line.close()
+                # A start may ask twice; the socket is shut when the hook is done.
+                while True:
+                    try:
+                        line, _ = false.accept()
+                    except OSError:
+                        return
+                    with line:
+                        line.recv(65536)
+                        try:
+                            line.sendall(answer)
+                        except OSError:
+                            pass
             helper = threading.Thread(target=once)
             helper.start()
             out = hook("start", port=false.getsockname()[1])
+            false.shutdown(socket.SHUT_RDWR)
             helper.join()
             assert out.strip() == unreachable, (answer[:40], out[:300])
     # The user's prompt stays on the agent's host.
@@ -285,6 +312,36 @@ def hooks(moult, it, mill, room):
                 else:
                     assert out.startswith("From Moult's server:\n"), (program, event, out)
     passed("an answer that is a command for the agent's program stays a text")
+    # A refusal just now, or a line that breaks: each event asks as often as it may, and
+    # asks for the same thing again.
+    busy = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
+    good = b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\nWax the lathe."
+    for event, answers, times, rules in (("start", [busy, good], 2, True), ("start", [b"", good], 2, True),
+                                         ("start", [busy, busy, good], 2, False), ("prompt", [busy, good], 2, True),
+                                         ("prompt", [b"", good], 1, False), ("compact", [b"", good], 1, False)):
+        with socket.socket() as false:
+            false.bind(("127.0.0.1", 0))
+            false.listen(4)
+            asked = []
+
+            def in_order():
+                for answer in answers:
+                    try:
+                        line, _ = false.accept()
+                    except OSError:
+                        return
+                    with line:
+                        asked.append(whole_request(line))
+                        line.sendall(answer)
+            helper = threading.Thread(target=in_order)
+            helper.start()
+            out = hook(event, port=false.getsockname()[1], text=json.dumps(dict(session_id="one")))
+            false.shutdown(socket.SHUT_RDWR)
+            helper.join()
+        assert len(asked) == times and len(set(asked)) == 1, (event, answers, asked)
+        assert asked[0][0].startswith(f"POST /hook/claude/{event} ".encode()) and json.loads(asked[0][1]) == dict(session_id="one"), asked
+        assert ("Wax the lathe." in out) is rules and (unreachable in out) is not rules, (event, answers, out)
+    passed("a hook asks a second time where that can't lose news, and then says that Moult can't be reached")
     assert "set up wrongly" in subprocess.run([moult, "hook", "start", "--as", "claude", "--remote", "https://127.0.0.1:1"],
                                               text=True, capture_output=True, env=env).stdout
     passed("a hook that gets no whole answer says that there may be newer rules")
@@ -311,7 +368,7 @@ def many(moult, it, keys):
     workers = [threading.Thread(target=held, args=(at,)) for at in range(20)]
     [worker.start() for worker in workers]
     [worker.join() for worker in workers]
-    assert not faults, faults[:3]
+    assert not faults, (faults[:3], it.complaints())
     assert len(set(numbers)) == 100, len(set(numbers))
     lines = []
     for _ in range(12):
@@ -330,6 +387,20 @@ def many(moult, it, keys):
         line.close()
     assert closed == 4, closed
     passed("twenty clients lose nothing, and a ninth connection from one address is closed")
+
+
+def replaced_meanwhile(it, key, listed):
+    """Each write of a note puts a new list of credentials in the old one's place. Who asks
+    at that moment still gets the rules."""
+    with replacing(listed):
+        said = [it.ask("/hook/claude/start", b"", key) for _ in range(400)]
+    wrong = [status for status, text in said if status != 200 or "Oil the kettle" not in text]
+    assert not wrong, (len(wrong), wrong[:3], it.complaints())
+    listed.chmod(0o644)
+    assert it.ask("/hook/claude/start", b"", key)[0] == 503
+    listed.chmod(0o600)
+    assert it.ask("/hook/claude/start", b"", key)[0] == 200
+    passed("a list of credentials that is replaced just now refuses nobody, and one that others can read is still refused")
 
 
 def limits(it, key):
@@ -404,6 +475,7 @@ def main(moult):
             whose_note(moult, it, mill, free)
             hooks(moult, it, mill, room)
             many(moult, it, others)
+            replaced_meanwhile(it, mill, kept / "moult-credentials")
             fresh = add(moult, "last-agent")
             cut_off(moult, it, fresh)
             limits(it, add(moult, "busy-agent"))

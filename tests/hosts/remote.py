@@ -9,8 +9,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
-from history import confirm, run
+from history import confirm, replacing, run
 from sessions import Session, stored
 
 
@@ -102,6 +103,19 @@ def rules_over_ssh(moult, ssh, credential):
     finally:
         ssh.chmod(0o700)
         kept.write_text(before)
+    # Another agent's note replaces the list at just that moment.
+    with replacing(kept):
+        for _ in range(60):
+            hook()
+    # One that others can read is refused, after a second look.
+    kept.chmod(0o644)
+    begin = time.monotonic()
+    done = subprocess.run([moult, "remote-gate", str(ssh), credential], text=True, capture_output=True, stdin=subprocess.DEVNULL,
+                          env=dict(os.environ, SSH_ORIGINAL_COMMAND="hook claude start"), timeout=15)
+    assert done.returncode and "unexpected owner, mode or links" in done.stderr and not done.stdout, done
+    assert time.monotonic() - begin >= 0.2
+    kept.chmod(0o600)
+    hook()
 
 
 def main(moult):

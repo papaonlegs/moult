@@ -46,8 +46,9 @@ agent's machine too. The tools take it from the environment, because the setting
 shouldn't hold it: start the agent with
 `MOULT_KEY="$(cat ~/.config/moult/key)"`.
 
-When a hook gets no whole answer within five seconds, it says that Moult can't be
-reached and that there may be newer rules. A refused credential and a missing one
+When the server is busy, a hook asks a second time, and at a start also when the
+line broke. If it has no whole answer within five seconds in all, it says that Moult
+can't be reached and that there may be newer rules. A refused credential and a missing one
 have sentences of their own.
 
 At a start or a prompt the hook sends only the conversation's id, not what you typed.
