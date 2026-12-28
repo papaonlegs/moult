@@ -150,7 +150,8 @@ def proofs(files, errors):
         # Keep line numbers while ignoring Rattle comments and string literals.
         if path.suffix == ".rt":
             source = re.sub(r'/\*[\s\S]*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"',
-                            lambda match: "\n" * match[0].count("\n") + " ", source)
+                            lambda match: "\n" * match[0].count("\n")
+                            + ('""' if match[0].startswith('"') else " "), source)
         elif path.suffix == ".antt":
             source = re.sub(r"\(\*[\s\S]*?\*\)|--[^\n]*",
                             lambda match: "\n" * match[0].count("\n") + " ", source)
