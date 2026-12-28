@@ -362,6 +362,14 @@ fn proc_fields(pid: u64) -> Option<(u64, u64)> {
     Some((fields.get(1)?.parse::<u64>().ok()?, fields.get(19)?.parse::<u64>().ok()?))
 }
 
+/// Claude Code's program is called `claude`; its own installer keeps it as
+/// `claude/versions/VERSION`.
+fn is_claude(path: &str) -> bool {
+    let mut parts = path.rsplit('/');
+    let last = parts.next().unwrap_or("");
+    last == "claude" || last.starts_with(|c: char| c.is_ascii_digit()) && parts.next() == Some("versions") && parts.next() == Some("claude")
+}
+
 /// Only a verified Claude executable is used as a shared process. Ancestors
 /// with a generic executable name can host multiple conversations.
 #[unconfined]
@@ -374,7 +382,7 @@ pub fn claude_process() -> Option<String> {
             break;
         }
         let exe = fs::read_link(format!("/proc/{}/exe", pid).as_str());
-        if exe.is_ok_and(|path| path.file_name().and_then(|name| name.to_str()) == Some("claude")) {
+        if exe.is_ok_and(|path| path.to_str().is_some_and(is_claude)) {
             return Some(format!("{}:{}:{}", pid, start, boot.trim()));
         }
         pid = parent;

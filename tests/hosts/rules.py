@@ -100,6 +100,7 @@ def main(moult):
         out, _ = hook(moult, "start", mill, "last", source="startup")
         assert RULE in out and OWN in out and "certain" not in out, out
         list_goes_along(moult, root, mill)
+        numbers_pass_over_notes(moult, root)
     print("PASS rules are given whatever is busy or broken")
 
 
@@ -123,6 +124,29 @@ def list_goes_along(moult, root, mill):
         out, _ = hook(moult, "start", second, "again", source="startup")
         assert "claude-mill-2" in out, out
         os.environ["MOULT_DIR"] = before
+
+
+def numbers_pass_over_notes(moult, root):
+    """A store from before the list: a second `api` never becomes the real `api-2`."""
+    os.environ["MOULT_DIR"] = str(root / "older")
+    subprocess.run([moult, "init"], check=True, capture_output=True)
+    typed(moult, "rule", "--scope", "project:api", "The api door stays shut.")
+    typed(moult, "rule", "--scope", "project:api-2", "The api-2 door stays open.")
+    typed(moult, "rule", "--scope", "project:api-3", "The api-3 door is red.")
+    said = {}
+    for place in ("x/api", "y/api", "z/api-2"):
+        folder = root / "doors" / place
+        (folder / ".git").mkdir(parents=True)
+        said[place], _ = hook(moult, "start", folder, place, source="startup")
+    assert "api door" in said["x/api"] and "api-2 door" not in said["x/api"], said
+    assert "api door" in said["y/api"] and "Moult calls this project api-4, because" in said["y/api"], said
+    assert "api-2 door" not in said["y/api"] and "api-3 door" not in said["y/api"], said
+    assert "api-2 door" in said["z/api-2"] and "Moult calls" not in said["z/api-2"], said
+    # A folder whose name a number has taken meanwhile is told so.
+    folder = root / "doors" / "w" / "api-4"
+    (folder / ".git").mkdir(parents=True)
+    out, _ = hook(moult, "start", folder, "w", source="startup")
+    assert "Moult calls this project api-4-2, because another one had the name api-4 first.\n" in out, out
 
 
 if __name__ == "__main__":

@@ -266,5 +266,7 @@ fn change_folder(dir: &str, name: &str) -> Result<(), Stop> {
     if ask("Moult will change the project for this folder.", change.as_str()) != Consent::Given {
         return Err(usage("change the folder's project at a terminal and type the code"));
     }
-    Registry::set_folder(dir, key.as_str(), name).map_err(failed)
+    Registry::set_folder(dir, key.as_str(), name).map_err(failed)?;
+    say("This holds for conversations that begin from now on. One that is open, or that you resume, keeps the project it has.\n");
+    Ok(())
 }

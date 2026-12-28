@@ -38,7 +38,8 @@ Run `moult project` to list names. Use `moult project use mill` to choose the
 project from a terminal, or `moult project use --auto` to resume automatic
 selection. `moult project rename OLD NEW` changes the displayed name.
 `moult project join FROM INTO` brings the two projects together. The terminal
-asks for a code for each change.
+asks for a code for each change. A choice holds for conversations that begin after
+it: one that is open, or that you resume, keeps the project it has.
 
 When Claude Code supplies a shared conversation ID, the first running session
 uses a name like `claude-mill`, and the next gets a number. A resumed conversation

@@ -199,6 +199,11 @@ if __name__ == "__main__":
     else:
         main(moult)
         with tempfile.TemporaryDirectory() as room:
-            executable = Path(room) / "claude"
-            shutil.copy2(sys.executable, executable)
-            subprocess.run([str(executable), __file__, moult, room], check=True, timeout=30)
+            # As npm installs it, and as Claude Code's own installer does.
+            for number, name in enumerate(("claude", "claude/versions/2.1.358")):
+                executable = Path(room) / str(number) / name
+                executable.parent.mkdir(parents=True)
+                shutil.copy2(sys.executable, executable)
+                work = Path(room) / f"work-{number}"
+                work.mkdir()
+                subprocess.run([str(executable), __file__, moult, str(work)], check=True, timeout=30)

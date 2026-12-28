@@ -1391,6 +1391,11 @@ pub struct Notes {
 }
 
 impl Notes {
+    /// Whether the store has this text as the name of a session, scope or key.
+    pub fn knows(&self, name: &str) -> bool {
+        self.view.names.number(name) != 0
+    }
+
     /// Makes a store in `dir`, and the folder too if need be.
     #[unconfined]
     pub fn create(dir: &str) -> Result<Notes, Error> {
