@@ -238,6 +238,7 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
                       format!("{}", at).as_str()) != Consent::Given {
         return Err(usage("--listen-outside has to be confirmed at a terminal with the code"));
     }
+    moult_store::runs::tidy(store.as_str(), now());
     let server = Server::bind(at).map_err(|why| Stop::Failed(format!("can't listen on {}: {}", at, why)))?;
     let local = server.local_addr();
     let reach = if outside { "everyone who can reach it" }

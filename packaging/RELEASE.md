@@ -37,7 +37,10 @@ installer and the formula link.
    Quick checks and Proofs and tests green. It never holds an `install.sh` without
    the checksums of its version, so the pull request waits for them:
 
-   - Open the pull request with the release's source. When both checks are green,
+   - Open the pull request with the release's source. The version check wants the
+     new version everywhere, so `install.sh` and the formula name it already, and
+     `install.sh` still has the checksums of the version before: it would refuse
+     the download, which is why this isn't merged yet. When both checks are green,
      tag that commit `v$V`. Don't merge yet.
    - Create a release for the tag as a **pre-release**, with the two `.tar.gz` files,
      `moult-$V.mcpb` and `SHA256SUMS`. The version before stays the latest one.
