@@ -126,6 +126,13 @@ and Hermes Agent (a build of 24 September 2026) connected with their credential 
 project. Codex CLI and Copilot's terminal ask for a login first, so whether they
 connect wasn't seen. Cursor and Antigravity weren't tried over HTTP.
 
+**The hooks for another machine,** over SSH and over HTTP, were started by the programs
+themselves, with a stand-in for the model that saw your rule arrive: Claude Code
+2.1.358, Codex CLI 0.180.0, Gemini CLI 0.74.1 and Copilot CLI 1.0.129; Hermes over SSH
+only. `ssh` was a stand-in too. Cursor and Antigravity want a login first, so there we
+only know from Cursor's program and from Antigravity's documentation that they give
+the line to a shell, as it needs.
+
 ## What is written, by program
 
 Below, `moult` stands for the full path of the program, which is what `setup`
@@ -156,7 +163,10 @@ no servers in a folder that you haven't told it to trust.
 
 **Cursor.** `mcpServers.moult` in `~/.cursor/mcp.json`, and one hook in
 `~/.cursor/hooks.json`. Cursor also runs Claude Code's hooks by default. If you set
-up both, turn that off in its settings, or both speak.
+up both, turn that off in its settings, or both speak. Users report in Cursor's forum that
+the text of a hook at the start doesn't reach the agent in some versions; we haven't
+checked it. Ask Cursor for your rules once, and use the line for `AGENTS.md` if it
+doesn't know them.
 
 **Hermes Agent.** `mcp_servers.moult` and one hook in `~/.hermes/config.yaml`. It
 asks once whether the hook may run, in `hermes chat`. Hermes runs its hooks from a
