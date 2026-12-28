@@ -338,6 +338,8 @@ fn others_stay(t: &mut Tally, homes: &Homes, call: &Call) {
                 }
             }
             t.check(lasting("/opt/homebrew/Cellar/moult/0.3.0/bin/moult") == Some(vec![String::from("/opt/homebrew/bin/moult"), String::from("/opt/homebrew/opt/moult/bin/moult")]), "Homebrew's links outlast a version");
+            t.check(lasting("/x/Cellar/a/b/brew/Cellar/moult/1/bin/moult") == Some(vec![String::from("/x/Cellar/a/b/brew/bin/moult"), String::from("/x/Cellar/a/b/brew/opt/moult/bin/moult")]), "Homebrew below another folder called Cellar");
+            t.check(lasting("/home/sam/Cellar/moult/build/moult").is_none(), "a folder that is just called Cellar isn't Homebrew's");
             t.check(lasting("/home/sam/.local/bin/moult").is_none() && lasting("/x/Cellar/moult").is_none() && lasting("/srv/Cellars/moult/1/bin/moult").is_none(), "any other path is taken as it is");
             for (name, which) in [("hermes", 0usize), ("antigravity", 1), ("cursor", 0), ("opencode", 0)] {
                 match (plan(name, homes, &old).and_then(|plan| plan.files.get(which).cloned()), file(name, which)) {

@@ -118,10 +118,15 @@ pub fn block(text: &str) -> Option<String> {
 /// The program that the block's server starts.
 pub fn program(text: &str) -> Option<String> {
     let block = block(text)?;
+    // The user may have put a table of their own between the marks.
+    let mut own = false;
     for line in block.lines() {
+        if line.trim_start().starts_with("[") {
+            own = bare(line).starts_with("[mcp_servers.moult]");
+        }
         match line.trim_start().strip_prefix("command") {
-            Some(rest) => return string(rest.trim_start().strip_prefix("=")?.trim_start()),
-            None => {}
+            Some(rest) if own => return string(rest.trim_start().strip_prefix("=")?.trim_start()),
+            _ => {}
         }
     }
     None

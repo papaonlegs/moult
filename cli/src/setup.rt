@@ -218,18 +218,27 @@ fn as_called() -> Option<String> {
 /// folder of the old one, and what names it would stop without a word.
 #[unconfined]
 fn to_last(path: String) -> Result<String, Stop> {
-    let Some(places) = lasting(path.as_str()) else {
+    let Some(mut places) = lasting(path.as_str()) else {
         return Ok(path);
     };
     let itself = fs::canonicalize(path.as_str()).ok();
+    if itself.is_none() {
+        // On a Mac a link can't be followed. The one in `opt` belongs to the
+        // formula; in `bin` there could be another program of that name.
+        places.reverse();
+    }
+    // The name it was called by, for one whose Cellar is elsewhere.
+    match as_called() {
+        Some(called) if lasting(called.as_str()).is_none() => places.push(called),
+        _ => {}
+    }
     for place in places.iter() {
-        // Where a link can't be followed, on a Mac, it is enough that it is there.
         let same = itself.is_none() || fs::canonicalize(place.as_str()).ok() == itself;
         if same && fs::metadata(place.as_str()).is_ok_and(|about| about.is_file()) {
             return Ok(place.clone());
         }
     }
-    Err(stop(path.as_str(), "this is the folder of one version, which Homebrew deletes with the next, and no link leads to it. Run `brew link moult`, then this again. Nothing was changed"))
+    Err(stop(path.as_str(), "this is the folder of one version, which Homebrew deletes with the next, and no link leads to it. Run `moult setup` by its name; if there is no such command, `brew link moult` first. Nothing was changed"))
 }
 
 /// Whether a program is gone that the settings start. One without a path is left

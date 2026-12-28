@@ -138,6 +138,22 @@ done
 check "nothing of the old folder is left" not grep -rq Cellar "$dir/b"
 for p in $all; do check "$p: and all of it goes" at moult setup "$p" --undo --yes; done
 check "every word of it" test -z "$(settings)"
+at moult setup codex --yes >/dev/null 2>&1; toml="$dir/b/.codex/config.toml"
+python3 -I -c 'import sys; p, own = sys.argv[1:]; s = open(p).read(); t = "[mcp_servers.moult]"; assert t in s and own in s; open(p, "w").write(s.replace(own, "/gone/moult").replace(t, "[mcp_servers.other]\ncommand = \"/bin/sh\"\n\n" + t))' "$toml" "$brew/bin/moult"
+at moult setup codex --check >"$dir/gone" 2>&1; check "codex: its own missing program is named behind a table of the user's" grep -q "any more: /gone/moult" "$dir/gone"
+sed -i.was 's#"/bin/sh"#"/gone/other"#' "$toml"; at moult setup codex --check >"$dir/gone" 2>&1
+check "codex: and the user's own isn't" not grep -q "any more: /gone/other" "$dir/gone"
+rm -r "$dir/b/.codex"
+# Other ways to keep the Cellar. Each writes a path that isn't the folder of a version.
+wrote() { at "$1" setup codex --yes >"$dir/out2" 2>&1 && grep -qF "\"$2\"" "$toml"; local rc=$?; rm -rf "$dir/b/.codex"; return $rc; }
+mkdir -p "$dir/disk/Cellar/moult/1/bin" "$dir/far/bin" "$dir/own" "$dir/Cellar/moult/build" "$dir/Cellar/a/brew/bin" "$dir/Cellar/a/brew/Cellar/moult/1/bin"
+for to in "$dir/disk/Cellar/moult/1/bin" "$dir/Cellar/moult/build" "$dir/Cellar/a/brew/Cellar/moult/1/bin"; do cp "$moult" "$to/moult"; done
+ln -s "$dir/disk/Cellar" "$dir/far/Cellar"; ln -s ../Cellar/moult/1/bin/moult "$dir/far/bin/moult"; ln -s "$dir/disk/Cellar/moult/1/bin/moult" "$dir/own/moult"
+ln -s ../Cellar/moult/1/bin/moult "$dir/Cellar/a/brew/bin/moult"
+check "a Cellar on another disk: the link that was called" wrote "$dir/far/bin/moult" "$dir/far/bin/moult"
+check "a link of the user's own" wrote "$dir/own/moult" "$dir/own/moult"
+check "a folder that is just called Cellar" wrote "$dir/Cellar/moult/build/moult" "$dir/Cellar/moult/build/moult"
+check "Homebrew below a folder called Cellar" wrote "$dir/Cellar/a/brew/bin/moult" "$dir/Cellar/a/brew/bin/moult"
 # A plugin or a bundle starts the server before anybody made a store.
 hello='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}'
 fresh() { mkdir -p "$dir/$1"; echo "$hello" | env -u MOULT_DIR -u XDG_DATA_HOME HOME="$dir/$1" "${@:2}" >/dev/null 2>&1; }
