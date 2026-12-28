@@ -87,9 +87,8 @@ pub(crate) fn from_state(state: &State, view: &View) -> Result<Vec<Change>, Erro
         }
         if head.place == Place::Purged {
             out.push(Change { id, at: place_time(state, id, Place::Purged)?, kind: "purged", by: 0 });
-        } else if head.place == Place::Archived {
-            out.push(Change { id, at: place_time(state, id, Place::Archived)?, kind: "archived", by: 0 });
         }
+        // Not that one was archived: tidied away, it's as true as before.
     }
     let mut rows = Rows::of(DISPUTES);
     loop {

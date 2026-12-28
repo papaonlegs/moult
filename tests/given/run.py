@@ -129,6 +129,26 @@ class Cases(unittest.TestCase):
         self.assertIn("#2 withdrawn.", self.hook("b"))
         self.assertNotIn(NOTICE, self.mcp("b", "get", ids=[1]))
 
+    def test_tidied_away(self):
+        """A note in the archive is as true as before, so nobody hears of it."""
+        self.put("a", "The well is deep.")
+        self.assertIn("deep", self.mcp("b", "get", ids=[1]))
+        self.asked("a", "archive", "1")
+        self.assertEqual(self.hook("b"), "")
+        self.assertIn("[archived]", self.mcp("b", "get", ids=[1]))
+
+    def test_start_does_not_wait(self):
+        """A program that isn't known to give the start an input may never close it."""
+        for program in ("antigravity", "opencode", "cursor"):
+            hook = subprocess.Popen([PROGRAM, "hook", "start", "--as", program], stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, env=self.env("b"))
+            try:
+                hook.wait(timeout=5)
+            finally:
+                hook.kill()
+                hook.stdin.close()
+                hook.stdout.close()
+
     def test_first_read_of_old_note(self):
         self.put("a", "The toy lamp is green.", "--key", "lamp")
         self.put("a", "The toy lamp is blue.", "--key", "lamp")

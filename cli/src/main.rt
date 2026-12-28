@@ -1021,7 +1021,10 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     let session = session.unwrap_or(String::new());
     let project = project.unwrap_or(String::new());
     let (dir, session, project) = (dir.as_str(), session.as_str(), project.as_str());
-    if which == "start" && !is_typed() {
+    // Only the programs that say so give the start a word of input. Another one
+    // might never close it, and the session would wait here for its rules.
+    let says_why = ["", "claude", "codex", "gemini", "copilot"].contains(&program);
+    if which == "start" && says_why && !is_typed() {
         let mut input = String::new();
         if io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input).is_ok() && fresh_session(input.as_str()) {
             reset_given(dir, session);

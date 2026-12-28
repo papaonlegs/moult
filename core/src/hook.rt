@@ -641,7 +641,7 @@ pub fn fresh_session(input: &str) -> bool {
         return false;
     };
     match json.get("source") {
-        Some(Json::String(source)) => source.as_str() == "startup" || source.as_str() == "clear",
+        Some(Json::String(source)) => source.as_str() == "startup" || source.as_str() == "clear" || source.as_str() == "new",
         _ => false,
     }
 }
