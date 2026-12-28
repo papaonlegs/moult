@@ -50,7 +50,10 @@ What Moult doesn't do, and what is known to be wrong with it.
   refusals of every project, each with the project's name, and the agent has to tell which are
   meant. What you allow in one project only isn't shown there, and notes kept for one
   project may not be found. `moult setup hermes --project NAME` ends all that for a
-  Hermes with one project. [More](harnesses.md#what-each-one-can-do)
+  Hermes with one project. All its conversations count as one reader of notes: that a
+  note has changed, or that a session questions a rule of yours, is told to the one that
+  asks next and not to each. A new or changed rule reaches each.
+  [More](harnesses.md#what-each-one-can-do)
 - On a Mac Moult can't tell which running Claude Code it belongs to. After `/clear`
   the session still counts as the one from before: it isn't told that an earlier
   conversation wrote a note, and can withdraw or purge it, sign off its import and

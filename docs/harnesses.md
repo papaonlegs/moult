@@ -73,7 +73,9 @@ certain to the tools. So Moult gives it your rules of every project and says whi
 one each is for, or which ones if several projects share it. What you forbid in one
 project comes in the same way. Rules for everywhere come first; if there isn't room for
 all, it says how many are missing. What you allow in one project only isn't shown, and
-notes kept for one project may not be found.
+notes kept for one project may not be found. That is so on the machine with the store.
+From another machine a Hermes without a project gets only the rules for everywhere, and
+is told so; name its project there with `--project` too.
 
 If a Hermes is for one project, say so and none of that is needed:
 
