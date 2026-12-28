@@ -360,6 +360,7 @@ pub fn display(t: &mut Tally) {
 }
 
 /// Who may knock at `moult serve`, and who gets in.
+#[unconfined]
 pub fn entry(t: &mut Tally) {
     use moult_core::entry::{Place, enter, place};
     let of = |text: &str| text.parse::<std::net::IpAddr>().ok().map(place);
