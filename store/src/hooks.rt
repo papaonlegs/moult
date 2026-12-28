@@ -11,9 +11,10 @@ use moult_core::{
 };
 use rattle_journal::crc32c;
 
-use crate::rules::{OWN, Rules, Seen, mark_seen, mark_warned, rules_now, seen, was_warned};
+use crate::rules::{OWN, Rules, Seen, mark_seen_for, mark_warned, rules_now, seen, was_warned};
 use crate::Error;
 use crate::projects::History;
+use crate::runs::{earlier, mark_name};
 
 /// A session's own status is given whole up to so many bytes, and else its line.
 const STATUS_ROOM: usize = 2000;
@@ -79,7 +80,7 @@ fn said_now(notes: &[Note], scopes: &[String]) -> Vec<(u64, u32)> {
 /// Writes down what a session was given: the words of those that are `shown` now
 /// or were told `before`, and only the ids of the others.
 #[unconfined]
-fn mark(dir: &str, session: &str, project: &str, now: u64, all: Vec<(u64, u32)>, shown: &[u64], before: &[(u64, u32)]) {
+fn mark(dir: &str, session: &str, marks: &str, project: &str, now: u64, all: Vec<(u64, u32)>, shown: &[u64], before: &[(u64, u32)]) {
     if session.is_empty() {
         return;
     }
@@ -89,7 +90,7 @@ fn mark(dir: &str, session: &str, project: &str, now: u64, all: Vec<(u64, u32)>,
         if shown.contains(&record.0) || before.contains(&record) { told.push(record) } else { named.push(record) }
     }
     // Without the mark it is told the same again, which does no harm.
-    let _ = mark_seen(dir, &Seen { session: String::from(session), project: String::from(project), at: now, told, named });
+    let _ = mark_seen_for(dir, marks, &Seen { session: String::from(session), project: String::from(project), at: now, told, named });
 }
 
 /// Whether a session was told what the user says now.
@@ -145,6 +146,12 @@ fn told_for(notes: &[Note], seen: &Seen, history: &History) -> Told {
 /// ids of the rest.
 #[unconfined]
 pub fn hook_start(dir: &str, session: &str, project: &str, now: u64) -> String {
+    session_start(dir, session, project, 0, now)
+}
+
+#[unconfined]
+pub fn session_start(dir: &str, session: &str, project: &str, run: u64, now: u64) -> String {
+    let marks = mark_name(session, run);
     let mut rules = match rules_now(dir) {
         Ok(rules) => rules,
         Err(why) => return trouble(dir, &why),
@@ -160,12 +167,12 @@ pub fn hook_start(dir: &str, session: &str, project: &str, now: u64) -> String {
     out.push_str(shown_text.as_str());
     out.push_str(history.label(open.as_slice(), shown_text.as_str()).as_str());
     if !session.is_empty() {
-        mark_warned(dir, session, rules.damaged);
+        mark_warned(dir, marks.as_str(), rules.damaged);
     }
     if !rules.damaged {
         let shown = shown_at_start(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET);
-        mark(dir, session, project, now, said_now(rules.notes.as_slice(), scopes.as_slice()), shown.as_slice(), &[]);
-        let status = status_part(&rules, session, now);
+        mark(dir, session, marks.as_str(), project, now, said_now(rules.notes.as_slice(), scopes.as_slice()), shown.as_slice(), &[]);
+        let status = status_part(&rules, session, run, now);
         if out.len().saturating_add(status.len()) <= HOOK_CAP {
             out.push_str(status.as_str());
         }
@@ -200,7 +207,7 @@ fn push_how(out: &mut String, session: &str) {
 
 /// For the start of a session, which is also what follows a compaction: its own
 /// status, and a request for one if it has none or an old one.
-fn status_part(rules: &Rules, session: &str, now: u64) -> String {
+fn status_part(rules: &Rules, session: &str, run: u64, now: u64) -> String {
     let mut out = String::new();
     if !can_have_state(session) {
         return out;
@@ -215,7 +222,12 @@ fn status_part(rules: &Rules, session: &str, now: u64) -> String {
         out.push_str(".\n");
         return out;
     };
-    out.push_str("Your own status, as you wrote it:\n");
+    let previous = earlier(note, session, run, now);
+    if previous.is_empty() {
+        out.push_str("Your own status, as you wrote it:\n");
+    } else {
+        out.push_str(previous.as_str());
+    }
     let whole = full(note, now);
     if whole.len() <= STATUS_ROOM {
         out.push_str(whole.as_str());
@@ -276,6 +288,12 @@ fn lapsed(note: &Note, since: u64, now: u64) -> bool {
 /// since this session was last told, or its time has run out since.
 #[unconfined]
 pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String {
+    session_prompt(dir, session, project, 0, now)
+}
+
+#[unconfined]
+pub fn session_prompt(dir: &str, session: &str, project: &str, run: u64, now: u64) -> String {
+    let marks = mark_name(session, run);
     let Rules { mut notes, damaged, behind, .. } = match rules_now(dir) {
         Ok(rules) => rules,
         Err(why) => return trouble(dir, &why),
@@ -285,9 +303,9 @@ pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String 
     }
     // Permissions are hidden while the store is damaged, so a session that has
     // some in mind has to hear of it, and again when it is whole.
-    let warned = was_warned(dir, session);
+    let warned = was_warned(dir, marks.as_str());
     if damaged != warned {
-        return hook_start(dir, session, project, now);
+        return session_start(dir, session, project, run, now);
     }
     if damaged {
         return String::new();
@@ -295,8 +313,8 @@ pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String 
     if behind {
         return String::from(BEHIND);
     }
-    let Some(before) = seen(dir, session) else {
-        return hook_start(dir, session, project, now);
+    let Some(before) = seen(dir, marks.as_str()) else {
+        return session_start(dir, session, project, run, now);
     };
     let Ok(history) = History::read(dir, project) else { return String::from(NOT_READ); };
     let mut scopes = scopes_of(session, project);
@@ -326,7 +344,7 @@ pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String 
     let label = history.label(fresh.as_slice(), out.as_str());
     out.push_str(label.as_str());
     let shown = shown_in_news(fresh.as_slice(), gone.as_slice(), scopes.as_slice(), now, HOOK_BUDGET, Label::Changed);
-    mark(dir, session, project, now, all, shown.as_slice(), before.told.as_slice());
+    mark(dir, session, marks.as_str(), project, now, all, shown.as_slice(), before.told.as_slice());
     out
 }
 

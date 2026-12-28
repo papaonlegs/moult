@@ -21,10 +21,11 @@ mod damage;
 mod hooks;
 pub mod projects;
 mod rules;
+pub mod runs;
 
 pub use carry::{Brought, LIVE_BYTES, Source};
 pub use damage::{Replayed, Salvaged};
-pub use hooks::{Told, hook_compact, hook_prompt, hook_start, hook_tool, scopes_of, was_told, was_told_in};
+pub use hooks::{Told, hook_compact, hook_prompt, hook_start, hook_tool, scopes_of, session_prompt, session_start, was_told, was_told_in};
 pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, read_rules, rules_now, seen};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,6 +87,8 @@ pub enum Error {
     /// The store has no format number, so Moult didn't make it.
     NotRead,
     ProjectsChanged,
+    EarlierRun(u64),
+    SessionEnded,
     /// Another version of Moult made it.
     OtherFormat(u64),
     /// The record is not written as records have to be.
@@ -145,6 +148,8 @@ impl Error {
             ),
             Error::Exists => String::from("there is a store here already"),
             Error::Busy => String::from("busy: another process has had the store open for 5 seconds"),
+            Error::SessionEnded => String::from("this server's conversation ended. Restart its MCP connection"),
+            Error::EarlierRun(id) => with_number("an earlier session wrote #", *id),
             Error::ProjectsChanged => String::from("the project registry changed while you were asked"),
             Error::NotRead => String::from("the store has no format number; Moult didn't make it"),
             Error::OtherFormat(found) => with_number("the store has a format this version can't read: ", *found),
@@ -1331,6 +1336,7 @@ pub struct Notes {
     restored: Option<carry::Reserved>,
     /// A part of its log can't be read.
     damaged: bool,
+    run: u64,
 }
 
 impl Notes {
@@ -1363,7 +1369,7 @@ impl Notes {
             writer.commit(&batch).map_err(refusal)?;
         }
         let view = View::read(store.state())?;
-        let mut notes = Notes { dir: String::from(dir), store, view, restored, damaged: false };
+        let mut notes = Notes { dir: String::from(dir), store, view, restored, damaged: false, run: 0 };
         notes.republish()?;
         Ok(notes)
     }
@@ -1387,7 +1393,13 @@ impl Notes {
             None => return Err(Error::NotRead),
         }
         let view = View::read(store.state())?;
-        Ok(Notes { dir: String::from(dir), store, view, restored, damaged: false })
+        Ok(Notes { dir: String::from(dir), store, view, restored, damaged: false, run: 0 })
+    }
+
+    /// The run is fixed by the shell when it opens the store for a session.
+    pub fn in_run(mut self, run: u64) -> Notes {
+        self.run = run;
+        self
     }
 
     /// Reads what other processes have written since the last look.
@@ -1586,6 +1598,9 @@ impl Notes {
                 },
                 None => {}
             }
+            if turn.is_none() {
+                draft.body.run = if draft.channel.is_user() { 0 } else { self.run };
+            }
             let mut blanked = false;
             match clean(&draft.body) {
                 Some(body) => {
@@ -1721,6 +1736,9 @@ impl Notes {
             Act::Check => may_check(by, self.view.heads.as_slice(), id).map(|_| self.view.heads.clone()),
         };
         let heads = answer.map_err(|why| Error::Denied(why))?;
+        if act == Act::Withdraw {
+            runs::need_owner(self.dir.as_str(), writer.state(), channel, self.run, id)?;
+        }
         finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
         let mut batch = Batch::new();
         if act == Act::Restore && body_of(writer.state(), id)?.is_none() {
@@ -1877,6 +1895,9 @@ impl Notes {
         finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
         let by = asker(&self.view.names, channel, author);
         let heads = sign(by, self.view.heads.as_slice(), ids.as_slice()).map_err(|why| Error::Denied(why))?;
+        for &id in ids.iter() {
+            runs::need_owner(self.dir.as_str(), writer.state(), channel, self.run, id)?;
+        }
         let mut batch = Batch::new();
         let _ = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
         put_clock(&mut batch, writer.state(), now)?;
@@ -1910,6 +1931,7 @@ impl Notes {
         }
         let by = asker(&self.view.names, channel, author);
         let heads = purge(by, self.view.heads.as_slice(), id).map_err(|why| Error::Denied(why))?;
+        runs::need_owner(self.dir.as_str(), writer.state(), channel, self.run, id)?;
         let mut batch = Batch::new();
         let changed = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
         drop_row(&mut batch, writer.state(), BODIES, id)?;
@@ -1957,6 +1979,9 @@ impl Notes {
         let Some(body) = body else {
             return Err(Error::Denied(Why::Gone(id)));
         };
+        if !moult_core::run::owns_run(channel, self.run, body.run) {
+            return Err(Error::EarlierRun(id));
+        }
         let Some(left) = without(&body, secret) else {
             return Err(Error::NotInIt(id));
         };
@@ -2510,6 +2535,9 @@ impl Notes {
         }
         if old.author != author {
             return Err(Error::NotYoursToUse(id));
+        }
+        if !moult_core::run::owns_run(Trust::Agent, self.run, was.run) {
+            return Err(Error::EarlierRun(id));
         }
         let mut text = String::from("Used up: ");
         text.push_str(was.gist.as_str());

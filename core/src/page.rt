@@ -182,6 +182,9 @@ pub fn page_entry(entry: &Entry) -> String {
             m.number("until", body.until);
             m.flag("denies", body.denies);
             m.number("said", body.said);
+            if body.run != 0 {
+                m.number("run", body.run);
+            }
             m.text("trigger", body.trigger.as_str());
             m.numbers("replaces", &body.replaces);
             m.numbers("covers", &body.covers);
@@ -355,6 +358,7 @@ fn head_at(json: &Json) -> Option<Head> {
 fn body_at(json: &Json, text: String) -> Option<Body> {
     Some(Body {
         gist: text_at(json, "gist")?,
+        run: number_at(json, "run")?,
         text,
         source: text_at(json, "source")?,
         quote: text_at(json, "quote")?,

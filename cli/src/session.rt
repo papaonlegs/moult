@@ -1,0 +1,46 @@
+//! Pairing supplied by the harness. A process alone can be shared by several
+//! conversations, so it is useful only where its identity is known.
+
+use moult_store::runs::{self, Lease};
+
+use crate::{Stop, failed, variable};
+
+#[derive(Drop)]
+struct Pair {
+    hint: String,
+    process: String,
+}
+
+#[unconfined]
+fn pair(program: &str, payload: Option<&str>) -> Option<Pair> {
+    if program != "claude" {
+        return None;
+    }
+    let process = runs::claude_process().unwrap_or(String::new());
+    let inherited = variable("CLAUDE_CODE_SESSION_ID")?;
+    let id = payload.unwrap_or(inherited.as_str());
+    if id.is_empty() || id.len() > 128 || (id != inherited.as_str() && process.is_empty()) {
+        return None;
+    }
+    let hint = format!("claude\n{}\n{}", process, id);
+    Some(Pair { hint, process })
+}
+
+#[unconfined]
+pub fn claim(dir: &str, program: &str, input: Option<&str>, name: &str, project: &str, server: bool) -> Result<Option<Lease>, Stop> {
+    if name.is_empty() || project.is_empty() || variable("MOULT_SESSION").is_some() {
+        return Ok(None);
+    }
+    let payload = input.and_then(moult_mcp::hook_session);
+    let Some(pair) = pair(program, payload.as_deref()) else { return Ok(None); };
+    runs::claim(dir, pair.hint.as_str(), name, project, pair.process.as_str(), server, moult_store::now()).map(Some).map_err(failed)
+}
+
+#[unconfined]
+pub fn shell(dir: &str) -> Option<Lease> {
+    let pair = pair("claude", None)?;
+    if pair.process.is_empty() || variable("MOULT_SESSION").is_some() {
+        return None;
+    }
+    runs::active(dir, pair.hint.as_str())
+}

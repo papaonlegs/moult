@@ -393,6 +393,11 @@ fn write_mark(dir: &str, path: &str, text: &str) -> Result<(), Error> {
 /// the mark of its words, and a `-` if only the id was given.
 #[unconfined]
 pub fn mark_seen(dir: &str, seen: &Seen) -> Result<(), Error> {
+    mark_seen_for(dir, seen.session.as_str(), seen)
+}
+
+#[unconfined]
+pub(crate) fn mark_seen_for(dir: &str, key: &str, seen: &Seen) -> Result<(), Error> {
     let mut out = String::from(seen.session.as_str());
     out.push_str("\n");
     out.push_str(seen.project.as_str());
@@ -405,7 +410,7 @@ pub fn mark_seen(dir: &str, seen: &Seen) -> Result<(), Error> {
     for &(id, mark) in seen.named.iter() {
         out.push_str(format!("{} {:08x} -\n", id, mark).as_str());
     }
-    write_mark(dir, mark_file(dir, seen.session.as_str(), ".told").as_str(), out.as_str())
+    write_mark(dir, mark_file(dir, key, ".told").as_str(), out.as_str())
 }
 
 fn read_seen(text: &str) -> Option<Seen> {

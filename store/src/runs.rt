@@ -1,0 +1,282 @@
+//! Session name leases. The store lock serializes allocation, and only the
+//! server keeps a name's kernel lock after allocation.
+
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::time::Duration;
+
+use moult_core::{Trust, is_name, show::{age, decimal}};
+use rattle_crypto::sha256;
+use rattle_journal::{scratch_name, write_atomically};
+use rattle_store::State;
+
+use crate::{Error, archived_body, body_of, carry, private_folder, random};
+
+#[derive(Drop)]
+pub struct Lease {
+    pub name: String,
+    pub project: String,
+    pub run: u64,
+    /// The OS drops this even if the MCP process is killed.
+    lock: Option<File>,
+    watch: Option<(String, String)>,
+}
+
+#[derive(Drop)]
+struct Entry {
+    hint: String,
+    name: String,
+    project: String,
+    run: u64,
+    until: u64,
+    process: String,
+}
+
+fn joined(dir: &str, name: &str) -> String {
+    format!("{}/{}", dir, name)
+}
+
+fn tag(text: &str) -> String {
+    let mut out = String::new();
+    for &byte in sha256(text.as_bytes()).iter() {
+        out.push_str(format!("{:02x}", byte).as_str());
+    }
+    out
+}
+
+fn io_error(why: io::Error) -> Error {
+    Error::Io(why.kind())
+}
+
+#[unconfined]
+fn read(path: &str) -> Result<Option<String>, Error> {
+    match fs::read_to_string(path) {
+        Ok(value) => Ok(Some(value)),
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(why) => Err(io_error(why)),
+    }
+}
+
+#[unconfined]
+fn write(dir: &str, path: &str, text: &str) -> Result<(), Error> {
+    write_atomically(path, scratch_name(path).as_str(), dir, text.as_bytes()).map_err(io_error)
+}
+
+fn entry(text: &str) -> Option<Entry> {
+    let mut lines = text.lines();
+    Some(Entry {
+        hint: String::from(lines.next()?),
+        name: String::from(lines.next()?),
+        project: String::from(lines.next()?),
+        run: lines.next()?.parse::<u64>().ok()?,
+        until: lines.next()?.parse::<u64>().ok()?,
+        process: String::from(lines.next().unwrap_or("")),
+    })
+}
+
+#[unconfined]
+fn new_run() -> Result<u64, Error> {
+    let bytes = random()?;
+    let mut n: u64 = 0;
+    for &byte in bytes.iter().take(8) {
+        n = (n << 8) | byte as u64;
+    }
+    Ok(n.max(1))
+}
+
+fn numbered(base: &str, number: u64) -> String {
+    if number == 1 {
+        return String::from(base);
+    }
+    let suffix = format!("-{}", number);
+    let mut out = String::new();
+    let room = 120usize.saturating_sub(suffix.len());
+    for c in base.chars() {
+        if out.len().saturating_add(c.len_utf8()) > room {
+            break;
+        }
+        out.push(c);
+    }
+    out.push_str(suffix.as_str());
+    out
+}
+
+#[unconfined]
+fn try_slot(folder: &str, name: &str, hint: &str, project: &str, process: &str, server: bool, now: u64) -> Result<Option<Lease>, Error> {
+    let key = tag(name);
+    let record = joined(folder, format!("{}.slot", key).as_str());
+    let old = match read(record.as_str())? {
+        Some(text) => Some(entry(text.as_str()).ok_or(Error::NotRead)?),
+        None => None,
+    };
+    let lock = OpenOptions::new().read(true).write(true).create(true).open(joined(folder, format!("{}.lock", key).as_str()).as_str()).map_err(io_error)?;
+    match lock.try_lock() {
+        Err(fs::TryLockError::WouldBlock) => {
+            if let Some(old) = old {
+                if old.hint.as_str() == hint && !server {
+                    return Ok(Some(Lease { name: old.name, project: old.project, run: old.run, lock: None, watch: None }));
+                }
+                if old.hint.as_str() == hint {
+                    return Err(Error::Busy);
+                }
+            }
+            return Ok(None);
+        }
+        Err(fs::TryLockError::Error(why)) => return Err(io_error(why)),
+        Ok(()) => {}
+    }
+    let (run, project) = match old {
+        Some(old) if now < old.until && old.until <= now.saturating_add(120)
+            && (old.process.is_empty() || process_alive(old.process.as_str())) => {
+            if old.hint.as_str() != hint {
+                return Ok(None);
+            }
+            (old.run, old.project)
+        }
+        _ => (new_run()?, String::from(project)),
+    };
+    let until = if server { 0 } else { now.saturating_add(120) };
+    write(folder, record.as_str(), format!("{}\n{}\n{}\n{}\n{}\n{}\n", hint, name, project, run, until, process).as_str())?;
+    Ok(Some(Lease { name: String::from(name), project, run, lock: if server { Some(lock) } else { None }, watch: None }))
+}
+
+/// A hook may reserve a name before a server starts. When a server is there,
+/// its lock determines liveness. A resumed conversation tries its last slot.
+#[unconfined]
+pub fn claim(dir: &str, hint: &str, base: &str, project: &str, process: &str, server: bool, now: u64) -> Result<Lease, Error> {
+    if !is_name(base) || !is_name(project) {
+        return Err(Error::NotRead);
+    }
+    let _store = carry::hold(dir, if server { Duration::from_secs(5) } else { Duration::from_millis(10) })?;
+    let folder = joined(dir, "runs");
+    private_folder(folder.as_str())?;
+    let hint = tag(hint);
+    let watch = if process.is_empty() {
+        None
+    } else {
+        let path = joined(folder.as_str(), format!("{}.process", tag(process)).as_str());
+        match read(path.as_str())? {
+            Some(active) if active == hint => {}
+            Some(_) if server => return Err(Error::SessionEnded),
+            _ => write(folder.as_str(), path.as_str(), hint.as_str())?,
+        }
+        Some((path, hint.clone()))
+    };
+    let preferred = joined(folder.as_str(), format!("{}.last", hint).as_str());
+    if let Some(known) = read(preferred.as_str())? {
+        if is_name(known.as_str()) {
+            if let Some(mut lease) = try_slot(folder.as_str(), known.as_str(), hint.as_str(), project, process, server, now)? {
+                lease.watch = watch;
+                return Ok(lease);
+            }
+        }
+    }
+    for number in 1..=10000 {
+        let name = numbered(base, number);
+        if let Some(mut lease) = try_slot(folder.as_str(), name.as_str(), hint.as_str(), project, process, server, now)? {
+            write(folder.as_str(), preferred.as_str(), name.as_str())?;
+            lease.watch = watch;
+            return Ok(lease);
+        }
+    }
+    Err(Error::Full)
+}
+
+#[unconfined]
+pub(crate) fn need_owner(dir: &str, state: &State, channel: Trust, run: u64, id: u64) -> Result<(), Error> {
+    if channel.is_user() {
+        return Ok(());
+    }
+    let body = match body_of(state, id)? {
+        Some(body) => Some(body),
+        None => archived_body(dir, state, id)?,
+    };
+    let written = body.as_ref().map(|body| body.run).unwrap_or(0);
+    if moult_core::run::owns_run(channel, run, written) { Ok(()) } else { Err(Error::EarlierRun(id)) }
+}
+
+/// The file key for a run's hook marks. The author in the mark stays readable.
+pub fn mark_name(name: &str, run: u64) -> String {
+    if run == 0 { String::from(name) } else { format!("{}\n{}", name, run) }
+}
+
+pub fn earlier(note: &moult_core::Note, author: &str, run: u64, now: u64) -> String {
+    if run != 0 && note.author.as_str() == author && note.body.as_ref().is_some_and(|body| body.run != run) {
+        format!("#{} is from an earlier session of this name, last seen {} ago. Check before you go on.\n",
+                decimal(note.head.id), age(now, note.checked.max(note.head.recorded)))
+    } else {
+        String::new()
+    }
+}
+
+impl Lease {
+    /// The same Claude process can start another conversation on /clear. A
+    /// server still connected under the earlier identity must stop writing.
+    #[unconfined]
+    pub fn valid(&self) -> bool {
+        self.watch.as_ref().is_none_or(|(path, expected)| read(path.as_str()).is_ok_and(|there| there.as_ref() == Some(expected)))
+    }
+}
+
+#[unconfined]
+fn proc_fields(pid: u64) -> Option<(u64, u64)> {
+    let stat = fs::read_to_string(format!("/proc/{}/stat", pid).as_str()).ok()?;
+    let (_, rest) = stat.rsplit_once(") ")?;
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    Some((fields.get(1)?.parse::<u64>().ok()?, fields.get(19)?.parse::<u64>().ok()?))
+}
+
+/// Only a verified Claude executable is used as a shared process. Ancestors
+/// with a generic executable name can host multiple conversations.
+#[unconfined]
+pub fn claude_process() -> Option<String> {
+    let mut pid = std::process::id() as u64;
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    for _ in 0..16 {
+        let (parent, start) = proc_fields(pid)?;
+        if parent == 0 || parent == pid {
+            break;
+        }
+        let exe = fs::read_link(format!("/proc/{}/exe", pid).as_str());
+        if exe.is_ok_and(|path| path.file_name().and_then(|name| name.to_str()) == Some("claude")) {
+            return Some(format!("{}:{}:{}", pid, start, boot.trim()));
+        }
+        pid = parent;
+    }
+    None
+}
+
+#[unconfined]
+fn process_alive(stamp: &str) -> bool {
+    let Some((pid, rest)) = stamp.split_once(':') else { return false; };
+    let Some((start, boot)) = rest.split_once(':') else { return false; };
+    let (Ok(pid), Ok(start)) = (pid.parse::<u64>(), start.parse::<u64>()) else { return false; };
+    fs::read_to_string("/proc/sys/kernel/random/boot_id").is_ok_and(|id| id.trim() == boot)
+        && proc_fields(pid).is_some_and(|(_, found)| found == start)
+}
+
+#[unconfined]
+pub fn active(dir: &str, hint: &str) -> Option<Lease> {
+    let folder = joined(dir, "runs");
+    let hint = tag(hint);
+    let name = read(joined(folder.as_str(), format!("{}.last", hint).as_str()).as_str()).ok()??;
+    let key = tag(name.as_str());
+    let path = joined(folder.as_str(), format!("{}.slot", key).as_str());
+    let lock = File::open(joined(folder.as_str(), format!("{}.lock", key).as_str()).as_str()).ok()?;
+    match lock.try_lock() {
+        Err(fs::TryLockError::WouldBlock) => {
+            let old = entry(read(path.as_str()).ok()??.as_str())?;
+            if old.hint != hint {
+                return None;
+            }
+            let watch = if old.process.is_empty() {
+                None
+            } else {
+                Some((joined(folder.as_str(), format!("{}.process", tag(old.process.as_str())).as_str()), hint))
+            };
+            let lease = Lease { name: old.name, project: old.project, run: old.run, lock: None, watch };
+            if lease.valid() { Some(lease) } else { None }
+        }
+        _ => None,
+    }
+}

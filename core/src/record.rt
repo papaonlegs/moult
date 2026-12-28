@@ -78,6 +78,8 @@ pub const SAID_UNKNOWN: u64 = 1;
 pub struct Body {
     /// One line for lists of results.
     pub gist: String,
+    /// The run that wrote the note, or zero for a legacy writer.
+    pub run: u64,
     pub text: String,
     /// Where it comes from: a file and its lines, a page, a command. May be empty.
     pub source: String,
@@ -105,6 +107,7 @@ impl Body {
     pub fn new(text: &str) -> Body {
         Body {
             gist: gist_of(text),
+            run: 0,
             text: String::from(text),
             source: String::new(),
             quote: String::new(),

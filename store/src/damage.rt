@@ -298,7 +298,7 @@ impl Notes {
         if damaged {
             rules::note_damage(dir, true);
         }
-        Ok(Notes { dir: String::from(dir), store, view, restored, damaged })
+        Ok(Notes { dir: String::from(dir), store, view, restored, damaged, run: 0 })
     }
 
     /// Whether a part of the store can't be read.
