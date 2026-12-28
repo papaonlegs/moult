@@ -31,8 +31,14 @@ has 'yes please'
 out feedback feature -- $'-Ä &title=forged# +\n😺'
 has 'template=feature.yml'
 has 'goal=-%C3%84%20%26title%3Dforged%23%20%2B%0A%F0%9F%98%BA'
-lacks '&title=forged'
+has '&title=forged'
+case "$(link)" in *'&title=forged'*) fail 'text forged a query field' ;; esac
 [ "$(tail -1 "$work/out")" = "$agent" ] || fail 'missing agent handoff'
+if [ "$(uname -s)" = Linux ] && command -v script >/dev/null 2>&1; then
+    FEEDBACK_TEST_PROGRAM="$moult" script -qec '"$FEEDBACK_TEST_PROGRAM" feedback "A terminal draft"' /dev/null >"$work/out" 2>&1 </dev/null
+    has "$base"
+    lacks "$agent"
+fi
 version=$("$moult" --version)
 out feedback bug 'A made-up bug'
 has 'template=bug.yml'
