@@ -133,6 +133,10 @@ and in the project's `.mcp.json`:
     "env": { "MOULT_SESSION": "quiet-heron", "MOULT_PROJECT": "mill" } } } }
 ```
 
+If Moult's hook is the only one in its list, `--undo`, or a `setup` after the program
+moved, takes the list out with any comment of yours in it. A hook that you had
+commented out there goes too; the preview shows it.
+
 `moult setup` writes its own entry anew each time, so what you add to that entry
 goes with the next `setup`, which shows it before. Set such variables for the program
 itself.
