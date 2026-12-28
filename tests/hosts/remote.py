@@ -101,8 +101,14 @@ def main(moult):
             limited = session.tool("moult_remember", kind="log", text="The limit is reached.", error=True)
             assert "60 writes" in limited, limited
             assert "used" in run(moult, "remote", "list")
+            # Left by a program that was stopped while it wrote; one is the user's.
+            (ssh / "moult-credentials.moult-new").write_bytes(b"moult cred")
+            (ssh / "authorized_keys.moult-new").write_bytes(b"half")
+            (ssh / "authorized_keys.new").write_bytes(b"the user's own")
             confirm(moult, "remote", "revoke", "client-one")
             assert auth.read_bytes() == other
+            assert (ssh / "authorized_keys.new").read_bytes() == b"the user's own"
+            assert not list(ssh.glob("*.moult-new"))
             session.process.stdin.write(json.dumps(dict(
                 jsonrpc="2.0", id=982, method="tools/call",
                 params=dict(name="moult_search", arguments=dict(query="candle")),
