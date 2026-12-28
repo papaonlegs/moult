@@ -117,7 +117,8 @@ impl Moult {
     fn current(&mut self) -> Result<Notes, String> {
         let mut opened = match self.notes.take() {
             Some(mut notes) => match notes.refresh() {
-                Ok(()) => Ok(notes),
+                // Over HTTP it may have been another credential's until now.
+                Ok(()) => Ok(notes.in_run(self.run())),
                 Err(Error::Busy) => Err(busy(self.dir.as_str())),
                 // Such as a store put back from a backup. Read what is there now.
                 Err(_) => Notes::open(self.dir.as_str()).map(|notes| notes.in_run(self.run())).map_err(|why| why.message()),
@@ -894,13 +895,18 @@ pub struct Exchange<'a> {
     pub body: &'a [u8],
 }
 
-/// One request over HTTP. Nothing of it is kept for the next one.
+/// One request over HTTP. Only the open store is kept for the next one, in `kept`:
+/// that one catches up first, and gives it its own name and run. After an error
+/// nothing is left there, and the store is read anew.
 #[unconfined]
-pub fn answer_http(dir: &str, author: String, project: Option<String>, grant: Grant, run: u64, asked: &Exchange<'_>) -> Option<HttpResponse> {
+pub fn answer_http(dir: &str, author: String, project: Option<String>, grant: Grant, run: u64, asked: &Exchange<'_>, kept: &mut Option<Notes>) -> Option<HttpResponse> {
     let server = server()?;
     let mut moult = Moult::new(dir, Some(author), project);
     moult.remote = Some(grant);
     moult.remote_run = run;
-    Some(handle_http(&server, &mut Session::stateless(), &mut moult, &CallContext::empty(),
-                     asked.method, asked.content_type, asked.accept, asked.version, asked.body))
+    moult.notes = kept.take();
+    let made = handle_http(&server, &mut Session::stateless(), &mut moult, &CallContext::empty(),
+                     asked.method, asked.content_type, asked.accept, asked.version, asked.body);
+    *kept = moult.notes.take();
+    Some(made)
 }

@@ -403,6 +403,45 @@ def replaced_meanwhile(it, key, listed):
     passed("a list of credentials that is replaced just now refuses nobody, and one that others can read is still refused")
 
 
+def in_turn(moult, it, one, two, room):
+    """The server keeps its store open between requests. Nothing of the last caller or of
+    the store as it was may reach the next one."""
+    def number(text):
+        return int(re.search(r"#(\d+)", text)[1])
+
+    def found(key, words):
+        wrong, text = it.tool(key, "moult_search", dict(query=words))
+        assert wrong is False, text
+        return text
+    copy = room / "copy"
+    run(moult, "backup", str(copy))
+    hers = number(it.tool(one, "moult_remember", dict(kind="fact", key="reel/colour", text="The reel is ochre."))[1])
+    his = number(it.tool(two, "moult_remember", dict(kind="fact", text="The bobbin is teal."))[1])
+    assert "author: turner-0" in run(moult, "get", str(hers)) and "author: turner-1" in run(moult, "get", str(his))
+    # Each right after the other: neither passes for the writer of the other's note.
+    for key, note in ((two, hers), (one, his)):
+        for name, arguments in (("moult_update", dict(id=note, action="withdraw")),
+                                ("moult_remember", dict(kind="fact", text="It is grey.", replaces=[note]))):
+            wrong, text = it.tool(key, name, arguments)
+            assert wrong is True, (name, note, text)
+    assert "ochre" in found(two, "reel ochre") and "teal" in found(one, "bobbin teal")
+    assert it.tool(one, "moult_update", dict(id=hers, action="withdraw"))[0] is False
+    passed("callers who take turns keep their own names and can't touch each other's notes")
+    # What others write, replace and destroy between two requests counts at once.
+    local = number(run(moult, "remember", "--kind", "fact", "The heddle is of walnut."))
+    assert "walnut" in found(one, "heddle walnut")
+    confirm(moult, "purge", str(local))
+    assert "walnut" not in found(one, "heddle walnut") and "walnut" not in it.tool(two, "moult_get", dict(ids=[local]))[1]
+    confirm(moult, "rule", "Never oil the heddle.")
+    assert "Never oil the heddle." in it.tool(two, "moult_context", dict(task="heddle"))[1]
+    passed("what others write or purge between two requests counts at the next one")
+    confirm(moult, "restore", str(copy))
+    assert "ochre" not in found(one, "reel ochre")
+    wrong, text = it.tool(two, "moult_remember", dict(kind="fact", text="The treadle squeaks."))
+    assert wrong is False and "treadle" in run(moult, "get", str(number(text))) and "treadle" in found(one, "treadle squeaks"), text
+    passed("a backup that is put in the store's place counts at the next request")
+
+
 def limits(it, key):
     said = [it.tool(key, "moult_remember", dict(kind="log", text=f"Shuttle {n}."))for n in range(62)]
     assert [wrong for wrong, _ in said].count(True) >= 2 and "60 writes" in said[-1][1], said[-1]
@@ -476,6 +515,7 @@ def main(moult):
             hooks(moult, it, mill, room)
             many(moult, it, others)
             replaced_meanwhile(it, mill, kept / "moult-credentials")
+            in_turn(moult, it, add(moult, "turner-0"), add(moult, "turner-1"), room)
             fresh = add(moult, "last-agent")
             cut_off(moult, it, fresh)
             limits(it, add(moult, "busy-agent"))

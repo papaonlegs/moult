@@ -2,8 +2,8 @@
 //! Off until somebody starts it, and only for those who show a credential.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use exo_http_rt::policy::{AllowedHost, bearer, hosts_served, refused_host_or_origin};
 use exo_http_rt::{Admission, Config, Handler, Head, Limits, NoStream, Notice, Request, Response, Server};
@@ -22,6 +22,17 @@ use crate::terminal::{Consent, ask};
 use crate::{Stop, complain, failed, folder, on_a_mac, say, usage};
 
 const PORT: u16 = 7717;
+
+/// An open store is read anew after so many seconds. So a purged text doesn't stay in
+/// memory for long, and notes that waited for a repair are taken in.
+const KEEP: u64 = 300;
+
+/// The store as the last request for the tools left it, and when it was read.
+#[derive(Drop)]
+struct Kept {
+    notes: Option<Notes>,
+    since: Instant,
+}
 
 /// What a request wants, once its credential is known.
 #[derive(Drop)]
@@ -43,6 +54,9 @@ struct Door {
     /// Whether callers from everywhere may try.
     outside: bool,
     hosts: Vec<AllowedHost>,
+    /// One for all: requests for the tools take turns. The hooks don't use it, so
+    /// the user's rules wait for nobody.
+    kept: Mutex<Kept>,
 }
 
 #[total]
@@ -94,7 +108,14 @@ impl Door {
                     version: request.head.header("mcp-protocol-version"),
                     body: request.body.as_slice(),
                 };
-                let made = moult_mcp::answer_http(store, ticket.who.author.clone(), project, grant, run, &asked).ok_or(String::from("no tools"))?;
+                let mut kept = self.kept.lock();
+                if kept.notes.is_none() || kept.since.elapsed().as_secs() >= KEEP {
+                    kept.notes = None;
+                    kept.since = Instant::now();
+                }
+                let made = moult_mcp::answer_http(store, ticket.who.author.clone(), project, grant, run, &asked, &mut kept.notes);
+                drop(kept);
+                let made = made.ok_or(String::from("no tools"))?;
                 let mut out: Response<NoStream> = Response::new(made.status).header("cache-control", "no-store");
                 if let Some(kind) = made.content_type {
                     out = out.header("content-type", kind);
@@ -245,6 +266,6 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
         else if place(local.ip()) == Place::Here { "this host only" } else { "this host and the tailnet" };
     let hosts = hosts_served(local.ip(), extra.as_slice());
     say(format!("Moult listens on {}, for {}, {} credential{}.\n", local, reach, count, if count == 1 { "" } else { "s" }).as_str());
-    server.serve(limits(), Arc::new(Door { store, own: at.ip(), outside, hosts }));
+    server.serve(limits(), Arc::new(Door { store, own: at.ip(), outside, hosts, kept: Mutex::new(Kept { notes: None, since: Instant::now() }) }));
     Ok(())
 }
