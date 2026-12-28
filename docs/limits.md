@@ -45,6 +45,13 @@ What Moult doesn't do, and what is known to be wrong with it.
 - Search is by words. It doesn't know that "car" and "vehicle" are alike. Whoever
   stores a note can give other words to find it by (`--also`, the tool's `also`); a
   search can't, so try it again with another word.
+- In a large store, a question that shares only names with its note finds it less
+  often. With made-up notes, the right one was among the first ten for 87 of 120
+  such questions at 5,000 notes, and for 114 at 300. Asked in the note's words, or
+  with some of them, it was there for 116 or more of 120 at every size up to 5,000.
+  Many logs that repeat the words of a question make it worse: with those, a
+  question in other words mostly failed from 1,000 notes on. Other ways to rank
+  were tried and didn't clearly help.
 - Each command and each session's server reads the whole store at its start;
   hooks don't, unless their file is behind it. A server makes an index at its first search and keeps it in
   memory. With 4 MB of text that is 47 MB and about a second on a small server;
