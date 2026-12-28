@@ -51,6 +51,18 @@ fn key(args: &Args) -> Option<String> {
     if is_shown(text) { Some(String::from(text)) } else { None }
 }
 
+#[unconfined]
+fn look_up(name: String, done: Arc<AtomicBool>) -> Vec<SocketAddr> {
+    let mut out: Vec<SocketAddr> = Vec::new();
+    if let Ok(found) = name.as_str().to_socket_addrs() {
+        for at in found {
+            out.push(at);
+        }
+    }
+    done.store(true, Ordering::SeqCst);
+    out
+}
+
 /// Looks a name up in a thread of its own, because nothing else can end the wait
 /// for a name server that doesn't answer. The thread ends with the program.
 #[unconfined]
@@ -61,14 +73,7 @@ fn addresses(server: &str, left: &dyn Fn() -> Option<Duration>) -> Option<Vec<So
     let name = String::from(server);
     let done = Arc::new(AtomicBool::new(false));
     let seen = done.clone();
-    let lookup = std::thread::Builder::new().spawn(move || {
-        let found: Vec<SocketAddr> = match name.as_str().to_socket_addrs() {
-            Ok(found) => found.collect(),
-            Err(_) => Vec::new(),
-        };
-        done.store(true, Ordering::SeqCst);
-        found
-    }).ok()?;
+    let lookup = std::thread::Builder::new().spawn(move || look_up(name, done)).ok()?;
     while !seen.load(Ordering::SeqCst) {
         left()?;
         std::thread::try_sleep(Duration::from_millis(5)).ok()?;
