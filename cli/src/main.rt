@@ -9,7 +9,7 @@ mod selftest;
 mod setup;
 mod terminal;
 
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, Read, Write};
 
 use args::{Args, number};
 use moult_mcp::VERSION;
@@ -21,7 +21,7 @@ use moult_store::{
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, project_name, session_name, under, usual_store};
 use sample::Dice;
-use terminal::{Consent, ask};
+use terminal::{Consent, ask, is_typed};
 
 /// Why a command stopped.
 #[derive(Drop)]
@@ -518,7 +518,7 @@ fn put_away(given: Vec<String>) -> Result<(), Stop> {
 #[unconfined]
 fn piece_typed() -> Result<String, Stop> {
     let mut out = String::new();
-    let read = if io::stdin().is_terminal() {
+    let read = if is_typed() {
         complain("type or paste the piece that has to go, then Enter:");
         io::stdin().read_line(&mut out)
     } else {

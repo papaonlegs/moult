@@ -5,6 +5,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
+use std::os::unix::fs::MetadataExt;
 
 use moult_core::show::{decimal, safe};
 
@@ -31,6 +32,47 @@ fn code() -> Option<String> {
     Some(decimal(1000 + n % 9000))
 }
 
+/// Whether this open file, 0 or 1, is one of the terminals in /dev: the very same
+/// device. On a Mac Rattle's library asks the system in the way of Linux and
+/// gets no answer, so `is_terminal` says no there to every terminal.
+#[unconfined]
+fn is_a_ttys(open: &str) -> bool {
+    let Ok(device) = std::fs::metadata(open).map(|about| about.rdev()) else {
+        return false;
+    };
+    let Ok(all) = std::fs::read_dir("/dev") else {
+        return false;
+    };
+    for entry in all {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let Some(name) = entry.file_name().to_str().map(|name| String::from(name)) else {
+            continue;
+        };
+        if name.starts_with("ttys") {
+            let mut path = String::from("/dev/");
+            path.push_str(name.as_str());
+            if device != 0 && std::fs::metadata(path.as_str()).is_ok_and(|about| about.rdev() == device) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether standard input is a terminal.
+#[unconfined]
+pub fn is_typed() -> bool {
+    io::stdin().is_terminal() || is_a_ttys("/dev/fd/0")
+}
+
+/// Whether somebody can read what is printed and type an answer.
+#[unconfined]
+fn is_somebody_there() -> bool {
+    is_typed() && (io::stdout().is_terminal() || is_a_ttys("/dev/fd/1"))
+}
+
 /// One line, without its end. At most 64 bytes.
 #[unconfined]
 fn typed(terminal: &mut File) -> String {
@@ -52,7 +94,7 @@ fn typed(terminal: &mut File) -> String {
 /// Shows what is about to be stored and asks for a code to be typed.
 #[unconfined]
 pub fn ask(question: &str, text: &str) -> Consent {
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+    if !is_somebody_there() {
         return Consent::NobodyThere;
     }
     let Ok(mut terminal) = OpenOptions::new().read(true).write(true).open("/dev/tty") else {

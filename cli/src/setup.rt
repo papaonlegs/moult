@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Want, any, applied, count, difference, left, plan, strays, taken_out, title};
+use moult_setup::who::under;
 use moult_store::Notes;
 
 use crate::terminal::{Consent, ask};
@@ -117,10 +118,32 @@ fn homes() -> Result<Homes, Stop> {
     })
 }
 
+/// Where this program is, by the name it was called by: a path, or the first
+/// such file on the PATH. For a Mac, where Rattle's library can't say.
+#[unconfined]
+fn as_called() -> Option<String> {
+    let name = std::env::try_args().ok()?.next()?;
+    if name.starts_with("/") {
+        return Some(name);
+    }
+    if name.contains("/") {
+        let here = std::env::current_dir().ok()?;
+        return std::fs::canonicalize(under(here.to_str()?, name.as_str()).as_str()).ok().and_then(|path| path.to_str().map(|path| String::from(path)));
+    }
+    let path = variable("PATH")?;
+    for folder in path.split(':') {
+        let file = under(folder, name.as_str());
+        if folder.starts_with("/") && std::fs::metadata(file.as_str()).is_ok_and(|about| about.is_file() && about.permissions().mode() & 0o111 != 0) {
+            return Some(file);
+        }
+    }
+    None
+}
+
 /// How to call this very program. A store that isn't the usual one is named.
 #[unconfined]
 fn call(dir: Option<&str>) -> Result<Call, Stop> {
-    let program = std::env::current_exe().ok().and_then(|path| path.to_str().map(|path| String::from(path)));
+    let program = std::env::current_exe().ok().and_then(|path| path.to_str().map(|path| String::from(path))).or(as_called());
     let store = match dir {
         Some(dir) => Some(String::from(dir)),
         None => variable("MOULT_DIR"),

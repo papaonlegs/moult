@@ -105,7 +105,7 @@ check "and nothing found is said too" says "no note matches" "$moult" search zep
 check "the name alone gives the first steps" bash -c "'$moult' | grep -q 'moult help lists all commands'"
 check "help names every command that there is" bash -c "for c in \$('$moult' completions bash | sed -n 's/.*-le 1 \]; then words=\"\(.*\)\"/\1/p'); do '$moult' help \$c | grep -q \"^moult\" || exit 1; done"
 check "and every option in it is one that the command takes" bash -c "export MOULT_DIR='$dir/none'; '$moult' completions bash | sed -n 's/^ *\([a-z]*\)) words=\"\(.*\)\" ;;/\1 \2/p' | while read -r c rest; do case \$c in setup|completions|selftest) continue ;; esac; for o in \$rest; do case \$o in --help) ;; --*) '$moult' \$c \$o 2>&1 </dev/null | grep -q 'no such option' && exit 1 ;; esac; done; done; true"
-check "bash takes its completions" bash -c "source <('$moult' completions bash); COMP_WORDS=(moult rem); COMP_CWORD=1; _moult; [ \"\${COMPREPLY[*]}\" = remember ]"
+check "bash takes its completions" bash -c "eval \"\$('$moult' completions bash)\"; COMP_WORDS=(moult rem); COMP_CWORD=1; _moult; [ \"\${COMPREPLY[*]}\" = remember ]"
 check "a command that isn't there gets a hint" says "moult remember --kind KIND --replaces ID TEXT" "$moult" update 1 "New."
 check "or the nearest" says "did you mean search?" "$moult" serach
 check "--version gives one" bash -c "'$moult' --version | grep -Eq '^moult [0-9]+[.][0-9]+[.][0-9]+$'"
