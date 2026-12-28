@@ -85,4 +85,15 @@ check "and the notes stay" "$moult" status
 echo '{broken' >"$HOME/.cursor/mcp.json"
 check "settings that can't be read are left alone" not "$moult" setup cursor --yes </dev/null
 check "with their text as it was" grep -qx '{broken' "$HOME/.cursor/mcp.json"
+# A plugin or a bundle starts the server before anybody made a store.
+hello='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}'
+fresh() { mkdir -p "$dir/$1"; echo "$hello" | env -u MOULT_DIR -u XDG_DATA_HOME HOME="$dir/$1" "${@:2}" >/dev/null 2>&1; }
+fresh new "$moult" mcp --as desktop
+check "a server makes the usual store if there is none" "$moult" check --dir "$dir/new/.local/share/moult/store"
+fresh new "$moult" mcp --as desktop
+check "and leaves it alone the next time" "$moult" check --dir "$dir/new/.local/share/moult/store"
+fresh bare "$moult" mcp
+fresh named "$moult" mcp --as desktop --dir "$dir/named/gone"
+fresh told env MOULT_DIR="$dir/told/gone" "$moult" mcp --as desktop
+check "but makes none that was named, or without a program's name" bash -c "[ -z \"\$(ls -A '$dir/bare' '$dir/named' '$dir/told' | grep -v ':$' | grep .)\" ]"
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi

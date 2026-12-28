@@ -1291,7 +1291,16 @@ fn backup(given: Vec<String>) -> Result<(), Stop> {
 fn mcp(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir", "--as"]).map_err(Stop::Usage)?;
     let (session, project) = who_is(&args);
-    if moult_mcp::serve(folder(&args)?.as_str(), session, project) {
+    let dir = folder(&args)?;
+    // Whoever installs this as a plugin or a bundle was never asked for a store.
+    // Only in the usual place, and only where nothing is: a store that somebody
+    // named and that isn't there has to be missed.
+    let usual = args.option("--as").is_some() && args.option("--dir").is_none() && variable("MOULT_DIR").is_none();
+    if usual && !std::fs::exists(dir.as_str()).unwrap_or(true) && Notes::create(dir.as_str()).is_ok() {
+        complain("a new, empty store for your notes was made in");
+        complain(dir.as_str());
+    }
+    if moult_mcp::serve(dir.as_str(), session, project) {
         Ok(())
     } else {
         Err(Stop::Failed(String::from("the other end stopped listening")))

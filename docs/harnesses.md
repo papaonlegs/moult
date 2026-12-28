@@ -100,6 +100,14 @@ A program that can run a command when a session starts can run `moult hook start
 what changed since, and usually nothing. Give both the same name, and the server
 too.
 
+## As a plugin
+
+Claude Code, Codex and Copilot's terminal can also take Moult as a plugin from this
+repository. The program has to be on your PATH. The folders are in
+`packaging/plugins/`, each with its two lines. Use a plugin or `moult setup`, not
+both, or both speak. If there is no store yet, the server makes one in the usual
+place.
+
 ## By hand
 
 Without `--as`, a hook and the server take the session's name and the project from
