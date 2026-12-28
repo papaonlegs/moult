@@ -171,7 +171,6 @@ impl Handler for Door {
     }
 }
 
-#[total]
 fn listen_at(text: &str) -> Option<SocketAddr> {
     if let Ok(whole) = text.parse::<SocketAddr>() {
         return Some(whole);
