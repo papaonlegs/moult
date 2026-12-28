@@ -21,8 +21,7 @@ class Moult < Formula
 
   def install
     bin.install "moult"
-    generate_completions_from_executable(bin/"moult", "completions",
-                                         shells: [:bash, :zsh], shell_parameter_format: :arg)
+    generate_completions_from_executable(bin/"moult", "completions")
   end
 
   def caveats
