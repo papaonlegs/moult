@@ -243,7 +243,7 @@ fn draft(args: &Args, kind: Kind, author: &str, body: Body) -> Result<Draft, Sto
             Some(_) => None,
             None => match active {
                 Some(lease) => Some(lease.project.clone()),
-                None => project::choose(dir.as_str(), true, project::FOR_A_COMMAND)?.scope,
+                None => project::choose(dir.as_str(), true, project::for_a_command())?.scope,
             },
         }.ok_or(usage("there is no project for this note"))?;
         format!("project:{}", project)
@@ -1058,7 +1058,7 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     // Whatever goes wrong with names, the rules are given: a session that hears
     // only of a fault would go on as if there were none.
     let mut unsure = false;
-    let (session, choice) = who_is(&args, dir.as_str(), project::FOR_A_HOOK).unwrap_or_else(|_| {
+    let (session, choice) = who_is(&args, dir.as_str(), project::for_a_hook()).unwrap_or_else(|_| {
         unsure = true;
         plainly(program)
     });
@@ -1519,7 +1519,7 @@ fn mcp(given: Vec<String>) -> Result<(), Stop> {
         complain("a new, empty store for your notes was made in");
         complain(dir.as_str());
     }
-    let (mut session, project) = who_is(&args, dir.as_str(), project::FOR_A_COMMAND)?;
+    let (mut session, project) = who_is(&args, dir.as_str(), project::for_a_command())?;
     let mut scope = project.scope;
     let lease = session::claim(dir.as_str(), args.option("--as").unwrap_or(""), None,
                                session.as_deref().unwrap_or(""), scope.as_deref().unwrap_or(""), true)?;

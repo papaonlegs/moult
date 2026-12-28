@@ -13,8 +13,13 @@ use crate::terminal::{Consent, ask};
 
 /// So long a new project may wait to be written down: a session waits for its
 /// hook, and the next one can do it as well.
-pub const FOR_A_HOOK: Duration = Duration::from_millis(500);
-pub const FOR_A_COMMAND: Duration = Duration::from_secs(5);
+pub fn for_a_hook() -> Duration {
+    Duration::from_millis(500)
+}
+
+pub fn for_a_command() -> Duration {
+    Duration::from_secs(5)
+}
 
 const CONFIG_LIMIT: u64 = 256 * 1024;
 
