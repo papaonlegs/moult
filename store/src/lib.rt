@@ -111,8 +111,8 @@ pub enum Error {
     ProjectsChanged,
     /// Whether this note is of two projects can't be told.
     ProjectsUnread(u64),
-    /// The id of a note from before these two projects were told apart.
-    SharedPast(u64, String, String),
+    /// The id of a note from before two projects were told apart.
+    SharedPast(u64),
     EarlierRun(u64),
     RetryDenied(Why, retry::Previous),
     /// Another version of Moult made it.
@@ -177,7 +177,7 @@ impl Error {
             Error::RetryDenied(why, earlier) => format!("{} {}", denial(*why), earlier.say()),
             Error::EarlierRun(id) => with_number("an earlier session wrote #", *id),
             Error::ProjectsUnread(id) => format!("the list of projects can't be read, so it can't be told whether #{} holds in two of them, and nothing took its place. `moult doctor` says more", id),
-            Error::SharedPast(id, one, other) => format!("#{} is from before {} and {} were told apart, and holds in both, so a note for only one of them can't take its place. Either replace it in the project {}; {} then keeps the old one. Or withdraw it, which holds for both, and store a new note for each", id, one, other, one, other),
+            Error::SharedPast(id) => format!("#{} is from before two projects of one name were told apart, and holds in both, so nothing outside its own project can take its place. Either replace it there, with the scope it has; the other project then keeps the old one. Or withdraw it, which holds for both, and store a new note for each", id),
             Error::ProjectsChanged => String::from("the project registry changed while you were asked"),
             Error::NotRead => String::from("the store has no format number; Moult didn't make it"),
             Error::OtherFormat(found) => with_number("the store has a format this version can't read: ", *found),
@@ -1729,8 +1729,8 @@ impl Notes {
                         if projects.is_none() {
                             projects = Some(projects::Registry::read(self.dir.as_str()).map_err(|_| Error::ProjectsUnread(old))?);
                         }
-                        if let Some((one, other)) = projects.as_ref().and_then(|list| list.would_part(past, old, draft.scope.as_str())) {
-                            return Err(Error::SharedPast(old, one, other));
+                        if projects.as_ref().is_some_and(|list| list.would_part(past, old, draft.scope.as_str())) {
+                            return Err(Error::SharedPast(old));
                         }
                     }
                     match asked {
