@@ -45,8 +45,8 @@ installer and the formula link.
    - Copy the generated `install.sh` to the root of the branch, keep it executable,
      commit and push it. When both checks are green again, merge with a merge
      commit, so that the tag stays in the history of `main`.
-   - Make the release the latest one: `gh release edit "v$V" --prerelease=false
-     --latest`. Test the public install command on each target.
+   - From the tag on, a fault means a new version. The tag never moves, and the
+     pre-release never becomes the latest.
 
 4. **Homebrew tap, as `papaonlegs`.** Create `papaonlegs/homebrew-tap` if
    needed. In that checkout copy `$out/moult.rb` to `Formula/moult.rb`. With
@@ -54,8 +54,11 @@ installer and the formula link.
    `brew audit --strict papaonlegs/tap/moult`,
    `brew style Formula/moult.rb`, `brew install papaonlegs/tap/moult`, and
    `brew test papaonlegs/tap/moult`. Commit and push the formula after the
-   checks pass. Then run the workflow Released Moult by hand: it installs from both
-   places.
+   checks pass.
+
+   Then make the release the latest one: `gh release edit "v$V" --prerelease=false
+   --latest`. Test the public install command and `brew` on each target, and run the
+   workflow Released Moult by hand.
 
 5. **MCP Registry, as `papaonlegs`.** Once the bundle URL is public, run
    `mcp-publisher login github` and `mcp-publisher publish "$out/server.json"`.
