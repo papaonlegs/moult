@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "moult": {
+      "command": "moult",
+      "args": [
+        "mcp",
+        "--as",
+        "copilot"
+      ],
+      "type": "local",
+      "tools": [
+        "*"
+      ]
+    }
+  }
+}
