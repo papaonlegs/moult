@@ -67,7 +67,7 @@
     <p>Version 0.3.1 has ready-made programs for 64-bit Linux (x86-64, processors since about 2013) and, as an <strong>experiment</strong>, for Macs with Apple silicon (macOS 15 or later).</p>
     <div class="code" data-copy><span>Install it with one line</span><pre tabindex="0"><code>curl -fsSL https://raw.githubusercontent.com/papaonlegs/moult/main/install.sh \
   | sh</code></pre></div>
-    <div class="code" data-copy><span>Or with Homebrew, tried on Linux but not yet on a Mac</span><pre tabindex="0"><code>brew install papaonlegs/tap/moult</code></pre></div>
+    <div class="code" data-copy><span>Or with Homebrew, on Linux or an Apple silicon Mac</span><pre tabindex="0"><code>brew install papaonlegs/tap/moult</code></pre></div>
     <p>The install script checks the download against a checksum before it unpacks anything. It puts one file in <code>~/.local/bin</code> and doesn't need <code>sudo</code>. You can <a href="https://github.com/papaonlegs/moult/blob/main/install.sh">read it first</a>.</p>
     <p>Then connect your agent and try it:</p>
     <div class="code" data-copy><pre tabindex="0"><code>moult setup claude                    # or codex, cursor, gemini ...
