@@ -407,7 +407,8 @@ def in_turn(moult, it, one, two, room):
     """The server keeps its store open between requests. Nothing of the last caller or of
     the store as it was may reach the next one."""
     def number(text):
-        return int(re.search(r"#(\d+)", text)[1])
+        # News about other notes may stand before it.
+        return int(re.search(r"Remembered as #(\d+)|^#(\d+)$", text, re.M)[0].split("#")[1])
 
     def found(key, words):
         wrong, text = it.tool(key, "moult_search", dict(query=words))
@@ -423,10 +424,18 @@ def in_turn(moult, it, one, two, room):
         for name, arguments in (("moult_update", dict(id=note, action="withdraw")),
                                 ("moult_remember", dict(kind="fact", text="It is grey.", replaces=[note]))):
             wrong, text = it.tool(key, name, arguments)
-            assert wrong is True, (name, note, text)
+            assert wrong is True and f"#{note}: this record is another session's" in text, (name, note, text)
     assert "ochre" in found(two, "reel ochre") and "teal" in found(one, "bobbin teal")
     assert it.tool(one, "moult_update", dict(id=hers, action="withdraw"))[0] is False
     passed("callers who take turns keep their own names and can't touch each other's notes")
+    # The name alone isn't enough: a new credential of an old name is somebody else.
+    old = number(it.tool(two, "moult_remember", dict(kind="fact", text="The spool is violet."))[1])
+    confirm(moult, "remote", "revoke", "turner-1")
+    two = add(moult, "turner-1")
+    assert it.tool(two, "moult_update", dict(id=old, action="withdraw")) == (True, f"an earlier session wrote #{old}")
+    new = number(it.tool(two, "moult_remember", dict(kind="fact", text="The spool is indigo."))[1])
+    assert "ochre" not in found(one, "spool indigo") and it.tool(two, "moult_update", dict(id=new, action="withdraw"))[0] is False
+    passed("a new credential of an old name can't withdraw what the old one wrote")
     # What others write, replace and destroy between two requests counts at once.
     local = number(run(moult, "remember", "--kind", "fact", "The heddle is of walnut."))
     assert "walnut" in found(one, "heddle walnut")
