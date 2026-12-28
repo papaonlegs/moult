@@ -34,8 +34,9 @@ What Moult doesn't do, and what is known to be wrong with it.
   project then count as one author, and share one status. Give one of them a name
   of its own with `MOULT_SESSION`.
 - One machine, one Unix account, a local disk with working file locks.
-- Search is by words. It doesn't know that "car" and "vehicle" are alike; give
-  other words with `--also` or the tool's `also`.
+- Search is by words. It doesn't know that "car" and "vehicle" are alike. Whoever
+  stores a note can give other words to find it by (`--also`, the tool's `also`); a
+  search can't, so try it again with another word.
 - Each command and each session's server reads the whole store at its start;
   hooks don't, unless their file is behind it. A server makes an index at its first search and keeps it in
   memory. With 4 MB of text that is 47 MB and about a second on a small server;

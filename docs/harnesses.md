@@ -90,8 +90,9 @@ asks once whether the hook may run, in `hermes chat`.
 **OpenCode.** `mcp.servers.moult` in `~/.config/opencode/opencode.json`. It runs no
 commands as hooks, so use the line for `AGENTS.md` above.
 
-**Any other.** `moult setup any` prints the usual entry. Claude Desktop and many
-others take it as it is:
+**Any other.** `moult setup any` prints the usual entry. Put your program's name in place
+of `agent`, and the entry into its settings for MCP servers. Claude Desktop and many
+others take it like this:
 
 ```json
 { "mcpServers": { "moult": { "command": "/full/path/to/moult", "args": ["mcp", "--as", "agent"] } } }

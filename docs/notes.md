@@ -20,13 +20,28 @@ look alike.
 
 **What is true now** is written down as such, and not guessed from logs. Keep one
 status for each piece of work under a key, such as `pr/mill/7` or
-`session/heron`: its state, the next step, and who it waits for. The next one
-takes its place. `moult now pr` gives all below that key, without a search. The
+`session/heron`: its state, the next step, and who it waits for. The next one by
+the same author takes its place. `moult now pr` gives all below that key, without a search. The
 tool `moult_get` with `now` gives the first 40 of them, and says if there are more. A search gives up to three statuses that
 have at least half of its words before any log line, and marks logs `[history]`.
 That goes for statuses under a key that sessions wrote themselves, and not for
 one whose time is over, or that may be out of date and is older than a log found.
 Such a one takes no room from another that holds.
+
+**To hand work from one agent to another**, store its status as open, so that the
+other may replace it, and both use the same key:
+
+```sh
+moult remember --kind status --key pr/mill/7 --open yes "Tests pass. Next: codex-mill reviews it."
+```
+
+With the tool that is `open: true`. Without it only its author can go on with that
+key, and another gets a refusal.
+
+**To correct a note of your own**, look up its number and name it:
+`moult remember --kind correction --replaces 12 "The kettle is in the shed."` Of
+another's note a session can only say that it is wrong (`--disputes 12`). What you
+said yourself you end with `moult retire 12`.
 
 **Each session keeps its own status** under `session/` and its name, in the scope
 `shared`. The start hook gives it back, also after a compaction, and asks for a
@@ -68,8 +83,10 @@ it in `--covers`, and for no other summary. Rules, permissions given or refused,
 promises, and whatever quotes you never do, nor does an imported paragraph that
 nobody signed off. `moult purge` is the other thing: it destroys a text, in
 the store and its archive, for passwords and private data, and names the other
-files in the store's folder that still hold it. `moult purge ID --text -` takes the
-piece from the input, so that it isn't in your shell's history.
+files in the store's folder that still hold it. `moult purge ID` takes the whole
+text, `moult purge ID --text -` a piece of it, read from the input, so that it isn't
+in your shell's history. Backups, exports and the programs' own records of a
+conversation are yours to clean.
 
 **A permission for one action** ends when the action is done: `moult used ID`, or
 `moult_update` with `used`. Only the session that wrote it down can do that, and

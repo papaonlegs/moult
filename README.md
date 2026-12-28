@@ -34,26 +34,30 @@ moult setup              # which programs are here
 moult setup claude       # shows what it would change, and asks
 ```
 
-Then start a new session and ask it: "What does Moult know?"
+It ends with what is left for you to do, such as one command for Claude Code or
+`/hooks` in Codex. Then start a new session and ask it: "What does Moult know?"
 
 It knows `claude`, `codex`, `copilot`, `gemini`, `antigravity`, `cursor`,
 `hermes` and `opencode`; for any other program that takes MCP servers, `moult
-setup any` prints the entry. `--check` says what is there, `--undo` takes it out
-again and leaves your notes. What each program can do, and which of them we tried:
+setup any` prints the entry. (MCP is how such programs are given tools.) `--check`
+says what is there, `--undo` takes it out again, but for that one command, and
+leaves your notes. What each program can do, and which of them we tried:
 [docs/harnesses.md](docs/harnesses.md).
 
-## Five commands
+## The commands to begin with
 
 ```sh
-moult rule "Never move the kettle."     # an instruction for every session; asks you to confirm
+moult rule "Never move the kettle."     # an instruction for every session; asks you, at a terminal
 moult remember --kind fact "The copper kettle is in the cedar cellar."
 moult search "cedar kettle"
+moult remember --kind status --key pr/mill/7 "Tests pass. Next: a review."
 moult now                               # where each piece of work stands
 moult status                            # what you said last, and which sessions were told
 ```
 
-`moult help` lists the rest. Your agents have the same as six tools, and are given
-your rules when they start.
+`moult help` lists the rest. Your agents have the same as six tools. Most programs
+also give them your rules at the start, by a hook; with OpenCode and some others
+the agent has to ask ([which](docs/harnesses.md#what-each-one-can-do)).
 
 ## What it doesn't do
 

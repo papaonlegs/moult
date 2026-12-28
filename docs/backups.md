@@ -1,5 +1,13 @@
 # Backups
 
+```sh
+moult backup ~/moult-2026-12-28       # a folder that isn't there yet
+moult restore ~/moult-2026-12-28      # at a terminal; asks first
+```
+
+Keep the `replaced-...` folder that a restore names until you have looked at the
+notes that came back.
+
 `moult backup FOLDER` writes a copy of one moment, reads it back and prints what
 is in it. Others wait while it reads the archive, and go on while it writes. The
 mark at the end of the line is of every note and every text, the archive's too.
