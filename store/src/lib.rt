@@ -24,7 +24,7 @@ mod rules;
 pub use carry::{Brought, LIVE_BYTES, Source};
 pub use damage::{Replayed, Salvaged};
 pub use hooks::{Told, hook_compact, hook_prompt, hook_start, hook_tool, scopes_of, was_told};
-pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, read_rules, rules_now, seen};
+pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, seen};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -34,13 +34,34 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moult_core::show::decimal;
 use moult_core::{
-    Among, Answer, Body, Clock, Draft, FORMAT, Finder, Head, Kind, MAX_LINKS, Names, Note, Origin, Place, Refusal, Trust, USER, Why, Writer, accept,
+    Among, Answer, Body, Clock, Draft, FORGETTING_KEY, FORMAT, Finder, Head, Kind, MAX_LINKS, Names, Note, Origin, Place, Refusal, Stays, Trust, USER, Why, Writer, accept,
     archive as put_away, channel_of, fit, check, clean, close, decide, decode_body, decode_head, encode_body, encode_head, forget, head_of,
     covers, dated, gist_of, goes_early, is_current, is_expired, is_here, is_stale, is_under, last_look as latest_look, may_check, plan, said_in, state_first, purge, restore, sign, withdraw, without,
 };
 use rattle_journal::crc32c;
 use rattle_store::{Batch, Column, Effect, Refreshed, State, Store, StoreError, TableDef, Value, column, encode_effects, key1};
 use rattle_words::{likeness, trigrams};
+
+/// The rules cache carries the key number and the settings part, even when it
+/// omits the key's spelling. A keyed rule with that part is a settings note.
+fn without_settings(mut rules: Rules) -> Rules {
+    rules.notes.retain(|note| !is_settings(note));
+    rules
+}
+
+fn is_settings(note: &Note) -> bool {
+    note.head.kind == Kind::Rule && note.head.key != 0 && note.body.as_ref().is_some_and(|body| body.forgetting.is_some())
+}
+
+#[unconfined]
+pub fn read_rules(dir: &str) -> Result<Rules, Error> {
+    Ok(without_settings(rules::read_rules(dir)?))
+}
+
+#[unconfined]
+pub fn rules_now(dir: &str) -> Result<Rules, Error> {
+    Ok(without_settings(rules::rules_now(dir)?))
+}
 
 const ABOUT: usize = 0; // name INT key, value INT; at -id: when that record was last checked
 const HEADS: usize = 1; // id INT key, head BYTES
@@ -593,6 +614,24 @@ impl View {
         Ok(view)
     }
 
+    fn forgetting_head(&self) -> Option<Head> {
+        let key = self.names.number(FORGETTING_KEY);
+        let scope = self.names.number("shared");
+        if key == 0 {
+            return None;
+        }
+        self.heads.iter().find(|head| head.key == key && head.scope == scope && is_current(*head)).copied()
+    }
+
+    fn stays(&self, state: &State) -> Result<Stays, Error> {
+        if let Some(head) = self.forgetting_head() {
+            if head.kind == Kind::Rule && head.trust == Trust::User && head.origin == Origin::Written {
+                return Ok(body_of(state, head.id)?.and_then(|body| body.forgetting).unwrap_or(Stays::usual()));
+            }
+        }
+        Ok(Stays::usual())
+    }
+
     /// The note that holds the key of a draft and isn't older than it, if that
     /// isn't one of `own`.
     fn newer_holder(&self, draft: &Draft, own: &BTreeSet<u64>) -> Option<u64> {
@@ -1021,15 +1060,15 @@ fn named_by_summaries(state: &State, heads: &[Head], now: u64) -> Result<Vec<u64
 
 /// What may be forgotten now, all of it or only what this author wrote. `plan`
 /// knows only the heads, and by them a summary covers every log before it.
-fn may_go_now(state: &State, view: &View, author: &str, now: u64) -> Result<Vec<u64>, Error> {
+fn may_go_now(state: &State, view: &View, stays: Stays, author: &str, now: u64) -> Result<Vec<u64>, Error> {
     let whose = view.names.number(author);
     let named = named_by_summaries(state, view.heads.as_slice(), now)?;
     let mut out: Vec<u64> = Vec::new();
-    for id in plan(view.heads.as_slice(), now) {
+    for id in plan(stays, view.heads.as_slice(), now) {
         match head_at(view.heads.as_slice(), id) {
             Some(head) => {
                 let its = author.is_empty() || head.author == whose;
-                if its && (!goes_early(&head, now) || named.binary_search(&id).is_ok()) {
+                if its && (!goes_early(stays, &head, now) || named.binary_search(&id).is_ok()) {
                     out.push(id);
                 }
             }
@@ -1459,10 +1498,13 @@ impl Notes {
         // they don't become the user's: the line is made of the text.
         body.gist = gist_of(body.text.as_str());
         body.also = Vec::new();
+        body.forgetting = None;
         let mut draft = Draft::new(head.kind, USER, now, body);
         draft.channel = Trust::User;
         draft.scope = note.scope.clone();
-        draft.key = note.key.clone();
+        if !is_settings(&note) {
+            draft.key = note.key.clone();
+        }
         draft.to = note.to.clone();
         let mut names = self.view.names.clone();
         let _ = names.learn(USER);
@@ -1602,6 +1644,13 @@ impl Notes {
             match answer {
                 Answer::Refused(why) => return Err(Error::Denied(why)),
                 Answer::Accepted { replaces, disputes } => {
+                    // The terminal showed which settings this would replace.
+                    if draft.key.as_str() == FORGETTING_KEY && draft.scope.as_str() == "shared"
+                        && head.kind == Kind::Rule && head.trust.is_user() && head.origin == Origin::Written
+                        && replaces != draft.body.replaces
+                    {
+                        return Err(Error::Changed(replaces.first().copied().unwrap_or(0)));
+                    }
                     match asked {
                         Some(asked) => {
                             if asked.replaces != replaces {
@@ -1781,6 +1830,21 @@ impl Notes {
         Ok(())
     }
 
+    /// The effective periods in this read of the store.
+    #[unconfined]
+    pub fn stays(&self) -> Result<Stays, Error> {
+        self.view.stays(self.store.state())
+    }
+
+    /// The current holder of the settings key, to show before replacing it.
+    #[unconfined]
+    pub fn forgetting_note(&self) -> Result<Option<Note>, Error> {
+        match self.view.forgetting_head() {
+            Some(head) => self.view.note(self.store.state(), &head).map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// What may be forgotten now, all of it or only what this author wrote.
     /// Refused if the clock can't be believed.
     #[unconfined]
@@ -1788,7 +1852,7 @@ impl Notes {
         if !clock_in(self.store.state())?.is_sound(now) {
             return Err(Error::Clock);
         }
-        may_go_now(self.store.state(), &self.view, author, now)
+        may_go_now(self.store.state(), &self.view, self.stays()?, author, now)
     }
 
     /// Puts away what may be forgotten: its texts go to the archive's file for
@@ -1803,11 +1867,12 @@ impl Notes {
         if !clock_in(writer.state())?.is_sound(now) {
             return Err(Error::Clock);
         }
-        let ids = may_go_now(writer.state(), &self.view, author, now)?;
+        let stays = self.view.stays(writer.state())?;
+        let ids = may_go_now(writer.state(), &self.view, stays, author, now)?;
         if ids.is_empty() {
             return Ok(ids);
         }
-        let heads = forget(self.view.heads.as_slice(), ids.as_slice(), now);
+        let heads = forget(stays, self.view.heads.as_slice(), ids.as_slice(), now);
         let mut batch = Batch::new();
         let (texts, changed) = move_texts(&mut batch, writer.state(), self.view.heads.as_slice(), heads.as_slice(), now)?;
         archive::add(self.dir.as_str(), archive::month_of(now), &texts)?;
@@ -1841,14 +1906,15 @@ impl Notes {
         }
         finish_purge(self.dir.as_str(), &mut writer, &self.view).map_err(unfinished)?;
         let by = asker(&self.view.names, channel, author);
-        let heads = put_away(by, self.view.heads.as_slice(), id, now).map_err(|why| Error::Denied(why))?;
+        let stays = if channel.is_user() { Stays::usual() } else { self.view.stays(writer.state())? };
+        let heads = put_away(stays, by, self.view.heads.as_slice(), id, now).map_err(|why| Error::Denied(why))?;
         if !channel.is_user() {
             // By the heads it may go. Whether that is so depends on the time,
             // and for a log that is young on what a summary names.
             if !clock_in(writer.state())?.is_sound(now) {
                 return Err(Error::Clock);
             }
-            if may_go_now(writer.state(), &self.view, "", now)?.binary_search(&id).is_err() {
+            if may_go_now(writer.state(), &self.view, stays, "", now)?.binary_search(&id).is_err() {
                 return Err(Error::Denied(Why::StillNeeded(id)));
             }
         }

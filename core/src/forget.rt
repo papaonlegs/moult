@@ -12,6 +12,24 @@ pub const LORE_STAYS: u64 = 2592000;
 /// A closed promise or question may leave 14 days after it was closed.
 pub const CLOSED_STAYS: u64 = 1209600;
 
+/// How long to keep notes, in seconds. `NEVER` disables ageing.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Stays {
+    pub logs: u64,
+    pub statuses: u64,
+    pub lore: u64,
+    pub closed: u64,
+}
+
+pub const NEVER: u64 = u64::MAX;
+pub const FORGETTING_KEY: &str = "moult/forgetting";
+
+impl Stays {
+    pub fn usual() -> Stays {
+        Stays { logs: LOG_STAYS, statuses: STATUS_STAYS, lore: LORE_STAYS, closed: CLOSED_STAYS }
+    }
+}
+
 /// Whether `then` lies at least `limit` seconds before `now`. A time that is
 /// after `now` is never old, and nothing here can wrap.
 pub fn old(then: u64, limit: u64, now: u64) -> bool
@@ -21,6 +39,15 @@ pub fn old(then: u64, limit: u64, now: u64) -> bool
         return false;
     }
     now - then >= limit
+}
+
+fn aged(then: u64, limit: u64, now: u64) -> bool
+    ensures { result ≡ specs.aged then limit now }
+{
+    if limit == NEVER {
+        return false;
+    }
+    old(then, limit, now)
 }
 
 fn is_unsigned(origin: Origin) -> bool
@@ -116,36 +143,36 @@ fn replaced_for(head: &Head, limit: u64, now: u64) -> bool
     if head.replaced_by == 0 {
         return false;
     }
-    old(head.replaced_at, limit, now)
+    aged(head.replaced_at, limit, now)
 }
 
-/// Closed, and that at least 14 days ago.
-fn closed_long(head: &Head, now: u64) -> bool
-    ensures { result ≡ specs.closed_long head.now now }
+/// Closed, and that at least `limit` seconds ago.
+fn closed_long(head: &Head, limit: u64, now: u64) -> bool
+    ensures { result ≡ specs.closed_long limit head.now now }
 {
     if head.closed_at == 0 {
         return false;
     }
-    old(head.closed_at, CLOSED_STAYS, now)
+    aged(head.closed_at, limit, now)
 }
 
 /// The table of what may leave, for a head that is here and not protected.
-fn table(head: &Head, heads: &[Head], now: u64) -> bool
-    ensures { result ≡ specs.table head.now.kind head.now (specs.covered head.now now heads.now) now }
+fn table(stays: Stays, head: &Head, heads: &[Head], now: u64) -> bool
+    ensures { result ≡ specs.table stays head.now.kind head.now (specs.covered head.now now heads.now) now }
 {
     match head.kind {
         Kind::Rule => false,
         Kind::Permission => false,
-        Kind::Promise => closed_long(head, now),
-        Kind::Question => closed_long(head, now),
+        Kind::Promise => closed_long(head, stays.closed, now),
+        Kind::Question => closed_long(head, stays.closed, now),
         Kind::Correction => false,
-        Kind::Decision => replaced_for(head, LORE_STAYS, now),
-        Kind::Fact => replaced_for(head, LORE_STAYS, now),
-        Kind::Pointer => replaced_for(head, LORE_STAYS, now),
-        Kind::Status => replaced_for(head, STATUS_STAYS, now),
+        Kind::Decision => replaced_for(head, stays.lore, now),
+        Kind::Fact => replaced_for(head, stays.lore, now),
+        Kind::Pointer => replaced_for(head, stays.lore, now),
+        Kind::Status => replaced_for(head, stays.statuses, now),
         Kind::Log => {
             let seen = covered(head, heads, now);
-            if old(head.recorded, LOG_STAYS, now) { true } else { seen }
+            if aged(head.recorded, stays.logs, now) { true } else { seen }
         }
         Kind::Summary => head.replaced_by != 0,
     }
@@ -153,8 +180,8 @@ fn table(head: &Head, heads: &[Head], now: u64) -> bool
 
 /// Whether this head may leave now: it is here, nothing protects it, and the
 /// table for its kind lets it go.
-pub fn may_leave(head: &Head, heads: &[Head], now: u64) -> bool
-    ensures { result ≡ specs.leaves heads.now now head.now }
+pub fn may_leave(stays: Stays, head: &Head, heads: &[Head], now: u64) -> bool
+    ensures { result ≡ specs.leaves stays heads.now now head.now }
 {
     if protected(head) {
         return false;
@@ -162,27 +189,27 @@ pub fn may_leave(head: &Head, heads: &[Head], now: u64) -> bool
     if !is_here(head.place) {
         return false;
     }
-    table(head, heads, now)
+    table(stays, head, heads, now)
 }
 
 /// Whether this is a log that isn't old enough to go by its age, so that only a
 /// summary that names it lets it go.
-pub fn goes_early(head: &Head, now: u64) -> bool {
-    head.kind == Kind::Log && !old(head.recorded, LOG_STAYS, now)
+pub fn goes_early(stays: Stays, head: &Head, now: u64) -> bool {
+    head.kind == Kind::Log && !aged(head.recorded, stays.logs, now)
 }
 
 /// The ids of the heads that may leave now, in the order of the list.
-pub fn plan(heads: &[Head], now: u64) -> Vec<u64>
-    ensures { result ≡ specs.plan heads.now now }
+pub fn plan(stays: Stays, heads: &[Head], now: u64) -> Vec<u64>
+    ensures { result ≡ specs.plan stays heads.now now }
     ensures free { specs.Each (specs.Unprotected heads.now) result }
 {
     let mut out: Vec<u64> = Vec::new();
     for head in heads {
-        if may_leave(head, heads, now) {
+        if may_leave(stays, head, heads, now) {
             out.push(head.id);
         }
     }
-    prove! { out ≡ specs.plan heads.now now };
+    prove! { out ≡ specs.plan stays heads.now now };
     out
 }
 
@@ -206,10 +233,10 @@ fn among(ids: &[u64], id: u64) -> bool {
 
 /// What a head becomes when a plan is carried out: it goes to the archive if
 /// the plan names it and it may leave, and stays as it is otherwise.
-fn after_plan(head: &Head, heads: &[Head], ids: &[u64], now: u64) -> Head
-    ensures { specs.Left heads.now now head.now result }
+fn after_plan(stays: Stays, head: &Head, heads: &[Head], ids: &[u64], now: u64) -> Head
+    ensures { specs.Left stays heads.now now head.now result }
 {
-    if !may_leave(head, heads, now) {
+    if !may_leave(stays, head, heads, now) {
         return *head;
     }
     if !among(ids, head.id) {
@@ -222,14 +249,14 @@ fn after_plan(head: &Head, heads: &[Head], ids: &[u64], now: u64) -> Head
 /// to the archive, if it still may leave at `now`. Every other head stays as
 /// it is, whatever the plan says: so both views are as they were, and a
 /// protected head is exactly as it was.
-pub fn forget(heads: &[Head], ids: &[u64], now: u64) -> Vec<Head>
+pub fn forget(stays: Stays, heads: &[Head], ids: &[u64], now: u64) -> Vec<Head>
     ensures held { specs.obligations result ≡ specs.obligations heads.now }
     ensures known { specs.knowledge result ≡ specs.knowledge heads.now }
     ensures spared { specs.Matched specs.Spared heads.now result }
 {
     let mut out: Vec<Head> = Vec::new();
     for head in heads {
-        out.push(after_plan(head, heads, ids, now));
+        out.push(after_plan(stays, head, heads, ids, now));
     }
     out
 }

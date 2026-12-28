@@ -7,6 +7,7 @@
 
 use coilson::{Json, Number, read, write};
 
+use crate::forget::Stays;
 use crate::draft::Note;
 use crate::head::{Head, Origin, Place, Trust};
 use crate::record::{Body, Kind};
@@ -185,6 +186,9 @@ pub fn page_entry(entry: &Entry) -> String {
             m.text("trigger", body.trigger.as_str());
             m.numbers("replaces", &body.replaces);
             m.numbers("covers", &body.covers);
+            if let Some(stays) = body.forgetting {
+                m.numbers("forgetting", &vec![stays.logs, stays.statuses, stays.lore, stays.closed]);
+            }
         }
         None => {}
     }
@@ -353,6 +357,16 @@ fn head_at(json: &Json) -> Option<Head> {
 }
 
 fn body_at(json: &Json, text: String) -> Option<Body> {
+    let forgetting = match json.get("forgetting") {
+        None => None,
+        Some(_) => {
+            let periods = numbers_at(json, "forgetting")?;
+            match periods.as_slice() {
+                [logs, statuses, lore, closed] => Some(Stays { logs: *logs, statuses: *statuses, lore: *lore, closed: *closed }),
+                _ => return None,
+            }
+        }
+    };
     Some(Body {
         gist: text_at(json, "gist")?,
         text,
@@ -366,6 +380,7 @@ fn body_at(json: &Json, text: String) -> Option<Body> {
         replaces: numbers_at(json, "replaces")?,
         disputes: numbers_at(json, "disputes")?,
         covers: numbers_at(json, "covers")?,
+        forgetting,
     })
 }
 

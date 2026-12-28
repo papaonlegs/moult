@@ -14,7 +14,7 @@ use std::io::{self, Read, Write};
 use args::{Args, number};
 use moult_mcp::VERSION;
 use moult_core::show::{date, decimal, safe};
-use moult_core::{Body, Draft, Kind, Line, Note, Trust, USER, age, board, full, line, no_state, poor_fit, said_from};
+use moult_core::{Body, Draft, FORGETTING_KEY, Kind, Line, NEVER, Note, Stays, Trust, USER, age, board, full, line, no_state, poor_fit, said_from};
 use moult_store::{
     Act, Ask, Brought, Error, Notes, Told, all_seen, hook_compact, hook_prompt, hook_start, hook_tool, busy, now, read_rules, was_told,
 };
@@ -445,6 +445,87 @@ fn is_yes(args: &Args, name: &str) -> Result<bool, Stop> {
     }
 }
 
+const DAY: u64 = 86400;
+const PERIODS: [&str; 4] = ["--logs", "--statuses", "--lore", "--closed"];
+
+fn period(args: &Args, option: &str, previous: u64) -> Result<u64, Stop> {
+    match args.option(option) {
+        None => Ok(previous),
+        Some("never") => Ok(NEVER),
+        Some(value) => match number(value) {
+            Some(days) if days >= 1 && days <= 3650 => Ok(days.saturating_mul(DAY)),
+            _ => Err(usage(format!("{} takes 1 to 3650 days, or never", option).as_str())),
+        },
+    }
+}
+
+fn period_text(seconds: u64) -> String {
+    if seconds == NEVER {
+        return String::from("never");
+    }
+    if seconds % DAY != 0 {
+        return format!("{} seconds", seconds);
+    }
+    let days = seconds / DAY;
+    format!("{} {}", days, if days == 1 { "day" } else { "days" })
+}
+
+fn forgetting_text(stays: Stays) -> String {
+    format!(
+        "Forgetting periods\nlogs: {}\nstatuses: {}\nlore: {}\nclosed: {}\n",
+        period_text(stays.logs), period_text(stays.statuses), period_text(stays.lore), period_text(stays.closed),
+    )
+}
+
+#[unconfined]
+fn forgetting(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir", "--usual", "--logs", "--statuses", "--lore", "--closed"]).map_err(Stop::Usage)?;
+    if !args.rest.is_empty() {
+        return Err(usage("forgetting takes only options"));
+    }
+    let usual = is_yes(&args, "--usual")?;
+    let given = PERIODS.iter().any(|option| args.option(*option).is_some());
+    if usual && given {
+        return Err(usage("--usual is used on its own"));
+    }
+    let notes = open(&args)?;
+    let previous = notes.stays().map_err(failed)?;
+    if !usual && !given {
+        say(forgetting_text(previous).as_str());
+        return Ok(());
+    }
+    let stays = if usual {
+        Stays::usual()
+    } else {
+        Stays {
+            logs: period(&args, "--logs", previous.logs)?,
+            statuses: period(&args, "--statuses", previous.statuses)?,
+            lore: period(&args, "--lore", previous.lore)?,
+            closed: period(&args, "--closed", previous.closed)?,
+        }
+    };
+    let text = forgetting_text(stays);
+    let mut shown = text.clone();
+    let mut body = Body::new(text.as_str().trim_end());
+    body.forgetting = Some(stays);
+    let mut before: Vec<Note> = Vec::new();
+    if let Some(note) = notes.forgetting_note().map_err(failed)? {
+        shown.push_str("\nIt takes the place of ");
+        shown.push_str(full(&note, now()).as_str());
+        body.replaces.push(note.head.id);
+        before.push(note);
+    }
+    match ask("Set the store's forgetting periods?", shown.as_str()) {
+        Consent::Given => {}
+        Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
+        Consent::NobodyThere => return Err(Stop::Failed(String::from("only the user at a terminal can set forgetting periods"))),
+    }
+    let mut draft = Draft::new(Kind::Rule, USER, now(), body);
+    draft.channel = Trust::User;
+    draft.key = String::from(FORGETTING_KEY);
+    store_in(notes, draft, before.as_slice())
+}
+
 #[unconfined]
 fn forget(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir", "--apply", "--author"]).map_err(Stop::Usage)?;
@@ -461,7 +542,9 @@ fn forget(given: Vec<String>) -> Result<(), Stop> {
         say(out.as_str());
         return Ok(());
     }
+    let stays = notes.stays().map_err(failed)?;
     let ids = notes.may_go(author, time).map_err(failed)?;
+    say(forgetting_text(stays).as_str());
     if ids.is_empty() {
         complain("nothing may be forgotten yet: a log may go when it is old or a summary covers it, and other notes when something took their place");
     } else {
@@ -1422,6 +1505,7 @@ fn run() -> Result<(), Stop> {
         "confirm" => confirm(rest),
         "retire" => retire(rest),
         "forget" => forget(rest),
+        "forgetting" => forgetting(rest),
         "unarchive" => put_back(rest),
         "import" => bring(rest),
         "files" => files(rest),

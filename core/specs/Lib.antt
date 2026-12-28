@@ -12,7 +12,7 @@ from Rattle.moult_core.types use
     Agent, Archived, Correction, Decision, Fact, Here, Imported, Log, Outside, Permission, Pointer,
     Promise, Purged, Question, Reported, Rule, Status, Summary, User, Written, head-Head as Head,
     head-Origin as Origin, head-Place as Place, head-Trust as Trust, head-Writer as Writer,
-    Moved, Retired, Shut, Signed, moves-Change as Change, record-Kind as Kind
+    Moved, Retired, Shut, Signed, moves-Change as Change, record-Kind as Kind, forget-Stays as Stays
 from Rattle.core.specs.Traits.Cmp use nat_cmp
 from Rattle.std.specs.Collections.BTree use is_some, lookup
 from native.Bool use eqb, leb, ltb
@@ -282,49 +282,50 @@ abbrev pub covered : (log : Head) (now : ℕ) → List Head → Bool
 covered log now [] = false
 covered log now (head ∷ rest) = cond (covers log now head) true (covered log now rest)
 
+-- A period of never does not run out.
+abbrev pub aged : (then limit now : ℕ) → Bool
+aged then limit now = cond (eqb limit 18446744073709551615) false (old then limit now)
+
 -- Replaced, and that at least `limit` seconds ago.
 abbrev pub replaced_for : (limit : ℕ) → Head → (now : ℕ) → Bool
-replaced_for limit head now = not (eqb head.replaced_by 0) && old head.replaced_at limit now
+replaced_for limit head now = not (eqb head.replaced_by 0) && aged head.replaced_at limit now
 
--- Closed, and that at least 14 days ago.
-abbrev pub closed_long : Head → (now : ℕ) → Bool
-closed_long head now = not (eqb head.closed_at 0) && old head.closed_at 1209600 now
+-- Closed, and that at least `limit` seconds ago.
+abbrev pub closed_long : (limit : ℕ) → Head → (now : ℕ) → Bool
+closed_long limit head now = not (eqb head.closed_at 0) && aged head.closed_at limit now
 
--- When a head of each kind may leave: a closed promise or question after 14 days, a replaced
--- decision, fact or pointer after 30 days, a replaced status after 2 days, a log after 7 days or
--- when a summary covers it, a summary when it is replaced. A rule, a permission and a correction
--- never do.
-abbrev pub table : Kind → Head → (covered : Bool) → (now : ℕ) → Bool
-table Rule head seen now = false
-table Permission head seen now = false
-table Promise head seen now = closed_long head now
-table Question head seen now = closed_long head now
-table Correction head seen now = false
-table Decision head seen now = replaced_for 2592000 head now
-table Fact head seen now = replaced_for 2592000 head now
-table Pointer head seen now = replaced_for 2592000 head now
-table Status head seen now = replaced_for 172800 head now
-table Log head seen now = cond (old head.recorded 604800 now) true seen
-table Summary head seen now = not (eqb head.replaced_by 0)
+-- Each kind uses its own period. A summary may let a log leave early.
+abbrev pub table : Stays → Kind → Head → (covered : Bool) → (now : ℕ) → Bool
+table stays Rule head seen now = false
+table stays Permission head seen now = false
+table stays Promise head seen now = closed_long stays.closed head now
+table stays Question head seen now = closed_long stays.closed head now
+table stays Correction head seen now = false
+table stays Decision head seen now = replaced_for stays.lore head now
+table stays Fact head seen now = replaced_for stays.lore head now
+table stays Pointer head seen now = replaced_for stays.lore head now
+table stays Status head seen now = replaced_for stays.statuses head now
+table stays Log head seen now = cond (aged head.recorded stays.logs now) true seen
+table stays Summary head seen now = not (eqb head.replaced_by 0)
 
 -- A head may leave if the planner's test doesn't protect it, it is here, and the table lets it.
-abbrev pub leaves : List Head → (now : ℕ) → Head → Bool
-leaves heads now head =
+abbrev pub leaves : Stays → List Head → (now : ℕ) → Head → Bool
+leaves stays heads now head =
     not (protected head)
-    && (is_here head.place && table head.kind head (covered head now heads) now)
+    && (is_here head.place && table stays head.kind head (covered head now heads) now)
 
 -- The plan: the ids of the heads that may leave.
-abbrev pub plan : List Head → (now : ℕ) → List ℕ
-plan heads now = pick (leaves heads now) (λ (head : Head). head.id) heads
+abbrev pub plan : Stays → List Head → (now : ℕ) → List ℕ
+plan stays heads now = pick (leaves stays heads now) (λ (head : Head). head.id) heads
 
 -- The head at another place.
 abbrev pub at_place : Place → Head → Head
 at_place place head = record head { place = place }
 
 -- What a plan does to a head: it stays as it was, or it might leave and is now in the archive.
-abbrev pub Left : List Head → (now : ℕ) → (before after : Head) → Type 0
-Left heads now before after =
-    (after ≡ before) ⊎ ((leaves heads now before ≡ true) × (after ≡ at_place Archived before))
+abbrev pub Left : Stays → List Head → (now : ℕ) → (before after : Head) → Type 0
+Left stays heads now before after =
+    (after ≡ before) ⊎ ((leaves stays heads now before ≡ true) × (after ≡ at_place Archived before))
 
 -- ---- What is done to a stored record
 
@@ -500,18 +501,18 @@ AfterWithdraw writer heads id now after =
 
 -- Who may put a head away: the user; or anyone, on any channel, if it may leave by the table, and
 -- then nothing protects it. It is what `forget` does to a head that a plan names.
-abbrev pub MayArchive : Writer → List Head → (now : ℕ) → Head → Type 0
-MayArchive writer heads now head =
-    (writer.channel ≡ User) ⊎ ((leaves heads now head ≡ true) × ¬ Protected head)
+abbrev pub MayArchive : Stays → Writer → List Head → (now : ℕ) → Head → Type 0
+MayArchive stays writer heads now head =
+    (writer.channel ≡ User) ⊎ ((leaves stays heads now head ≡ true) × ¬ Protected head)
 
 -- What `archive` has done: the head with the id was here, and this writer may put it away. Every
 -- head that differs now has that id, and differs in being in the archive.
-abbrev pub AfterArchive : Writer → List Head → (id now : ℕ) → (after : List Head) → Type 0
-AfterArchive writer heads id now after =
+abbrev pub AfterArchive : Stays → Writer → List Head → (id now : ℕ) → (after : List Head) → Type 0
+AfterArchive stays writer heads id now after =
     (head : Head)
     × (find id heads ≡ some head)
     × (head.place ≡ Here)
-    × MayArchive writer heads now head
+    × MayArchive stays writer heads now head
     × Matched (One id (moved Archived)) heads after
 
 -- Who may bring a head back: the user; or whoever may change it by the code's test, if nothing

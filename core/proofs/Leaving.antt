@@ -9,7 +9,7 @@ from Rattle.moult_core.specs use
 from Rattle.moult_core.types use
     Archived, Correction, Decision, Fact, Here, Imported, Log, Permission, Pointer, Promise, Purged,
     Question, Rule, Status, Summary, Written, head-Head as Head, head-Origin as Origin,
-    head-Place as Place, record-Kind as Kind
+    head-Place as Place, record-Kind as Kind, forget-Stays as Stays
 from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, ltb
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
@@ -50,34 +50,34 @@ covered-end log now left whole empty so_far = ap (λ list. covered log now list)
 pub protected-of : (head : Head) → Protected head → protected head ≡ true
 protected-of head = grind (eqb-eq-true_iff, eqb-eq-false_iff)
 
-pub leaves-free : (heads : List Head) (now : ℕ) (head : Head)
-    → leaves heads now head ≡ true
+pub leaves-free : (stays : Stays) (heads : List Head) (now : ℕ) (head : Head)
+    → leaves stays heads now head ≡ true
     → ¬ Protected head
-leaves-free heads now head leave is =
+leaves-free stays heads now head leave is =
     let no : not (protected head) ≡ true =
       (and-true (not (protected head))
-        (is_here head.place && table head.kind head (covered head now heads) now) leave).0 in
+        (is_here head.place && table stays head.kind head (covered head now heads) now) leave).0 in
     absurd (cc only (no, protected-of head is))
 
-pub plan-free : (heads : List Head) (now : ℕ) → Each (Unprotected heads) (plan heads now)
-plan-free heads now =
-    pick-each (Unprotected heads) (leaves heads now) (λ (head : Head). head.id) heads
-      (λ head here leave. (head, here, refl, leaves-free heads now head leave))
+pub plan-free : (stays : Stays) (heads : List Head) (now : ℕ) → Each (Unprotected heads) (plan stays heads now)
+plan-free stays heads now =
+    pick-each (Unprotected heads) (leaves stays heads now) (λ (head : Head). head.id) heads
+      (λ head here leave. (head, here, refl, leaves-free stays heads now head leave))
 
 -- ---- Row 5: what may leave is in neither view
 
-pub leaves-unseen : (heads : List Head) (now : ℕ) (head : Head)
-    → leaves heads now head ≡ true
+pub leaves-unseen : (stays : Stays) (heads : List Head) (now : ℕ) (head : Head)
+    → leaves stays heads now head ≡ true
     → (is_obligation head ≡ false) × (is_knowledge head ≡ false)
-leaves-unseen heads now head = grind (eqb-eq-true_iff, eqb-eq-false_iff)
+leaves-unseen stays heads now head = grind (eqb-eq-true_iff, eqb-eq-false_iff)
 
 -- What a plan does to a head changes neither view.
-pub left-unseen : (test : Head → Bool) (heads : List Head) (now : ℕ) (before after : Head)
-    → ((head : Head) → leaves heads now head ≡ true → test head ≡ false)
+pub left-unseen : (test : Head → Bool) (stays : Stays) (heads : List Head) (now : ℕ) (before after : Head)
+    → ((head : Head) → leaves stays heads now head ≡ true → test head ≡ false)
     → test (at_place Archived before) ≡ false
-    → Left heads now before after
+    → Left stays heads now before after
     → (after ≡ before) ⊎ ((test before ≡ false) × (test after ≡ false))
-left-unseen test heads now before after gone away way =
+left-unseen test stays heads now before after gone away way =
     elim way [
       | inl same ↦ inl same
       | inr went ↦ inr (gone before went.0, ap test went.1 ∙ away)
@@ -94,12 +94,12 @@ spared-then a b c first second =
       let same = first held in
       second (subst (λ (it : Head). Protected it) (sym same) held) ∙ same
 
-pub left-spared : (heads : List Head) (now : ℕ) (before after : Head)
-    → Left heads now before after
+pub left-spared : (stays : Stays) (heads : List Head) (now : ℕ) (before after : Head)
+    → Left stays heads now before after
     → Spared before after
-left-spared heads now before after way =
+left-spared stays heads now before after way =
     λ held.
       elim way [
         | inl same ↦ same
-        | inr went ↦ absurd (leaves-free heads now before went.0 held)
+        | inr went ↦ absurd (leaves-free stays heads now before went.0 held)
       ]

@@ -4,7 +4,7 @@
 //! none brings a purged record back.
 
 use crate::decide::{Why, find, has, holds, keeps_trust, kind_code, may_change};
-use crate::forget::{at_place, may_leave, protected};
+use crate::forget::{Stays, at_place, may_leave, protected};
 use crate::head::{Head, Origin, Place, Writer, closes, is_here};
 
 /// One change to a stored head.
@@ -202,10 +202,10 @@ pub fn withdraw(writer: Writer, heads: &[Head], id: u64, now: u64) -> Result<Vec
 
 /// Puts a record away. Anyone may do that to a record that may leave by the
 /// table; only the user may do it to any other.
-pub fn archive(writer: Writer, heads: &[Head], id: u64, now: u64) -> Result<Vec<Head>, Why>
+pub fn archive(stays: Stays, writer: Writer, heads: &[Head], id: u64, now: u64) -> Result<Vec<Head>, Why>
     ensures { specs.WhenOk result (specs.Matched specs.Lasting heads.now) }
     ensures kept { specs.WhenOk result (specs.Matched specs.Kept heads.now) }
-    ensures archived { specs.WhenOk result (specs.AfterArchive writer heads.now id now) }
+    ensures archived { specs.WhenOk result (specs.AfterArchive stays writer heads.now id now) }
 {
     let head = match find(heads, id) {
         Some(head) => head,
@@ -215,11 +215,11 @@ pub fn archive(writer: Writer, heads: &[Head], id: u64, now: u64) -> Result<Vec<
         return Err(Why::NotHere(id));
     }
     if !writer.channel.is_user() {
-        if !may_leave(&head, heads, now) {
+        if !may_leave(stays, &head, heads, now) {
             return Err(Why::StillNeeded(id));
         }
     }
-    prove! { specs.MayArchive writer heads.now now head };
+    prove! { specs.MayArchive stays writer heads.now now head };
     Ok(with_one(heads, id, Change::Moved(Place::Archived)))
 }
 

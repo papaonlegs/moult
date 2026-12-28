@@ -29,7 +29,7 @@ const ABOUT_NOTE: &str = "  --source S      where it comes from: a file with its
 ";
 
 /// An empty name begins a group.
-pub const COMMANDS: [Command; 40] = [
+pub const COMMANDS: [Command; 41] = [
     Command { name: "", takes: "", about: "Begin", options: "", more: "" },
     Command { name: "setup", takes: "[PROGRAM]", about: "have a program use Moult; without a name, list them", options: "--check --undo --yes", more: "\
 It shows what it would change in the program's settings and asks before it
@@ -98,10 +98,23 @@ The store that was there is kept whole in a folder inside the new one.
     Command { name: "forget", takes: "", about: "what may go to the archive; with --apply it goes", options: "--apply --author", more: "\
 Only what is safe to forget is listed: old logs, and logs that a summary covers,
 never a rule or an open promise. Nothing is destroyed; `moult unarchive ID`
-brings a note back.
+brings a note back. Without --apply, this also shows the periods in use.
 
   --apply         put them there
   --author S      only this session's
+" },
+    Command { name: "forgetting", takes: "", about: "show or set forgetting periods", options: "--logs --statuses --lore --closed --usual", more: "\
+The defaults are 7 days for logs, 2 for replaced statuses, 30 for replaced
+decisions, facts and pointers, and 14 for closed promises and questions.
+Give 1 to 3650 days or never. Only the user at a terminal can set them.
+An unmentioned period keeps its value. A summary can still let a log go early.
+Moult 0.3.1 uses its fixed periods even if the store has a settings note.
+
+  --logs DAYS       time since a log was recorded
+  --statuses DAYS   time since a status was replaced
+  --lore DAYS       time since a decision, fact or pointer was replaced
+  --closed DAYS     time since a promise or question was closed
+  --usual           restore all defaults
 " },
     Command { name: "archive", takes: "ID", about: "put one note away", options: "", more: "Without a terminal only one that may be forgotten by now.\n" },
     Command { name: "unarchive", takes: "ID", about: "bring a note back from the archive", options: "", more: "" },

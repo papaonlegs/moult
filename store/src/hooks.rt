@@ -11,7 +11,8 @@ use moult_core::{
 };
 use rattle_journal::crc32c;
 
-use crate::rules::{OWN, Rules, Seen, mark_seen, mark_warned, rules_now, seen, was_warned};
+use crate::rules_now;
+use crate::rules::{OWN, Rules, Seen, mark_seen, mark_warned, seen, was_warned};
 use crate::Error;
 
 /// A session's own status is given whole up to so many bytes, and else its line.

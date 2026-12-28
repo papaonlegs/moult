@@ -1,5 +1,7 @@
 //! What a record says, and the limits it has to meet.
 
+use crate::forget::Stays;
+
 /// What a note is for. The names are the ones agents and people type.
 #[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -98,6 +100,8 @@ pub struct Body {
     pub disputes: Vec<u64>,
     /// The records that a summary condenses.
     pub covers: Vec<u64>,
+    /// Periods stored by the forgetting command.
+    pub forgetting: Option<Stays>,
 }
 
 impl Body {
@@ -116,6 +120,7 @@ impl Body {
             replaces: Vec::new(),
             disputes: Vec::new(),
             covers: Vec::new(),
+            forgetting: None,
         }
     }
 }

@@ -1,6 +1,7 @@
 //! A record on its way into the store, and a whole record on its way out.
 
 use crate::decide::find;
+use crate::forget::FORGETTING_KEY;
 use crate::head::{Head, Origin, Place, Trust};
 use crate::names::Names;
 use crate::secret::cleaned;
@@ -83,7 +84,8 @@ pub fn check(draft: &Draft) -> Result<(), Refusal> {
     if !is_line(draft.key.as_str(), MAX_NAME_BYTES) {
         return Err(Refusal::BadKey);
     }
-    if !draft.key.is_empty() && !takes_key(draft.kind) {
+    let forgetting = draft.kind == Kind::Rule && draft.key.as_str() == FORGETTING_KEY && draft.body.forgetting.is_some();
+    if !draft.key.is_empty() && !takes_key(draft.kind) && !forgetting {
         return Err(Refusal::NoKeyHere);
     }
     if !is_line(draft.to.as_str(), MAX_NAME_BYTES) {

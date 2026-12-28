@@ -254,4 +254,34 @@ for action in retire archive unarchive purge rule allow deny; do
     check "$action refuses if another process changed the text above the code" changed_at_prompt "$action"
 done
 check "purging part of a note refuses if another process changed its text" changed_at_prompt purge --text '"by the door"'
+export MOULT_DIR=$dir/periods
+"$moult" init >/dev/null
+check "defaults are shown" says "logs: 7 days" "$moult" forgetting
+check "a dry run shows the same defaults" says "logs: 7 days" "$moult" forget
+periods_unchanged() { says "logs: 7 days" "$moult" forgetting; }
+"$moult" forgetting --logs never --statuses 3 --lore 60 --closed 1 </dev/null >/dev/null 2>&1
+check "a shell cannot set periods" periods_unchanged
+at_terminal wrong "$moult" forgetting --logs never --statuses 3 --lore 60 --closed 1
+check "a wrong code cannot set periods" periods_unchanged
+at_terminal right "$moult" forgetting --logs never --statuses 3 --lore 60 --closed 1
+check "the user can keep logs indefinitely" says "logs: never" "$moult" forgetting
+check "statuses have their own period" says "statuses: 3 days" "$moult" forget
+check "lore has its own period" says "lore: 60 days" "$moult" forget
+check "closed notes have their own period" says "closed: 1 day" "$moult" forget
+check "get shows the settings note" has 1 "logs: never"
+check "list shows the settings note" says "#1 rule user" "$moult" list --kind rule
+check "a start hook skips the settings note" bash -c "! '$moult' hook start | grep -Fq 'logs: never'"
+check "a setting below one day is refused" says "1 to 3650" "$moult" forgetting --logs 0
+check "a setting above 3650 days is refused" says "1 to 3650" "$moult" forgetting --lore 3651
+"$moult" remember --kind log "Stacked boxes." >/dev/null
+"$moult" remember --kind log "Moved crates." >/dev/null
+"$moult" remember --kind summary --covers 3 "Sorted the crates." >/dev/null
+"$moult" forget --apply >/dev/null
+check "never keeps the unnamed log" hasnt 2 "[archived]"
+check "a named log still goes early with never" has 3 "[archived]"
+at_terminal right "$moult" forgetting --usual
+check "reset restores the defaults" periods_unchanged
+check "reset replaces the prior note" has 1 "[replaced by #5]"
+check "only one settings note is current" bash -c "test \"\$('$moult' list --kind rule | grep -c '^#')\" = 1"
+
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi

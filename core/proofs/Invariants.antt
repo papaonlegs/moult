@@ -77,8 +77,8 @@ abbrev pub forget-plan : forget-plan-given
 forget-plan = record {
   loop-head = λ now.
       now.out
-      ++ pick (leaves now.args.heads.now now.args.now) (λ (head : Head). head.id) now.head-iterator
-      ≡ plan now.args.heads.now now.args.now;
+      ++ pick (leaves now.args.stays now.args.heads.now now.args.now) (λ (head : Head). head.id) now.head-iterator
+      ≡ plan now.args.stays now.args.heads.now now.args.now;
 }
 
 -- Each view of the heads that are done, and then of those that are left, is that view of them all.
