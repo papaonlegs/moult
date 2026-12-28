@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repo=https://api.github.com/repos/papaonlegs/moult
+repo=https://github.com/papaonlegs/moult
 raw=https://raw.githubusercontent.com/papaonlegs/moult/main/install.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-tag=$(curl -fsSL "$repo/releases/latest" | python3 -c '
-import json, re, sys
-tag = json.load(sys.stdin)["tag_name"]
-if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
-    sys.exit(f"unexpected latest release tag: {tag}")
-print(tag)
-')
+# The address that "latest" leads to names the release. GitHub's API would refuse
+# many runners: they share addresses, and it allows few requests without a login.
+latest=$(curl -fsS -o /dev/null -w '%{redirect_url}' "$repo/releases/latest")
+tag=${latest##*/}
+[[ $latest == "$repo/releases/tag/$tag" && $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+    echo "unexpected address of the latest release: $latest" >&2; exit 1; }
 
 case "$(uname -s):$(uname -m)" in
     Linux:x86_64|Darwin:arm64) ;;
@@ -22,9 +21,8 @@ esac
 case "${1:?usage: released.sh installer|homebrew}" in
     installer)
         # Run the public install line with a checksum check before sh sees it.
-        # The Contents API supplies the Git blob ID for the file served by raw.
-        expected=$(curl -fsSL "$repo/contents/install.sh?ref=main" |
-            python3 -c 'import json, sys; print(json.load(sys.stdin)["sha"])')
+        # It has to be the file of main, which this job has checked out.
+        expected=$(git rev-parse HEAD:install.sh)
         curl -fsSL "$raw" -o "$work/install.sh"
         test "$(git hash-object --no-filters "$work/install.sh")" = "$expected"
         HOME="$work/home" MOULT_BIN="$work/bin" sh "$work/install.sh"
