@@ -26,7 +26,7 @@
    Validate the generated `server.json` against its [Registry schema](https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json).
    On macOS, extract the archive and bundle and verify each extracted
    executable with `codesign --verify --strict`. Install the bundle in a desktop
-   client and call a tool with a store created by `moult init`.
+   client and call a tool, once without a store.
 
 3. **GitHub, as `papaonlegs`.** In `papaonlegs/moult`, create a draft release
    for tag `v$V` at the tested source commit. Attach the two `.tar.gz` files,

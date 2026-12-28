@@ -15,7 +15,14 @@ change a note and of what may be forgotten.
 
 ## Install
 
-@INSTALL@
+```sh
+curl -fsSL https://raw.githubusercontent.com/papaonlegs/moult/main/install.sh | sh
+```
+
+or `brew install papaonlegs/tap/moult`. There are programs for Linux on x86-64
+(processors since about 2013, x86-64-v3) and for Macs with Apple silicon (macOS 15
+or later). The script checks the download against a checksum that it holds itself, and puts one
+file in `~/.local/bin`. For anything else: [build it](docs/building.md).
 
 ## Set up your agent
 

@@ -201,6 +201,16 @@ fn used_up(t: &mut Tally, dir: &str) -> Result<(), Error> {
     let here = again.remember(here, time)?;
     let done = again.used("amber-otter", here.id, now())?;
     t.check(again.get(done.id)?.is_some_and(|note| note.scope == "project:mill"), "what ends a permission of one project stays in that project");
+    let mut over = allowed("user", "", "The miller may fish in the pond.");
+    over.channel = Trust::User;
+    over.body.until = now();
+    again.remember(over, now())?;
+    let mut never = allowed("amber-otter", "no fires", "No fire may be lit in the barn.");
+    never.body.denies = true;
+    never.body.until = now();
+    again.remember(never, now())?;
+    let last = hook_start(dir, "amber-otter", "mill", now());
+    t.check(has(last.as_str(), "pond") && has(last.as_str(), "barn"), "what the user allowed or refused is still told when its time is over");
     Ok(())
 }
 

@@ -63,7 +63,7 @@ def write_bundle(path, version, programs, license_text):
         "manifest_version": "0.3",
         "name": "moult",
         "version": version,
-        "description": "Notes shared by agents on one machine. Run moult init before using the tools.",
+        "description": "Notes shared by agents on one machine.",
         "author": {"name": "papaonlegs"},
         "license": "MIT",
         "server": {

@@ -1,6 +1,6 @@
 # Moult for Codex
 
-Install Moult, put it on `PATH`, and run `moult init` if you need a first store.
+Install Moult and put it on `PATH`. If you have no store yet, the plugin makes one.
 Register the catalog with `codex plugin marketplace add papaonlegs/moult`.
 Use the Moult catalog in the ChatGPT desktop app's Plugins directory to install
 Moult. In Codex, use `/hooks` to review and trust its hooks.

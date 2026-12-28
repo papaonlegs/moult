@@ -92,7 +92,7 @@ install_moult() (
             fi
             ;;
     esac
-    printf 'moult setup\n'
+    printf '%s\n' 'Next: moult setup'
 )
 
 install_moult
