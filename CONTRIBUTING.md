@@ -7,6 +7,9 @@ See [Building Moult](docs/building.md) for the compiler, proofs and local tests.
 The quick checks use Bash, Python and Ruby and can run without Rattle. See
 [Quick checks](.github/workflows/quick.yml) for the commands.
 
+Changes reach `main` by pull request, with the quick checks and the full build
+green. That holds for the maintainers too.
+
 ## Rattle on GitHub Actions
 
 [Proofs and tests](.github/workflows/build.yml) builds the pinned Rattle

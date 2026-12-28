@@ -33,13 +33,20 @@ installer and the formula link.
    executable with `codesign --verify --strict`. Install the bundle in a desktop
    client and call a tool, once without a store.
 
-3. **GitHub, as `papaonlegs`.** In `papaonlegs/moult`, create a draft release
-   for tag `v$V` at the tested source commit. Attach the two `.tar.gz` files,
-   `moult-$V.mcpb` and `SHA256SUMS`, then publish the release. Confirm the
-   public assets download and match the sums. Copy the generated `install.sh`
-   to the root of `main`, keep it executable, and commit and push it. Test the
-   public install command on each target. Once it works, point the README
-   install section at it.
+3. **GitHub, as `papaonlegs`.** `main` takes changes by pull request only, with
+   Quick checks and Proofs and tests green. It never holds an `install.sh` without
+   the checksums of its version, so the pull request waits for them:
+
+   - Open the pull request with the release's source. When both checks are green,
+     tag that commit `v$V`. Don't merge yet.
+   - Create a release for the tag as a **pre-release**, with the two `.tar.gz` files,
+     `moult-$V.mcpb` and `SHA256SUMS`. The version before stays the latest one.
+     Confirm that the public assets download and match the sums.
+   - Copy the generated `install.sh` to the root of the branch, keep it executable,
+     commit and push it. When both checks are green again, merge with a merge
+     commit, so that the tag stays in the history of `main`.
+   - Make the release the latest one: `gh release edit "v$V" --prerelease=false
+     --latest`. Test the public install command on each target.
 
 4. **Homebrew tap, as `papaonlegs`.** Create `papaonlegs/homebrew-tap` if
    needed. In that checkout copy `$out/moult.rb` to `Formula/moult.rb`. With
@@ -47,7 +54,8 @@ installer and the formula link.
    `brew audit --strict papaonlegs/tap/moult`,
    `brew style Formula/moult.rb`, `brew install papaonlegs/tap/moult`, and
    `brew test papaonlegs/tap/moult`. Commit and push the formula after the
-   checks pass.
+   checks pass. Then run the workflow Released Moult by hand: it installs from both
+   places.
 
 5. **MCP Registry, as `papaonlegs`.** Once the bundle URL is public, run
    `mcp-publisher login github` and `mcp-publisher publish "$out/server.json"`.
