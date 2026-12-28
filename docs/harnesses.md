@@ -83,7 +83,7 @@ Before a task and after a compaction, call moult_context with what you are about
 | Hermes Agent | 1.0.7 | connects to the server; its own test of hooks takes the text |
 | OpenCode | 1.19.6 | connects to the server |
 | Cursor's CLI | 2026.12.23 | it reads them, and calls the server ready; the hook not tried |
-| GitHub Copilot CLI | 1.0.129 | it reads them; the hook not tried |
+| GitHub Copilot CLI | 1.0.129 | in a session: the tools with their entry, the start hook with the plugin |
 | Antigravity CLI | 1.6.4 | it reads them; the hook not tried |
 | Gemini CLI | 0.74.1 | it reads them, but the server stayed off, because the folder wasn't trusted; the hooks not tried |
 | Copilot in VS Code, Cursor's editor, Claude Desktop | | by their documentation only |
@@ -93,6 +93,16 @@ stored notes, with the very entries that `moult setup` writes. "It reads them" m
 that the program itself lists the entry, or connects to it, without a model. The
 rest follows the program's documentation as of 27 December 2026 and was run by
 nobody here. If one of those doesn't work for you, please say so in an issue.
+
+**Two programs on one store.** Claude Code and Copilot's terminal worked on one made-up
+store, once, in turns and with three prompts to one and two to the other. Copilot went
+on from what Claude Code had left it. It gave the new port after Claude Code had
+corrected it. When it was told another time than Claude Code had noted, it couldn't
+replace that note and disputed it; Claude Code then named both and asked the user
+which one holds. Neither would do what the user's rule forbids without a yes. In that
+run Copilot left the start hook out, because it doesn't load hooks from a folder that
+nobody has said it may trust, and found the rule by a search. One run shows that it
+can work, not how often. Other pairs weren't tried.
 
 Over HTTP, with the settings that `moult setup PROGRAM --remote http://HOST:PORT`
 prints and without a model: Claude Code 2.1.358, Gemini CLI 0.74.1, OpenCode 1.19.6
@@ -150,7 +160,9 @@ too.
 
 Claude Code, Codex and Copilot's terminal can also take Moult as a plugin from this
 repository. The program has to be on your PATH. The folders are in
-`packaging/plugins/`, each with its two lines. Use a plugin or `moult setup`, not
+`packaging/plugins/`, each with its two lines. Those for Claude Code and Copilot were
+tried in one short session each, loaded from the folder: the start hook reached the
+model, and the tools worked. Codex's wasn't tried. Use a plugin or `moult setup`, not
 both, or both speak. If there never was a store in the usual place, the server makes
 one, and its first answer says so.
 
