@@ -2,9 +2,9 @@
 //! the rest stays byte for byte.
 
 use mcp_core::{Json, read};
-use moult_setup::programs::{Call, Homes, PROGRAMS, any, applied, count, difference, left, plan, remains, strays, taken_out};
+use moult_setup::programs::{Call, Homes, PROGRAMS, any, applied, count, difference, left, plan, remains, started, strays, taken_out};
 use moult_setup::spoken::{is_first, spoken};
-use moult_setup::who::{above, project_name, session_name, usual_store};
+use moult_setup::who::{above, lasting, project_name, session_name, usual_store};
 use moult_setup::jsonc::{is_object, items_at, push, remove, remove_item, set, value_at};
 
 use crate::{Tally, has};
@@ -323,6 +323,22 @@ fn others_stay(t: &mut Tally, homes: &Homes, call: &Call) {
                 t.check(applied(odd, &yaml).is_err() && taken_out(odd, &yaml).as_str() == odd, format!("left alone: {}", odd).as_str());
             }
             let old = Call { program: String::from("/old place/moult"), store: Some(String::from("/old/store")) };
+            let brewed = Call { program: String::from("/home/linuxbrew/.linuxbrew/Cellar/moult/0.3.0/bin/moult"), store: None };
+            for (name, _) in PROGRAMS.iter() {
+                match (plan(name, homes, &brewed), plan(name, homes, call)) {
+                    (Some(before), Some(after)) => {
+                        for (before, after) in before.files.iter().zip(after.files.iter()) {
+                            let text = applied("", before).unwrap_or(String::new());
+                            t.check(started(text.as_str(), after) == vec![brewed.program.clone()], format!("{}: it is seen which program the settings start", name).as_str());
+                            let new = applied(text.as_str(), after).unwrap_or(String::new());
+                            t.check(!new.contains("Cellar") && started(new.as_str(), after) == vec![call.program.clone()], format!("{}: an entry with the folder of an old version is mended", name).as_str());
+                        }
+                    }
+                    _ => t.check(false, "there is a plan for each program"),
+                }
+            }
+            t.check(lasting("/opt/homebrew/Cellar/moult/0.3.0/bin/moult") == Some(vec![String::from("/opt/homebrew/bin/moult"), String::from("/opt/homebrew/opt/moult/bin/moult")]), "Homebrew's links outlast a version");
+            t.check(lasting("/home/sam/.local/bin/moult").is_none() && lasting("/x/Cellar/moult").is_none() && lasting("/srv/Cellars/moult/1/bin/moult").is_none(), "any other path is taken as it is");
             for (name, which) in [("hermes", 0usize), ("antigravity", 1), ("cursor", 0), ("opencode", 0)] {
                 match (plan(name, homes, &old).and_then(|plan| plan.files.get(which).cloned()), file(name, which)) {
                     (Some(before), Some(after)) => {

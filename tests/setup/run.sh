@@ -103,6 +103,36 @@ fi
 echo '{broken' >"$HOME/.cursor/mcp.json"
 check "settings that can't be read are left alone" not "$moult" setup cursor --yes </dev/null
 check "with their text as it was" grep -qx '{broken' "$HOME/.cursor/mcp.json"
+# Homebrew: each version in a folder of its own, a link that stays, and the old folder goes with an upgrade.
+brew="$dir/brew"; cellar="$brew/Cellar/moult"; mkdir -p "$cellar/0.3.0/bin" "$brew/bin" "$dir/b"; cp "$moult" "$cellar/0.3.0/bin/moult"
+at() { env PATH="$brew/bin:$PATH" HOME="$dir/b" "$@" </dev/null; }
+settings() { grep -rl moult "$dir/b" --include='*.json' --include='*.toml' --include='*.yaml'; }
+check "without a link that lasts, setup refuses the folder of one version" not at "$cellar/0.3.0/bin/moult" setup codex --yes
+check "and writes nothing" test ! -e "$dir/b/.codex"
+ln -s ../Cellar/moult/0.3.0/bin/moult "$brew/bin/moult"
+for p in $all; do
+    check "$p: set up from Homebrew by its name" at moult setup "$p" --yes
+    at "$cellar/0.3.0/bin/moult" setup "$p" --yes >"$dir/same" 2>&1
+    check "$p: called in the folder of the version, it is the same" grep -q "there already" "$dir/same"
+done
+check "every file starts the link" test "$(settings | wc -l)" -ge 11
+check "and none names the folder of a version" not grep -rq Cellar "$dir/b"
+upgrade() { mkdir -p "$cellar/$2/bin"; cp "$moult" "$cellar/$2/bin/moult"; ln -sfn "../Cellar/moult/$2/bin/moult" "$brew/bin/moult"; rm -rf "${cellar:?}/$1"; }
+upgrade 0.3.0 0.3.1
+for p in $all; do check "$p: still set up after an upgrade" at moult setup "$p" --check; done
+hook=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["hooks"]["SessionStart"][0]["hooks"][0]["command"])' "$dir/b/.claude/settings.json")
+check "and its hook still runs" bash -c "HOME='$dir/b' sh -c \"\$1\" </dev/null | grep -q moult" - "$hook"
+# What 0.3.0 wrote: the folder itself, which is gone by now.
+settings | while read -r file; do python3 -I -c 'import sys; p, a, b = sys.argv[1:]; s = open(p).read(); assert a in s; open(p, "w").write(s.replace(a, b))' "$file" "$brew/bin/moult" "$cellar/0.3.0/bin/moult"; done
+for p in $all; do
+    at moult setup "$p" --check >"$dir/gone" 2>&1 && check "$p: an entry whose program is gone isn't good" false
+    check "$p: and the program is named" grep -q "isn't there any more: $cellar/0.3.0/bin/moult" "$dir/gone"
+    check "$p: setup mends it" at moult setup "$p" --yes
+    check "$p: and it is good again" at moult setup "$p" --check
+done
+check "nothing of the old folder is left" not grep -rq Cellar "$dir/b"
+for p in $all; do check "$p: and all of it goes" at moult setup "$p" --undo --yes; done
+check "every word of it" test -z "$(settings)"
 # A plugin or a bundle starts the server before anybody made a store.
 hello='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}'
 fresh() { mkdir -p "$dir/$1"; echo "$hello" | env -u MOULT_DIR -u XDG_DATA_HOME HOME="$dir/$1" "${@:2}" >/dev/null 2>&1; }

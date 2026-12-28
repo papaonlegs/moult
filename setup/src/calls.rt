@@ -67,7 +67,7 @@ pub fn behind<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
 
 /// The string at the front of a text, in double quotes or in single ones. YAML has
 /// strings without quotes too, which may go on in the next line; setup writes none.
-fn string(text: &str) -> Option<String> {
+pub fn string(text: &str) -> Option<String> {
     let mut out = String::new();
     if let Some(rest) = text.strip_prefix("\"") {
         let mut escaped = false;

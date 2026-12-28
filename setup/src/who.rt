@@ -68,3 +68,19 @@ pub fn under(folder: &str, path: &str) -> String {
     out.push_str(path);
     out
 }
+
+/// Where Homebrew keeps a program for good. It puts each version in a folder of
+/// its own, `PREFIX/Cellar/NAME/VERSION`, and deletes that with the next one; the
+/// links in `PREFIX/bin` and `PREFIX/opt` stay. `None` for any other path.
+pub fn lasting(path: &str) -> Option<Vec<String>> {
+    let at = path.find("/Cellar/")?;
+    let prefix = path.get(..at)?;
+    let inside = path.get(at.saturating_add(8)..)?;
+    let mut parts = inside.split('/');
+    let name = parts.next()?;
+    let _ = parts.next()?;
+    let file = path.get(path.rfind('/')?.saturating_add(1)..)?;
+    let mut opt = under(under(prefix, "opt").as_str(), name);
+    opt = under(under(opt.as_str(), "bin").as_str(), file);
+    Some(vec![under(under(prefix, "bin").as_str(), file), opt])
+}

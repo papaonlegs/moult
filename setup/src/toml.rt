@@ -2,6 +2,8 @@
 //! again. Tables may stand at the end of any TOML file, so nothing else of it has
 //! to be understood. Pure.
 
+use crate::calls::string;
+
 const FROM: &str = "# moult setup: from here";
 const TO: &str = "# moult setup: to here";
 
@@ -111,6 +113,18 @@ pub fn block(text: &str) -> Option<String> {
     let (from, to) = place(text)?;
     let whole = text.get(from..to)?.trim_end().strip_prefix(FROM)?.strip_suffix(TO)?;
     Some(String::from(whole.trim()))
+}
+
+/// The program that the block's server starts.
+pub fn program(text: &str) -> Option<String> {
+    let block = block(text)?;
+    for line in block.lines() {
+        match line.trim_start().strip_prefix("command") {
+            Some(rest) => return string(rest.trim_start().strip_prefix("=")?.trim_start()),
+            None => {}
+        }
+    }
+    None
 }
 
 pub fn remove(text: &str) -> String {

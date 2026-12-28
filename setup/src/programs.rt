@@ -484,6 +484,40 @@ pub fn taken_out(text: &str, want: &Want) -> String {
     out
 }
 
+/// The programs that setup's own entries in this text start.
+pub fn started(text: &str, want: &Want) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for entry in want.entries.iter() {
+        let mut found: Vec<Option<String>> = Vec::new();
+        let program = |own: &str| call(own).and_then(|words| words.first().cloned());
+        match entry {
+            Entry::Json { path, value } => match jsonc::value_at(text, path.as_slice()) {
+                Some(own) if is_moults_json(own, value.as_str()) => found.push(program(own)),
+                _ => {}
+            },
+            Entry::Item { path, item, .. } => {
+                for own in jsonc::items_at(text, path.as_slice()).iter() {
+                    if is_moults_json(own.as_str(), item.as_str()) {
+                        found.push(program(own.as_str()));
+                    }
+                }
+            }
+            Entry::Toml(_) => found.push(toml::program(text)),
+            Entry::Yaml { top, name, block } => match yaml::entry(text, top, name) {
+                Some(own) if is_moults_block(own.as_str(), block.as_str()) => found.push(program(own.as_str())),
+                _ => {}
+            },
+        }
+        for program in found.iter() {
+            match program {
+                Some(program) if !out.contains(program) => out.push(program.clone()),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 /// Whether an entry named after Moult is still in the text: one that the user
 /// wrote, or that somebody changed since.
 pub fn remains(text: &str, want: &Want) -> bool {

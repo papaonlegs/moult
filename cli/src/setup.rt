@@ -5,8 +5,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Want, any, applied, count, difference, left, plan, remains, strays, taken_out, title};
-use moult_setup::who::{above, under};
+use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Want, any, applied, count, difference, left, plan, remains, started, strays, taken_out, title};
+use moult_setup::who::{above, lasting, under};
 use moult_core::show::decimal;
 use moult_store::Notes;
 
@@ -214,6 +214,31 @@ fn as_called() -> Option<String> {
     None
 }
 
+/// A path that is still there after the next version came. Homebrew deletes the
+/// folder of the old one, and what names it would stop without a word.
+#[unconfined]
+fn to_last(path: String) -> Result<String, Stop> {
+    let Some(places) = lasting(path.as_str()) else {
+        return Ok(path);
+    };
+    let itself = fs::canonicalize(path.as_str()).ok();
+    for place in places.iter() {
+        // Where a link can't be followed, on a Mac, it is enough that it is there.
+        let same = itself.is_none() || fs::canonicalize(place.as_str()).ok() == itself;
+        if same && fs::metadata(place.as_str()).is_ok_and(|about| about.is_file()) {
+            return Ok(place.clone());
+        }
+    }
+    Err(stop(path.as_str(), "this is the folder of one version, which Homebrew deletes with the next, and no link leads to it. Run `brew link moult`, then this again. Nothing was changed"))
+}
+
+/// Whether a program is gone that the settings start. One without a path is left
+/// to the program that reads them.
+#[unconfined]
+fn is_gone(program: &str) -> bool {
+    program.starts_with("/") && !fs::metadata(program).is_ok_and(|about| about.is_file())
+}
+
 /// How to call this very program. A store that isn't the usual one is named.
 #[unconfined]
 fn call(dir: Option<&str>) -> Result<Call, Stop> {
@@ -226,7 +251,7 @@ fn call(dir: Option<&str>) -> Result<Call, Stop> {
         Some(store) if !store.starts_with("/") => return Err(usage("the store has to be named from the top here, like /home/sam/notes")),
         _ => {}
     }
-    Ok(Call { program: program.ok_or(Stop::Failed(String::from("can't tell where this program is")))?, store })
+    Ok(Call { program: to_last(program.ok_or(Stop::Failed(String::from("can't tell where this program is")))?)?, store })
 }
 
 /// The state of one file in a line.
@@ -249,6 +274,15 @@ fn check(plan: &Plan, dir: &str) -> Result<(), Stop> {
         let (fine, line) = state(want)?;
         good = good && fine;
         out.push_str(line.as_str());
+        let text = text_of(to_read(want.file.as_str()).as_str())?.unwrap_or(String::new());
+        for program in started(text.as_str(), want).iter() {
+            if is_gone(program.as_str()) {
+                good = false;
+                out.push_str("gone     it starts a program that isn't there any more: ");
+                out.push_str(program.as_str());
+                out.push_str("\n");
+            }
+        }
     }
     match Notes::open(dir) {
         Ok(_) => out.push_str("ok       the store "),
