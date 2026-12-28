@@ -24,6 +24,11 @@ are in [`core/specs/Lib.antt`](../core/specs/Lib.antt).
   periods when reading the same store. By the core rule a
   summary may cover every earlier log of its author in its scope; that it has to
   name the log is asked besides, and tested.
+- `moult serve` lets a request go on only if it comes from where it may, passes the
+  check of its `Host` and `Origin`, and a valid credential was found for it; and
+  what gets in is that credential. How the three are found out is tested. Reading
+  the request and that check are proved in `exo_http_rt`; its connections,
+  threads and time limits aren't.
 - What an import makes is a session's unsigned log, whatever the file says.
 - A text that is printed in a frame doesn't hold the fence around it.
 - What each line of a list is made of comes from the record at its place, and it
