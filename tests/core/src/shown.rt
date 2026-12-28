@@ -276,6 +276,7 @@ fn the_line(t: &mut Tally) {
     t.check(first_line(line(&Line::of(&brought, NOW), NOW).as_str()) == "#26 log agent of unknown age, stored 379d ago [history] [imported]", "of a text from a file nobody knows the age, unless it was given");
     t.check(said_from("2026-01-02", NOW) == said_from("2026-01-02T00:00:00Z", NOW) && said_from("unknown", NOW) == Some(SAID_UNKNOWN), "a date is a day, a time, or the word unknown");
     t.check(said_from("", NOW).is_none() && said_from("1970-01-01", NOW).is_none() && said_from("2026-02-30", NOW).is_none() && said_from("yesterday", NOW).is_none(), "and nothing else");
+    t.check(said_from("2027-01-15", NOW) == Some(NOW) && said_from("2027-01-14", NOW) == said_from("2027-01-14T00:00:00Z", NOW), "today is now, so that it doesn't look older than what it corrects, and yesterday is that day");
     for (kind, limit) in vec![(Kind::Status, 86400u64), (Kind::Fact, 2592000), (Kind::Pointer, 2592000)] {
         let mut one = at(note(24, kind, Trust::Agent, "birch", "x"), THEN);
         let late = THEN.saturating_add(limit);
