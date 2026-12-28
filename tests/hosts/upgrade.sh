@@ -5,7 +5,7 @@ room="$(mktemp -d)"
 trap 'rm -rf "$room"' EXIT
 old="$room/moult-0.3.1"
 curl -fsSL https://github.com/papaonlegs/moult/releases/download/v0.3.1/moult-0.3.1-linux-x86_64.tar.gz -o "$room/release.tar.gz"
-expected="$(sed -n "s/.*linux_sha256='\([0-9a-f]*\)'.*/\1/p" install.sh)"
+expected=88c053442743307feac0b63ba3d61b19a9d02b927508b5ee3176ef535ebc2fb3
 printf '%s  %s\n' "$expected" "$room/release.tar.gz" | sha256sum -c -
 tar -xOf "$room/release.tar.gz" moult >"$old"
 chmod 700 "$old"

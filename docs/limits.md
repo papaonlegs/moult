@@ -48,8 +48,9 @@ What Moult doesn't do, and what is known to be wrong with it.
   searches at once took 1.5 seconds and 102 MB at 5,000 notes.
 - On a Mac Moult can't tell which running Claude Code it belongs to. After `/clear`
   the session still counts as the one from before: it isn't told that an earlier
-  conversation wrote a note, and can withdraw it. A `moult` command that the agent
-  runs in its shell signs as `terminal`, not with the session's name. The tools
+  conversation wrote a note, and can withdraw or purge it, sign off its import and
+  use up a permission that it reported. A `moult` command that the agent runs in its
+  shell signs as `terminal`, not with the session's name. The tools
   sign with the right name.
 - Over HTTP nothing proves to an agent that the server is yours: whoever answers
   at its address gets the credential and can tell the agent anything, though not
