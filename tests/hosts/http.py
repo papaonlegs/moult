@@ -345,7 +345,7 @@ def main(moult):
             confirm(moult, "remote", "revoke", "mill-agent")
             assert it.ask("/mcp", b"{}", mill)[0] == 401
             assert it.ask("/hook/claude/start", b"", mill)[0] == 401
-            assert it.tool(free, "moult_get", {})[0] is False
+            assert it.tool(free, "moult_context", {})[0] is False
             assert "mill-agent" not in run(moult, "remote", "list")
             passed("a revoked credential fails at the next request, the others go on")
             listed = kept / "moult-credentials"
