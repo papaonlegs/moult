@@ -82,5 +82,5 @@ pre i { font-style: normal; color: var(--code-dim); }
 table { border-collapse: collapse; width: 100%; font-size: 0.93rem; }
 th, td { text-align: left; vertical-align: top; padding: 0.55rem 1rem 0.55rem 0; border-bottom: 1px solid var(--rule); }
 th { font-weight: 650; }
-td:first-child code { white-space: nowrap; overflow-wrap: normal; }
+td code { white-space: nowrap; overflow-wrap: normal; }
 footer { margin-top: 4.5rem; padding-top: 1.25rem; padding-bottom: 3rem; font-size: 0.88rem; color: var(--muted); }
