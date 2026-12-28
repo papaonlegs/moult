@@ -13,8 +13,49 @@ env:
   RATTLE_CACHE_KEY: rattle-linux-x64-3237c1496bb7566637d2bacf51c67d8c984d4e56-f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0
 
 jobs:
+  # GitHub ends a job after six hours, too soon for the whole bootstrap. The next job goes on from here,
+  # and needs the packages too, because it builds without the network.
+  first-stage:
+    name: First stage of the Rattle compiler
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    concurrency:
+      group: rattle-first-stage-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: compiler
+        with:
+          path: ${{ runner.temp }}/rattle/rattle/build/rattle
+          key: ${{ env.RATTLE_CACHE_KEY }}
+          lookup-only: true
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: stage
+        if: steps.compiler.outputs.cache-hit != 'true'
+        with:
+          path: |
+            /mnt/moult-bootstrap/run/rattle/rattle/build
+            ~/.cargo/registry
+          key: ${{ env.RATTLE_CACHE_KEY }}-stage1
+          lookup-only: true
+      - name: Build the first stage
+        if: steps.compiler.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        run: bash tools/ci/seed-rattle.sh first
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: steps.compiler.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
+        with:
+          path: |
+            /mnt/moult-bootstrap/run/rattle/rattle/build
+            ~/.cargo/registry
+          key: ${{ env.RATTLE_CACHE_KEY }}-stage1
+
   compiler:
     name: Rattle compiler from source
+    needs: first-stage
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 355
@@ -30,6 +71,17 @@ jobs:
         with:
           path: ${{ runner.temp }}/rattle/rattle/build/rattle
           key: ${{ env.RATTLE_CACHE_KEY }}
+      - name: Folder for the first stage
+        if: steps.compiler.outputs.cache-hit != 'true'
+        run: sudo mkdir -p /mnt/moult-bootstrap && sudo chown "$(id -u):$(id -g)" /mnt/moult-bootstrap
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: steps.compiler.outputs.cache-hit != 'true'
+        with:
+          path: |
+            /mnt/moult-bootstrap/run/rattle/rattle/build
+            ~/.cargo/registry
+          key: ${{ env.RATTLE_CACHE_KEY }}-stage1
+          fail-on-cache-miss: true
       - name: Build the exact compiler
         if: steps.compiler.outputs.cache-hit != 'true'
         run: bash tools/ci/seed-rattle.sh
