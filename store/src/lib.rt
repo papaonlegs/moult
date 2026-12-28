@@ -19,10 +19,12 @@ mod archive;
 mod carry;
 mod damage;
 mod hooks;
+mod given;
 mod rules;
 
 pub use carry::{Brought, LIVE_BYTES, Source};
 pub use damage::{Replayed, Salvaged};
+pub use given::{changed_notice, mark_answer, mark_given, reset_given};
 pub use hooks::{Told, hook_compact, hook_prompt, hook_start, hook_tool, scopes_of, was_told};
 pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, seen};
 
@@ -1362,6 +1364,8 @@ struct Turn<'a> {
 #[derive(Drop)]
 pub struct Notes {
     dir: String,
+    /// Named session running this process, if a hook can speak for it.
+    reader: String,
     store: Store,
     view: View,
     /// The restore marker read before the store was opened or refreshed.
@@ -1400,7 +1404,7 @@ impl Notes {
             writer.commit(&batch).map_err(refusal)?;
         }
         let view = View::read(store.state())?;
-        let mut notes = Notes { dir: String::from(dir), store, view, restored, damaged: false };
+        let mut notes = Notes { dir: String::from(dir), reader: String::new(), store, view, restored, damaged: false };
         notes.republish()?;
         Ok(notes)
     }
@@ -1424,7 +1428,7 @@ impl Notes {
             None => return Err(Error::NotRead),
         }
         let view = View::read(store.state())?;
-        Ok(Notes { dir: String::from(dir), store, view, restored, damaged: false })
+        Ok(Notes { dir: String::from(dir), reader: String::new(), store, view, restored, damaged: false })
     }
 
     /// Reads what other processes have written since the last look.
@@ -1598,6 +1602,7 @@ impl Notes {
         let mut heads = self.view.heads.clone();
         let mut batch = Batch::new();
         let mut out: Vec<Saved> = Vec::new();
+        let mut own: Vec<given::Change> = Vec::new();
         let mut file: u64 = 0;
         // By its mark: the id, since when it is gone from the file, and whether it is there now.
         let mut known: BTreeMap<Vec<u8>, (u64, u64, bool)> = BTreeMap::new();
@@ -1695,6 +1700,14 @@ impl Notes {
                         Some(turn) => put(&mut batch, ABOUT, turn.row, int(id).unwrap_or(Value::Int(0)))?,
                         None => {}
                     }
+                    if turn.is_none() && !self.reader.is_empty() {
+                        for &old in replaces.iter() {
+                            own.push(given::Change { id: old, at: now, kind: "replaced", by: id });
+                        }
+                        for &old in disputes.iter() {
+                            own.push(given::Change { id: old, at: head.recorded, kind: "disputed", by: id });
+                        }
+                    }
                     out.push(Saved { id, replaced: replaces, blanked });
                 }
             }
@@ -1726,6 +1739,7 @@ impl Notes {
         let changed = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
         put_clock(&mut batch, writer.state(), now)?;
         writer.commit(&batch).map_err(refusal)?;
+        given::mark_own(self.dir.as_str(), self.reader.as_str(), own.as_slice());
         self.view.names = names;
         self.view.heads = heads;
         for &(id, since) in turned.iter() {
@@ -1736,7 +1750,7 @@ impl Notes {
         if writer.log_bytes() > LONG_LOG {
             // The records are safe whether or not this works; the next write tries again.
             let _ = writer.checkpoint();
-            rules::still_holds(self.dir.as_str());
+            rules::still_holds(self.dir.as_str(), writer.state(), &self.view);
         }
         Ok(kept)
     }
@@ -1786,6 +1800,14 @@ impl Notes {
         put_clock(&mut batch, writer.state(), now)?;
         let changed = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;
         writer.commit(&batch).map_err(refusal)?;
+        let change = match act {
+            Act::Withdraw => Some(given::Change { id, at: now, kind: "withdrawn", by: id }),
+            Act::Close => Some(given::Change { id, at: now.max(1), kind: "closed", by: 0 }),
+            _ => None,
+        };
+        if let Some(change) = change {
+            given::mark_own(self.dir.as_str(), self.reader.as_str(), &[change]);
+        }
         self.view.heads = heads;
         if act == Act::Check {
             self.view.checked.insert(id, now);
@@ -1881,7 +1903,13 @@ impl Notes {
         let (texts, changed) = move_texts(&mut batch, writer.state(), self.view.heads.as_slice(), heads.as_slice(), now)?;
         archive::add(self.dir.as_str(), archive::month_of(now), &texts)?;
         put_clock(&mut batch, writer.state(), now)?;
+        let mut own: Vec<given::Change> = Vec::new();
+        for &archived in ids.as_slice() {
+            given::remember_place(&mut batch, archived, now, Place::Archived)?;
+            own.push(given::Change { id: archived, at: now, kind: "archived", by: 0 });
+        }
         writer.commit(&batch).map_err(refusal)?;
+        given::mark_own(self.dir.as_str(), self.reader.as_str(), own.as_slice());
         self.view.heads = heads;
         rules::publish(self.dir.as_str(), writer.state(), &self.view);
         self.view.index_again(writer.state(), &changed)?;
@@ -1926,7 +1954,9 @@ impl Notes {
         let (texts, changed) = move_texts(&mut batch, writer.state(), self.view.heads.as_slice(), heads.as_slice(), now)?;
         archive::add(self.dir.as_str(), archive::month_of(now), &texts)?;
         put_clock(&mut batch, writer.state(), now)?;
+        given::remember_place(&mut batch, id, now, Place::Archived)?;
         writer.commit(&batch).map_err(refusal)?;
+        given::mark_own(self.dir.as_str(), self.reader.as_str(), &[given::Change { id, at: now, kind: "archived", by: 0 }]);
         self.view.heads = heads;
         rules::publish(self.dir.as_str(), writer.state(), &self.view);
         self.view.index_again(writer.state(), &changed)
@@ -1979,8 +2009,10 @@ impl Notes {
         drop_row(&mut batch, writer.state(), BODIES, id)?;
         drop_row(&mut batch, writer.state(), ARCHIVED, id)?;
         put(&mut batch, PURGING, id, int(now).unwrap_or(Value::Int(0)))?;
+        given::remember_place(&mut batch, id, now, Place::Purged)?;
         put_clock(&mut batch, writer.state(), now)?;
         writer.commit(&batch).map_err(refusal)?;
+        given::mark_own(self.dir.as_str(), self.reader.as_str(), &[given::Change { id, at: now, kind: "purged", by: 0 }]);
         self.view.heads = heads;
         rules::publish(self.dir.as_str(), writer.state(), &self.view);
         self.view.index_again(writer.state(), &changed)?;

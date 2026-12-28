@@ -13,10 +13,11 @@ use std::io::{self, Read, Write};
 
 use args::{Args, number};
 use moult_mcp::VERSION;
+use moult_core::hook::fresh_session;
 use moult_core::show::{date, decimal, safe};
 use moult_core::{Body, Draft, FORGETTING_KEY, Kind, Line, NEVER, Note, Stays, Trust, USER, age, board, full, line, no_state, poor_fit, said_from};
 use moult_store::{
-    Act, Ask, Brought, Error, Notes, Told, all_seen, hook_compact, hook_prompt, hook_start, hook_tool, busy, now, read_rules, was_told,
+    Act, Ask, Brought, Error, Notes, Told, all_seen, hook_compact, hook_prompt, hook_start, hook_tool, busy, now, read_rules, reset_given, was_told,
 };
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, project_name, session_name, under, usual_store};
@@ -126,7 +127,11 @@ fn who_is(args: &Args) -> (Option<String>, Option<String>) {
 
 #[unconfined]
 fn open(args: &Args) -> Result<Notes, Stop> {
-    Notes::open(folder(args)?.as_str()).map_err(failed)
+    let mut notes = Notes::open(folder(args)?.as_str()).map_err(failed)?;
+    if let Some(session) = variable("MOULT_SESSION") {
+        notes.watch(session.as_str());
+    }
+    Ok(notes)
 }
 
 #[unconfined]
@@ -245,7 +250,10 @@ fn store(args: &Args, draft: Draft) -> Result<(), Stop> {
 
 #[unconfined]
 fn store_in(mut notes: Notes, draft: Draft, shown: &[Note]) -> Result<(), Stop> {
-    let saved = notes.remember_shown(draft, shown, now()).map_err(failed)?;
+    let time = now();
+    let saved = notes.remember_shown(draft, shown, time).map_err(failed)?;
+    let reader = variable("MOULT_SESSION").unwrap_or(String::new());
+    notes.gave(reader.as_str(), &[saved.id]);
     if saved.blanked {
         complain("something in it looked like a password or a key and was left out");
     }
@@ -257,6 +265,8 @@ fn store_in(mut notes: Notes, draft: Draft, shown: &[Note]) -> Result<(), Stop> 
     }
     let near = notes.on_the_matter(saved.id).unwrap_or(Vec::new());
     if !near.is_empty() {
+        let ids: Vec<u64> = near.iter().map(|note| note.head.id).collect();
+        notes.gave(reader.as_str(), ids.as_slice());
         // Not on the output, where scripts read the id.
         let mut out = String::from("on the same matter, and still current; if yours changes what one says, use --replaces or --disputes:");
         for note in near.iter() {
@@ -378,7 +388,11 @@ fn one_id(args: &Args) -> Result<u64, Stop> {
 fn used(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
     let id = one_id(&args)?;
-    open(&args)?.used(session().as_str(), id, now()).map_err(failed)?;
+    let mut notes = open(&args)?;
+    let time = now();
+    let saved = notes.used(session().as_str(), id, time).map_err(failed)?;
+    let reader = variable("MOULT_SESSION").unwrap_or(String::new());
+    notes.gave(reader.as_str(), &[saved.id]);
     say_done(id, " is used up");
     Ok(())
 }
@@ -402,7 +416,11 @@ fn confirm(given: Vec<String>) -> Result<(), Stop> {
         Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
         Consent::NobodyThere => return Err(Stop::Failed(String::from("only the user at a terminal can confirm a note"))),
     }
-    say_id(notes.confirm(&asked, now()).map_err(failed)?.id);
+    let time = now();
+    let saved = notes.confirm(&asked, time).map_err(failed)?;
+    let reader = variable("MOULT_SESSION").unwrap_or(String::new());
+    notes.gave(reader.as_str(), &[saved.id]);
+    say_id(saved.id);
     Ok(())
 }
 
@@ -416,7 +434,8 @@ fn retire(given: Vec<String>) -> Result<(), Stop> {
     };
     match ask("This note will no longer hold, and nothing takes its place:", full(&note, now()).as_str()) {
         Consent::Given => {
-            notes.change_shown(Act::Withdraw, Trust::User, USER, &note, now()).map_err(failed)?;
+            let time = now();
+            notes.change_shown(Act::Withdraw, Trust::User, USER, &note, time).map_err(failed)?;
             say_done(id, " no longer holds");
             Ok(())
         }
@@ -579,6 +598,7 @@ fn put_back(given: Vec<String>) -> Result<(), Stop> {
     say_done(id, " is back from the archive");
     if let Some(note) = notes.get(id).map_err(failed)? {
         // It may have been replaced meanwhile, and its line says so.
+        notes.gave(variable("MOULT_SESSION").unwrap_or(String::new()).as_str(), &[id]);
         say(line(&Line::of(&note, now()), now()).as_str());
     }
     Ok(())
@@ -641,7 +661,8 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
         }
         None => {
             let (channel, author) = who("The text of this note is destroyed for good:", text.as_str())?;
-            half = not_everywhere(notes.purge_shown(channel, author.as_str(), &note, now()))?;
+            let time = now();
+            half = not_everywhere(notes.purge_shown(channel, author.as_str(), &note, time))?;
             note.body.map(|body| body.text).unwrap_or(String::new())
         }
     };
@@ -1000,6 +1021,12 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     let session = session.unwrap_or(String::new());
     let project = project.unwrap_or(String::new());
     let (dir, session, project) = (dir.as_str(), session.as_str(), project.as_str());
+    if which == "start" && !is_typed() {
+        let mut input = String::new();
+        if io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input).is_ok() && fresh_session(input.as_str()) {
+            reset_given(dir, session);
+        }
+    }
     // A plugin's first start: the server is about to make the store.
     // Or the user's notes are on another machine or were moved, so it says so once.
     if !program.is_empty() && is_first_start(&args, dir) {
@@ -1100,6 +1127,7 @@ fn status(given: Vec<String>) -> Result<(), Stop> {
     if notes.is_purging().map_err(failed)? {
         out.push_str("\nA purge was cut short. The next write finishes it.\n");
     }
+    notes.gave_answer(variable("MOULT_SESSION").unwrap_or(String::new()).as_str(), out.as_str());
     say(out.as_str());
     Ok(())
 }
@@ -1168,7 +1196,9 @@ fn state(given: Vec<String>) -> Result<(), Stop> {
     let notes = open(&args)?;
     let found = notes.board(args.only().unwrap_or(""), &[]).map_err(failed)?;
     if !found.is_empty() {
-        say(board(found.as_slice(), now()).as_str());
+        let text = board(found.as_slice(), now());
+        notes.gave_answer(variable("MOULT_SESSION").unwrap_or(String::new()).as_str(), text.as_str());
+        say(text.as_str());
         return Ok(());
     }
     let mut keys: Vec<String> = Vec::new();
@@ -1218,6 +1248,7 @@ fn checked(given: Vec<String>) -> Result<(), Stop> {
             }
         }
     }
+    notes.gave(variable("MOULT_SESSION").unwrap_or(String::new()).as_str(), ids.as_slice());
     for &id in ids.iter() {
         say_done(id, " is checked");
         match notes.get(id).map_err(failed)? {
@@ -1277,7 +1308,9 @@ fn meant(notes: &Notes, name: &str) -> Result<u64, Stop> {
 fn change(given: Vec<String>, act: Act) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
     let id = one_id(&args)?;
-    open(&args)?.change(act, Trust::Agent, session().as_str(), id, now()).map_err(failed)?;
+    let mut notes = open(&args)?;
+    let time = now();
+    notes.change(act, Trust::Agent, session().as_str(), id, time).map_err(failed)?;
     say_done(id, if act == Act::Close { " is closed" } else { " is withdrawn" });
     Ok(())
 }
@@ -1309,11 +1342,14 @@ fn asked(args: &Args, query: &str) -> Result<Ask, Stop> {
 }
 
 #[unconfined]
-fn say_lines(notes: &[Note]) {
+fn say_lines(store: &Notes, notes: &[Note]) {
     let time = now();
+    let mut text = String::new();
     for note in notes {
-        say(line(&Line::of(note, time), time).as_str());
+        text.push_str(line(&Line::of(note, time), time).as_str());
     }
+    store.gave_answer(variable("MOULT_SESSION").unwrap_or(String::new()).as_str(), text.as_str());
+    say(text.as_str());
 }
 
 #[unconfined]
@@ -1323,8 +1359,9 @@ fn search(given: Vec<String>) -> Result<(), Stop> {
         return Err(usage("search takes one query; put it in quotes"));
     };
     let ask = asked(&args, query)?;
-    let found = open(&args)?.search_once(&ask).map_err(failed)?;
-    say_lines(found.as_slice());
+    let mut notes = open(&args)?;
+    let found = notes.search_once(&ask).map_err(failed)?;
+    say_lines(&notes, found.as_slice());
     // Beside the notes and not among them, for whoever reads them by program.
     let poor = poor_fit(query, found.as_slice());
     if found.is_empty() {
@@ -1342,7 +1379,9 @@ fn list(given: Vec<String>) -> Result<(), Stop> {
         return Err(usage("list takes no words; `moult search` does"));
     }
     let ask = asked(&args, "")?;
-    say_lines(open(&args)?.list(&ask, args.option("--from").unwrap_or("")).map_err(failed)?.as_slice());
+    let notes = open(&args)?;
+    let found = notes.list(&ask, args.option("--from").unwrap_or("")).map_err(failed)?;
+    say_lines(&notes, found.as_slice());
     Ok(())
 }
 
@@ -1350,9 +1389,12 @@ fn list(given: Vec<String>) -> Result<(), Stop> {
 fn get(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
     let id = one_id(&args)?;
-    match open(&args)?.get(id).map_err(failed)? {
+    let notes = open(&args)?;
+    match notes.get(id).map_err(failed)? {
         Some(note) => {
-            say(full(&note, now()).as_str());
+            let text = notes.shown_note(&note, now());
+            notes.gave_answer(variable("MOULT_SESSION").unwrap_or(String::new()).as_str(), text.as_str());
+            say(text.as_str());
             Ok(())
         }
         None => Err(failed(Error::NoSuchNote(id))),

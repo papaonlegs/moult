@@ -149,3 +149,25 @@ itself.
 
 The last hook is only of use if one of your rules has a `--trigger`. A session's
 name says who wrote a note: two that share it count as one author.
+
+## Standing rules and tool calls
+
+A rule saved by the user with `--trigger trello` is shown after compaction
+when it fits. With a crowded briefing, Moult gives triggered rules priority
+and lists numbers for rules that did not fit. The trigger is matched against
+the tool name and arguments, including a shell command, so either
+`mcp__trello__create_card` or a Bash command containing `api.trello.com` can
+bring the rule back in full.
+
+**Claude Code.** `SessionStart` runs after compaction and accepts the briefing
+as text. `PreToolUse` supplies matching rules as `additionalContext` beside
+the result of the tool. Moult leaves the call free to run. Commands executed
+outside Claude Code and actions without a tool call bypass this hook.
+[Claude Code hook reference](https://code.claude.com/docs/en/hooks)
+
+**Codex CLI.** A trusted `SessionStart` hook for the root session runs after
+compaction. A trusted `PreToolUse` hook supplies matching rules as
+`additionalContext` for shell calls and MCP calls made by the model. Moult
+leaves the call free to run. Direct calls from an MCP App, hosted tools,
+and input sent to an existing shell through `write_stdin` bypass this hook.
+[Codex hook reference](https://developers.openai.com/codex/hooks)

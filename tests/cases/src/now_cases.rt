@@ -271,7 +271,9 @@ fn age_in_the_answer(t: &mut Tally, base: &str) -> Result<(), Error> {
     let text = notes.get(1)?.and_then(|note| note.body).map(|body| body.text);
     t.check(notes.heads().len() == 7 && text == Some(String::from("The gate is shut.")), "a check makes no note and changes none");
     let saved = notes.remember(state("quiet-heron", "gate/state", "The gate is open.", time), time)?;
-    t.check(saved.replaced == vec![1] && has(mine.call("moult_update", r#"{"id":1,"action":"check"}"#).as_str(), "error: #1: "), "what was replaced can't be checked any more");
+    let refused = mine.call("moult_update", r#"{"id":1,"action":"check"}"#);
+    t.check(saved.replaced == vec![1] && refused.starts_with("error: ") && has(refused.as_str(), "\n#1: "), "what was replaced can't be checked any more");
+    t.check(has(refused.as_str(), "Notes that you were given have changed since: #1 replaced by #8."), "an error answer still gives news from an unlabelled writer first");
     let anew = Notes::open(dir)?;
     t.check(anew.get(3)? == notes.get(3)?, "it is on the disk");
     let copy = fresh(base, "checked-export");

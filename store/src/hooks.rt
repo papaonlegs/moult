@@ -6,13 +6,14 @@ use std::fs;
 
 use moult_core::show::{decimal, is_expired, is_spent};
 use moult_core::{
-    HOOK_BUDGET, HOOK_CAP, Label, Line, Note, call_text, encode_body, fires, full, hook, is_ahead, is_name, last_look as latest_look, line, news,
-    open_items, safe, shown_at_start, shown_in_news, tool_answer, users_ids,
+    HOOK_BUDGET, HOOK_CAP, Label, Line, Note, Part, call_text, encode_body, fires, full, hook, is_ahead, is_name, last_look as latest_look, line, news,
+    open_items, hook_parts, print, safe, shown_at_start, shown_in_news, tool_answer, users_ids,
 };
 use rattle_journal::crc32c;
 
 use crate::rules_now;
 use crate::rules::{OWN, Rules, Seen, mark_seen, mark_warned, seen, was_warned};
+use crate::given::{changes_for, mark_given, notice};
 use crate::Error;
 
 /// A session's own status is given whole up to so many bytes, and else its line.
@@ -132,7 +133,31 @@ pub fn hook_start(dir: &str, session: &str, project: &str, now: u64) -> String {
     let mut out = String::from(if rules.damaged { DAMAGED } else if rules.behind { BEHIND } else { "" });
     let mut open = rules.notes.clone();
     open.retain(|note| !is_spent(note, now));
-    out.push_str(hook(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET).as_str());
+    // Under a crowded briefing, put rules with a trigger first so they can
+    // still be recalled both at compaction and at the call they apply to.
+    let triggered = |note: &Note| note.head.trust.is_user() && note.body.as_ref().is_some_and(|body| !body.trigger.is_empty());
+    open.sort_by(|a, b| triggered(b).cmp(&triggered(a)));
+    let parts = hook_parts(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET);
+    let briefing = print(parts.as_slice());
+    let mut given: Vec<u64> = Vec::new();
+    if out.len().saturating_add(briefing.len()) <= HOOK_CAP {
+        out.push_str(briefing.as_str());
+        for part in parts.iter() {
+            match part {
+                Part::Said(words) => given.push(words.id()),
+                Part::Mine(words) => given.push(words.id()),
+                _ => {}
+            }
+        }
+    } else {
+        let fallback = hook(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET);
+        if fallback.len().saturating_add(out.len()) <= HOOK_CAP {
+            out.push_str(fallback.as_str());
+        }
+    }
+    if !rules.damaged {
+        mark_given(dir, session, given.as_slice());
+    }
     if !session.is_empty() {
         mark_warned(dir, session, rules.damaged);
     }
@@ -142,6 +167,9 @@ pub fn hook_start(dir: &str, session: &str, project: &str, now: u64) -> String {
         let status = status_part(&rules, session, now);
         if out.len().saturating_add(status.len()) <= HOOK_CAP {
             out.push_str(status.as_str());
+            if let Some(note) = own_state(&rules, session) {
+                mark_given(dir, session, &[note.head.id]);
+            }
         }
     }
     out
@@ -244,6 +272,17 @@ fn lapsed(note: &Note, since: u64, now: u64) -> bool {
 /// since this session was last told, or its time has run out since.
 #[unconfined]
 pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String {
+    let changes = changes_for(dir, session);
+    let mut out = prompt_rules(dir, session, project, now);
+    if let Some(changes) = changes {
+        let text = notice(dir, session, changes.as_slice(), HOOK_CAP.saturating_sub(out.len()));
+        out.push_str(text.as_str());
+    }
+    out
+}
+
+#[unconfined]
+fn prompt_rules(dir: &str, session: &str, project: &str, now: u64) -> String {
     let Rules { notes, damaged, behind, .. } = match rules_now(dir) {
         Ok(rules) => rules,
         Err(why) => return trouble(dir, &why),
@@ -287,9 +326,43 @@ pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String 
     if fresh.is_empty() && gone.is_empty() {
         return String::new();
     }
-    let out = news(fresh.as_slice(), gone.as_slice(), scopes.as_slice(), now, HOOK_BUDGET, Label::Changed);
+    let mut ended = String::new();
+    if !gone.is_empty() {
+        if let Some(changes) = crate::rules::changes_now(dir) {
+            let mut explicit: Vec<u64> = Vec::new();
+            for change in changes.iter().rev() {
+                if !gone.contains(&change.id) || explicit.contains(&change.id) {
+                    continue;
+                }
+                if change.kind == "replaced" || change.kind == "withdrawn" || change.kind == "purged" {
+                    if explicit.is_empty() {
+                        ended.push_str("The user has ended these themselves; they no longer hold: ");
+                    } else {
+                        ended.push_str(", ");
+                    }
+                    ended.push_str(format!("#{} {}", change.id, change.kind).as_str());
+                    if change.kind == "replaced" {
+                        ended.push_str(format!(" by #{}", change.by).as_str());
+                    }
+                    explicit.push(change.id);
+                    if explicit.len() >= 12 {
+                        break;
+                    }
+                }
+            }
+            if !explicit.is_empty() {
+                ended.push_str(".\n");
+                gone.retain(|id| !explicit.contains(id));
+            }
+        }
+    }
+    let mut out = news(fresh.as_slice(), gone.as_slice(), scopes.as_slice(), now, HOOK_BUDGET, Label::Changed);
+    if out.len().saturating_add(ended.len()) <= HOOK_CAP {
+        out.push_str(ended.as_str());
+    }
     let shown = shown_in_news(fresh.as_slice(), gone.as_slice(), scopes.as_slice(), now, HOOK_BUDGET, Label::Changed);
     mark(dir, session, project, now, all, shown.as_slice(), before.told.as_slice());
+    mark_given(dir, session, shown.as_slice());
     out
 }
 

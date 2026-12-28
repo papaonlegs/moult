@@ -452,6 +452,18 @@ pub fn full(note: &Note, now: u64) -> String {
     push_facts(&mut out, &line, now);
     out.push_str(" recorded=");
     out.push_str(time(head.recorded).as_str());
+    if head.trust.is_user() && head.replaced_by != 0 {
+        if head.replaced_by == head.id {
+            out.push_str(" withdrawn by the user");
+        } else {
+            out.push_str(" replaced by the user with #");
+            out.push_str(decimal(head.replaced_by).as_str());
+        }
+        if head.replaced_at != 0 {
+            out.push_str(" at ");
+            out.push_str(time(head.replaced_at).as_str());
+        }
+    }
     let said = text_date(&line);
     if said == SAID_UNKNOWN {
         out.push_str(" said=unknown");

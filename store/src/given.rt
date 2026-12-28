@@ -1,0 +1,422 @@
+//! What a session has read, and what has changed since. The two files contain
+//! only record numbers, times and fixed names of changes.
+
+use std::collections::BTreeSet;
+use std::fs;
+
+use moult_core::{Place, closes, is_current};
+use rattle_journal::{lock_exclusive, scratch_name, write_atomically};
+use rattle_store::{Batch, State, Value};
+
+use crate::rules::{joined, mark_file, state_of};
+use crate::{ABOUT, DISPUTES, Error, Rows, View, about, head_at, int, int_in, put};
+
+const GIVEN: &str = ".given";
+const TOLD: &str = ".notified";
+const CHANGES: &str = "changes";
+const MOST_GIVEN: usize = 500;
+const MOST_CHANGES: usize = 2000;
+const MOST_SAID: usize = 12;
+/// Below the queue's reserved keys in ABOUT and above the store's own keys.
+const ARCHIVED_AT: u64 = 1 << 58;
+const PURGED_AT: u64 = 1 << 59;
+
+#[derive(Drop, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Change {
+    pub id: u64,
+    pub at: u64,
+    pub kind: &'static str,
+    pub by: u64,
+}
+
+fn record(out: &mut String, change: &Change) {
+    out.push_str(format!("{} {} {} {}\n", change.id, change.at, change.kind, change.by).as_str());
+}
+
+fn change_of(line: &str) -> Option<Change> {
+    let mut words = line.split_whitespace();
+    let id = words.next()?.parse::<u64>().ok()?;
+    let at = words.next()?.parse::<u64>().ok()?;
+    let kind = match words.next()? {
+        "replaced" => "replaced",
+        "withdrawn" => "withdrawn",
+        "purged" => "purged",
+        "archived" => "archived",
+        "closed" => "closed",
+        "disputed" => "disputed",
+        _ => return None,
+    };
+    let by = words.next()?.parse::<u64>().ok()?;
+    Some(Change { id, at, kind, by })
+}
+
+fn put_changes(changes: &[Change]) -> String {
+    let mut out = String::new();
+    for change in changes {
+        record(&mut out, change);
+    }
+    out
+}
+
+pub(crate) fn remember_place(batch: &mut Batch, id: u64, now: u64, place: Place) -> Result<(), Error> {
+    let base = if place == Place::Purged { PURGED_AT } else { ARCHIVED_AT };
+    if id < ARCHIVED_AT {
+        put(batch, ABOUT, base + id, int(now).unwrap_or(Value::Int(0)))?;
+    }
+    Ok(())
+}
+
+fn place_time(state: &State, id: u64, place: Place) -> Result<u64, Error> {
+    if id >= ARCHIVED_AT {
+        return Ok(0);
+    }
+    let base = if place == Place::Purged { PURGED_AT } else { ARCHIVED_AT };
+    Ok(about(state, (base + id) as i64)?.unwrap_or(0))
+}
+
+pub(crate) fn from_state(state: &State, view: &View) -> Result<Vec<Change>, Error> {
+    let mut out: Vec<Change> = Vec::new();
+    for head in view.heads.iter() {
+        let id = head.id;
+        if head.replaced_by != 0 {
+            let kind = if head.replaced_by == id { "withdrawn" } else { "replaced" };
+            out.push(Change { id, at: head.replaced_at, kind, by: head.replaced_by });
+        }
+        if head.closed_at != 0 && closes(head.kind) {
+            out.push(Change { id, at: head.closed_at, kind: "closed", by: 0 });
+        }
+        if head.place == Place::Purged {
+            out.push(Change { id, at: place_time(state, id, Place::Purged)?, kind: "purged", by: 0 });
+        } else if head.place == Place::Archived {
+            out.push(Change { id, at: place_time(state, id, Place::Archived)?, kind: "archived", by: 0 });
+        }
+    }
+    let mut rows = Rows::of(DISPUTES);
+    loop {
+        let next = rows.next(state)?;
+        if next.is_empty() {
+            break;
+        }
+        for row in next.iter() {
+            let id = int_in(&row.fields, 0);
+            let by = int_in(&row.fields, 1);
+            let (Some(head), Some(other)) = (head_at(view.heads.as_slice(), id), head_at(view.heads.as_slice(), by)) else {
+                continue;
+            };
+            if is_current(&head) && is_current(&other) {
+                out.push(Change { id, at: other.recorded, kind: "disputed", by });
+            }
+        }
+    }
+    out.sort_by(|a, b| (b.at, b.by, b.id).cmp(&(a.at, a.by, a.id)));
+    out.truncate(MOST_CHANGES);
+    Ok(out)
+}
+
+/// The log's size is enough to notice an append. Its modification time
+/// also invalidates the file when the log is damaged without changing size.
+#[unconfined]
+fn stamp_of(dir: &str, lines: &[u8]) -> Option<String> {
+    let state = state_of(dir, lines)?;
+    let modified = fs::metadata(joined(dir, "store.log").as_str()).ok()?.modified().ok()?;
+    Some(format!("{} {:?}\n", state.trim_end(), modified))
+}
+
+/// The file and its state mark travel together in one rename. Old writers
+/// don't refresh this mark. Nor can a crash after a commit leave it current.
+#[unconfined]
+pub(crate) fn publish(dir: &str, state: &State, view: &View) {
+    let path = joined(dir, CHANGES);
+    let done = from_state(state, view).ok().is_some_and(|changes| {
+        let lines = put_changes(changes.as_slice());
+        let Some(mut stamp) = stamp_of(dir, lines.as_bytes()) else { return false; };
+        stamp.push_str(lines.as_str());
+        fs::read_to_string(path.as_str()).is_ok_and(|there| there == stamp)
+            || write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), dir, stamp.as_bytes()).is_ok()
+    });
+    if !done {
+        let _ = fs::remove_file(path.as_str());
+    }
+}
+
+pub(crate) fn scratch(dir: &str) -> String {
+    scratch_name(joined(dir, CHANGES).as_str())
+}
+
+#[unconfined]
+pub(crate) fn current(dir: &str) -> Option<Vec<Change>> {
+    let text = fs::read_to_string(joined(dir, CHANGES).as_str()).ok()?;
+    let (stamp, lines) = text.split_once('\n')?;
+    let want = stamp_of(dir, lines.as_bytes())?;
+    if want.trim_end() != stamp {
+        return None;
+    }
+    let mut out: Vec<Change> = Vec::new();
+    for line in lines.lines().take(MOST_CHANGES) {
+        out.push(change_of(line)?);
+    }
+    Some(out)
+}
+
+#[unconfined]
+fn ids_of(dir: &str, session: &str) -> Vec<u64> {
+    let path = mark_file(dir, session, GIVEN);
+    let text = fs::read_to_string(path.as_str()).unwrap_or(String::new());
+    text.lines().filter_map(|line| line.parse::<u64>().ok()).take(MOST_GIVEN).collect()
+}
+
+#[unconfined]
+fn folder_for_lock(dir: &str, session: &str) -> String {
+    let _ = fs::create_dir(joined(dir, "seen").as_str());
+    mark_file(dir, session, ".given.lock")
+}
+
+/// Session marks are only hints. An atomic rename is enough: losing one
+/// after a power cut can repeat a notice, and must not slow the store down.
+#[unconfined]
+fn write_session(path: &str, text: &str) {
+    if fs::read_to_string(path).is_ok_and(|old| old.as_str() == text) {
+        return;
+    }
+    let scratch = scratch_name(path);
+    if fs::write(scratch.as_str(), text.as_bytes()).is_ok() {
+        if fs::rename(scratch.as_str(), path).is_err() {
+            let _ = fs::remove_file(scratch.as_str());
+        }
+    }
+}
+
+/// Record the actual order in which the notes were given. Take the same
+/// session's lock for read-modify-write, even when hook and server overlap.
+#[unconfined]
+pub fn mark_given(dir: &str, session: &str, ids: &[u64]) {
+    mark_read(dir, session, ids, &[]);
+}
+
+#[unconfined]
+fn mark_read(dir: &str, session: &str, ids: &[u64], known: &[Change]) {
+    if session.is_empty() || ids.is_empty() {
+        return;
+    }
+    let lock = folder_for_lock(dir, session);
+    let Ok(_held) = lock_exclusive(lock.as_str()) else { return; };
+    let mut given = ids_of(dir, session);
+    for &id in ids {
+        given.retain(|old| *old != id);
+        given.push(id);
+    }
+    let mut text = String::new();
+    for id in given.iter().skip(given.len().saturating_sub(MOST_GIVEN)) {
+        text.push_str(format!("{}\n", id).as_str());
+    }
+    write_session(mark_file(dir, session, GIVEN).as_str(), text.as_str());
+    if !known.is_empty() {
+        let mut told = read_told(dir, session);
+        for change in known {
+            if !told.contains(change) {
+                told.push(*change);
+            }
+        }
+        write_told(dir, session, told.as_slice());
+    }
+}
+
+#[unconfined]
+pub fn reset_given(dir: &str, session: &str) {
+    if session.is_empty() {
+        return;
+    }
+    let lock = folder_for_lock(dir, session);
+    let Ok(_held) = lock_exclusive(lock.as_str()) else { return; };
+    let _ = fs::remove_file(mark_file(dir, session, GIVEN).as_str());
+    let _ = fs::remove_file(mark_file(dir, session, TOLD).as_str());
+}
+
+/// In ordinary answers a record header is followed by a fence. Its contents
+/// cannot close that fence or supply another header.
+fn shown_heads(text: &str) -> Vec<(u64, String)> {
+    let mut out: Vec<(u64, String)> = Vec::new();
+    let mut head: Option<(u64, String)> = None;
+    let mut fence = "";
+    for line in text.lines() {
+        if !fence.is_empty() {
+            if line == fence {
+                fence = "";
+            }
+            continue;
+        }
+        if line.len() >= 3 && line.as_bytes().iter().all(|byte| *byte == b'`') {
+            fence = line;
+            if let Some(found) = head.take() {
+                out.push(found);
+            }
+            continue;
+        }
+        head = line.strip_prefix('#')
+            .and_then(|rest| rest.split_once(' '))
+            .and_then(|(id, header)| id.parse::<u64>().ok().map(|id| (id, String::from(header))));
+    }
+    out
+}
+
+fn shows_change(head: &str, change: &Change) -> bool {
+    match change.kind {
+        "replaced" => head.contains(format!("[replaced by #{}]", change.by).as_str()),
+        "withdrawn" => head.contains("[withdrawn]"),
+        "archived" => head.contains("[archived]"),
+        "closed" => head.contains("[closed]"),
+        "purged" => head.contains("[purged]"),
+        "disputed" => {
+            let Some((_, list)) = head.split_once("[disputed by ") else { return false; };
+            let Some((list, _)) = list.split_once(']') else { return false; };
+            let number = format!("#{}", change.by);
+            list.split_whitespace().any(|word| word == number.as_str())
+        }
+        _ => false,
+    }
+}
+
+/// A stale record can itself carry word of its replacement. The next prompt
+/// needn't report an event that this answer already showed in its heading.
+#[unconfined]
+pub fn mark_answer(dir: &str, session: &str, text: &str) {
+    if session.is_empty() {
+        return;
+    }
+    let shown = shown_heads(text);
+    let ids: Vec<u64> = shown.iter().map(|item| item.0).collect();
+    let mut known: Vec<Change> = Vec::new();
+    if shown.iter().any(|(_, head)| head.contains(" by #") || head.contains("[withdrawn]") ||
+        head.contains("[closed]") || head.contains("[archived]") || head.contains("[purged]")) {
+        if let Some(changes) = crate::rules::changes_now(dir) {
+            for change in changes.iter() {
+                if shown.iter().any(|(id, head)| *id == change.id && shows_change(head.as_str(), change)) {
+                    known.push(*change);
+                }
+            }
+        }
+    }
+    mark_read(dir, session, ids.as_slice(), known.as_slice());
+}
+
+#[unconfined]
+fn read_told(dir: &str, session: &str) -> Vec<Change> {
+    let text = fs::read_to_string(mark_file(dir, session, TOLD).as_str()).unwrap_or(String::new());
+    text.lines().filter_map(change_of).take(MOST_CHANGES).collect()
+}
+
+#[unconfined]
+fn write_told(dir: &str, session: &str, told: &[Change]) {
+    let path = mark_file(dir, session, TOLD);
+    let recent = &told[told.len().saturating_sub(MOST_CHANGES)..];
+    write_session(path.as_str(), put_changes(recent).as_str());
+}
+
+/// Mark what this session did before publishing it for other sessions.
+#[unconfined]
+pub(crate) fn mark_own(dir: &str, session: &str, changes: &[Change]) {
+    if session.is_empty() || changes.is_empty() {
+        return;
+    }
+    let lock = folder_for_lock(dir, session);
+    let Ok(_held) = lock_exclusive(lock.as_str()) else { return; };
+    let ids = ids_of(dir, session);
+    let mut told = read_told(dir, session);
+    for change in changes {
+        if ids.contains(&change.id) && !told.contains(change) {
+            told.push(*change);
+        }
+    }
+    write_told(dir, session, told.as_slice());
+}
+
+#[unconfined]
+pub(crate) fn changes_for(dir: &str, session: &str) -> Option<Vec<Change>> {
+    if session.is_empty() || ids_of(dir, session).is_empty() {
+        return None;
+    }
+    crate::rules::changes_now(dir)
+}
+
+#[unconfined]
+pub fn changed_notice(dir: &str, session: &str, room: usize) -> String {
+    let Some(changes) = changes_for(dir, session) else { return String::new(); };
+    notice(dir, session, changes.as_slice(), room)
+}
+
+#[unconfined]
+pub(crate) fn notice(dir: &str, session: &str, changes: &[Change], room: usize) -> String {
+    if changes.is_empty() || fs::metadata(joined(dir, "damaged").as_str()).is_ok() {
+        return String::new();
+    }
+    let lock = folder_for_lock(dir, session);
+    let Ok(_held) = lock_exclusive(lock.as_str()) else { return String::new(); };
+    let mut ids: BTreeSet<u64> = BTreeSet::new();
+    for id in ids_of(dir, session) {
+        ids.insert(id);
+    }
+    let mut told = read_told(dir, session);
+    let mut fresh: Vec<Change> = Vec::new();
+    for change in changes.iter().rev() {
+        if ids.contains(&change.id) && !told.contains(change) {
+            fresh.push(*change);
+        }
+    }
+    if fresh.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("Notes that you were given have changed since: ");
+    for (i, change) in fresh.iter().take(MOST_SAID).enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(format!("#{} {}", change.id, change.kind).as_str());
+        if change.kind == "replaced" || change.kind == "disputed" {
+            out.push_str(format!(" by #{}", change.by).as_str());
+        }
+    }
+    if fresh.len() > MOST_SAID {
+        out.push_str(format!(" and {} more", fresh.len() - MOST_SAID).as_str());
+    }
+    out.push_str(". Don't go by what they said; look them up with moult_get.\n");
+    if out.len() > room {
+        return String::new();
+    }
+    told.extend_from_slice(fresh.as_slice());
+    write_told(dir, session, told.as_slice());
+    out
+}
+
+impl crate::Notes {
+    /// Remember just the records that were returned, including a bounded
+    /// briefing whose candidate list may be much larger.
+    #[unconfined]
+    pub fn gave(&self, session: &str, ids: &[u64]) {
+        mark_given(self.dir.as_str(), session, ids);
+    }
+
+    #[unconfined]
+    pub fn gave_answer(&self, session: &str, text: &str) {
+        mark_answer(self.dir.as_str(), session, text);
+    }
+
+    /// A caller with a named conversation can acknowledge its own writes.
+    pub fn watch(&mut self, session: &str) {
+        self.reader = String::from(session);
+    }
+
+    #[unconfined]
+    pub fn shown_note(&self, note: &moult_core::Note, now: u64) -> String {
+        let mut text = moult_core::full(note, now);
+        let place = note.head.place;
+        if note.head.trust.is_user() && (place == Place::Purged || place == Place::Archived && moult_core::protected(&note.head)) {
+            let at = place_time(self.store.state(), note.head.id, place).unwrap_or(0);
+            text.push_str(if place == Place::Purged { "The user purged this record" } else { "The user archived this record" });
+            if at != 0 {
+                text.push_str(format!(" at {}", moult_core::show::date(at)).as_str());
+            }
+            text.push_str(".\n");
+        }
+        text
+    }
+}

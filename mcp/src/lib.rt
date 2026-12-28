@@ -12,7 +12,7 @@ use mcp_core::{MAX_SCHEMA_DEPTH, Annotations, CallOutcome, Json, RegisterError, 
 use mcp_io::{CallContext, Tools, serve_stdio};
 use moult_core::show::{date, decimal, safe};
 use moult_core::{Body, Draft, Kind, Line, Note, Trust, board, context, full, gist_of, is_spent, line, no_state, poor_fit, push_framed, said_from};
-use moult_store::{Act, Ask, Error, Notes, busy, last_look, mark_look, now, scopes_of};
+use moult_store::{Act, Ask, Error, Notes, busy, changed_notice, last_look, mark_answer, mark_look, now, scopes_of};
 
 pub const VERSION: &str = "0.3.1";
 
@@ -73,7 +73,7 @@ impl Moult {
     /// The store as it is now. Whoever calls this gives it back if all is well.
     #[unconfined]
     fn current(&mut self) -> Result<Notes, String> {
-        match self.notes.take() {
+        let mut opened = match self.notes.take() {
             Some(mut notes) => match notes.refresh() {
                 Ok(()) => Ok(notes),
                 Err(Error::Busy) => Err(busy(self.dir.as_str())),
@@ -108,7 +108,9 @@ impl Moult {
                 let _ = notes.republish();
                 Ok(notes)
             }
-        }
+        }?;
+        opened.watch(self.name());
+        Ok(opened)
     }
 
     /// The store for reading, and what to say first. If a part of it can't be
@@ -267,6 +269,7 @@ impl Moult {
                 return Err(if why == Error::Busy { busy(self.dir.as_str()) } else { why.message() });
             }
         };
+        notes.gave(self.name(), &[saved.id]);
         let mut out = String::from("Remembered as #");
         out.push_str(decimal(saved.id).as_str());
         for &id in saved.replaced.iter() {
@@ -302,7 +305,11 @@ impl Moult {
         let action = text_of(arguments, "action");
         if action == "used" {
             let mut notes = self.current()?;
-            let answer = notes.used(author.as_str(), id, now());
+            let time = now();
+            let answer = notes.used(author.as_str(), id, time);
+            if let Ok(saved) = &answer {
+                notes.gave(author.as_str(), &[saved.id]);
+            }
             self.notes = Some(notes);
             let saved = answer.map_err(|why| why.message())?;
             return Ok(format!("#{} is used up; #{} says so", id, saved.id));
@@ -317,7 +324,8 @@ impl Moult {
             (Act::Withdraw, "Withdrawn: #")
         };
         let mut notes = self.current()?;
-        let answer = notes.change(act, Trust::Agent, author.as_str(), id, now());
+        let time = now();
+        let answer = notes.change(act, Trust::Agent, author.as_str(), id, time);
         self.notes = Some(notes);
         answer.map_err(|why| why.message())?;
         let mut out = String::from(done);
@@ -537,7 +545,7 @@ fn put_away(notes: &mut Notes, author: &str, arguments: &Json, time: u64) -> Res
 fn one_note(notes: &Notes, id: &Json) -> Result<String, String> {
     let id = whole(id);
     match notes.get(id).map_err(|why| why.message())? {
-        Some(note) => Ok(full(&note, now())),
+        Some(note) => Ok(notes.shown_note(&note, now())),
         None => {
             let mut out = Error::NoSuchNote(id).message();
             out.push_str("\n");
@@ -641,13 +649,18 @@ impl Tools for Moult {
         } else {
             return CallOutcome::Failed(String::from("no such tool"));
         };
+        let mut out = changed_notice(self.dir.as_str(), self.name(), moult_core::HOOK_CAP);
         match answer {
             Ok(text) => {
-                let mut out = std::mem::take(&mut self.notice);
+                mark_answer(self.dir.as_str(), self.name(), text.as_str());
+                out.push_str(std::mem::take(&mut self.notice).as_str());
                 out.push_str(text.as_str());
                 CallOutcome::Done(ToolResult::text(out.as_str()))
             }
-            Err(why) => CallOutcome::Done(ToolResult::error(why.as_str())),
+            Err(why) => {
+                out.push_str(why.as_str());
+                CallOutcome::Done(ToolResult::error(out.as_str()))
+            }
         }
     }
 }

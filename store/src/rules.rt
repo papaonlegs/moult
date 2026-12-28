@@ -18,7 +18,7 @@ use rattle_crypto::sha256;
 use rattle_journal::{Stopped, crc32c, frame_all, read_first, read_from, scratch_name, sync_dir, write_atomically};
 use rattle_store::State;
 
-use crate::carry;
+use crate::{carry, given};
 use crate::{Error, Notes, View, body_of, is_state, patience, refusal};
 
 /// So long a hook waits for whoever has the store. The session waits with it.
@@ -42,7 +42,7 @@ const FIRST_LOOK: u64 = 2 * 24 * 60 * 60;
 /// older than the last look may still be new. It is better shown twice.
 const LATE: u64 = 10;
 
-fn joined(dir: &str, name: &str) -> String {
+pub(crate) fn joined(dir: &str, name: &str) -> String {
     let mut out = String::from(dir);
     out.push_str("/");
     out.push_str(name);
@@ -155,6 +155,7 @@ fn records_for(state: &State, view: &View) -> Result<Vec<Vec<u8>>, Error> {
 #[unconfined]
 pub(crate) fn publish(dir: &str, state: &State, view: &View) {
     carry::note_ids(dir, state);
+    given::publish(dir, state, view);
     let path = joined(dir, RULES);
     let written = match records_for(state, view).and_then(|records| frame_all(&records).ok_or(Error::Full)) {
         Ok(bytes) => {
@@ -179,7 +180,7 @@ pub(crate) fn publish(dir: &str, state: &State, view: &View) {
 /// the snapshot's first record, which is another one in every snapshot, how long
 /// the log behind it is, and a checksum of the rules.
 #[unconfined]
-fn state_of(dir: &str, rules: &[u8]) -> Option<String> {
+pub(crate) fn state_of(dir: &str, rules: &[u8]) -> Option<String> {
     let head = read_first(joined(dir, "store.snap").as_str()).ok()??;
     let log = fs::metadata(joined(dir, "store.log").as_str()).ok()?.len();
     Some(format!("{:08x} {} {:08x}\n", crc32c(head.as_slice()), log, crc32c(rules)))
@@ -208,7 +209,8 @@ fn write_at(dir: &str, rules: &[u8]) {
 /// After a new snapshot of the same records: the rules are the same, and the
 /// state that they are from has another mark.
 #[unconfined]
-pub(crate) fn still_holds(dir: &str) {
+pub(crate) fn still_holds(dir: &str, state: &State, view: &View) {
+    given::publish(dir, state, view);
     match fs::read(joined(dir, RULES).as_str()) {
         Ok(rules) => write_at(dir, rules.as_slice()),
         Err(_) => {}
@@ -231,10 +233,14 @@ fn is_of_now(dir: &str) -> bool {
 /// nothing over it if the file itself is as it should be.
 #[unconfined]
 pub(crate) fn sweep(dir: &str) -> Result<(), Error> {
-    match fs::remove_file(scratch_name(joined(dir, RULES).as_str()).as_str()) {
-        Ok(()) => Ok(()),
-        Err(why) => if why.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(io_error(why)) },
+    for path in [scratch_name(joined(dir, RULES).as_str()), given::scratch(dir)] {
+        if let Err(why) = fs::remove_file(path.as_str()) {
+            if why.kind() != io::ErrorKind::NotFound {
+                return Err(io_error(why));
+            }
+        }
     }
+    Ok(())
 }
 
 /// Leaves word for the hooks that the store is damaged, or whole again.
@@ -320,17 +326,7 @@ pub fn rules_now(dir: &str) -> Result<Rules, Error> {
     if fs::metadata(joined(dir, DAMAGED).as_str()).is_ok() || is_of_now(dir) {
         return read_rules(dir);
     }
-    let opened = match Notes::open_within(dir, hook_waits()) {
-        // If the lock is still there, a restore may be moving another one in just
-        // now, and holds it until that is done.
-        Err(Error::NoStore) => if fs::metadata(joined(dir, "store.lock").as_str()).is_ok() {
-            drop(carry::hold(dir, hook_waits()));
-            Notes::open_within(dir, hook_waits())
-        } else {
-            Err(Error::NoStore)
-        },
-        other => other,
-    };
+    let opened = open_for_hook(dir);
     match opened {
         Ok(mut notes) => {
             // If somebody has the store, the next hook or writer does this.
@@ -344,6 +340,43 @@ pub fn rules_now(dir: &str) -> Result<Rules, Error> {
     let mut rules = read_rules(dir)?;
     rules.behind = !rules.damaged;
     Ok(rules)
+}
+
+#[unconfined]
+fn open_for_hook(dir: &str) -> Result<Notes, Error> {
+    match Notes::open_within(dir, hook_waits()) {
+        // If the lock is still there, a restore may be moving another one in just
+        // now, and holds it until that is done.
+        Err(Error::NoStore) => if fs::metadata(joined(dir, "store.lock").as_str()).is_ok() {
+            drop(carry::hold(dir, hook_waits()));
+            Notes::open_within(dir, hook_waits())
+        } else {
+            Err(Error::NoStore)
+        },
+        other => other,
+    }
+}
+
+/// Older writers and interrupted publications leave a state mark that no
+/// longer matches. Never report or acknowledge events from a damaged store.
+#[unconfined]
+pub(crate) fn changes_now(dir: &str) -> Option<Vec<given::Change>> {
+    if fs::metadata(joined(dir, DAMAGED).as_str()).is_ok() {
+        return None;
+    }
+    if let Some(changes) = given::current(dir) {
+        return Some(changes);
+    }
+    let mut notes = match open_for_hook(dir) {
+        Ok(notes) => notes,
+        Err(Error::Busy) => return None,
+        Err(_) => {
+            drop(Notes::open_anyway_within(dir, hook_waits()));
+            return None;
+        }
+    };
+    let _ = notes.republish_within(Duration::from_millis(0));
+    given::from_state(notes.store.state(), &notes.view).ok()
 }
 
 /// What a session was last told of the user's records, and when.
@@ -361,7 +394,7 @@ pub struct Seen {
 
 /// The file of a session. Its name is a hash, because a session's name may be
 /// longer than a file's, and may have a slash in it.
-fn mark_file(dir: &str, session: &str, what: &str) -> String {
+pub(crate) fn mark_file(dir: &str, session: &str, what: &str) -> String {
     let mut name = String::from(SEEN);
     name.push_str("/");
     for &byte in sha256(session.as_bytes()).iter().take(16) {
@@ -372,7 +405,7 @@ fn mark_file(dir: &str, session: &str, what: &str) -> String {
 }
 
 #[unconfined]
-fn write_mark(dir: &str, path: &str, text: &str) -> Result<(), Error> {
+pub(crate) fn write_mark(dir: &str, path: &str, text: &str) -> Result<(), Error> {
     let folder = joined(dir, SEEN);
     match fs::create_dir(folder.as_str()) {
         Ok(()) => sync_dir(dir).map_err(io_error)?,

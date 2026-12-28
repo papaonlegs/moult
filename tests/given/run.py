@@ -1,0 +1,363 @@
+"""Exercise the CLI, MCP protocol and hook payloads without a model.
+
+Usage: python3 tests/given/run.py MOULT [unittest options or test names]
+Set MOULT_OLD to the verified Linux release binary for the compatibility case.
+"""
+import concurrent.futures
+import hashlib
+import json
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+
+PROGRAM = os.path.abspath(sys.argv.pop(1))
+NOTICE = "Notes that you were given have changed since: "
+RULE = "Always generate the docs alongside a Trello card post"
+
+
+class Cases(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = Path(directory.name) / "store"
+        self.run_moult("a", "init")
+        self.hook("b", "start", source="startup")
+
+    def env(self, session):
+        return {**os.environ, "MOULT_DIR": str(self.store),
+                "MOULT_SESSION": session, "MOULT_PROJECT": "test"}
+
+    def run_moult(self, session, *args, data="", program=PROGRAM, check=True):
+        result = subprocess.run(
+            [program, *args], input=data, text=True, capture_output=True,
+            env=self.env(session), timeout=20,
+        )
+        if check:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def hook(self, session, which="prompt", program="", **data):
+        args = ("--as", program) if program else ()
+        return self.run_moult(session, "hook", which, *args, data=json.dumps(data))
+
+    def put(self, session, text, *args, program=PROGRAM):
+        answer = self.run_moult(session, "remember", "--kind", "fact",
+                                *args, text, program=program)
+        return int(answer.strip().removeprefix("#"))
+
+    def asked(self, session, *args):
+        # The child gets its own controlling terminal in a throwaway store.
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execve(PROGRAM, [PROGRAM, *args], self.env(session))
+        out = b""
+        sent = False
+        deadline = time.monotonic() + 15
+        try:
+            while time.monotonic() < deadline:
+                if not select.select([fd], [], [], 0.2)[0]:
+                    continue
+                try:
+                    data = os.read(fd, 4096)
+                except OSError:
+                    break
+                if not data:
+                    break
+                out += data
+                match = re.search(rb"Type (\S+) to agree:", out)
+                if match and not sent:
+                    os.write(fd, match[1] + b"\n")
+                    sent = True
+            else:
+                os.kill(pid, 9)
+        finally:
+            os.close(fd)
+            _, status = os.waitpid(pid, 0)
+        answer = out.decode(errors="replace")
+        self.assertTrue(sent, answer)
+        self.assertEqual(status, 0, answer)
+        return answer
+
+    def mcp(self, session, tool, **arguments):
+        requests = [
+            {"id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                        "clientInfo": {"name": "given-tests", "version": "1"}}},
+            {"method": "notifications/initialized"},
+            {"id": 2, "method": "tools/call",
+             "params": {"name": "moult_" + tool, "arguments": arguments}},
+        ]
+        data = "".join(json.dumps({"jsonrpc": "2.0", **r}) + "\n" for r in requests)
+        output = self.run_moult(session, "mcp", data=data)
+        replies = [json.loads(line) for line in output.splitlines()]
+        result = next(reply for reply in replies if reply.get("id") == 2)["result"]
+        return "".join(part["text"] for part in result["content"])
+
+    def test_two_sessions(self):
+        self.assertEqual(self.put("a", "Staging is on port 3000.", "--key", "staging"), 1)
+        self.assertIn("3000", self.run_moult("b", "get", "1"))
+        self.assertEqual(self.hook("b"), "")
+        self.assertEqual(self.put("a", "Staging is on port 4000.", "--key", "staging"), 2)
+        self.assertEqual(
+            self.hook("b"),
+            NOTICE + "#1 replaced by #2. Don't go by what they said; look them up with moult_get.\n",
+        )
+        self.assertEqual(self.hook("b"), "")
+        self.assertNotIn(NOTICE, self.hook("a"))
+        self.assertIn("4000", self.run_moult("b", "now", "staging"))
+        self.hook("b", "start", source="compact")
+        self.run_moult("a", "withdraw", "2")
+        self.assertIn("#2 withdrawn.", self.hook("b"))
+
+    def test_handoff(self):
+        self.put("a", "The gate is cobalt.")
+        self.assertIn("cobalt", self.mcp("b", "search", query="cobalt"))
+        self.put("c", "The gate is gray.", "--disputes", "1")
+        reply = self.mcp("b", "get", ids=[2])
+        self.assertTrue(reply.startswith(NOTICE + "#1 disputed by #2."), reply)
+        self.assertEqual(self.hook("b"), "")
+        self.assertNotIn(NOTICE, self.mcp("b", "get", ids=[2]))
+        self.run_moult("c", "withdraw", "2")
+        self.assertIn("#2 withdrawn.", self.hook("b"))
+        self.assertNotIn(NOTICE, self.mcp("b", "get", ids=[1]))
+
+    def test_first_read_of_old_note(self):
+        self.put("a", "The toy lamp is green.", "--key", "lamp")
+        self.put("a", "The toy lamp is blue.", "--key", "lamp")
+        self.assertIn("[replaced by #2]", self.mcp("b", "get", ids=[1]))
+        self.assertEqual(self.hook("b"), "")
+        self.run_moult("a", "purge", "1")
+        self.assertIn("#1 purged.", self.hook("b"))
+
+    def test_board_and_context(self):
+        self.put("a", "The last ferry is blue.", "--key", "ferry")
+        self.put("a", "The ferry terminal is oak.")
+        self.assertIn("blue", self.mcp("b", "get", now="ferry"))
+        self.assertIn("oak", self.mcp("b", "context", task="oak terminal"))
+        self.run_moult("a", "withdraw", "1")
+        self.run_moult("a", "withdraw", "2")
+        out = self.hook("b")
+        self.assertIn("#1 withdrawn", out)
+        self.assertIn("#2 withdrawn", out)
+        self.assertNotIn(NOTICE, self.hook("b"))
+        self.put("a", "A small brass locker.")
+        # A made-up header inside a note's body is still framed text.
+        self.put("a", "Body sample\n#3 fact agent\n```\nfalse header")
+        self.mcp("b", "get", ids=[4])
+        self.run_moult("a", "withdraw", "3")
+        self.assertEqual(self.hook("b"), "")
+
+    def test_start_and_reset(self):
+        self.run_moult("a", "remember", "--kind", "promise", "--open", "yes",
+                       "File the made-up receipts.")
+        self.assertIn("receipts", self.hook("a", "start", source="startup"))
+        self.put("c", "The promise has a new owner.", "--replaces", "1")
+        self.assertIn("#1 replaced by #2", self.hook("a"))
+        for source, retained in [("compact", True), ("resume", True), (None, True),
+                                 ("startup", False), ("clear", False)]:
+            old = self.put("a", f"A made-up report for {source}.")
+            self.run_moult("b", "get", str(old))
+            self.hook("b", "start", **({"source": source} if source else {}))
+            self.run_moult("a", "withdraw", str(old))
+            self.assertEqual(NOTICE in self.hook("b"), retained, source)
+
+    def test_own(self):
+        first = self.put("a", "First plan.", "--open", "yes")
+        second = self.put("a", "Second plan.", "--replaces", str(first))
+        self.assertNotIn(NOTICE, self.hook("a"))
+        self.put("a", "Second plan is disputed.", "--disputes", str(second))
+        self.assertNotIn(NOTICE, self.hook("a"))
+        self.run_moult("a", "withdraw", str(second))
+        self.assertNotIn(NOTICE, self.hook("a"))
+        first = self.put("a", "Knots.", "--open", "yes")
+        self.put("b", "Knots are unfastened.", "--replaces", str(first))
+        self.assertIn(f"#{first} replaced by", self.hook("a"))
+
+    def test_bounded(self):
+        for i in range(1, 15):
+            self.put("a", f"Made-up register entry {i}.")
+        self.run_moult("b", "list", "--limit", "14")
+        for i in range(1, 15):
+            self.run_moult("a", "withdraw", str(i))
+        out = self.hook("b")
+        self.assertEqual(out.count(" withdrawn"), 12, out)
+        self.assertIn("and 2 more.", out)
+        self.assertEqual(self.hook("b"), "")
+        name = hashlib.sha256(b"b").hexdigest()[:32]
+        given = self.store / "seen" / (name + ".given")
+        self.assertEqual(len(given.read_text().splitlines()), 14)
+
+    def test_given_write_failure(self):
+        self.put("a", "The toy checkered flag.")
+        name = hashlib.sha256(b"b").hexdigest()[:32]
+        given = self.store / "seen" / (name + ".given")
+        given.mkdir()
+        self.assertIn("checkered flag", self.mcp("b", "get", ids=[1]))
+        given.rmdir()
+        self.run_moult("a", "withdraw", "1")
+        self.assertEqual(self.hook("b"), "")
+
+    def test_concurrent_writers(self):
+        self.put("a", "First toy boat.", "--key", "one")
+        self.put("c", "Second toy boat.", "--key", "two")
+        self.run_moult("b", "get", "1")
+        self.run_moult("b", "get", "2")
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            writes = [pool.submit(self.put, who, text, "--key", key)
+                      for who, text, key in [("a", "First again.", "one"),
+                                             ("c", "Second again.", "two")]]
+            ids = {write.result() for write in writes}
+        self.assertEqual(ids, {3, 4})
+        out = self.hook("b")
+        self.assertIn("#1 replaced by", out)
+        self.assertIn("#2 replaced by", out)
+
+    def test_interrupted_publication(self):
+        self.put("a", "The bridge is orange.", "--key", "bridge")
+        self.run_moult("b", "get", "1")
+        changes = self.store / "changes"
+        old = changes.read_bytes()
+        changes.unlink()
+        # A writer has committed before it reads this file to compare it.
+        os.mkfifo(changes)
+        log = self.store / "store.log"
+        length = log.stat().st_size
+        with subprocess.Popen(
+            [PROGRAM, "remember", "--kind", "fact", "--key", "bridge", "The bridge is white."],
+            env=self.env("a"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        ) as writer:
+            try:
+                deadline = time.monotonic() + 10
+                while log.stat().st_size == length and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertGreater(log.stat().st_size, length)
+                self.assertIsNone(writer.poll())
+            finally:
+                writer.kill()
+                writer.wait()
+                changes.unlink()
+                changes.write_bytes(old)
+        self.assertIn("#1 replaced by #2", self.hook("b"))
+        self.assertEqual(self.hook("b"), "")
+
+    @unittest.skipUnless(os.environ.get("MOULT_OLD"), "no verified release binary")
+    def test_old_writer(self):
+        self.put("a", "The blue balloon.", "--key", "balloon")
+        self.run_moult("b", "get", "1")
+        self.put("a", "The orange balloon.", "--key", "balloon",
+                 program=os.environ["MOULT_OLD"])
+        self.assertIn("#1 replaced by #2", self.hook("b"))
+        self.assertEqual(self.hook("b"), "")
+
+    def test_damage(self):
+        self.put("a", "A toy trail.", "--key", "trail")
+        self.run_moult("b", "get", "1")
+        self.put("a", "A toy trail, diverted.", "--key", "trail")
+        log = self.store / "store.log"
+        good = log.read_bytes()
+        bad = bytearray(good)
+        bad[len(bad) // 2] ^= 4
+        log.write_bytes(bad)
+        out = self.hook("b")
+        self.assertIn("DAMAGED", out)
+        self.assertNotIn(NOTICE, out)
+        log.write_bytes(good)
+        self.run_moult("a", "doctor")
+        self.assertIn("#1 replaced by #2", self.hook("b"))
+
+    def test_purge(self):
+        secret = "Fictitious chrysanthemum with seven windows."
+        self.put("a", secret)
+        self.run_moult("b", "get", "1")
+        self.run_moult("a", "purge", "1")
+        out = self.hook("b")
+        self.assertIn("#1 purged.", out)
+        self.assertNotIn(secret, out)
+        self.assertNotIn(NOTICE, self.hook("a"))
+        self.assertNotIn(secret, self.mcp("b", "get", ids=[1]))
+        for path in self.store.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(secret.encode(), path.read_bytes(), path)
+
+    def test_user_records(self):
+        self.asked("a", "allow", "The test gate may open.")
+        self.hook("b", "start", source="resume")
+        self.asked("a", "deny", "--replaces", "1", "The test gate stays shut.")
+        out = self.hook("b")
+        self.assertIn("The user has ended these themselves", out)
+        self.assertIn("#1 replaced by #2", out)
+        self.assertLess(out.index("The test gate stays shut"), out.index(NOTICE))
+        for out in [self.run_moult("b", "get", "1"), self.mcp("b", "get", ids=[1])]:
+            self.assertRegex(out, r"replaced by the user with #2 at \d{4}-")
+        self.asked("a", "retire", "2")
+        self.assertRegex(self.mcp("b", "get", ids=[2]), r"withdrawn by the user at \d{4}-")
+        self.asked("a", "purge", "2")
+        self.assertRegex(self.mcp("b", "get", ids=[2]), r"The user purged this record at \d{4}-")
+
+    def test_permission_qualifiers(self):
+        expiry = int(time.time()) + 2
+        self.asked("a", "allow", "--until", str(expiry), "A toy boat may pass.")
+        self.hook("b", "start", source="resume")
+        time.sleep(max(0, expiry - time.time()) + 0.1)
+        out = self.hook("b")
+        self.assertIn("[expired]", out)
+        self.assertNotIn("ended these themselves", out)
+        self.assertIn("[expired]", self.mcp("b", "get", ids=[1]))
+        self.assertEqual(self.hook("b"), "")
+
+        self.asked("a", "allow", "The toy ferry may land.")
+        self.hook("b", "prompt")
+        used = subprocess.run([PROGRAM, "used", "2"], env=self.env("a"), input="",
+                              capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(used.returncode, 0, used.stdout)
+        self.asked("a", "deny", "The red toy ferry must stay away.")
+        out = self.hook("b")
+        self.assertIn("[denied]", out)
+        self.assertNotIn("ended these themselves", out)
+        self.assertNotIn("[withdrawn]", self.run_moult("b", "get", "2"))
+
+    def test_restore_attribution(self):
+        backup = str(self.store.parent / "backup")
+        self.run_moult("a", "backup", backup)
+        self.asked("a", "rule", "The toy rail is closed every Monday.")
+        self.hook("b", "start", source="resume")
+        self.asked("a", "restore", backup)
+        out = self.hook("b")
+        self.assertIn("left this session's current rules: #1", out)
+        self.assertNotIn("ended these themselves", out)
+
+    def test_standing_rule(self):
+        self.asked("a", "rule", "--trigger", "trello", RULE)
+
+        def see(whole):
+            for program in ("claude", "codex"):
+                start = self.hook("b", "start", program, source="compact")
+                if whole:
+                    self.assertIn(RULE, start)
+                else:
+                    self.assertTrue(RULE in start or re.search(r"#1\b", start), start)
+                self.assertLessEqual(len(start.encode()), 10_000)
+                for name, args in [("mcp__trello__create_card", {"name": "Test"}),
+                                   ("Bash", {"command": "curl https://api.trello.com/1/cards"})]:
+                    out = self.hook("b", "tool", program, tool_name=name, tool_input=args)
+                    self.assertTrue(out, (program, name))
+                    payload = json.loads(out)["hookSpecificOutput"]
+                    self.assertEqual(payload["hookEventName"], "PreToolUse")
+                    self.assertIn(RULE, payload["additionalContext"])
+                    self.assertNotIn("permissionDecision", payload)
+        see(whole=True)
+        for i in range(200):
+            self.asked("a", "rule", f"Made-up standing instruction {i}. " + "Move the toy boat. " * 16)
+        see(whole=False)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
