@@ -911,7 +911,7 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
             let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input);
             if is_first(program, input.as_str()) { hook_start(dir, session, project, now()) } else { hook_prompt(dir, session, project, now()) }
         }
-        Some("compact") => hook_compact(dir, session, project),
+        Some("compact") => hook_compact(dir, session, project, now()),
         Some("prompt") => hook_prompt(dir, session, project, now()),
         Some("tool") => {
             let mut input = String::new();
@@ -1296,11 +1296,15 @@ fn mcp(given: Vec<String>) -> Result<(), Stop> {
     // Only in the usual place, and only where nothing is: a store that somebody
     // named and that isn't there has to be missed.
     let usual = args.option("--as").is_some() && args.option("--dir").is_none() && variable("MOULT_DIR").is_none();
-    if usual && !std::fs::exists(dir.as_str()).unwrap_or(true) && Notes::create(dir.as_str()).is_ok() {
+    // The folder above is made with the first store. If it is there and the store
+    // isn't, somebody moved or lost it.
+    let first = usual && !above(dir.as_str()).is_none_or(|up| std::fs::exists(up).unwrap_or(true));
+    let new = first && Notes::create(dir.as_str()).is_ok();
+    if new {
         complain("a new, empty store for your notes was made in");
         complain(dir.as_str());
     }
-    if moult_mcp::serve(dir.as_str(), session, project) {
+    if moult_mcp::serve(dir.as_str(), session, project, new) {
         Ok(())
     } else {
         Err(Stop::Failed(String::from("the other end stopped listening")))

@@ -108,8 +108,8 @@ too.
 Claude Code, Codex and Copilot's terminal can also take Moult as a plugin from this
 repository. The program has to be on your PATH. The folders are in
 `packaging/plugins/`, each with its two lines. Use a plugin or `moult setup`, not
-both, or both speak. If there is no store yet, the server makes one in the usual
-place.
+both, or both speak. If there never was a store in the usual place, the server makes
+one, and its first answer says so.
 
 ## By hand
 

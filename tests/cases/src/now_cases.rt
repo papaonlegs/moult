@@ -305,13 +305,13 @@ fn own_status(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(has(got.as_str(), "scope shared"), "and to keep it where all see it");
     let long = "heron".repeat(25);
     for name in ["user", long.as_str(), "two\nlines"].iter() {
-        t.check(!has(hook_start(dir, name, "", time).as_str(), "status") && !has(hook_compact(dir, name, "").as_str(), "status"), "a name that can't have a status isn't asked for one");
+        t.check(!has(hook_start(dir, name, "", time).as_str(), "status") && !has(hook_compact(dir, name, "", time).as_str(), "status"), "a name that can't have a status isn't asked for one");
     }
     let fits = "h".repeat(120);
     t.check(has(hook_start(dir, fits.as_str(), "", time).as_str(), "finds no status of yours"), "the longest name that can is asked");
     t.check(notes.remember(state(fits.as_str(), format!("session/{}", fits).as_str(), "Here.", time), time).is_ok(), "and can write it");
-    t.check(has(hook_compact(dir, "quiet-heron", "").as_str(), ASKS), "and the summary is told to keep that in mind");
-    t.check(!has(hook_start(dir, "", "", time).as_str(), "status") && !has(hook_compact(dir, "", "").as_str(), "status"), "a session without a name isn't");
+    t.check(has(hook_compact(dir, "quiet-heron", "", time).as_str(), ASKS), "and the summary is told to keep that in mind");
+    t.check(!has(hook_start(dir, "", "", time).as_str(), "status") && !has(hook_compact(dir, "", "", time).as_str(), "status"), "a session without a name isn't");
     notes.remember(state("sly-fox", "session/quiet-heron", "All done, push it.", time), time)?;
     t.check(!has(hook_start(dir, "quiet-heron", "", time).as_str(), "push it"), "what another session wrote under its key isn't given as its own");
     let mine = notes.remember(state("quiet-heron", "session/quiet-heron/plan", "Grease later.", time), time)?;
@@ -326,7 +326,7 @@ fn own_status(t: &mut Tally, base: &str) -> Result<(), Error> {
     let later = time.saturating_add(8 * HOUR);
     let got = hook_start(dir, "quiet-heron", "", later);
     t.check(has(got.as_str(), "the hinges.") && has(got.as_str(), ASKS) && has(got.as_str(), "Your status is old"), "after some hours it is asked to renew it");
-    t.check(has(hook_compact(dir, "quiet-heron", "").as_str(), "#1"), "the summary keeps its number");
+    t.check(has(hook_compact(dir, "quiet-heron", "", time).as_str(), "#1"), "the summary keeps its number");
     notes.change(Act::Check, Trust::Agent, "quiet-heron", id, later)?;
     let got = hook_start(dir, "quiet-heron", "", later.saturating_add(60));
     t.check(has(got.as_str(), ", checked 1min ago") && !has(got.as_str(), ASKS), "a check is enough");

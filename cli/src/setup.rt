@@ -7,6 +7,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Want, any, applied, count, difference, left, plan, strays, taken_out, title};
 use moult_setup::who::{above, under};
+use moult_core::show::decimal;
 use moult_store::Notes;
 
 use crate::terminal::{Consent, ask};
@@ -87,15 +88,61 @@ fn write(change: &Change) -> Result<(), Stop> {
         None => {}
     }
     let mode = fs::metadata(file).map_or(0o600, |about| about.permissions().mode() & 0o777);
+    // A name of its own, so that neither a file of the user's nor another setup's
+    // is taken for it.
     let mut beside = String::from(file);
-    beside.push_str(".moult-new");
-    let _ = fs::remove_file(beside.as_str());
+    beside.push_str(".moult-new-");
+    beside.push_str(decimal(std::process::id() as u64).as_str());
     let mut out = OpenOptions::new().write(true).create_new(true).mode(mode).open(beside.as_str()).map_err(failed)?;
-    let done = out.write_all(change.new.as_bytes()).and_then(|_| out.sync_all()).and_then(|_| fs::rename(beside.as_str(), file));
+    let written = out.write_all(change.new.as_bytes()).and_then(|_| out.sync_all());
+    // Once more, now that nothing is left but to put it in place.
+    if text_of(file).ok() != Some(change.old.clone()) {
+        let _ = fs::remove_file(beside.as_str());
+        return Err(stop(file, "it changed just now, so it was left alone; try again"));
+    }
+    let done = written.and_then(|_| fs::rename(beside.as_str(), file));
     if done.is_err() {
         let _ = fs::remove_file(beside.as_str());
     }
     done.map_err(failed)
+}
+
+/// Writes all the files or none: if one can't be written, those before it are put
+/// back as they were.
+#[unconfined]
+fn write_all(changes: &[Change]) -> Result<(), Stop> {
+    for change in changes {
+        if text_of(change.file.as_str())? != change.old {
+            return Err(stop(change.file.as_str(), "it changed while you were asked, so nothing was changed; try again"));
+        }
+    }
+    for at in 0..changes.len() {
+        let Some(change) = changes.get(at) else {
+            break;
+        };
+        match write(change) {
+            Ok(()) => {}
+            Err(why) => {
+                for done in changes.get(..at).unwrap_or(&[]) {
+                    if !put_back(done) {
+                        complain("this file keeps what was changed, as it couldn't be put back; `--undo` takes it out:");
+                        complain(done.file.as_str());
+                    }
+                }
+                return Err(why);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Puts a file back as it was, unless somebody changed it since.
+#[unconfined]
+fn put_back(done: &Change) -> bool {
+    match &done.old {
+        Some(old) => write(&Change { file: done.file.clone(), old: Some(done.new.clone()), new: old.clone() }).is_ok(),
+        None => text_of(done.file.as_str()).ok() == Some(Some(done.new.clone())) && fs::remove_file(done.file.as_str()).is_ok(),
+    }
 }
 
 /// What changes a plan comes to, each file read once.
@@ -324,9 +371,7 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
         if missing {
             Notes::create(store.as_str()).map_err(|why| Stop::Failed(why.message()))?;
         }
-        for change in changes.iter() {
-            write(change)?;
-        }
+        write_all(changes.as_slice())?;
         say(if undo { "Done. The store and its notes stay.\n" } else { "Done.\n" });
     }
     for want in plan.files.iter() {

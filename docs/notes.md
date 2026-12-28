@@ -97,7 +97,8 @@ kept as used up, with your words, and no hook or briefing brings it back.
 `moult_search`, `moult_get`, `moult_remember`, `moult_update`, `moult_forget`.
 Stored text is shown between fences that it can't close, as data. One call of
 `moult_remember` stores up to 20 notes, the further ones in `more`; one that is
-refused doesn't keep the others out, and the answer names it.
+refused doesn't keep the others out, and the answer names it. Only if the first
+isn't in the right form, such as a kind that doesn't exist, is none of them stored.
 
 **Four hooks.** At its start and after a compaction a session is given your
 rules word for word. In the room that they leave come its own open promises and

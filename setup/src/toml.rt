@@ -5,16 +5,54 @@
 const FROM: &str = "# moult setup: from here";
 const TO: &str = "# moult setup: to here";
 
-/// Where the block starts and ends, with its two comments.
+/// Where the block starts and ends, with its two comments, which stand on lines
+/// of their own.
 fn place(text: &str) -> Option<(usize, usize)> {
-    let from = text.find(FROM)?;
-    let after = text.get(from..)?;
-    let to = after.find(TO)?;
-    let mut end = from.saturating_add(to).saturating_add(TO.len());
-    if text.as_bytes().get(end).copied() == Some(b'\n') {
-        end = end.saturating_add(1);
+    let mut from: Option<usize> = None;
+    let mut at = 0usize;
+    for line in text.split('\n') {
+        let next = at.saturating_add(line.len()).saturating_add(1);
+        match from {
+            None => {
+                if line.trim_end() == FROM {
+                    from = Some(at);
+                }
+            }
+            Some(from) => {
+                if line.trim_end() == TO {
+                    return Some((from, next.min(text.len())));
+                }
+            }
+        }
+        at = next;
     }
-    Some((from, end))
+    None
+}
+
+/// Lines between the two comments that belong to tables of the user's.
+fn others(block: &str) -> String {
+    let mut out = String::new();
+    let mut own = true;
+    for line in block.lines() {
+        let bare = line.trim_start();
+        if bare.starts_with("[") {
+            own = bare.starts_with("[mcp_servers.moult]") || bare.starts_with("[mcp_servers.moult.");
+        }
+        if !own {
+            out.push_str(line);
+            out.push_str("\n");
+        }
+    }
+    out
+}
+
+/// Whether the servers stand in one value, `mcp_servers = { ... }`, which no
+/// table may add to.
+pub fn is_closed(text: &str) -> bool {
+    text.lines().any(|line| {
+        let bare = line.trim_start().trim_start_matches('"');
+        bare.strip_prefix("mcp_servers").is_some_and(|rest| rest.trim_start_matches('"').trim_start().starts_with("="))
+    })
 }
 
 /// What stands between the two comments.
@@ -31,6 +69,7 @@ pub fn remove(text: &str) -> String {
             if !out.is_empty() {
                 out.push_str("\n");
             }
+            out.push_str(others(block(text).unwrap_or(String::new()).as_str()).as_str());
             let rest = text.get(to..).unwrap_or("");
             out.push_str(rest);
             out

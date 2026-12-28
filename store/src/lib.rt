@@ -2475,7 +2475,7 @@ impl Notes {
         let Some(was) = &old.body else {
             return Err(Error::NotToUse(id));
         };
-        if old.head.kind != Kind::Permission || was.denies || is_expired(&old.body, now) {
+        if old.author != author || old.head.kind != Kind::Permission || was.denies || is_expired(&old.body, now) {
             return Err(Error::NotToUse(id));
         }
         let mut text = String::from("Used up: ");
@@ -2487,7 +2487,8 @@ impl Notes {
         body.replaces.push(id);
         let mut draft = Draft::new(Kind::Permission, author, now, body);
         draft.scope = old.scope.clone();
-        self.remember(draft, now)
+        // Only if it still reads so: a piece may have been cut out meanwhile.
+        self.remember_shown(draft, &[old.clone()], now)
     }
 
     /// Up to three other current rules, permissions and decisions that seem to

@@ -3,7 +3,7 @@
 
 use moult_core::{Body, Draft, Kind, Refusal, SAID_UNKNOWN, Trust};
 use moult_mcp::Moult;
-use moult_store::{Error, Notes, hook_start, now};
+use moult_store::{Error, Notes, hook_compact, hook_start, now};
 
 use crate::mcp_cases::Peer;
 use crate::{Tally, fresh, has};
@@ -177,6 +177,10 @@ fn used_up(t: &mut Tally, dir: &str) -> Result<(), Error> {
     t.check(!has(after.as_str(), "sluice") && !has(after.as_str(), "loft") && !has(after.as_str(), "#7") && !has(after.as_str(), "#8"), "neither comes back at the start");
     let told = one.call("moult_context", "{\"task\":\"weigh the flour\"}");
     t.check(!has(told.as_str(), "sluice") && !has(told.as_str(), "loft"), "nor in the briefing");
+    let told = one.call("moult_context", "{\"task\": \"open the sluice for the spring flood\"}");
+    t.check(!has(told.as_str(), "Used up"), "nor for a task that it would fit");
+    let kept = hook_compact(dir, "amber-otter", "mill", now());
+    t.check(!has(kept.as_str(), "#7") && !has(kept.as_str(), "#8") && has(kept.as_str(), "#5"), "nor among the numbers for a compaction, where a refusal stays");
     t.check(has(after.as_str(), "Sundays"), "what was refused stays");
     let found = one.call("moult_search", "{\"query\":\"sluice spring flood\"}");
     t.check(has(facts(found.as_str(), "#7 permission reported"), "[expired]") && has(found.as_str(), "Used up: "), "who searches finds that it is used up");
@@ -199,6 +203,10 @@ fn used_up(t: &mut Tally, dir: &str) -> Result<(), Error> {
     let mut here = allowed("amber-otter", "", "The mill's gate may stand open.");
     here.scope = String::from("project:mill");
     let here = again.remember(here, time)?;
+    let mut open = allowed("quiet-heron", "", "The weir may be mended.");
+    open.open = true;
+    let open = again.remember(open, time)?;
+    t.check(again.used("amber-otter", open.id, now()).err() == Some(Error::NotToUse(open.id)), "nor another's, though it was left open");
     let done = again.used("amber-otter", here.id, now())?;
     t.check(again.get(done.id)?.is_some_and(|note| note.scope == "project:mill"), "what ends a permission of one project stays in that project");
     let mut over = allowed("user", "", "The miller may fish in the pond.");

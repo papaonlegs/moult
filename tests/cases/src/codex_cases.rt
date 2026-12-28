@@ -760,6 +760,32 @@ fn meanwhile(t: &mut Tally, base: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Another process deletes a note for good, and then the store is damaged. One
+/// that looked before must not go on with what stands before the damage.
+#[unconfined]
+fn damaged_meanwhile(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-damaged-meanwhile");
+    let log = path(dir.as_str(), "/store.log");
+    let mut one = Notes::create(dir.as_str())?;
+    one.remember(Draft::new(Kind::Log, "wren", TIME, Body::new("Yellow daffodils by the gate.")), TIME)?;
+    one.archive(Trust::User, "user", 1, TIME + 1)?;
+    let two = Notes::open(dir.as_str())?;
+    one.purge(Trust::User, "user", 1, TIME + 2)?;
+    let good = fs::read(log.as_str()).unwrap_or(Vec::new()).len();
+    for text in ["The harbor gate is cobalt, and so is the fence beside it.", "Moss on the harbor wall.", "Oil on the winch."] {
+        one.remember(Draft::new(Kind::Log, "wren", TIME + 3, Body::new(text)), TIME + 3)?;
+    }
+    let mut bytes = fs::read(log.as_str()).unwrap_or(Vec::new());
+    match bytes.get_mut(good.saturating_add(60)) {
+        Some(byte) => *byte ^= 4,
+        None => {}
+    }
+    let _ = fs::write(log.as_str(), bytes.as_slice());
+    t.check(Notes::open(dir.as_str()).is_err() && Notes::open_anyway(dir.as_str()).is_ok(), "control: the store is damaged, and its beginning can be read");
+    t.check(two.get(1).is_err(), "a second look at a store that is damaged by now says so");
+    Ok(())
+}
+
 /// 17. Statuses that may be out of date take no room from one that holds.
 #[unconfined]
 fn searched(t: &mut Tally, base: &str) -> Result<(), Error> {
@@ -843,6 +869,8 @@ pub fn all(t: &mut Tally, base: &str) {
     run(t, done, "checks and clocks run through");
     let done = meanwhile(t, base);
     run(t, done, "deleting while another looks runs through");
+    let done = damaged_meanwhile(t, base);
+    run(t, done, "damage while another looks runs through");
     let done = searched(t, base);
     run(t, done, "stale statuses run through");
     cut(t);

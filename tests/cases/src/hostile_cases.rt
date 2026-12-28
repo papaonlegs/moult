@@ -164,7 +164,7 @@ fn trouble(text: &str) -> Option<&'static str> {
 fn hooks(dir: &str, session: &str) -> String {
     let mut out = hook_start(dir, session, "", now());
     out.push_str(hook_prompt(dir, session, "", now()).as_str());
-    out.push_str(hook_compact(dir, session, "").as_str());
+    out.push_str(hook_compact(dir, session, "", now()).as_str());
     out.push_str(hook_tool(dir, session, "", r#"{"tool_name":"Bash","tool_input":{"command":"zorble git push"}}"#, now()).as_str());
     out
 }

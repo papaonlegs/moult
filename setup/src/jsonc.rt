@@ -161,6 +161,38 @@ fn named(text: &str, parts: &Vec<Part>, name: &str) -> Option<Part> {
     None
 }
 
+/// Whether an object on the way to these names has a name that is there twice, or
+/// one that writes a plain letter as a number: it might be the name looked for.
+pub fn is_unclear(text: &str, path: &[&str]) -> bool {
+    for known in 0..path.len() {
+        let Some((from, _)) = path.get(0..known).and_then(|way| find(text, way)) else {
+            return false;
+        };
+        let Some((inside, _)) = parts(text.as_bytes(), from) else {
+            return false;
+        };
+        let wanted = path.get(known).copied().unwrap_or("");
+        let mut same: usize = 0;
+        for part in inside.iter() {
+            let name = between(text, part.name.saturating_add(1), part.name_end.saturating_sub(1));
+            if name == wanted {
+                same = same.saturating_add(1);
+            }
+            if name.contains("\\u00") {
+                for piece in name.split("\\u00").skip(1) {
+                    if piece.as_bytes().first().is_some_and(|digit| *digit < b'8') {
+                        return true;
+                    }
+                }
+            }
+        }
+        if same > 1 {
+            return true;
+        }
+    }
+    false
+}
+
 /// Where the value under these names starts and ends.
 fn find(text: &str, path: &[&str]) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();

@@ -31,8 +31,10 @@ What Moult doesn't do, and what is known to be wrong with it.
   month of the archive it saves only what stands before the damage.
 - A program that was set up with `moult setup` gives a session the name of the
   program and the project, like `claude-mill`. Two sessions of one program in one
-  project then count as one author, and share one status. Give one of them a name
-  of its own with `MOULT_SESSION`.
+  project then count as one author, and share one status. So do two projects whose
+  folders have the same name, such as `app`, and their notes for the project are
+  mixed. Give one of them a name of its own, with `MOULT_SESSION` for a session and
+  `MOULT_PROJECT` for a project.
 - One machine, one Unix account, a local disk with working file locks.
 - Search is by words. It doesn't know that "car" and "vehicle" are alike. Whoever
   stores a note can give other words to find it by (`--also`, the tool's `also`); a

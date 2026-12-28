@@ -89,6 +89,17 @@ for p in $all; do check "$p: taken out" "$moult" setup "$p" --undo --yes </dev/n
 check "the user's own settings are as they were" bash -c "cmp '$dir/was/.claude/settings.json' '$HOME/.claude/settings.json' && cmp '$dir/was/.codex/config.toml' '$HOME/.codex/config.toml' && cmp '$dir/was/.hermes/config.yaml' '$HOME/.hermes/config.yaml'"
 check "nothing of Moult is left in any" not grep -rq moult "$HOME/.claude" "$HOME/dots" "$HOME/.codex" "$HOME/.copilot/mcp-config.json" "$HOME/.gemini" "$HOME/.cursor" "$HOME/.hermes" "$HOME/.config"
 check "and the notes stay" "$moult" status
+echo mine >"$HOME/.cursor/mcp.json.moult-new"; "$moult" setup cursor --yes </dev/null >/dev/null 2>&1
+check "a file of the user's beside the settings is left alone" grep -qx mine "$HOME/.cursor/mcp.json.moult-new"
+check "and nothing else stays beside them" bash -c "[ \"\$(ls '$HOME/.cursor' | grep -c new)\" = 1 ]"
+# Codex has two files. The second can't be written: beside a name this long there is no room for another.
+two="$dir/two"; long="$two/$(printf 'x%.0s' $(seq 245)).json"; mkdir -p "$two/.codex"; echo 'model = "m"' >"$two/.codex/config.toml"; echo '{}' >"$long"
+if ln -s "$long" "$two/.codex/hooks.json" && [ "$(uname)" = Linux ]; then
+    check "if the second file can't be written, setup fails" not env -u CODEX_HOME HOME="$two" "$moult" setup codex --yes --dir "$two/s" </dev/null
+    cp "$dir/out" "$dir/why"
+    check "and says which" grep -q "xxx.json: can't be written" "$dir/why"
+    check "and the first is as it was" test "$(cat "$two/.codex/config.toml")" = 'model = "m"'
+fi
 echo '{broken' >"$HOME/.cursor/mcp.json"
 check "settings that can't be read are left alone" not "$moult" setup cursor --yes </dev/null
 check "with their text as it was" grep -qx '{broken' "$HOME/.cursor/mcp.json"
@@ -99,6 +110,9 @@ fresh new "$moult" mcp --as desktop
 check "a server makes the usual store if there is none" "$moult" check --dir "$dir/new/.local/share/moult/store"
 fresh new "$moult" mcp --as desktop
 check "and leaves it alone the next time" "$moult" check --dir "$dir/new/.local/share/moult/store"
+mkdir -p "$dir/first"; echo "$hello" | env -u MOULT_DIR -u XDG_DATA_HOME HOME="$dir/first" "$moult" mcp --as desktop >/dev/null 2>&1; mv "$dir/first/.local/share/moult/store" "$dir/first/elsewhere"
+fresh first "$moult" mcp --as desktop
+check "a store that was moved away is missed, not made anew" test ! -e "$dir/first/.local/share/moult/store"
 fresh bare "$moult" mcp
 fresh named "$moult" mcp --as desktop --dir "$dir/named/gone"
 fresh told env MOULT_DIR="$dir/told/gone" "$moult" mcp --as desktop

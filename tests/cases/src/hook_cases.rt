@@ -101,7 +101,7 @@ fn hooks(t: &mut Tally, base: &str) -> Result<(), Error> {
     notes.remember(there, TIME + 15)?;
     t.check(hook_prompt(dir, "amber-otter", "", TIME + 16).is_empty() && has(hook_prompt(dir, "amber-otter", "mill", TIME + 16).as_str(), "Mill rule."), "a project's rule is for its sessions");
 
-    let compact = hook_compact(dir, "amber-otter", "");
+    let compact = hook_compact(dir, "amber-otter", "", TIME + 16);
     t.check(has(compact.as_str(), "#4") && !has(compact.as_str(), "hinges") && !has(compact.as_str(), "olive"), "before a compaction it gives the ids of what is open");
 
     let mut warned = users(Kind::Rule, "Ask before a push.");

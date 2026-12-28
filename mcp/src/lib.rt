@@ -389,12 +389,16 @@ impl Moult {
         let given = number_of(arguments, "budget");
         // A token is about four bytes.
         let budget = if given >= 200 && given <= 10000 { (given as usize).saturating_mul(4) } else { 6000 };
-        let mut ask = Ask::new(text_of(arguments, "task"), 10);
+        // More than are shown, as permissions that are used up are left out below.
+        let mut ask = Ask::new(text_of(arguments, "task"), 50);
         ask.at = now();
         ask.scopes = scopes.clone();
         let (mut notes, mut out) = self.readable()?;
         let since = last_look(self.dir.as_str(), session.as_str(), time);
         let hits = if ask.query.is_empty() { Vec::new() } else { notes.search(&ask).map_err(|why| why.message())? };
+        let mut hits = hits;
+        hits.retain(|note| !is_spent(note, time));
+        hits.truncate(10);
         let mut all = notes.to_brief(since).map_err(|why| why.message())?;
         all.retain(|note| !is_spent(note, time));
         if !notes.is_damaged() {
@@ -704,11 +708,21 @@ pub fn server() -> Option<Server> {
     if ok { Some(server) } else { None }
 }
 
-/// Serves one session on standard input and output until the input ends.
+/// Serves one session on standard input and output until the input ends. If the
+/// store was made just now, the first answer says so: nobody may see what the
+/// program prints beside.
 #[unconfined]
-pub fn serve(dir: &str, author: Option<String>, project: Option<String>) -> bool {
+pub fn serve(dir: &str, author: Option<String>, project: Option<String>, new: bool) -> bool {
     match server() {
-        Some(server) => serve_stdio(&server, &mut Moult::new(dir, author, project)),
+        Some(server) => {
+            let mut moult = Moult::new(dir, author, project);
+            if new {
+                moult.notice.push_str("A new, empty store was made for this, in ");
+                moult.notice.push_str(dir);
+                moult.notice.push_str(". If the user had notes before, they are somewhere else. Tell the user.\n");
+            }
+            serve_stdio(&server, &mut moult)
+        }
         None => false,
     }
 }

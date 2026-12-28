@@ -695,7 +695,7 @@ fn rules_round(dice: &mut Dice, good: &Good) -> Found {
     }
     let start = hook_start(dir, ME, "mill", good.now);
     let prompt = hook_prompt(dir, ME, "mill", good.now);
-    let _ = hook_compact(dir, ME, "mill");
+    let _ = hook_compact(dir, ME, "mill", good.now);
     let tool = hook_tool(dir, ME, "mill", HOOKED.first().copied().unwrap_or(""), good.now);
     if start.len() > 10000 || prompt.len() > 10000 || tool.len() > 20000 {
         return wrong(String::from("a hook prints more than it may"), given);

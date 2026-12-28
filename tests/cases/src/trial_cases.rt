@@ -168,7 +168,7 @@ fn start_without_tools(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(has(s, "`moult get ID`") && has(s, "`moult search WORDS`"), "the last line says how to read more without the tools");
     t.check(!has(hook_start(dir, "brisk-heron", "", TIME + 5).as_str(), "hinges"), "another session isn't given this one's words");
     t.check(!has(hook_start(dir, "", "", TIME + 5).as_str(), "hinges"), "nor is a session without a name");
-    let compact = hook_compact(dir, "amber-otter", "");
+    let compact = hook_compact(dir, "amber-otter", "", TIME + 5);
     t.check(has(compact.as_str(), "#2") && has(compact.as_str(), "#4") && !has(compact.as_str(), "hinges"), "before a compaction it is still the ids that count");
     t.check(hook_prompt(dir, "amber-otter", "", TIME + 6).is_empty(), "and at a prompt nothing is said again");
 

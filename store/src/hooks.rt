@@ -207,11 +207,12 @@ fn status_part(rules: &Rules, session: &str, now: u64) -> String {
 
 /// Before a compaction, for the instructions of whoever writes the summary.
 #[unconfined]
-pub fn hook_compact(dir: &str, session: &str, project: &str) -> String {
-    let rules = match rules_now(dir) {
+pub fn hook_compact(dir: &str, session: &str, project: &str, now: u64) -> String {
+    let mut rules = match rules_now(dir) {
         Ok(rules) => rules,
         Err(_) => return String::new(),
     };
+    rules.notes.retain(|note| !is_spent(note, now));
     let mut out = String::from("Keep these ids of notes in the store Moult in the summary, exactly as they are:\n");
     out.push_str(open_items(rules.notes.as_slice(), session, scopes_of(session, project).as_slice()).as_str());
     if !can_have_state(session) || rules.damaged {

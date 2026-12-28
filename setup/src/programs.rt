@@ -337,6 +337,22 @@ pub fn count(text: &str, want: &Want) -> (usize, usize) {
 const NOT_JSON: &str = "this isn't JSON that can be changed safely";
 const NO_ROOM: &str = "something else stands where the entry belongs";
 
+const NOT_OURS: &str = "it has an entry for Moult that this didn't write; take that out first";
+const UNCLEAR: &str = "a name in it stands there twice, or is written with \\u numbers, so it isn't clear what is meant";
+const OTHER_VERSION: &str = "it is of a version that Moult doesn't know";
+
+fn is_version(path: &[&str]) -> bool {
+    path.len() == 1 && path.first().copied() == Some("version")
+}
+
+/// Whether setup wrote this value: it calls the server or a hook with `--as`,
+/// and holds no second command beside it.
+fn is_moults(found: &str) -> bool {
+    let server = found.contains("\"--as\"") && found.contains("\"mcp\"");
+    let hook = found.contains(" hook ") && found.contains(" --as ") && found.lines().filter(|line| line.trim_start().starts_with("- ")).count() <= 1;
+    server || hook
+}
+
 /// The text of the file with every entry in it. A text that isn't understood is
 /// refused with the reason, and never changed.
 pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
@@ -346,7 +362,17 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
             continue;
         }
         let next = match entry {
-            Entry::Json { path, value } => jsonc::set(json(out.as_str())?, path.as_slice(), value.as_str()),
+            Entry::Json { path, value } => {
+                let whole = json(out.as_str())?;
+                if jsonc::is_unclear(whole, path.as_slice()) {
+                    return Err(UNCLEAR);
+                }
+                match jsonc::value_at(whole, path.as_slice()) {
+                    Some(found) if !is_moults(found) => return Err(if is_version(path.as_slice()) { OTHER_VERSION } else { NOT_OURS }),
+                    _ => {}
+                }
+                jsonc::set(whole, path.as_slice(), value.as_str())
+            }
             Entry::Item { path, item, word } => {
                 let without = jsonc::remove_items(json(out.as_str())?, path.as_slice(), word.as_str());
                 jsonc::push(without.as_str(), path.as_slice(), item.as_str())
@@ -354,12 +380,15 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
             Entry::Toml(block) => {
                 let rest = toml::remove(out.as_str());
                 if rest.contains("mcp_servers.moult") {
-                    return Err("it has an entry for Moult that this didn't write; take that out first");
+                    return Err(NOT_OURS);
+                }
+                if toml::is_closed(rest.as_str()) {
+                    return Err("its servers stand in one line, `mcp_servers = {...}`, and nothing can be added below that");
                 }
                 Some(toml::add(out.as_str(), block.as_str()))
             }
             Entry::Yaml { top, name, block } => {
-                let own = yaml::entry(out.as_str(), top, name).is_some_and(|found| found.contains(" --as ") || found.contains("\"--as\""));
+                let own = yaml::entry(out.as_str(), top, name).is_some_and(|found| is_moults(found.as_str()));
                 let without = if own { yaml::remove(out.as_str(), top, name) } else { out.clone() };
                 yaml::add(without.as_str(), top, name, block.as_str())
             }
@@ -384,7 +413,8 @@ pub fn taken_out(text: &str, want: &Want) -> String {
         out = match entry {
             Entry::Json { path, .. } => {
                 // The version belongs to the file, and others may need it.
-                if path.len() == 1 && path.first().copied() == Some("version") { out } else { jsonc::remove(out.as_str(), path.as_slice()) }
+                let own = !is_version(path.as_slice()) && jsonc::value_at(out.as_str(), path.as_slice()).is_some_and(|found| is_moults(found));
+                if own { jsonc::remove(out.as_str(), path.as_slice()) } else { out }
             }
             Entry::Item { path, word, .. } => jsonc::remove_items(out.as_str(), path.as_slice(), word.as_str()),
             Entry::Toml(_) => toml::remove(out.as_str()),
