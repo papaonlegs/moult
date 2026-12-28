@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Want, any, applied, count, difference, left, plan, strays, taken_out, title};
-use moult_setup::who::under;
+use moult_setup::who::{above, under};
 use moult_store::Notes;
 
 use crate::terminal::{Consent, ask};
@@ -39,13 +39,29 @@ fn text_of(file: &str) -> Result<Option<String>, Stop> {
 }
 
 /// The file itself, if this is a link to it. People keep their settings
-/// elsewhere and link to them.
+/// elsewhere and link to them. A link that can't be followed stops everything,
+/// or it would be replaced by a file. The library's own way comes first; it
+/// gives no answer on a Mac.
 #[unconfined]
-fn real(file: &str) -> String {
+fn real(file: &str) -> Result<String, Stop> {
     match fs::canonicalize(file) {
-        Ok(path) => path.to_str().map_or(String::from(file), |path| String::from(path)),
-        Err(_) => String::from(file),
+        Ok(path) => match path.to_str() {
+            Some(path) => return Ok(String::from(path)),
+            None => {}
+        },
+        Err(_) => {}
     }
+    let lost = || stop(file, "it is a link that can't be followed, so nothing was changed");
+    let mut at = String::from(file);
+    for _ in 0..40 {
+        if !fs::symlink_metadata(at.as_str()).is_ok_and(|about| about.file_type().is_symlink()) {
+            return Ok(at);
+        }
+        let to = fs::read_link(at.as_str()).map_err(|_| lost())?;
+        let to = to.to_str().ok_or(lost())?;
+        at = if to.starts_with("/") { String::from(to) } else { under(above(at.as_str()).unwrap_or("/"), to) };
+    }
+    Err(lost())
 }
 
 #[unconfined]
@@ -83,7 +99,7 @@ fn write(change: &Change) -> Result<(), Stop> {
 fn changes(plan: &Plan, undo: bool) -> Result<Vec<Change>, Stop> {
     let mut out: Vec<Change> = Vec::new();
     for want in plan.files.iter() {
-        let file = real(want.file.as_str());
+        let file = real(want.file.as_str())?;
         let old = text_of(file.as_str())?;
         let text = old.as_ref().map_or("", |text| text.as_str());
         let new = if undo { taken_out(text, want) } else { applied(text, want).map_err(|why| by_hand(file.as_str(), why, want))? };
@@ -128,7 +144,7 @@ fn as_called() -> Option<String> {
     }
     if name.contains("/") {
         let here = std::env::current_dir().ok()?;
-        return std::fs::canonicalize(under(here.to_str()?, name.as_str()).as_str()).ok().and_then(|path| path.to_str().map(|path| String::from(path)));
+        return Some(under(here.to_str()?, name.as_str().trim_start_matches("./")));
     }
     let path = variable("PATH")?;
     for folder in path.split(':') {
@@ -158,7 +174,7 @@ fn call(dir: Option<&str>) -> Result<Call, Stop> {
 /// The state of one file in a line.
 #[unconfined]
 fn state(want: &Want) -> Result<(bool, String), Stop> {
-    let file = real(want.file.as_str());
+    let file = real(want.file.as_str())?;
     let text = text_of(file.as_str())?.unwrap_or(String::new());
     let (there, all) = count(text.as_str(), want);
     let mut out = String::from(if there == all { "ok       " } else if there == 0 { "missing  " } else { "partly   " });
@@ -303,7 +319,7 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
         say(if undo { "Done. The store and its notes stay.\n" } else { "Done.\n" });
     }
     for want in plan.files.iter() {
-        let file = real(want.file.as_str());
+        let file = real(want.file.as_str())?;
         let text = text_of(file.as_str())?.unwrap_or(String::new());
         if strays(text.as_str(), plan.name) > 0 {
             complain("there are hooks of Moult's that this didn't write; take them out by hand, or both speak:");

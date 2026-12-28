@@ -17,13 +17,16 @@ check() { # label, command...
 }
 # The same with `expect`: the `script` of macOS wants a terminal itself.
 on_a_mac() { # right|wrong|nothing, command
-    HOW=$1 COMMAND=$2 expect -c '
+    HOW=$1 COMMAND=$2 CUT="'$moult' purge '${cut_id:-}' --text copper >'$dir/cut' 2>&1" expect -c '
         log_user 0; set timeout 10; set all ""
         spawn -noecho bash -c $env(COMMAND)
         expect {
             -re {Type ([0-9]+) to agree:} {
                 append all $expect_out(buffer)
                 if {[info exists env(MEANWHILE)]} { exec bash -c $env(MEANWHILE) }
+                if {$env(HOW) eq "after-cut"} {
+                    if {[catch {exec bash -c $env(CUT) </dev/null}]} { send "\r" } else { send "$expect_out(1,string)\r" }
+                }
                 switch $env(HOW) { right { send "$expect_out(1,string)\r" } wrong { send "0000\r" } nothing { send "\r" } }
                 exp_continue
             }

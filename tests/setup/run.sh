@@ -75,7 +75,7 @@ hook("hermes", json.loads(re.search(r'- command: (".*")', y).group(1)), lambda t
 tools("hermes", json.loads(re.search(r'command: (".*")', y).group(1)), json.loads(re.search(r'args: (\[.*\])', y).group(1)))
 PY
 while read -r line; do check "$line" bash -c "[[ '${line//\'/}' != *BAD* && '${line//\'/}' != *Error* ]]"; done <"$dir/ran"
-check "every program was tried" test "$(grep -c 'good$' "$dir/ran")" -ge 15
+check "every program was tried" test "$(grep -c 'good$' "$dir/ran")" -ge "$(grep -q "no tomllib" "$dir/ran" && echo 13 || echo 15)"
 check "each writes under its own name, from the project above" bash -c "'$moult' search 'came by' --limit 20 --scope project:mill 2>/dev/null; '$moult' list --author gemini-mill | grep -q 'gemini-mill: Came by'"
 cd "$dir" || exit 2
 for p in $all; do check "$p: taken out" "$moult" setup "$p" --undo --yes </dev/null; done
