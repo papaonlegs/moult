@@ -108,7 +108,7 @@ def main(moult):
             try:
                 confirm(moult, "rule", "--scope", scope, "--replaces", "1", "Keep the jade hopper ajar.")
             except AssertionError as why:
-                assert "from before mill and mill-2 were told apart" in str(why), why
+                assert "from before two projects of one name were told apart" in str(why), why
             else:
                 raise AssertionError(f"a rule for {scope} took the place of one that holds in both")
         assert "Keep the jade hopper shut." in run(moult, "hook", "start", "--as", "qwen", cwd=first)
