@@ -1,4 +1,5 @@
 """Build test-only faults in an expendable checkout, then activate one per case."""
+import argparse
 import os
 from pathlib import Path
 import subprocess
@@ -60,11 +61,15 @@ MUTATIONS = [
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--with-cases", action="store_true")
+    parser.add_argument("mutations", nargs="*", type=int)
+    args = parser.parse_args()
     originals = {}
     selected = []
     try:
         for n, (label, filename, before, after, case) in enumerate(MUTATIONS, 1):
-            if len(sys.argv) > 1 and str(n) not in sys.argv[1:]:
+            if args.mutations and n not in args.mutations:
                 continue
             path = Path(filename)
             source = path.read_text()
@@ -74,7 +79,11 @@ def main():
             path.write_text(source.replace(before, after.replace("@", flag), 1))
             selected.append((n, label, case))
 
-        subprocess.run(["bazel", "build", "//cli:moult"], check=True)
+        build = ["bazel", "build", "//cli:moult"]
+        if args.with_cases:
+            build = ["bazel", "test", "//cli:moult", "//tests/cases:cases_test", "//tests/core:core_cases_test"]
+        subprocess.run(build, check=True)
+        failures = []
         for n, label, case in selected:
             result = subprocess.run(
                 [sys.executable, "tests/given/run.py", "bazel-bin/cli/moult", f"Cases.{case}"],
@@ -82,9 +91,13 @@ def main():
                 capture_output=True, text=True,
             )
             if result.returncode != 1 or "AssertionError" not in result.stderr:
-                raise RuntimeError(f"{n}. {label}: mutation not caught\n{result.stdout}{result.stderr}")
+                failures.append(n)
+                print(f"{n}. {label}: mutation not caught\n{result.stdout}{result.stderr}", flush=True)
+                continue
             failure = result.stderr.split("AssertionError:", 1)[-1].split("\n\n", 1)[0]
             print(f"{n}. {label}: {case} caught it ({failure.strip()})", flush=True)
+        if failures:
+            raise SystemExit(f"Did not catch mutations {failures}")
     finally:
         for path, source in originals.items():
             path.write_text(source)
