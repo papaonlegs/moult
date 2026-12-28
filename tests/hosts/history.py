@@ -91,7 +91,7 @@ def main(moult):
         start = run(moult, "hook", "start", "--as", "qwen", cwd=second)
         assert "Keep the jade hopper shut." in start, start
         assert "from before the two were told apart" in start, start
-        assert "Moult calls this project mill-2." in start, start
+        assert "Moult calls this project mill-2, because another one had the name mill first." in start, start
         next_start = run(moult, "hook", "start", "--as", "qwen", cwd=second)
         assert "Moult calls this project" not in next_start, next_start
         later = tool(moult, first, "moult_remember", dict(
