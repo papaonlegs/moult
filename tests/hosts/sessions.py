@@ -154,7 +154,7 @@ def clear(moult, root):
             input='{"session_id":"after-clear"}', text=True, capture_output=True,
             check=True, timeout=10,
         )
-        assert "session/claude-mill," in hook.stdout or "session/claude-mill " in hook.stdout or "session/claude-mill\n" in hook.stdout, hook.stdout
+        assert re.search(r"session/claude-mill[^-]", hook.stdout), hook.stdout
         # The same server goes on, for the new conversation.
         found = before.tool("moult_get", ids=[int(id_)])
         assert "from an earlier session of this name" in found, found

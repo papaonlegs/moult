@@ -63,8 +63,8 @@ def main(moult):
             (folder / ".git").mkdir(parents=True)
         subprocess.run([moult, "init"], check=True, capture_output=True)
         out, _ = hook(moult, "start", mill, "first")
-        typed(moult, "remember", "--kind", "rule", "--trigger", "kettle", RULE)
-        typed(moult, "remember", "--kind", "rule", "--scope", "project:mill", OWN)
+        typed(moult, "rule", "--trigger", "kettle", RULE)
+        typed(moult, "rule", "--scope", "project:mill", OWN)
         out, _ = hook(moult, "start", mill, "second", source="startup")
         assert RULE in out and OWN in out, out
 
