@@ -388,9 +388,11 @@ def main(moult):
             assert mill.encode() not in path.read_bytes(), path
             assert mill[11:].encode() not in path.read_bytes(), path
         assert all(path.stat().st_mode & 0o777 == 0o600 for path in kept.iterdir())
-        for wrong in ("0.0.0.0", "192.0.2.7", "8.8.8.8:80", "::", "kettle"):
+        for wrong in ("0.0.0.0", "192.0.2.7", "8.8.8.8:80", "::", "::ffff:0.0.0.0", "kettle"):
             done = subprocess.run([moult, "serve", "--listen", wrong], text=True, capture_output=True, timeout=10)
             assert done.returncode == 2 or done.returncode == 1, (wrong, done)
+        done = subprocess.run([moult, "serve", "--listen-outside", "::ffff:0.0.0.0"], text=True, capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
+        assert done.returncode and "all addresses" in done.stderr, done
         done = subprocess.run([moult, "serve", "--listen-outside", "127.0.0.1:0"], text=True, capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
         assert done.returncode and "terminal" in done.stderr, done
         it = Serving(moult)
@@ -411,6 +413,29 @@ def main(moult):
             assert it.tool(free, "moult_context", {})[0] is False
             assert "mill-agent" not in run(moult, "remote", "list")
             passed("a revoked credential fails at the next request, the others go on")
+            # What is wrong with ~/.ssh keeps no credential for HTTP alive.
+            ssh = Path(os.environ["HOME"]) / ".ssh"
+            there = ssh.exists()
+            ssh.mkdir(mode=0o700, exist_ok=True)
+            spare = add(moult, "spare-agent")
+            assert it.ask("/hook/claude/start", b"", spare)[0] == 200
+            broken = ssh / "moult-credentials"
+            before = broken.read_bytes() if broken.exists() else None
+            broken.write_bytes(b"nonsense\n")
+            broken.chmod(0o600)
+            listing = subprocess.run([moult, "remote", "list"], text=True, capture_output=True, timeout=10)
+            assert listing.returncode and "spare-agent" in listing.stdout and ".ssh" in listing.stderr, listing
+            try:
+                confirm(moult, "remote", "revoke", "spare-agent")
+            except AssertionError as why:
+                assert "revoked, but another place could not be read" in str(why), why
+            else:
+                raise AssertionError("the fault in ~/.ssh wasn't named")
+            assert it.ask("/hook/claude/start", b"", spare)[0] == 401
+            broken.unlink() if before is None else broken.write_bytes(before)
+            if not there:
+                ssh.rmdir()
+            passed("a credential for HTTP can be revoked whatever is wrong with ~/.ssh")
             listed = kept / "moult-credentials"
             whole = listed.read_bytes()
             listed.write_bytes(b"nonsense\n")

@@ -211,7 +211,11 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
         Some(text) => listen_at(text).ok_or(usage("give one address of this host, like 100.64.0.7 or 100.64.0.7:7717"))?,
         None => SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), PORT),
     };
-    if at.ip().is_unspecified() {
+    let all = match at.ip() {
+        IpAddr::V6(six) => six.is_unspecified() || six.to_ipv4_mapped().is_some_and(|four| four.is_unspecified()),
+        IpAddr::V4(four) => four.is_unspecified(),
+    };
+    if all {
         return Err(usage("Moult doesn't listen on all addresses at once; give the one that the agents use"));
     }
     if !outside && place(at.ip()) == Place::Outside {

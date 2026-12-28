@@ -53,9 +53,17 @@ fn places(args: &Args, ssh: &str) -> Result<Vec<String>, Stop> {
 /// A credential's name is the author of what is written with it, so both ways
 /// together have it once.
 #[unconfined]
-fn free_name(args: &Args, ssh: &str, name: &str) -> Result<(), Stop> {
+fn free_name(args: &Args, ssh: &str, own: &str, name: &str) -> Result<(), Stop> {
     for place in places(args, ssh)? {
-        if credentials::list(place.as_str()).map_err(Stop::Failed)?.iter().any(|old| old.author.as_str() == name) {
+        let known = match credentials::list(place.as_str()) {
+            Ok(known) => known,
+            Err(why) if place.as_str() == own => return Err(Stop::Failed(why)),
+            Err(why) => {
+                complain(format!("{}: {}. So it can't be told whether that name is in use there", place, why).as_str());
+                continue;
+            }
+        };
+        if known.iter().any(|old| old.author.as_str() == name) {
             return Err(Stop::Failed(String::from("that credential name is already in use")));
         }
     }
@@ -75,7 +83,7 @@ fn add_http(args: &Args) -> Result<(), Stop> {
     let store = real_folder(store.as_str()).map_err(|_| usage("the store path could not be read"))?;
     let store = store.as_str();
     let (_, ssh) = ssh_folder()?;
-    free_name(args, ssh.as_str(), name.as_str())?;
+    free_name(args, ssh.as_str(), credentials::http_folder(store).as_str(), name.as_str())?;
     warn_of_author(&notes, name.as_str());
     confirm("Moult will make a credential for its HTTP server. Whoever has it can read the whole store and write notes under this name.", name.as_str())?;
     let (credential, shown) = credentials::issue_http(name.as_str(), project, store).map_err(Stop::Failed)?;
@@ -103,13 +111,20 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
     match args.rest.as_slice() {
         [action] if action.as_str() == "list" && args.option("--project").is_none() && args.option("--from").is_none() => {
             let mut all = Vec::new();
+            let mut faults: Vec<String> = Vec::new();
             for place in places(&args, ssh.as_str())? {
-                all.append(&mut credentials::list(place.as_str()).map_err(Stop::Failed)?);
+                match credentials::list(place.as_str()) {
+                    Ok(mut found) => all.append(&mut found),
+                    Err(why) => faults.push(format!("{}: {}", place, why)),
+                }
             }
             for credential in all {
                 let used = if credential.revoked { String::from("revoked, removal pending") }
                     else if credential.last == 0 { String::from("never used") } else { format!("used {} ago", age(now(), credential.last)) };
                 say(format!("{} {} {}\n", credential.author, credential.fingerprint, used).as_str());
+            }
+            if !faults.is_empty() {
+                return Err(Stop::Failed(format!("not all credentials could be read. {}", faults.join("; "))));
             }
         }
         [action, name, public] if action.as_str() == "add" => {
@@ -129,7 +144,7 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
             let mut text = String::new();
             key_file.take(64 * 1024).read_to_string(&mut text).map_err(|_| usage("the public key file could not be read"))?;
             let key = credentials::key(text.as_str()).ok_or(usage("give one OpenSSH public key without authorized_keys options"))?;
-            free_name(&args, ssh.as_str(), name.as_str())?;
+            free_name(&args, ssh.as_str(), ssh.as_str(), name.as_str())?;
             // The entry has to work after an upgrade too, like those of `setup`.
             let executable = crate::setup::lasting_program()?;
             let credential = credentials::issue(name.as_str(), project, store, &key).map_err(Stop::Failed)?;
@@ -145,13 +160,27 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
         }
         [action, name] if action.as_str() == "revoke" && args.option("--project").is_none() && args.option("--from").is_none() => {
             confirm("Moult will revoke this credential.", name.as_str())?;
-            let mut at = ssh.clone();
+            // A fault in one place is no reason to leave a credential in the other.
+            let mut faults: Vec<String> = Vec::new();
+            let mut done = false;
             for place in places(&args, ssh.as_str())? {
-                if credentials::list(place.as_str()).map_err(Stop::Failed)?.iter().any(|old| old.author == *name) {
-                    at = place;
+                match credentials::list(place.as_str()) {
+                    Ok(known) => if known.iter().any(|old| old.author == *name) {
+                        match credentials::revoke(place.as_str(), name.as_str()) {
+                            Ok(_) => done = true,
+                            Err(why) => faults.push(format!("{}: {}", place, why)),
+                        }
+                    },
+                    Err(why) => faults.push(format!("{}: {}", place, why)),
                 }
             }
-            credentials::revoke(at.as_str(), name.as_str()).map_err(Stop::Failed)?;
+            if !faults.is_empty() {
+                let first = if done { "revoked, but another place could not be read, so look whether the name is there too. " } else { "not revoked. " };
+                return Err(Stop::Failed(format!("{}{}", first, faults.join("; "))));
+            }
+            if !done {
+                return Err(Stop::Failed(String::from("no credential has that name")));
+            }
         }
         _ => return Err(usage("remote add NAME KEYFILE --from ADDRESS [--project NAME] | remote add NAME --http [--project NAME] | remote list | remote revoke NAME")),
     }

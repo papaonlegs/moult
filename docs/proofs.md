@@ -72,7 +72,10 @@ but it says less:
   makers and not proved. On x86-64 the compiler's own step to machine code is
   verified, says the port's README.
 - **What we tested on a Mac** is every quick test of Moult, and writers killed at
-  random moments. The full disk was only tried on Linux.
+  random moments. The full disk was only tried on Linux. The install line and
+  Homebrew were tried with 0.3.1 on a Mac with Apple silicon and macOS 15: install,
+  selftest, a note, a search, and `setup` for Codex and back. An upgrade with
+  `brew` on a Mac wasn't tried.
 - **The port's library has gaps.** Three that Moult ran into: it can't say whether
   there is a terminal, where the program is, or where a link leads. Moult finds the
   first two out in another way, and `setup` leaves settings alone that are a link.

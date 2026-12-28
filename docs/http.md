@@ -89,6 +89,9 @@ connections, and only the credential tells them apart.
   you revoke it.
 - Eight addresses of the tailnet can take all 64 connections without a
   credential. Others are turned away then; nothing is lost or read.
+- Over IPv6 the 8 connections are counted for a whole /64 network. Tailscale's own
+  IPv6 addresses may all be in one, and then one agent can take the place of the
+  others. Listen on the tailnet's IPv4 address (`100.…`), where each counts alone.
 - On a Mac `moult serve` and the hooks over HTTP don't work yet and say so. SSH
   works there, and so do the tools over HTTP, whose connection the agent's own
   program makes.

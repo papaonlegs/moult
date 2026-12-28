@@ -4,8 +4,10 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use moult_setup::http::{Far, LONGEST, address, answer, request};
@@ -49,22 +51,51 @@ fn key(args: &Args) -> Option<String> {
     if is_shown(text) { Some(String::from(text)) } else { None }
 }
 
+/// Looks a name up in a thread of its own, because nothing else can end the wait
+/// for a name server that doesn't answer. The thread ends with the program.
+#[unconfined]
+fn addresses(server: &str, left: &dyn Fn() -> Option<Duration>) -> Option<Vec<SocketAddr>> {
+    if let Ok(at) = server.parse::<SocketAddr>() {
+        return Some(vec![at]);
+    }
+    let name = String::from(server);
+    let done = Arc::new(AtomicBool::new(false));
+    let seen = done.clone();
+    let lookup = std::thread::Builder::new().spawn(move || {
+        let found: Vec<SocketAddr> = match name.as_str().to_socket_addrs() {
+            Ok(found) => found.collect(),
+            Err(_) => Vec::new(),
+        };
+        done.store(true, Ordering::SeqCst);
+        found
+    }).ok()?;
+    while !seen.load(Ordering::SeqCst) {
+        left()?;
+        std::thread::try_sleep(Duration::from_millis(5)).ok()?;
+    }
+    lookup.join().ok()
+}
+
 #[unconfined]
 fn ask(server: &str, head: &str, body: &[u8]) -> Option<(u16, String)> {
     let start = Instant::now();
     let left = || limit().checked_sub(start.elapsed()).filter(|left| !left.is_zero());
     let mut stream: Option<TcpStream> = None;
-    for at in server.to_socket_addrs().ok()? {
+    for at in addresses(server, &left)? {
         if let Ok(open) = TcpStream::connect_timeout(&at, left()?) {
             stream = Some(open);
             break;
         }
     }
     let mut stream = stream?;
-    stream.set_write_timeout(Some(left()?)).ok()?;
-    stream.write_all(head.as_bytes()).ok()?;
-    // An answer may come before the whole body is taken, so this alone is no fault.
-    let _ = stream.write_all(body);
+    for part in head.as_bytes().chunks(16384).chain(body.chunks(16384)) {
+        // Set anew each time: whoever reads slowly has the same five seconds.
+        stream.set_write_timeout(Some(left()?)).ok()?;
+        if stream.write_all(part).is_err() {
+            // An answer may come before the whole body is taken, so this alone is no fault.
+            break;
+        }
+    }
     let mut got: Vec<u8> = Vec::new();
     let mut piece = [0; 16384];
     loop {

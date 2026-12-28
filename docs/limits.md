@@ -60,7 +60,8 @@ What Moult doesn't do, and what is known to be wrong with it.
 - Each command and each session's server reads the whole store at its start;
   hooks don't, unless their file is behind it. A server makes an index at its first search and keeps it in
   memory. With 4 MB of text that is 47 MB and about a second on a small server;
-  after that a search takes a few milliseconds. `moult search` makes one for its
+  after that a search takes a few milliseconds. `moult serve` makes one for each
+  request that searches: eight at once took 300 MB with 4 MB of text. `moult search` makes one for its
   one query.
 - An import is refused if the file has something new and its size and the stored
   texts of all notes outside the archive, replaced ones too, come to more than
