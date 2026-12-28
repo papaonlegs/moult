@@ -150,7 +150,7 @@ Reviewed, one typo mended. Next: merge.</i></code></pre></div>
 common --registry=https://bcr.bazel.build</code></pre></div>
     <p>Then the module to your <code>MODULE.bazel</code>:</p>
     <div class="code" data-copy><pre tabindex="0"><code>bazel_dep(name = "rattle")
-bazel_dep(name = "moult", version = "0.3.0")
+bazel_dep(name = "moult", version = "0.3.1")
 
 local_path_override(module_name = "rattle", path = "/path/to/rattle/rattle")</code></pre></div>
     <p>And depend on the part you need:</p>
