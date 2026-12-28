@@ -1,0 +1,90 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Feedback {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.moult_core.crate.needs as needs
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌
+from Rattle.moult_core.crate.proofs.Lists use cond-cases
+from Rattle.moult_core.specs use
+    UrlDecodes, url-empty, url-escape, url-literal, url_hex, url_piece, url_unreserved
+from std.Bool use cond, false, true
+from std.Logic use inl, inr
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Appending two values appends the bytes they decode to.
+pub url-append : (a b x y : List ℕ) → UrlDecodes a x → UrlDecodes b y → UrlDecodes (a ++ b) (x ++ y)
+url-append _ b _ y url-empty right = right
+url-append _ b _ y (url-literal byte encoded decoded good left) right =
+    url-literal byte (encoded ++ b) (decoded ++ y) good (url-append encoded b decoded y left right)
+url-append _ b _ y (url-escape high low encoded decoded hi lo left) right =
+    url-escape high low (encoded ++ b) (decoded ++ y) hi lo (url-append encoded b decoded y left right)
+
+pub url-single : (byte : ℕ) → byte < 256 → UrlDecodes (url_piece byte) [ byte ]
+url-single byte below =
+    cond-cases (λ bytes. UrlDecodes bytes [ byte ]) (url_unreserved byte) [ byte ]
+      (37 ∷ url_hex (byte / 16) ∷ url_hex (byte % 16) ∷ [])
+      (λ good. url-literal byte [] [] good url-empty)
+      (λ _.
+        let same : 16 * (byte / 16) + byte % 16 ≡ byte = omega in
+        subst (λ value. UrlDecodes (37 ∷ url_hex (byte / 16) ∷ url_hex (byte % 16) ∷ []) [ value ])
+          same (url-escape (byte / 16) (byte % 16) [] [] omega omega url-empty))
+
+url-step : (done rest byte_tail old next whole : List ℕ) (byte : ℕ)
+    → byte < 256
+    → rest ≡ byte ∷ byte_tail
+    → done ++ rest ≡ whole
+    → UrlDecodes old done
+    → next ≡ old ++ url_piece byte
+    → (taken : List ℕ) × (taken ++ byte_tail ≡ whole) × UrlDecodes next taken
+url-step done rest tail old next whole byte below split remains decoded pushed =
+    (done ++ [ byte ],
+     append_assoc done [ byte ] tail ∙ ap (λ xs. done ++ xs) (sym split) ∙ remains,
+     subst (λ xs. UrlDecodes xs (done ++ [ byte ])) (sym pushed)
+       (url-append old (url_piece byte) done [ byte ] decoded (url-single byte below)))
+
+url-done : (done rest whole encoded : List ℕ) → rest ≡ [] → done ++ rest ≡ whole
+    → UrlDecodes encoded done → UrlDecodes encoded whole
+url-done done rest whole encoded empty all decoded =
+    subst (UrlDecodes encoded) (sym (append-nil done) ∙ ap (λ xs. done ++ xs) (sym empty) ∙ all) decoded
+
+pub feedback-percent_encode-loop-byte-preserved : needs.feedback-percent_encode-loop-byte-preserved-goal {𝓁}
+feedback-percent_encode-loop-byte-preserved known =
+    let seen = known.loop-byte.invariant in
+    url-step seen.0 known.loop-byte.byte-iterator known.borrow-next.new
+      known.loop-byte.out known.borrow-push_byte.new known.as_bytes-bytes.result.now
+      known.in-Some.field-0.now omega
+      (rw known.in-Some.is at known.next.ensures.value.lower) seen.1 seen.2 known.push_byte.ensures.value
+
+pub feedback-percent_encode-returns : needs.feedback-percent_encode-returns-goal {𝓁}
+feedback-percent_encode-returns known =
+    let seen = known.loop-byte.invariant in
+    let decoded = url-done seen.0 known.loop-byte.byte-iterator known.as_bytes-bytes.result.now known.loop-byte.out
+      (rw known.in-None.is at known.next.ensures.value.lower).0 seen.1 seen.2 in
+    subst (UrlDecodes known.loop-byte.out) known.as_bytes-bytes.ensures.same decoded
+
+pub feedback-push_byte-returns : needs.feedback-push_byte-returns-goal {𝓁}
+feedback-push_byte-returns known =
+    let byte = known.args.byte in
+    let out = known.args.out.old in
+    let hi = url_hex (byte / 16) in
+    let lo = url_hex (byte % 16) in
+    elim known.if-unreserved.branch [
+      | inl way ↦
+          let literal : url_unreserved byte ≡ true = sym known.unreserved.ensures.value ∙ way.if-unreserved.is in
+          way.push_ascii.ensures.value
+          ∙ ap (λ flag. out ++ cond flag [ byte ] (37 ∷ hi ∷ lo ∷ [])) (sym literal)
+      | inr way ↦
+          let escaped : url_unreserved byte ≡ false = sym known.unreserved.ensures.value ∙ way.if-unreserved.is in
+          way.push_ascii-else-unreserved-3.ensures.value
+          ∙ ap (λ prefix. prefix ++ [ way.hex-else-unreserved.result ]) way.push_ascii-else-unreserved-2.ensures.value
+          ∙ ap (λ prefix. (prefix ++ [ way.hex.result ]) ++ [ way.hex-else-unreserved.result ]) way.push_ascii-else-unreserved.ensures.value
+          ∙ ap (λ digit. ((out ++ [ 37 ]) ++ [ digit ]) ++ [ way.hex-else-unreserved.result ]) way.hex.ensures.value
+          ∙ ap (λ digit. ((out ++ [ 37 ]) ++ [ hi ]) ++ [ digit ]) way.hex-else-unreserved.ensures.value
+          ∙ append_assoc (out ++ [ 37 ]) [ hi ] [ lo ]
+          ∙ append_assoc out [ 37 ] (hi ∷ lo ∷ [])
+          ∙ ap (λ flag. out ++ cond flag [ byte ] (37 ∷ hi ∷ lo ∷ [])) (sym escaped)
+    ]
+
+pub feedback-percent_encode-loop-byte-init : needs.feedback-percent_encode-loop-byte-init-goal {𝓁}
+feedback-percent_encode-loop-byte-init known =
+    ([], known.into_iter.ensures.value, subst (λ xs. UrlDecodes xs []) (sym known.new-out.ensures.value) url-empty)

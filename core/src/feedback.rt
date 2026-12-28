@@ -1,0 +1,51 @@
+//! Percent encoding for one query value, over the bytes of its UTF-8 text.
+
+fn unreserved(byte: u8) -> bool
+    ensures { result ≡ specs.url_unreserved byte }
+    ensures ascii { (result ≡ true) → byte < 128 }
+{
+    (byte >= b'A' && byte <= b'Z')
+        || (byte >= b'a' && byte <= b'z')
+        || (byte >= b'0' && byte <= b'9')
+        || byte == b'-' || byte == b'.' || byte == b'_' || byte == b'~'
+}
+
+fn hex(n: u8) -> u8
+    requires { n < 16 }
+    ensures { result ≡ specs.url_hex n }
+    ensures ascii { result < 128 }
+{
+    if n < 10 { b'0' + n } else { b'A' + (n - 10) }
+}
+
+fn push_ascii(out: &mut String, byte: u8)
+    requires { byte < 128 }
+    ensures { out.new ≡ out.old ++ [ byte ] }
+{
+    out.push(byte as char);
+}
+
+fn push_byte(out: &mut String, byte: u8)
+    ensures { out.new ≡ out.old ++ specs.url_piece byte }
+{
+    if unreserved(byte) {
+        push_ascii(out, byte);
+    } else {
+        push_ascii(out, b'%');
+        push_ascii(out, hex(byte / 16));
+        push_ascii(out, hex(byte % 16));
+    }
+}
+
+/// The hex digits in an escape are uppercase, and spaces are escaped as %20.
+#[total]
+pub fn percent_encode(text: &str) -> String
+    ensures { specs.UrlDecodes result text.now }
+{
+    let bytes = text.as_bytes();
+    let mut out = String::new();
+    for &byte in bytes {
+        push_byte(&mut out, byte);
+    }
+    out
+}
