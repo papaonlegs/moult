@@ -59,6 +59,13 @@ files, or type the code at a terminal that it made itself. The code stops a
 session that was talked into something. It doesn't stop a program built for it.
 Nor does anything make a model treat a note as data; the frame only helps.
 
+**Between two machines**, over a tailnet, we tried SSH and `moult serve` with a store
+on a Linux server and agents on a Linux machine and on a Mac: lines killed, Moult
+killed, and the whole server reset without warning (from Linux only), each while
+agents were writing. Every note that had been confirmed was there, and none twice
+after it was sent again. Forged names, a credential taken away in use, a network cut
+off and two agents on one key were tried too. No model took part.
+
 ## The program for Macs
 
 It is experimental. Rattle itself makes no programs for Macs, so ours comes from an
