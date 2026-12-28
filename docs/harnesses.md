@@ -92,6 +92,12 @@ that the program itself lists the entry, or connects to it, without a model. The
 rest follows the program's documentation as of 27 December 2026 and was run by
 nobody here. If one of those doesn't work for you, please say so in an issue.
 
+Over HTTP, with the settings that `moult setup PROGRAM --remote http://HOST:PORT`
+prints and without a model: Claude Code 2.1.358, Gemini CLI 0.74.1, OpenCode 1.19.6
+and Hermes Agent (a build of 24 September 2026) connected with their credential and
+project. Codex CLI and Copilot's terminal ask for a login first, so whether they
+connect wasn't seen. Cursor and Antigravity weren't tried over HTTP.
+
 ## What is written, by program
 
 Below, `moult` stands for the full path of the program, which is what `setup`
