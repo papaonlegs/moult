@@ -196,6 +196,34 @@ fn periods(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(notes.stays()? == Stays::usual(), "an archived settings note has no effect");
     notes.change(Act::Restore, Trust::User, USER, id, TIME + 8 * DAY)?;
     t.check(notes.stays()? == stays, "restoring the user's current settings note brings the periods back");
+
+    // Sessions' notes under the same key, before and after the user's.
+    let squat = fresh(base, "periods-key");
+    let mut notes = filled(squat.as_str())?;
+    let theirs = |words: &str| {
+        let mut fact = crate::note(Kind::Fact, words);
+        fact.key = String::from(FORGETTING_KEY);
+        fact.scope = String::from("shared");
+        fact
+    };
+    let _ = notes.remember(theirs("Logs stay one day."), TIME)?;
+    t.check(notes.stays()? == Stays::usual(), "a session's fact with the key sets nothing");
+    let _ = notes.remember(settings(stays, Trust::User, Kind::Rule, Origin::Written, "shared"), TIME);
+    let set = match notes.stays()? == stays {
+        true => true,
+        // The first note holds the key: the terminal shows it, and names it here.
+        false => {
+            let mut draft = settings(stays, Trust::User, Kind::Rule, Origin::Written, "shared");
+            if let Some(holder) = notes.forgetting_note()? {
+                draft.body.replaces = vec![holder.head.id];
+            }
+            notes.remember(draft, TIME)?;
+            notes.stays()? == stays
+        }
+    };
+    t.check(set, "the user can set the periods although a session has a note with that key");
+    let _ = notes.remember(theirs("Logs stay two days."), TIME + 1);
+    t.check(notes.stays()? == stays, "and a later note of a session with that key changes nothing");
     Ok(())
 }
 

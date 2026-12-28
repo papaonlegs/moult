@@ -619,13 +619,21 @@ impl View {
         self.heads.iter().find(|head| head.key == key && head.scope == scope && is_current(*head)).copied()
     }
 
+    /// The periods the user set. Another note with this key doesn't count and
+    /// doesn't hide the user's, whichever of them is found first.
     fn stays(&self, state: &State) -> Result<Stays, Error> {
-        if let Some(head) = self.forgetting_head() {
-            if head.kind == Kind::Rule && head.trust == Trust::User && head.origin == Origin::Written {
-                return Ok(body_of(state, head.id)?.and_then(|body| body.forgetting).unwrap_or(Stays::usual()));
-            }
+        let key = self.names.number(FORGETTING_KEY);
+        let scope = self.names.number("shared");
+        if key == 0 {
+            return Ok(Stays::usual());
         }
-        Ok(Stays::usual())
+        let users = self.heads.iter().rev().find(|head| {
+            head.key == key && head.scope == scope && is_current(*head) && head.kind == Kind::Rule && head.trust == Trust::User && head.origin == Origin::Written
+        });
+        match users {
+            Some(head) => Ok(body_of(state, head.id)?.and_then(|body| body.forgetting).unwrap_or(Stays::usual())),
+            None => Ok(Stays::usual()),
+        }
     }
 
     /// The note that holds the key of a draft and isn't older than it, if that
