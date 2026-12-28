@@ -26,7 +26,7 @@ use moult_core::{Body, Draft, FORGETTING_KEY, Kind, Line, NEVER, Note, Stays, Tr
 use moult_store::projects::{Choice, History, Registry};
 use moult_store::runs::mark_name;
 use moult_store::{
-    Act, Ask, Brought, Error, Notes, Told, all_seen, hook_tool, busy, now, read_rules, reset_given, session_compact, session_prompt, session_start, was_told_in,
+    Act, Ask, Brought, Error, Notes, Told, UNPLACED, all_seen, hook_tool, busy, now, read_rules, reset_given, session_compact, session_prompt, session_start, was_told_in,
 };
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, session_name, under, usual_store};
@@ -1025,6 +1025,7 @@ fn is_first_start(args: &Args, dir: &str) -> bool {
 /// and silence reads as "there are no rules".
 const MISCALLED: &str = "MOULT: THIS HOOK IS SET UP WRONGLY, so you have not been given the user's rules. It takes one of start, compact, prompt and tool. Tell the user.\n";
 
+const ASK_FOR_PROJECT: &str = "Moult isn't told here which project you work in, so the rules of your project are missing above. Call moult_context with your task before you begin: it gives them. Keep a status of your work with moult_remember, kind status.\n";
 const UNSURE: &str = "Moult couldn't tell for certain which session or project this is, so rules of this project may be missing below. What the user told you still holds. Tell the user if this comes again.\n";
 
 /// The names as they are without the list of projects, which can't be read or
@@ -1081,6 +1082,13 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     });
     let mut session = session.unwrap_or(String::new());
     let mut project = choice.scope.unwrap_or(String::new());
+    let is_unplaced = program == "hermes" && variable("MOULT_SESSION").is_none() && variable("MOULT_PROJECT").is_none();
+    if is_unplaced {
+        // A wrong project would bring wrong rules, so none is claimed.
+        unsure = false;
+        session = String::from(UNPLACED);
+        project = String::new();
+    }
     let mut input = String::new();
     // Only the programs that say so give the start a word of input. Another one
     // might never close it, and the session would wait here for its rules.
@@ -1104,12 +1112,15 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     if which == "start" && fresh_session(input.as_str()) {
         reset_given(dir.as_str(), mark_name(session.as_str(), run).as_str());
     }
+    // One program serves all conversations of Hermes, so each needs a mark of its own.
+    let talk = if program == "hermes" { moult_mcp::hook_session(input.as_str()).unwrap_or(String::new()) } else { String::new() };
+    let talk = talk.as_str();
     let (dir, session, project) = (dir.as_str(), session.as_str(), project.as_str());
     let mut out = match args.only() {
-        Some("start") => session_start(dir, session, project, run, "", now()),
-        Some("prompt") if is_first(program, input.as_str()) => session_start(dir, session, project, run, "", now()),
+        Some("start") => session_start(dir, session, project, run, talk, now()),
+        Some("prompt") if is_first(program, input.as_str()) => session_start(dir, session, project, run, talk, now()),
         Some("compact") => session_compact(dir, session, project, run, now()),
-        Some("prompt") => session_prompt(dir, session, project, run, "", now()),
+        Some("prompt") => session_prompt(dir, session, project, run, talk, now()),
         Some("tool") => hook_tool(dir, session, project, input.as_str(), now()),
         _ => {
             say(spoken(program, which, MISCALLED).as_str());
@@ -1119,6 +1130,9 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     if which == "start" || which == "prompt" && is_first(program, input.as_str()) {
         if let Ok(Some(said)) = moult_store::projects::Registry::announce(dir, project) {
             out.push_str(said.as_str());
+        }
+        if is_unplaced {
+            out.push_str(ASK_FOR_PROJECT);
         }
     }
     if unsure && which != "tool" {

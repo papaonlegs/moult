@@ -240,6 +240,11 @@ pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &s
     out
 }
 
+/// The name for a session of Hermes: its hooks run in the folder of a program that
+/// serves all conversations, and aren't told where a conversation works. Its tools
+/// are, and sign with another name, so no status is asked for under this one.
+pub const UNPLACED: &str = "hermes, project unknown";
+
 /// The status that a session wrote of itself.
 fn own_state<'a>(rules: &'a Rules, session: &str) -> Option<&'a Note> {
     for note in rules.states.iter() {
@@ -255,7 +260,7 @@ fn own_state<'a>(rules: &'a Rules, session: &str) -> Option<&'a Note> {
 fn can_have_state(session: &str) -> bool {
     let mut key = String::from(OWN);
     key.push_str(session);
-    !session.is_empty() && session != "user" && is_name(key.as_str())
+    !session.is_empty() && session != "user" && session != UNPLACED && is_name(key.as_str())
 }
 
 /// How to write one.

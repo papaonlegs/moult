@@ -101,6 +101,7 @@ def main(moult):
         assert RULE in out and OWN in out and "certain" not in out, out
         list_goes_along(moult, root, mill)
         numbers_pass_over_notes(moult, root)
+        hermes_has_no_folder(moult, root)
     print("PASS rules are given whatever is busy or broken")
 
 
@@ -147,6 +148,35 @@ def numbers_pass_over_notes(moult, root):
     (folder / ".git").mkdir(parents=True)
     out, _ = hook(moult, "start", folder, "w", source="startup")
     assert "Moult calls this project api-4-2, because another one had the name api-4 first.\n" in out, out
+
+
+def hermes_has_no_folder(moult, root):
+    """Its hooks run in the folder of a program that serves all conversations."""
+    os.environ["MOULT_DIR"] = str(root / "hermes")
+    subprocess.run([moult, "init"], check=True, capture_output=True)
+    typed(moult, "rule", RULE)
+    typed(moult, "rule", "--scope", "project:hermes-agent", "Only for work on Hermes itself.")
+    typed(moult, "rule", "--scope", "project:mill", OWN)
+    install = root / "hermes-agent"
+    (install / ".git").mkdir(parents=True)
+
+    def prompt(talk, first, **env):
+        data = dict(hook_event_name="pre_llm_call", session_id=talk, cwd=str(install), extra=dict(is_first_turn=first))
+        out = subprocess.run([moult, "hook", "prompt", "--as", "hermes"], cwd=install, input=json.dumps(data), text=True,
+                             capture_output=True, check=True, timeout=10, env=dict(os.environ, **env)).stdout
+        return json.loads(out)["context"] if out.strip() else ""
+
+    for talk in ("one", "two"):
+        out = prompt(talk, True)
+        assert RULE in out and "Call moult_context with your task" in out, out
+        assert "Hermes itself" not in out and OWN not in out and "session/hermes" not in out, out
+        assert not prompt(talk, False), "nothing is new"
+    typed(moult, "rule", "The upper gate stays shut.")
+    for talk in ("one", "two"):
+        assert "upper gate" in prompt(talk, False), f"{talk} doesn't hear of the new rule"
+        assert not prompt(talk, False), "it is told once"
+    out = prompt("three", True, MOULT_PROJECT="mill")
+    assert OWN in out and "Call moult_context with your task before" not in out, out
 
 
 if __name__ == "__main__":

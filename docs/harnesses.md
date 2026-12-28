@@ -64,8 +64,13 @@ to the model:
 | Gemini CLI | yes, not after a compaction | yes | no | no |
 | Antigravity | yes | no | no | no |
 | Cursor | yes, new conversations only | no | no | no |
-| Hermes Agent | yes, with the first prompt | yes | no | no |
+| Hermes Agent | with the first prompt, **but not the rules of one project** | the same | no | no |
 | OpenCode | no | no | no | no |
+
+**Rules of one project under Hermes** don't come by themselves, because Hermes doesn't
+tell a hook in which folder the session works. Make the rule one for everywhere
+(`moult rule` without `--scope`), or have the agent call `moult_context` first: the
+hook asks it to, but it may not do it.
 
 Where it says no, the session has to ask by itself. Put this in the instructions
 that the program always reads (`AGENTS.md`, or the program's own):
@@ -143,7 +148,11 @@ no servers in a folder that you haven't told it to trust.
 up both, turn that off in its settings, or both speak.
 
 **Hermes Agent.** `mcp_servers.moult` and one hook in `~/.hermes/config.yaml`. It
-asks once whether the hook may run, in `hermes chat`.
+asks once whether the hook may run, in `hermes chat`. Hermes runs its hooks from a
+program that serves all conversations, and doesn't tell them in which folder one
+works. So the hook gives the rules that hold everywhere and tells the agent to call
+`moult_context`, which knows the folder, for the rules of its project. If you set
+`MOULT_PROJECT` for Hermes, the hook gives that project's rules too.
 
 **OpenCode.** `mcp.servers.moult` in `~/.config/opencode/opencode.json`. It runs no
 commands as hooks, so use the line for `AGENTS.md` above.

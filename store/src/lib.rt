@@ -30,7 +30,7 @@ pub mod runs;
 pub use carry::{Brought, LIVE_BYTES, Source};
 pub use damage::{Replayed, Salvaged};
 pub use given::{changed_notice, mark_answer, mark_given, reset_given};
-pub use hooks::{Told, hook_compact, hook_prompt, hook_start, hook_tool, scopes_of, tool_words, session_compact, session_prompt, session_start, was_told, was_told_in};
+pub use hooks::{Told, UNPLACED, hook_compact, hook_prompt, hook_start, hook_tool, scopes_of, tool_words, session_compact, session_prompt, session_start, was_told, was_told_in};
 pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, seen};
 
 use std::collections::{BTreeMap, BTreeSet};
