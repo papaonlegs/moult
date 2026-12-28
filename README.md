@@ -20,8 +20,11 @@ curl -fsSL https://raw.githubusercontent.com/papaonlegs/moult/main/install.sh | 
 ```
 
 or `brew install papaonlegs/tap/moult`. There are programs for Linux on x86-64
-(processors since about 2013, x86-64-v3) and for Macs with Apple silicon (macOS 15
-or later). The script checks the download against a checksum that it holds itself, and puts one
+(processors since about 2013, x86-64-v3) and, **experimental**, for Macs with Apple
+silicon (macOS 15 or later). The Mac program is made by another compiler,
+[xymoxy's fork of Rattle](https://github.com/xymoxy/rattle/tree/a841c50c11ee0b7308b79d8dcfe4cc46de33b1bd) at commit
+`a841c50c11ee`, and [the proofs cover less there](docs/proofs.md#the-program-for-macs).
+The script checks the download against a checksum that it holds itself, and puts one
 file in `~/.local/bin`. For anything else: [build it](docs/building.md).
 
 ## Set up your agent

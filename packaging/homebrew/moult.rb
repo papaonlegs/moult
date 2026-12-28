@@ -26,7 +26,14 @@ class Moult < Formula
   end
 
   def caveats
-    "Run `moult setup` to set up your agent."
+    text = "Run `moult setup` to set up your agent."
+    text += <<~EOS if OS.mac?
+
+      The program for Macs is experimental. It is made by xymoxy's fork of Rattle,
+      and the proofs cover less there:
+        https://github.com/papaonlegs/moult/blob/main/docs/proofs.md#the-program-for-macs
+    EOS
+    text
   end
 
   test do

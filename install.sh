@@ -92,6 +92,9 @@ install_moult() (
             fi
             ;;
     esac
+    if [ "$platform" = macos-arm64 ]; then
+        printf '%s\n' 'The program for Macs is experimental: https://github.com/papaonlegs/moult/blob/main/docs/proofs.md#the-program-for-macs'
+    fi
     printf '%s\n' 'Next: moult setup'
 )
 

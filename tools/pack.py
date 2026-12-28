@@ -17,6 +17,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 PLATFORMS = ("linux-x86_64", "macos-arm64")
 REPOSITORY = "https://github.com/papaonlegs/moult"
+MAC_COMPILER = "a841c50c11ee0b7308b79d8dcfe4cc46de33b1bd"
 
 
 def read_program(path, target, version):
@@ -63,7 +64,7 @@ def write_bundle(path, version, programs, license_text):
         "manifest_version": "0.3",
         "name": "moult",
         "version": version,
-        "description": "Notes shared by agents on one machine.",
+        "description": "Notes shared by agents on one machine. Experimental, above all on Macs.",
         "author": {"name": "papaonlegs"},
         "license": "MIT",
         "server": {
@@ -107,6 +108,9 @@ def build(args, work):
     for target in PLATFORMS:
         name = f"moult-{version}-{target}.tar.gz"
         readme = f"Moult {version} for {target}.\nRun ./moult setup to get started.\n{REPOSITORY}\n"
+        if target == "macos-arm64":
+            readme += ("Experimental: made by xymoxy's fork of Rattle at commit " + MAC_COMPILER + ".\n"
+                       f"What the proofs don't cover there: {REPOSITORY}/blob/main/docs/proofs.md#the-program-for-macs\n")
         write_tar(work, name, {
             "moult": (programs[target], 0o755),
             "LICENSE": (license_text, 0o644),

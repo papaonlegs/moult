@@ -49,3 +49,23 @@ has written; and that nobody at the same Unix account sets out to deceive.
 files, or type the code at a terminal that it made itself. The code stops a
 session that was talked into something. It doesn't stop a program built for it.
 Nor does anything make a model treat a note as data; the frame only helps.
+
+## The program for Macs
+
+It is experimental. Rattle itself makes no programs for Macs, so ours comes from an
+unofficial port, [xymoxy/rattle](https://github.com/xymoxy/rattle), at commit
+`a841c50c11ee0b7308b79d8dcfe4cc46de33b1bd`. Every proof above is checked in that build too,
+but it says less:
+
+- **The proofs stop before the machine code.** They hold for the program down to
+  MIR, a form inside the compiler. The step from there to ARM instructions, the
+  runtime, the file format and the calls to macOS are tested by the port's
+  makers and not proved. On x86-64 the compiler's own step to machine code is
+  verified, says the port's README.
+- **What we tested on a Mac** is every quick test of Moult, and writers killed at
+  random moments. The full disk was only tried on Linux.
+- **The port's library has gaps.** Three that Moult ran into: it can't say whether
+  there is a terminal, where the program is, or where a link leads. Moult finds the
+  first two out in another way, and `setup` leaves settings alone that are a link.
+- The program is signed only "ad hoc": the signature shows that the file is
+  whole, not who made it. For that there is the checksum.
