@@ -2,8 +2,8 @@
 
 install_moult() (
     version='0.3.0'
-    linux_sha256='@LINUX_SHA256@'
-    mac_sha256='@MAC_SHA256@'
+    linux_sha256='85edbb49cb13d07144cd58dd05995c925e6018249feb95920832464feaeb05d1'
+    mac_sha256='a456a429606caa83df3446952f46664e20a9db6260e0face205e0cdf93d2e7e4'
 
     fail() {
         printf 'moult: %s\n' "$*" >&2
