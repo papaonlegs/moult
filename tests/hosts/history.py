@@ -112,6 +112,16 @@ def main(moult):
             else:
                 raise AssertionError(f"a rule for {scope} took the place of one that holds in both")
         assert "Keep the jade hopper shut." in run(moult, "hook", "start", "--as", "qwen", cwd=first)
+        listed = room / "store" / "projects"
+        whole = listed.read_bytes()
+        listed.write_bytes(b"nonsense\n")
+        try:
+            confirm(moult, "rule", "--scope", "shared", "--replaces", "1", "Keep the jade hopper ajar.")
+        except AssertionError as why:
+            assert "list of projects can't be read" in str(why), why
+        else:
+            raise AssertionError("a rule was replaced although nobody can say whose it is")
+        listed.write_bytes(whole)
         confirm(moult, "rule", "--scope", "project:mill", "--replaces", "1",
                 "Keep the jade hopper open.")
         confirm(moult, "allow", "--scope", "project:mill", "--replaces", "2",

@@ -109,6 +109,8 @@ pub enum Error {
     /// The store has no format number, so Moult didn't make it.
     NotRead,
     ProjectsChanged,
+    /// Whether this note is of two projects can't be told.
+    ProjectsUnread(u64),
     /// The id of a note from before these two projects were told apart.
     SharedPast(u64, String, String),
     EarlierRun(u64),
@@ -174,6 +176,7 @@ impl Error {
             Error::Busy => String::from("busy: another process has had the store open for 5 seconds"),
             Error::RetryDenied(why, earlier) => format!("{} {}", denial(*why), earlier.say()),
             Error::EarlierRun(id) => with_number("an earlier session wrote #", *id),
+            Error::ProjectsUnread(id) => format!("the list of projects can't be read, so it can't be told whether #{} holds in two of them, and nothing took its place. `moult doctor` says more", id),
             Error::SharedPast(id, one, other) => format!("#{} is from before {} and {} were told apart, and holds in both, so a note for only one of them can't take its place. Either replace it in the project {}; {} then keeps the old one. Or withdraw it, which holds for both, and store a new note for each", id, one, other, one, other),
             Error::ProjectsChanged => String::from("the project registry changed while you were asked"),
             Error::NotRead => String::from("the store has no format number; Moult didn't make it"),
@@ -1717,16 +1720,17 @@ impl Notes {
                     {
                         return Err(Error::Changed(replaces.first().copied().unwrap_or(0)));
                     }
-                    if !replaces.is_empty() {
-                        if projects.is_none() {
-                            // One that can't be read is named by the hooks and `doctor`.
-                            projects = projects::Registry::read(self.dir.as_str()).ok();
+                    for &old in replaces.iter() {
+                        let past = heads.iter().find(|head| head.id == old).map(|head| names.text(head.scope)).unwrap_or("");
+                        // Within one scope nobody loses it.
+                        if !past.starts_with("project:") || past == draft.scope.as_str() {
+                            continue;
                         }
-                        for &old in replaces.iter() {
-                            let past = heads.iter().find(|head| head.id == old).map(|head| names.text(head.scope));
-                            if let Some((one, other)) = past.zip(projects.as_ref()).and_then(|(scope, list)| list.would_part(scope, old, draft.scope.as_str())) {
-                                return Err(Error::SharedPast(old, one, other));
-                            }
+                        if projects.is_none() {
+                            projects = Some(projects::Registry::read(self.dir.as_str()).map_err(|_| Error::ProjectsUnread(old))?);
+                        }
+                        if let Some((one, other)) = projects.as_ref().and_then(|list| list.would_part(past, old, draft.scope.as_str())) {
+                            return Err(Error::SharedPast(old, one, other));
                         }
                     }
                     match asked {
