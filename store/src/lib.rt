@@ -2343,8 +2343,9 @@ impl Notes {
             if !fits.has(head.id) {
                 continue;
             }
-            if let Some(note) = self.get(head.id)? {
+            if let Some(mut note) = self.get(head.id)? {
                 if from.is_empty() || note.body.as_ref().is_some_and(|body| body.source.contains(from)) {
+                    ask.history.show(&mut note);
                     out.push(note);
                 }
             }

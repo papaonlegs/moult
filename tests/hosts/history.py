@@ -126,9 +126,11 @@ def main(moult):
         os.environ.pop("MOULT_PROJECT")
         confirm(moult, "project", "use", "--auto", cwd=second)
         confirm(moult, "project", "rename", "mill-2", "foundry")
+        confirm(moult, "rule", "--scope", "project:foundry", "Wear gloves at the cold forge.")
         start = run(moult, "hook", "start", "--as", "qwen", cwd=second)
         assert "session/qwen-foundry" in start, start
         assert "Keep the jade hopper shut." in start, start
+        assert "Wear gloves at the cold forge." in start, start
         confirm(moult, "project", "join", "foundry", "mill")
         start = run(moult, "hook", "start", "--as", "qwen", cwd=second)
         assert "session/qwen-mill" in start, start

@@ -147,6 +147,18 @@ def clear(moult, root):
             note = run(moult, "get", note_id)
             assert "scope: project:mill" in note and "author: claude-mill-2" in note, note
             assert "author: claude-mill" in run(moult, "get", id_)
+            run(moult, "remember", "--kind", "fact", "--scope", "project:other",
+                "The rolling pin in the other project is blue.")
+            search = subprocess.run(
+                [moult, "search", "rolling pin"], cwd=root, env=shell_env, text=True,
+                capture_output=True, check=True, timeout=10,
+            )
+            assert "washed" in search.stdout and "blue" not in search.stdout, search.stdout
+            misplaced = subprocess.run(
+                [moult, "remember", "--kind", "fact", "--scope", "project:other", "This text should stay out."],
+                cwd=root, env=shell_env, text=True, capture_output=True, timeout=10,
+            )
+            assert misplaced.returncode != 0 and "another project" in misplaced.stderr, misplaced
         finally:
             after.close()
     finally:

@@ -1,7 +1,9 @@
 //! Pairing supplied by the harness. A process alone can be shared by several
 //! conversations, so it is useful only where its identity is known.
 
+use moult_store::projects::History;
 use moult_store::runs::{self, Lease};
+use moult_store::scopes_of;
 
 use crate::{Stop, failed, variable};
 
@@ -45,4 +47,13 @@ pub fn shell(dir: &str) -> Option<Lease> {
         return None;
     }
     runs::active(dir, pair.hint.as_str())
+}
+
+#[unconfined]
+pub fn scopes(dir: &str) -> Result<(Vec<String>, History), Stop> {
+    let Some(lease) = shell(dir) else { return Ok((Vec::new(), History::empty())); };
+    let history = History::read(dir, lease.project.as_str()).map_err(failed)?;
+    let mut scopes = scopes_of(lease.name.as_str(), lease.project.as_str());
+    history.add_scopes(&mut scopes);
+    Ok((scopes, history))
 }
