@@ -6,12 +6,12 @@
     "url": "https://github.com/papaonlegs/moult",
     "source": "github"
   },
-  "version": "0.3.1",
+  "version": "0.4.0",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/papaonlegs/moult/releases/download/v0.3.1/moult-0.3.1.mcpb",
-      "version": "0.3.1",
+      "identifier": "https://github.com/papaonlegs/moult/releases/download/v0.4.0/moult-0.4.0.mcpb",
+      "version": "0.4.0",
       "fileSha256": "@MCPB_SHA256@",
       "transport": {
         "type": "stdio"
