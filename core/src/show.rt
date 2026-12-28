@@ -398,7 +398,8 @@ pub(crate) fn keyed_line(note: &Note, now: u64) -> String {
 }
 
 /// The date of a text as somebody writes it down: a day, a time in UTC, or the
-/// word unknown. A day that has begun somewhere but not yet in UTC is now.
+/// word unknown. Today is now, and so is a day that has begun somewhere but not yet in
+/// UTC.
 pub fn said_from(given: &str, now: u64) -> Option<u64> {
     if given == "unknown" {
         return Some(SAID_UNKNOWN);
@@ -413,7 +414,10 @@ pub fn said_from(given: &str, now: u64) -> Option<u64> {
         return None;
     }
     let seconds = seconds as u64;
-    Some(if day && seconds > now && seconds.saturating_sub(now) < 86400 { now } else { seconds })
+    // Of a day only the day is known. Today is taken as now: as its midnight, what
+    // was just said would look older than what it corrects.
+    let near = if seconds > now { seconds.saturating_sub(now) } else { now.saturating_sub(seconds) };
+    Some(if day && near < 86400 { now } else { seconds })
 }
 
 /// Seconds since 1970 as a UTC time.
