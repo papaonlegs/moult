@@ -461,6 +461,8 @@ impl Notes {
                         }
                         Err(Error::Denied(_)) => false,
                         Err(Error::Refused(_)) => false,
+                        // It would be the same at every try, and hold up those behind it.
+                        Err(Error::SharedPast(_)) => false,
                         // The files stay as they are, and the next try goes on here.
                         Err(why) => return Err(why),
                     }

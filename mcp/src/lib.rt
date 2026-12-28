@@ -858,6 +858,7 @@ pub fn serve_remote(dir: &str, author: String, project: Option<String>, grant: G
     let mut moult = Moult::new(dir, Some(author), project);
     moult.remote = Some(grant);
     moult.remote_run = run;
+    moult_store::runs::tidy(dir, now());
     remote::serve(&server, &mut moult)
 }
 
