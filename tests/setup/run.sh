@@ -115,6 +115,11 @@ for p in $all; do
     at "$cellar/0.3.0/bin/moult" setup "$p" --yes >"$dir/same" 2>&1
     check "$p: called in the folder of the version, it is the same" grep -q "there already" "$dir/same"
 done
+mv "$brew/bin/moult" "$dir/link"
+check "without the link, what is there can still be looked at" at "$cellar/0.3.0/bin/moult" setup
+check "and be taken out" at "$cellar/0.3.0/bin/moult" setup codex --undo --yes
+check "all of it" not grep -rq moult "$dir/b/.codex"
+mv "$dir/link" "$brew/bin/moult"; at moult setup codex --yes >/dev/null 2>&1
 check "every file starts the link" test "$(settings | wc -l)" -ge 11
 check "and none names the folder of a version" not grep -rq Cellar "$dir/b"
 upgrade() { mkdir -p "$cellar/$2/bin"; cp "$moult" "$cellar/$2/bin/moult"; ln -sfn "../Cellar/moult/$2/bin/moult" "$brew/bin/moult"; rm -rf "${cellar:?}/$1"; }

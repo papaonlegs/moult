@@ -251,7 +251,7 @@ fn call(dir: Option<&str>) -> Result<Call, Stop> {
         Some(store) if !store.starts_with("/") => return Err(usage("the store has to be named from the top here, like /home/sam/notes")),
         _ => {}
     }
-    Ok(Call { program: to_last(program.ok_or(Stop::Failed(String::from("can't tell where this program is")))?)?, store })
+    Ok(Call { program: program.ok_or(Stop::Failed(String::from("can't tell where this program is")))?, store })
 }
 
 /// The state of one file in a line.
@@ -353,7 +353,13 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
         return Err(usage("setup takes one program's name, and either --check or --undo"));
     }
     let homes = homes()?;
-    let call = call(dir.as_deref())?;
+    let mut call = call(dir.as_deref())?;
+    call.program = match to_last(call.program.clone()) {
+        Ok(lasting) => lasting,
+        // Only what writes the path or prints it to be copied needs one that lasts.
+        Err(why) if !undo && !only_check && !names.is_empty() => return Err(why),
+        Err(_) => call.program,
+    };
     let Some(name) = names.first() else {
         return overview(&homes, &call);
     };
