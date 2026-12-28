@@ -17,7 +17,7 @@ use moult_store::{Notes, now};
 
 use crate::args::Args;
 use crate::far::MOST;
-use crate::remote::{Caller, hook_text};
+use crate::remote::{Caller, hook_words};
 use crate::terminal::{Consent, ask};
 use crate::{Stop, complain, failed, folder, on_a_mac, say, usage};
 
@@ -113,7 +113,7 @@ impl Door {
                     Err(_) => return Ok(plain(400, "")),
                 };
                 let who = Caller { store, name: ticket.who.author.as_str(), project: project.as_deref().unwrap_or(""), run };
-                let text = hook_text(&who, program.as_str(), event.as_str(), input.as_str()).unwrap_or(String::new());
+                let text = hook_words(&who, program.as_str(), event.as_str(), input.as_str()).unwrap_or(String::new());
                 Ok(plain(200, text.as_str()))
             }
         }

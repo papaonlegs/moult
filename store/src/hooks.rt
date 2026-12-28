@@ -460,6 +460,13 @@ fn prompt_rules(dir: &str, session: &str, project: &str, run: u64, now: u64) -> 
 /// It never blocks.
 #[unconfined]
 pub fn hook_tool(dir: &str, session: &str, project: &str, input: &str, now: u64) -> String {
+    let text = tool_words(dir, session, project, input, now);
+    if text.is_empty() { text } else { tool_answer(text.as_str()) }
+}
+
+/// The same as plain text, for a hook elsewhere that gives it its form itself.
+#[unconfined]
+pub fn tool_words(dir: &str, session: &str, project: &str, input: &str, now: u64) -> String {
     let Ok(mut rules) = rules_now(dir) else {
         return String::new();
     };
@@ -484,5 +491,5 @@ pub fn hook_tool(dir: &str, session: &str, project: &str, input: &str, now: u64)
     out.push_str(text.as_str());
     add(&mut out, history.label(fits.as_slice(), text.as_str()).as_str());
     add(&mut out, warning);
-    tool_answer(out.as_str())
+    out
 }

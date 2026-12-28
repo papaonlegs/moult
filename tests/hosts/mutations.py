@@ -71,6 +71,8 @@ MUTATIONS = [
      "if ticket.who.project.is_empty() {", "if request.head.header(\"moult-project\").is_some() {", HTTP),
     ("a hook takes half an answer for a whole one", "setup/src/http.rt",
      "bytes.get(from..from.checked_add(length?)?)?", "bytes.get(from..)?", HTTP),
+    ("a server's answer is passed on as it came", "cli/src/far.rt",
+     "say(from_afar(name, when, text.as_str()).as_str())", "say(text.as_str())", HTTP),
     ("a hook reads a credential that others can read", "cli/src/far.rt",
      "info.permissions().mode() & 0o077 != 0", "info.permissions().mode() & 0o007 == 0o007", HTTP),
     ("the server starts without a credential", "cli/src/serve.rt",

@@ -50,6 +50,12 @@ When a hook gets no whole answer within five seconds, it says that Moult can't b
 reached and that there may be newer rules. A refused credential and a missing one
 have sentences of their own.
 
+The hook shows the agent what the server says as a text and nothing else, so an
+answer can't allow a command or change one. But whoever answers at that address
+gets the credential. While `moult serve` is down, any user of the server's machine
+can take its port. If you don't trust them all, use SSH, whose host key says who
+answers.
+
 ## Whose notes
 
 What an agent writes carries the credential's name, whatever the agent sends. So

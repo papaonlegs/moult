@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use moult_setup::http::{Far, LONGEST, address, answer, request};
 use moult_setup::remote::{UNREACHABLE, event, program, said_here, word};
+use moult_setup::spoken::from_afar;
 use moult_store::credentials::is_shown;
 
 use crate::args::Args;
@@ -115,7 +116,7 @@ pub fn hook(args: &Args) {
     let name = args.option("--as").unwrap_or("");
     let when = args.only().unwrap_or("");
     match text(args, name, when) {
-        Ok(text) => say(text.as_str()),
+        Ok(text) => say(from_afar(name, when, text.as_str()).as_str()),
         Err(sentence) => say(said_here(name, when, sentence).as_str()),
     }
 }

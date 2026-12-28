@@ -4,7 +4,7 @@
 use std::fs;
 use std::io::{self, Read};
 
-use moult_core::{USER, age};
+use moult_core::{USER, age, tool_answer};
 use moult_setup::http::Far;
 use moult_setup::programs::{Homes, Plan, applied, remote_plan};
 use moult_setup::remote::{Action, Remote, author, host, request, word};
@@ -12,7 +12,7 @@ use moult_setup::spoken::{is_first, spoken};
 use moult_store::credentials::{self, Grant};
 use moult_store::host::real_folder;
 use moult_store::projects::Registry;
-use moult_store::{Notes, hook_tool, now, session_compact, session_prompt, session_start};
+use moult_store::{Notes, now, session_compact, session_prompt, session_start, tool_words};
 
 use crate::args::Args;
 use crate::terminal::{Consent, ask};
@@ -196,9 +196,20 @@ pub struct Caller<'a> {
     pub run: u64,
 }
 
-/// What a hook of a remote agent prints.
+/// What a hook of a remote agent prints. SSH's host key says who answers, so
+/// the form comes from here.
 #[unconfined]
 pub fn hook_text(who: &Caller<'_>, program: &str, event: &str, input: &str) -> Option<String> {
+    let text = hook_words(who, program, event, input)?;
+    if event == "tool" && !text.is_empty() {
+        return Some(tool_answer(text.as_str()));
+    }
+    Some(spoken(program, event, text.as_str()))
+}
+
+/// The same as plain text.
+#[unconfined]
+pub fn hook_words(who: &Caller<'_>, program: &str, event: &str, input: &str) -> Option<String> {
     let time = now();
     let first = event == "prompt" && is_first(program, input);
     let mut out = match event {
@@ -206,7 +217,7 @@ pub fn hook_text(who: &Caller<'_>, program: &str, event: &str, input: &str) -> O
         "compact" => session_compact(who.store, who.name, who.project, who.run, time),
         "prompt" if first => session_start(who.store, who.name, who.project, who.run, time),
         "prompt" => session_prompt(who.store, who.name, who.project, who.run, time),
-        "tool" => hook_tool(who.store, who.name, who.project, input, time),
+        "tool" => tool_words(who.store, who.name, who.project, input, time),
         _ => return None,
     };
     if event == "start" || first {
@@ -217,7 +228,7 @@ pub fn hook_text(who: &Caller<'_>, program: &str, event: &str, input: &str) -> O
             out.push_str("Moult wasn't told which project this session works on, so it shows and writes shared notes only.\n");
         }
     }
-    Some(spoken(program, event, out.as_str()))
+    Some(out)
 }
 
 #[unconfined]
