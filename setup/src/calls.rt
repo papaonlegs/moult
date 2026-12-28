@@ -65,8 +65,8 @@ pub fn behind<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
     out
 }
 
-/// The string at the front of a text: in double quotes, in single ones, or, as
-/// YAML allows, up to the end of the line.
+/// The string at the front of a text, in double quotes or in single ones. YAML has
+/// strings without quotes too, which may go on in the next line; setup writes none.
 fn string(text: &str) -> Option<String> {
     let mut out = String::new();
     if let Some(rest) = text.strip_prefix("\"") {
@@ -96,11 +96,7 @@ fn string(text: &str) -> Option<String> {
         }
         return rest.get(..end).map(|inside| String::from(inside));
     }
-    let line = text.lines().next()?.trim_end();
-    if line.is_empty() || line.starts_with("[") || line.starts_with("{") || line.starts_with("|") || line.starts_with(">") {
-        return None;
-    }
-    Some(String::from(line))
+    None
 }
 
 /// The commands in an entry, each as it stands there.

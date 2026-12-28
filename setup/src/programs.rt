@@ -355,6 +355,11 @@ fn is_moults(found: &str, value: &str) -> bool {
     is_same(there.as_slice(), wanted.as_slice()) && types(found) <= types(value) && dashes(found) <= dashes(value)
 }
 
+/// The same for an entry in JSON. A comment in it is somebody's too.
+fn is_moults_json(found: &str, value: &str) -> bool {
+    jsonc::without_comments(found).as_str() == found && is_moults(found, value)
+}
+
 /// The same for an entry in YAML, which has to be in block style.
 fn is_moults_block(found: &str, block: &str) -> bool {
     found.lines().next().is_some_and(|line| line.trim_end().ends_with(":")) && is_moults(found, block)
@@ -365,7 +370,7 @@ fn without_own(text: &str, path: &[&str], item: &str) -> String {
     let mut out = String::from(text);
     for _ in 0..text.len() {
         let items = jsonc::items_at(out.as_str(), path);
-        match items.iter().position(|found| is_moults(found.as_str(), item)) {
+        match items.iter().position(|found| is_moults_json(found.as_str(), item)) {
             Some(which) => out = jsonc::remove_item(out.as_str(), path, which),
             None => return out,
         }
@@ -379,7 +384,7 @@ fn is_among(items: &[String], item: &str, word: &str) -> bool {
     let wanted = commands(item);
     let (mut exact, mut spoken): (usize, usize) = (0, 0);
     for found in items {
-        for command in commands(found.as_str()).iter() {
+        for command in commands(jsonc::without_comments(found.as_str()).as_str()).iter() {
             if wanted.first() == Some(command) {
                 exact = exact.saturating_add(1);
             }
@@ -406,7 +411,7 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                     return Err(UNCLEAR);
                 }
                 match jsonc::value_at(whole, path.as_slice()) {
-                    Some(found) if !is_moults(found, value.as_str()) => return Err(if is_version(path.as_slice()) { OTHER_VERSION } else { NOT_OURS }),
+                    Some(found) if !is_moults_json(found, value.as_str()) => return Err(if is_version(path.as_slice()) { OTHER_VERSION } else { NOT_OURS }),
                     _ => {}
                 }
                 jsonc::set(whole, path.as_slice(), value.as_str())
@@ -417,7 +422,7 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                     return Err(UNCLEAR);
                 }
                 let without = without_own(whole, path.as_slice(), item.as_str());
-                if jsonc::items_at(without.as_str(), path.as_slice()).iter().any(|other| speaks(other.as_str(), word.as_str())) {
+                if jsonc::items_at(without.as_str(), path.as_slice()).iter().any(|other| speaks(jsonc::without_comments(other.as_str()).as_str(), word.as_str())) {
                     return Err(SHARED);
                 }
                 jsonc::push(without.as_str(), path.as_slice(), item.as_str())
@@ -465,7 +470,7 @@ pub fn taken_out(text: &str, want: &Want) -> String {
         out = match entry {
             Entry::Json { path, value } => {
                 // The version belongs to the file, and others may need it.
-                let own = !is_version(path.as_slice()) && jsonc::value_at(out.as_str(), path.as_slice()).is_some_and(|found| is_moults(found, value.as_str()));
+                let own = !is_version(path.as_slice()) && jsonc::value_at(out.as_str(), path.as_slice()).is_some_and(|found| is_moults_json(found, value.as_str()));
                 if own { jsonc::remove(out.as_str(), path.as_slice()) } else { out }
             }
             Entry::Item { path, item, .. } => without_own(out.as_str(), path.as_slice(), item.as_str()),

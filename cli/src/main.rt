@@ -904,10 +904,12 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
         say(MISCALLED);
         return Ok(());
     };
+    let program = args.option("--as").unwrap_or("");
+    let which = args.only().unwrap_or("");
     let Ok(dir) = folder(&args) else {
         // What is printed before a tool call isn't text for the session.
         if args.only() != Some("tool") {
-            say("MOULT: THIS HOOK ISN'T TOLD WHICH STORE TO READ, so you have not been given the user's rules. Its settings lack MOULT_DIR. Tell the user.\n");
+            say(spoken(program, which, "MOULT: THIS HOOK ISN'T TOLD WHICH STORE TO READ, so you have not been given the user's rules. Its settings lack MOULT_DIR. Tell the user.\n").as_str());
         }
         return Ok(());
     };
@@ -915,7 +917,6 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     let session = session.unwrap_or(String::new());
     let project = project.unwrap_or(String::new());
     let (dir, session, project) = (dir.as_str(), session.as_str(), project.as_str());
-    let program = args.option("--as").unwrap_or("");
     // A plugin's first start: the server is about to make the store.
     // Or the user's notes are on another machine or were moved, so it says so once.
     if !program.is_empty() && is_first_start(&args, dir) {
@@ -926,11 +927,10 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
             begins = is_first(program, input.as_str());
         }
         if begins {
-            say(NOT_YET);
+            say(spoken(program, which, NOT_YET).as_str());
         }
         return Ok(());
     }
-    let which = args.only().unwrap_or("");
     let out = match args.only() {
         Some("start") => hook_start(dir, session, project, now()),
         Some("prompt") if program == "hermes" => {
@@ -948,7 +948,7 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
             }
         }
         _ => {
-            say(MISCALLED);
+            say(spoken(program, which, MISCALLED).as_str());
             return Ok(());
         }
     };

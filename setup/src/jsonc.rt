@@ -46,6 +46,30 @@ fn after_comment(text: &[u8], at: usize) -> Option<usize> {
     if second == b'/' { Some(text.len()) } else { None }
 }
 
+/// The text with its comments left out.
+pub fn without_comments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::new();
+    let (mut from, mut at): (usize, usize) = (0, 0);
+    for _ in 0..bytes.len() {
+        match bytes.get(at).copied() {
+            Some(b'"') => at = after_string(bytes, at).unwrap_or(bytes.len()),
+            Some(b'/') => match after_comment(bytes, at) {
+                Some(end) => {
+                    out.push_str(between(text, from, at));
+                    from = end;
+                    at = end;
+                }
+                None => at = at.saturating_add(1),
+            },
+            Some(_) => at = at.saturating_add(1),
+            None => break,
+        }
+    }
+    out.push_str(between(text, from, bytes.len()));
+    out
+}
+
 /// Behind the string that starts at `at`.
 fn after_string(text: &[u8], at: usize) -> Option<usize> {
     let mut escaped = false;

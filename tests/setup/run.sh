@@ -117,6 +117,11 @@ fresh bare "$moult" mcp
 first="$dir/quiet"; mkdir -p "$first"
 lone() { env -u MOULT_DIR -u XDG_DATA_HOME HOME="$first" "$moult" hook "$@" </dev/null; }
 check "before the first store the hook at the start says so calmly" bash -c "[ \"\$1\" != \"\${1#*no store yet}\" ]" - "$(lone start --as claude)"
+for p in copilot cursor gemini antigravity; do
+    check "$p: in the form that it reads" python3 -I -c 'import json, sys; assert "no store yet" in str(json.loads(sys.argv[1]))' "$(lone start --as $p)"
+    check "$p: and so is a wrong call" python3 -I -c 'import json, sys; assert "SET UP WRONGLY" in str(json.loads(sys.argv[1]))' "$(env -u XDG_DATA_HOME MOULT_DIR="$first/x" "$moult" hook strat --as $p </dev/null)"
+done
+check "hermes: at the first prompt, in its form" python3 -I -c 'import json, sys; assert "no store yet" in json.loads(sys.argv[1])["context"]' "$(echo '{"extra": {"is_first_turn": true}}' | env -u MOULT_DIR -u XDG_DATA_HOME HOME="$first" "$moult" hook prompt --as hermes)"
 check "and the others say nothing" test -z "$(lone prompt --as claude; lone tool --as claude; lone compact --as claude)"
 mkdir -p "$first/.local/share/moult"
 check "but it misses one that is gone" bash -c "env -u MOULT_DIR -u XDG_DATA_HOME HOME='$first' '$moult' hook start --as claude </dev/null | grep -q 'NO STORE'"

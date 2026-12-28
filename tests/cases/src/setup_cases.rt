@@ -274,12 +274,18 @@ fn others_stay(t: &mut Tally, homes: &Homes, call: &Call) {
             let asked = group("{\"type\": \"prompt\", \"prompt\": \"Mine.\"}");
             t.check(taken_out(asked.as_str(), &claude) == asked, "a hook of the user's that is no command keeps its group too");
             t.check(applied(asked.as_str(), &claude).is_ok_and(|new| new.matches("hook start").count() == 1 && count(new.as_str(), &claude).0 == claude.entries.len()), "and setup counts Moult's hook there, and adds no second one");
-            for own in ["/usr/bin/bell; /bin/moult hook start --as claude", "MOULT_PROJECT=mill /bin/moult hook start --as claude", "/bin/moult hook start --as claude && bell", "wrap /bin/moult hook start --as claude"] {
+            for own in ["/usr/bin/bell; /bin/moult hook start --as claude", "MOULT_PROJECT=mill /bin/moult hook start --as claude", "/bin/moult hook start --as claude && bell", "wrap /bin/moult hook start --as claude", "/bin/moult hook start --as claude --loud", "/bin/moult hook start --as claude --dir /s;bell", "$(bell)/moult hook start --as claude", "/bin/moult hook start --as claude --dir"] {
                 let text = format!("{{\"hooks\": {{\"SessionStart\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"{}\"}}]}}]}}}}", own);
                 t.check(taken_out(text.as_str(), &claude) == text && applied(text.as_str(), &claude).is_err() && left(text.as_str(), "claude") == 1, format!("not taken for setup's own: {}", own).as_str());
             }
+            let off = "{\"hooks\": {\"SessionStart\": [\n  // {\"hooks\": [{\"type\": \"command\", \"command\": \"/bin/moult hook start --as claude\"}]}\n  {\"hooks\": [\n    // {\"command\": \"/bin/moult hook start --as claude\"},\n    {\"type\": \"command\", \"command\": \"bell // moult\"} /* mine */\n  ]}\n]}}";
+            t.check(count(off, &claude).0 == 0 && applied(off, &claude).is_ok_and(|new| new.matches("hook start").count() == 3 && new.contains("bell // moult") && new.contains("/* mine */")), "a hook in a comment isn't there, and setup adds it");
+            let noted = group("{\"type\": \"prompt\"}").replace(", {\"type\": \"prompt\"}", " /* mine */");
+            t.check(noted.contains("mine") && taken_out(noted.as_str(), &claude) == noted, "a comment of the user's keeps the group that it is in");
             let night = "{\"hooks\": {\"SessionStart\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"/usr/bin/deploy hook start --as claude-night\"}]}]}}";
             t.check(taken_out(night, &claude).as_str() == night && left(night, "claude") == 0 && applied(night, &claude).is_ok_and(|new| new.contains("claude-night") && taken_out(new.as_str(), &claude).contains("claude-night")), "a longer name is another's, and no hindrance");
+            let near = night.replace("/usr/bin/deploy", "/usr/bin/moult");
+            t.check(taken_out(near.as_str(), &claude) == near && left(near.as_str(), "claude") == 0 && applied(near.as_str(), &claude).is_ok_and(|new| new.contains("claude-night")), "nor is Moult's hook under a longer name");
             let wrapped = "{\"mcpServers\": {\"moult\": {\"command\": \"/home/sam/wrap.sh\", \"args\": [\"mcp\", \"--as\", \"cursor\"]}}}";
             t.check(file("cursor", 0).is_some_and(|servers| applied(wrapped, &servers).is_err() && taken_out(wrapped, &servers).as_str() == wrapped), "a wrapper of the user's isn't taken for the program");
             for empty in ["hooks: {}\nmodel: m\n", "mcp_servers: null\nhooks: {}\n", "hooks:\n", "hooks: ~"] {
@@ -306,6 +312,7 @@ fn others_stay(t: &mut Tally, homes: &Homes, call: &Call) {
                 "hooks:\n  pre_llm_call:\n    -\n      command: /usr/bin/bell\n    - command: \"/old/moult hook prompt --as hermes\"\n",
                 "hooks:\n  pre_llm_call:\n    - command: \"/usr/bin/deploy hook ring --as loud\"\n",
                 "hooks:\n  pre_llm_call:\n    - command: \"/usr/bin/bell; /bin/moult hook prompt --as hermes\"\n",
+                "hooks:\n  pre_llm_call:\n    - command: /opt/moult hook prompt --as hermes\n        ; /usr/bin/bell\n",
                 "hooks:\n  pre_llm_call: [{script: /usr/bin/bell}, {command: \"/bin/moult hook prompt --as hermes\"}]\n",
                 "\"hooks\":\n  pre_llm_call:\n    - command: /usr/bin/bell\n",
                 "hooks :\n  pre_llm_call:\n    - command: /usr/bin/bell\n",
