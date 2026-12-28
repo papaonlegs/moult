@@ -36,6 +36,9 @@ def main():
     result = subprocess.run(client + ["hook", "claude", "start"], input="", text=True,
                             capture_output=True, timeout=18)
     assert result.returncode == 0 and "session/wire-agent" in result.stdout, result
+    unsupported = subprocess.run(client + ["unknown"], input="", text=True,
+                                 capture_output=True, timeout=18)
+    assert unsupported.returncode != 0 and not unsupported.stdout, unsupported
 
 
 if __name__ == "__main__":

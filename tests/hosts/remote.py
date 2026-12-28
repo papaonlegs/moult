@@ -88,6 +88,14 @@ def main(moult):
             note = run(moult, "get", first)
             assert "author: client-one" in note and "scope: project:mill" in note, note
             assert "amber beacon" in session.tool("moult_search", query="beacon", everywhere=True)
+            for operation in ("backup", "export"):
+                target = root / operation
+                run(moult, operation, str(target))
+                for info in target.rglob("*"):
+                    if info.is_file():
+                        assert info.name != "moult-credentials", info
+                        content = info.read_bytes()
+                        assert credential.encode() not in content and fingerprint.encode() not in content, info
             for count in range(59):
                 session.tool("moult_remember", kind="log", text=f"Test spool {count}.")
             limited = session.tool("moult_remember", kind="log", text="The limit is reached.", error=True)
