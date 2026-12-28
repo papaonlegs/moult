@@ -155,12 +155,13 @@ check "a link of the user's own" wrote "$dir/own/moult" "$dir/own/moult"
 check "a folder that is just called Cellar" wrote "$dir/Cellar/moult/build/moult" "$dir/Cellar/moult/build/moult"
 check "Homebrew below a folder called Cellar" wrote "$dir/Cellar/a/brew/bin/moult" "$dir/Cellar/a/brew/bin/moult"
 # A name relative to share points to the version, even when its spelling doesn't.
+# It starts from the folder's real name, which on a Mac isn't the one of mktemp.
 mkdir -p "$cellar/0.3.1/share" "$cellar/0.3.1/bin"
 rm "$brew/bin/moult"
 check "from share without a lasting link, refuse to write settings" not bash -c 'cd "$1" && HOME="$2" ../bin/moult setup codex --yes' - "$cellar/0.3.1/share" "$dir/b"
 check "the refused call wrote no settings" test ! -e "$toml"
 ln -s ../Cellar/moult/0.3.1/bin/moult "$brew/bin/moult"
-check "from share with a lasting link, write that link" bash -c 'cd "$1" && HOME="$2" ../bin/moult setup codex --yes && grep -qF "\"$3\"" "$4"' - "$cellar/0.3.1/share" "$dir/b" "$brew/bin/moult" "$toml"
+check "from share with a lasting link, write that link" bash -c 'cd "$1" && HOME="$2" ../bin/moult setup codex --yes && grep -qF "\"$3\"" "$4"' - "$cellar/0.3.1/share" "$dir/b" "$(cd "$brew/bin" && pwd -P)/moult" "$toml"
 rm -rf "$dir/b/.codex"
 check "do not record a called link spelled with a dot" not at "$dir/own/./moult" setup codex --yes
 check "the dotted call wrote no settings" test ! -e "$toml"
