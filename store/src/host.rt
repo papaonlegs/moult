@@ -1,0 +1,65 @@
+//! What a system doesn't say by itself: a folder's real path where links can't
+//! be read, and a number for a machine that has none.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::time::{Duration, Instant};
+
+use rattle_journal::scratch_name;
+
+use crate::random;
+
+/// A folder's path without links. The compiler for the Mac can't read a link
+/// yet; there it goes into the folder and asks where it is. That is for a
+/// program with one thread, as all are that ask for it on a Mac.
+#[unconfined]
+pub fn real_folder(path: &str) -> io::Result<String> {
+    let found = match fs::canonicalize(path) {
+        Err(why) if why.kind() == io::ErrorKind::Unsupported => {
+            let before = std::env::current_dir()?;
+            std::env::set_current_dir(path)?;
+            let found = std::env::current_dir();
+            std::env::set_current_dir(before)?;
+            found?
+        }
+        found => found?,
+    };
+    found.to_str().map(String::from).ok_or(io::Error::from(io::ErrorKind::InvalidData))
+}
+
+#[unconfined]
+fn whole_number(file: &str) -> Option<String> {
+    let mut text = String::new();
+    File::open(file).ok()?.take(80).read_to_string(&mut text).ok()?;
+    let text = text.trim();
+    if text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit()) { Some(String::from(text)) } else { None }
+}
+
+/// The number kept in this file; the first to ask makes it, while others wait.
+#[unconfined]
+pub fn own_number(file: &str) -> Option<String> {
+    if let Some(known) = whole_number(file) {
+        return Some(known);
+    }
+    let lock = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(format!("{}.lock", file).as_str()).ok()?;
+    let start = Instant::now();
+    while lock.try_lock().is_err() {
+        if start.elapsed() >= Duration::from_millis(500) {
+            return None;
+        }
+        std::thread::try_sleep(Duration::from_millis(5)).ok()?;
+    }
+    if let Some(known) = whole_number(file) {
+        return Some(known);
+    }
+    let mut fresh = String::new();
+    for byte in random().ok()? {
+        fresh.push_str(format!("{:02x}", byte).as_str());
+    }
+    let beside = scratch_name(file);
+    let mut staged = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(beside.as_str()).ok()?;
+    staged.write_all(fresh.as_bytes()).and_then(|()| staged.sync_all()).ok()?;
+    fs::rename(beside.as_str(), file).ok()?;
+    whole_number(file)
+}

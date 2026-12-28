@@ -56,7 +56,7 @@ def hook_formats(moult, root):
 
 def main(moult):
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         home = root / "home"
         ssh = home / ".ssh"
         ssh.mkdir(parents=True, mode=0o700)

@@ -1,0 +1,84 @@
+# Moult over HTTP
+
+`moult serve` gives agents on other machines the six tools and the hooks over
+HTTP. It is off until you start it. Take it where an agent can't use SSH, inside a
+tailnet or on one host. Everywhere else [SSH](remote.md) is safer, because Moult
+has no encryption of its own.
+
+## On the machine with the store
+
+Make a credential for each agent, at a terminal. It is shown once; Moult keeps
+only its SHA-256, in a private folder beside the store.
+
+```sh
+moult remote add qwen-b --http --project mill
+moult serve --listen 100.64.0.7
+```
+
+The server says where it listens, who may reach it and how many credentials
+there are:
+
+```
+Moult listens on 100.64.0.7:7717, for this host and the tailnet, 1 credential.
+```
+
+Without `--listen` it is `127.0.0.1:7717`, for this host only. Without a
+credential it doesn't start. It takes one address of this host's loopback or of a
+tailnet; for any other, say `--listen-outside ADDRESS` and confirm it at the
+terminal. Then the credential and all notes cross the network readable. It never
+listens on all addresses at once. If agents use a name for the server, add it
+with `--allowed-host NAME`.
+
+The addresses of a tailnet, 100.64.0.0/10, are used by some internet providers as
+well. If yours is one, use SSH.
+
+## On the agent's machine
+
+Run this on either machine and copy what it prints into the agent's settings:
+
+```sh
+moult setup claude --remote http://100.64.0.7:7717
+```
+
+Put the credential into `~/.config/moult/key`, readable by the agent's user
+alone (`chmod 600`). The hooks read it there, so Moult has to be installed on the
+agent's machine too. The tools take it from the environment, because the settings
+shouldn't hold it: start the agent with
+`MOULT_KEY="$(cat ~/.config/moult/key)"`.
+
+When a hook gets no whole answer within five seconds, it says that Moult can't be
+reached and that there may be newer rules. A refused credential and a missing one
+have sentences of their own.
+
+## Whose notes
+
+What an agent writes carries the credential's name, whatever the agent sends. So
+give each agent its own: two sessions with one credential are one author. The
+credential's project comes first, then the one that the settings send along
+(`--project` of `setup`). Without either, the agent has shared notes only, and is
+told so. Rules with your authority still need your confirmation at a terminal on
+the server.
+
+## Taking access away
+
+`moult remote list` shows the credentials, and `moult remote revoke NAME` ends
+one. It fails at its next request, on an open connection too.
+
+## What it takes and what it refuses
+
+At most 64 connections, 8 of them from one address; a head of 16 KiB within 5
+seconds; a body of 1 MiB, read only after the credential was accepted; 60 writes
+a minute for each credential. A request with an `Origin` header, which every web
+page sends, is refused, and so is one that calls the server by a name it wasn't
+given. Behind a proxy all callers have the proxy's address: they share the 8
+connections, and only the credential tells them apart.
+
+## What stays open
+
+- Whoever has a credential can read the whole store, other projects too, until
+  you revoke it.
+- Eight addresses of the tailnet can take all 64 connections without a
+  credential. Others are turned away then; nothing is lost or read.
+- On a Mac `moult serve` and the hooks over HTTP don't work yet and say so. SSH
+  works there, and so do the tools over HTTP, whose connection the agent's own
+  program makes.

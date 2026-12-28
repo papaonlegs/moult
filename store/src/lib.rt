@@ -21,6 +21,7 @@ pub mod credentials;
 mod damage;
 mod hooks;
 mod given;
+pub mod host;
 pub mod projects;
 mod rules;
 pub mod retry;

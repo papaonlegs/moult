@@ -40,6 +40,13 @@ pub fn claim(dir: &str, program: &str, input: Option<&str>, name: &str, project:
     runs::claim(dir, pair.hint.as_str(), name, project, pair.process.as_str(), server, pair.fixed, moult_store::now()).map(Some).map_err(failed)
 }
 
+/// The mark for this conversation while its run can't be found out.
+#[unconfined]
+pub fn stray(input: &str) -> u64 {
+    let of = moult_mcp::hook_session(input).or_else(|| variable("CLAUDE_CODE_SESSION_ID")).unwrap_or(String::new());
+    runs::stray(of.as_str())
+}
+
 #[unconfined]
 pub fn shell(dir: &str) -> Option<Lease> {
     let pair = pair("claude", None)?;

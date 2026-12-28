@@ -9,6 +9,7 @@ use moult_setup::programs::{Homes, applied, remote_plan};
 use moult_setup::remote::{Action, Remote, author, host, request, word};
 use moult_setup::spoken::{is_first, spoken};
 use moult_store::credentials::{self, Grant};
+use moult_store::host::real_folder;
 use moult_store::projects::Registry;
 use moult_store::{Notes, hook_tool, now, session_compact, session_prompt, session_start};
 
@@ -19,9 +20,9 @@ use crate::{Stop, failed, folder, say, usage, variable};
 #[unconfined]
 fn ssh_folder() -> Result<(String, String), Stop> {
     let home = variable("HOME").ok_or(usage("the SSH account needs a home directory"))?;
-    let real = fs::canonicalize(home.as_str()).map_err(|_| usage("the SSH account home directory could not be read"))?;
-    let home = real.to_str().ok_or(usage("the SSH account home directory has to be UTF-8"))?;
-    Ok((String::from(home), format!("{}/.ssh", home.trim_end_matches('/'))))
+    let home = real_folder(home.as_str()).map_err(|_| usage("the SSH account home directory could not be read"))?;
+    let ssh = format!("{}/.ssh", home.trim_end_matches('/'));
+    Ok((home, ssh))
 }
 
 #[unconfined]
@@ -55,8 +56,8 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
             }
             let store = folder(&args)?;
             Notes::open(store.as_str()).map_err(failed)?;
-            let store = fs::canonicalize(store.as_str()).map_err(|_| usage("the store path could not be read"))?;
-            let store = store.to_str().ok_or(usage("the store path has to be UTF-8"))?;
+            let store = real_folder(store.as_str()).map_err(|_| usage("the store path could not be read"))?;
+            let store = store.as_str();
             if store == "/" || ssh.as_str() == store || ssh.as_str().strip_prefix(store).is_some_and(|rest| rest.starts_with('/')) {
                 return Err(usage("the SSH credential directory has to be outside the store"));
             }

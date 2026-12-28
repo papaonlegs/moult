@@ -25,6 +25,8 @@ otherwise, if you want two sessions in one project told apart.
 `moult setup PROGRAM --remote HOST` prints the SSH MCP entry and the hooks that
 the program supports. Copy those settings to the agent's machine. A hook reports
 when Moult cannot be reached. OpenCode uses the MCP tools for context. [SSH setup](remote.md)
+With `--remote http://HOST:PORT` they are the settings for `moult serve`.
+[HTTP setup](http.md)
 
 ## Project and session names
 
