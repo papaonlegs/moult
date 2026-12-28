@@ -100,8 +100,8 @@ on from what Claude Code had left it. It gave the new port after Claude Code had
 corrected it. When it was told another time than Claude Code had noted, it couldn't
 replace that note and disputed it; Claude Code then named both and asked the user
 which one holds. Neither would do what the user's rule forbids without a yes. In that
-run Copilot left the start hook out, because it doesn't load hooks from a folder that
-nobody has said it may trust, and found the rule by a search. One run shows that it
+run Copilot had no start hook, because the test had put it into the project's
+`.github/hooks`, and found the rule by a search. One run shows that it
 can work, not how often. Other pairs weren't tried.
 
 Over HTTP, with the settings that `moult setup PROGRAM --remote http://HOST:PORT`
@@ -125,7 +125,12 @@ trust it: type `/hooks`. That `codex mcp list` shows `Unsupported` under Auth is
 right for a program on your own machine.
 
 **GitHub Copilot.** `mcpServers.moult` in `~/.copilot/mcp-config.json`, and
-`~/.copilot/hooks/moult.json`. The terminal and VS Code share them.
+`~/.copilot/hooks/moult.json`. The terminal and VS Code share them. The terminal runs
+that hook in every folder, also in one that you haven't told it to trust (tried with
+1.0.129), and so it does the plugin's. If you put the hook into a project's
+`.github/hooks` yourself, it is skipped until you trust the folder: say yes when
+Copilot asks, or add the folder to `trustedFolders` in `~/.copilot/config.json`.
+Without it the session isn't given your rules.
 
 **Gemini CLI.** `mcpServers.moult` and two hooks in `~/.gemini/settings.json`. It starts
 no servers in a folder that you haven't told it to trust.
