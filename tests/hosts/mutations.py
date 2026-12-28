@@ -11,9 +11,26 @@ RETRY = ["python3", "tests/hosts/retry.py"]
 RULES = ["python3", "tests/hosts/rules.py"]
 REMOTE = ["python3", "tests/hosts/remote.py"]
 HTTP = ["python3", "tests/hosts/http.py"]
+GIVEN = ["python3", "tests/given/run.py"]
 BINARY = "bazel-bin/cli/moult"
 
 MUTATIONS = [
+    ("a dispute is told as if it ended the user's rule", "store/src/given.rt",
+     'if head.trust.is_user() { "questioned" } else { "disputed" }',
+     'if head.trust.is_user() { "disputed" } else { "disputed" }', GIVEN),
+    ("the mark casts doubt on the user's rule", "core/src/show.rt",
+     "        if head.trust.is_user() {\n            out.push_str(if line.expired",
+     "        if head.trust.is_user() && line.expired {\n            out.push_str(if line.expired", GIVEN),
+    ("a new session doesn't hear of the question", "store/src/hooks.rt",
+     "        out.push_str(asked.as_str());\n", "        let _ = asked;\n", GIVEN),
+    ("a refusal for one project is hidden", "store/src/hooks.rt",
+     "note.head.kind != Kind::Correction && !forbids {", "note.head.kind != Kind::Correction {", RULES),
+    ("a rule that still holds in one project counts as replaced", "store/src/projects.rt",
+     "            history.show(&mut there);\n", "", RULES),
+    ("a replacement elsewhere is news where the rule still holds", "store/src/given.rt",
+     'change.kind != "replaced" || !holding.contains(&change.id)', 'change.kind != "replaced" || holding.is_empty()', RULES),
+    ("a second setup forgets the project of Hermes", "cli/src/setup.rt",
+     "    if call.project.is_none() && !undo {", "    if call.project.is_none() && undo {", RULES),
     ("project checksum uses the basename", "store/src/projects.rt",
      "let key = checksum(identity);\n        if let Some(project)",
      "let key = checksum(base);\n        if let Some(project)", PROJECT),

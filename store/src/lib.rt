@@ -29,8 +29,8 @@ pub mod runs;
 
 pub use carry::{Brought, LIVE_BYTES, Source};
 pub use damage::{Replayed, Salvaged};
-pub use given::{changed_notice, mark_answer, mark_given, reset_given};
-pub use hooks::{Told, UNPLACED, hook_compact, hook_prompt, hook_start, hook_tool, reach_all, scopes_of, tool_words, session_compact, session_prompt, session_start, was_told, was_told_in, whose};
+pub use given::{Reader, changed_notice, mark_answer, mark_given, reset_given};
+pub use hooks::{Told, UNPLACED, hook_compact, hook_prompt, hook_start, hook_tool, labelled, reach_all, scopes_of, tool_words, session_compact, session_prompt, session_start, was_told, was_told_in};
 pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, seen};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1778,7 +1778,9 @@ impl Notes {
                             own.push(given::Change { id: old, at: now, kind: "replaced", by: id });
                         }
                         for &old in disputes.iter() {
-                            own.push(given::Change { id: old, at: head.recorded, kind: "disputed", by: id });
+                            if let Some(about) = head_at(heads.as_slice(), old) {
+                                own.push(given::Change { id: old, at: head.recorded, kind: given::doubted(&about), by: id });
+                            }
                         }
                     }
                     out.push(Saved { id, replaced: replaces, blanked, previous });

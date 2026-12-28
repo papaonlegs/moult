@@ -301,8 +301,9 @@ def many(moult, it, keys):
                 numbers.append(re.search(r"#(\d+)", text)[1])
         except Exception as fault:
             faults.append(repr(fault)[:300])
-    # One address may have eight connections, so the twenty take turns at seven places.
-    gate = threading.Semaphore(7)
+    # One address may have eight connections, so the twenty take turns at five places:
+    # on a busy machine one that is closing still counts for a moment.
+    gate = threading.Semaphore(5)
 
     def held(at):
         with gate:

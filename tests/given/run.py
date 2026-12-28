@@ -129,6 +129,79 @@ class Cases(unittest.TestCase):
         self.assertIn("#2 withdrawn.", self.hook("b"))
         self.assertNotIn(NOTICE, self.mcp("b", "get", ids=[1]))
 
+    def test_a_dispute_ends_nothing_of_the_users(self):
+        """An agent's dispute never tells another agent not to follow what the user said."""
+        gate, sacks, yard, wheel = "The upper gate stays shut.", "Selling the sacks.", "Sweeping the yard.", "The wheel turns left, not right."
+        self.asked("a", "rule", gate)
+        self.asked("a", "deny", sacks)
+        self.asked("a", "allow", yard)
+        self.run_moult("a", "remember", "--kind", "correction", wheel)
+        self.asked("a", "confirm", "4")
+        self.asked("a", "rule", "--trigger", "gate", "Ring before the gate is touched.")
+        listed = self.run_moult("b", "list", "--kind", "correction")
+        users = [1, 2, 3, int(re.search(r"#(\d+) correction user", listed)[1])]
+        texts = [gate, sacks, yard, wheel]
+        programs = ("claude", "codex", "gemini", "copilot", "hermes")
+        for program in programs:
+            first = self.hook("p-" + program, "prompt" if program == "hermes" else "start", program, source="startup",
+                              session_id="t", extra={"is_first_turn": True})
+            for text in texts:
+                self.assertIn(text, first)
+        for n in users:
+            self.run_moult("b", "get", str(n))
+        self.assertIn(gate, self.hook("b"))
+        self.assertEqual(self.hook("b"), "")
+        doubts = [self.put("fox", f"What #{n} says is over.", "--disputes", str(n)) for n in users]
+        holds = "That changes nothing: what the user said still holds, and only the user can change it. Tell the user of the question."
+        named = ", ".join(f"#{n} (its note is #{by})" for n, by in zip(users, doubts))
+
+        def is_news(out):
+            self.assertIn(holds, out)
+            for n, by in zip(users, doubts):
+                self.assertIn(f"#{n} (its note is #{by})", out)
+            for wrong in ("Don't go by", "disputed", "ended these", "have changed since"):
+                self.assertNotIn(wrong, out)
+
+        self.assertEqual(self.hook("b"), f"Another session questions what the user said in {named}. {holds}\n")
+        self.assertEqual(self.hook("b"), "")
+        for program in programs:
+            is_news(self.hook("p-" + program, "prompt", program, session_id="t", extra={"is_first_turn": False}))
+        # A session that starts now has the words themselves and the question beside them.
+        for program in programs:
+            out = self.hook("q-" + program, "prompt" if program == "hermes" else "start", program, source="startup",
+                            session_id="u", extra={"is_first_turn": True})
+            for text in texts:
+                self.assertIn(text, out)
+            is_news(out)
+        self.assertIn("Ring before", self.hook("b", "tool", "claude", tool_name="Bash", tool_input={"command": "open gate"}))
+
+        def is_marked(out, n, by, text):
+            head = next(line for line in out.splitlines() if line.startswith(f"#{n} "))
+            self.assertIn(f"[holds; questioned by #{by}, which is for the user to decide]", head)
+            self.assertNotIn("disputed", head)
+            self.assertIn(text, out)
+
+        context = self.mcp("c", "context", task="gate sacks yard wheel")
+        for n, by, text in zip(users, doubts, texts):
+            word = text.rstrip(".").split()[-1]
+            for out in (context, self.mcp("c", "get", ids=[n]), self.mcp("c", "search", query=word),
+                        self.run_moult("c", "get", str(n)), self.run_moult("c", "search", word)):
+                is_marked(out, n, by, text)
+        # One whose time is over isn't said to hold.
+        until = int(time.time()) + 2
+        self.asked("a", "rule", "--until", str(until), "The lamp stays lit.")
+        lamp = doubts[-1] + 1
+        self.put("fox", "The lamp is broken.", "--disputes", str(lamp))
+        time.sleep(max(0, until - time.time()) + 0.1)
+        self.assertIn(f"[expired] [questioned by #{lamp + 1}, which is for the user to decide]", self.mcp("c", "get", ids=[lamp]))
+        # The user's own change still ends a rule, and a session is told so.
+        self.asked("a", "retire", "1")
+        self.assertIn("#1 withdrawn", self.hook("b"))
+        # An agent's note is no rule, so a dispute of it is told as before.
+        self.assertIn("The bell is loud", self.mcp("b", "get", ids=[self.put("a", "The bell is loud.")]))
+        self.put("fox", "The bell is quiet.", "--disputes", str(lamp + 2))
+        self.assertIn(f"#{lamp + 2} disputed by #{lamp + 3}. Don't go by what they said", self.hook("b"))
+
     def test_tidied_away(self):
         """A note in the archive is as true as before, so nobody hears of it."""
         self.put("a", "The well is deep.")

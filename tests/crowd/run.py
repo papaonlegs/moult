@@ -19,7 +19,7 @@ from make import SIZES, make
 
 HEADER = re.compile(rb"^#(\d+) (\S+) (?:agent|reported|user|outside)\b(.*)$", re.M)
 MARKS = (b"[may be out of date,", b"[history]", b"[replaced by", b"[withdrawn]",
-         b"[expired]", b"[gone from its file]", b"[disputed by", b"[archived]")
+         b"[expired]", b"[gone from its file]", b"[disputed by", b"questioned by", b"[archived]")
 MCP_START = (
     dict(id=1, method="initialize", params=dict(protocolVersion="2025-06-18",
          capabilities={}, clientInfo=dict(name="crowd", version="1"))),

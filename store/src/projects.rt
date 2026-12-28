@@ -408,6 +408,62 @@ impl History {
     }
 }
 
+/// Every project with what it may read of others, for a session that isn't told
+/// which of them is its own.
+#[derive(Drop)]
+pub struct Everywhere {
+    /// The name, the scope and the history of each.
+    places: Vec<(String, String, History)>,
+}
+
+impl Everywhere {
+    pub fn empty() -> Everywhere {
+        Everywhere { places: Vec::new() }
+    }
+
+    #[unconfined]
+    pub fn read(dir: &str) -> Result<Everywhere, Error> {
+        let registry = Registry::read(dir)?;
+        let mut places: Vec<(String, String, History)> = Vec::new();
+        for p in registry.projects.iter() {
+            let root = registry.root(p.scope.as_str());
+            let scope = format!("project:{}", root);
+            if places.iter().any(|(_, known, _)| *known == scope) {
+                continue;
+            }
+            let name = registry.project(root).map(|p| p.name.as_str()).unwrap_or(root);
+            places.push((String::from(name), scope, registry.history(root)));
+        }
+        Ok(Everywhere { places })
+    }
+
+    /// The projects in which a note holds now, and the note as it stands there.
+    pub fn holds(&self, note: &moult_core::Note) -> Option<(moult_core::Note, Vec<String>)> {
+        let own = note.scope.strip_prefix("project:")?;
+        let mut names: Vec<String> = Vec::new();
+        let mut found: Option<moult_core::Note> = None;
+        let mut is_known = false;
+        for (name, scope, history) in self.places.iter() {
+            let is_own = *scope == note.scope;
+            is_known = is_known || is_own;
+            if !is_own && history.end(note.scope.as_str()).is_none() || !history.allows(note.scope.as_str(), note.head.id) {
+                continue;
+            }
+            let mut there = note.clone();
+            history.show(&mut there);
+            if moult_core::is_current(&there.head) {
+                names.push(name.clone());
+                found = Some(there);
+            }
+        }
+        if !is_known && !self.places.iter().any(|(_, _, history)| history.end(note.scope.as_str()) == Some(0)) && moult_core::is_current(&note.head) {
+            names.push(String::from(own));
+            found = Some(note.clone());
+        }
+        found.map(|note| (note, names))
+    }
+}
+
 /// Whether a text has this `#7` in it, and not only a `#70`.
 pub(crate) fn names(printed: &str, id: &str) -> bool {
     printed.match_indices(id).any(|(at, text)| {

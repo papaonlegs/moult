@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 
-use moult_core::{Place, closes, is_current};
+use moult_core::{Head, Place, closes, is_current};
 use rattle_journal::{lock_exclusive, scratch_name, write_atomically};
 use rattle_store::{Batch, State, Value};
 
@@ -44,10 +44,16 @@ fn change_of(line: &str) -> Option<Change> {
         "archived" => "archived",
         "closed" => "closed",
         "disputed" => "disputed",
+        "questioned" => "questioned",
         _ => return None,
     };
     let by = words.next()?.parse::<u64>().ok()?;
     Some(Change { id, at, kind, by })
+}
+
+/// What a dispute does to a note: nothing, if it's the user's.
+pub(crate) fn doubted(head: &Head) -> &'static str {
+    if head.trust.is_user() { "questioned" } else { "disputed" }
 }
 
 fn put_changes(changes: &[Change]) -> String {
@@ -103,7 +109,7 @@ pub(crate) fn from_state(state: &State, view: &View) -> Result<Vec<Change>, Erro
                 continue;
             };
             if is_current(&head) && is_current(&other) {
-                out.push(Change { id, at: other.recorded, kind: "disputed", by });
+                out.push(Change { id, at: other.recorded, kind: doubted(&head), by });
             }
         }
     }
@@ -258,6 +264,13 @@ fn shown_heads(text: &str) -> Vec<(u64, String)> {
     out
 }
 
+/// Whether a list of numbers up to the closing bracket has this one.
+fn has_number(list: &str, by: u64) -> bool {
+    let Some((list, _)) = list.split_once(']') else { return false; };
+    let number = format!("#{}", by);
+    list.split_whitespace().any(|word| word.trim_end_matches(',') == number.as_str())
+}
+
 fn shows_change(head: &str, change: &Change) -> bool {
     match change.kind {
         "replaced" => head.contains(format!("[replaced by #{}]", change.by).as_str()),
@@ -267,9 +280,11 @@ fn shows_change(head: &str, change: &Change) -> bool {
         "purged" => head.contains("[purged]"),
         "disputed" => {
             let Some((_, list)) = head.split_once("[disputed by ") else { return false; };
-            let Some((list, _)) = list.split_once(']') else { return false; };
-            let number = format!("#{}", change.by);
-            list.split_whitespace().any(|word| word == number.as_str())
+            has_number(list, change.by)
+        }
+        "questioned" => {
+            let Some((_, list)) = head.split_once("questioned by ") else { return false; };
+            has_number(list, change.by)
         }
         _ => false,
     }
@@ -338,13 +353,58 @@ pub(crate) fn changes_for(dir: &str, session: &str) -> Option<Vec<Change>> {
 }
 
 #[unconfined]
-pub fn changed_notice(dir: &str, session: &str, room: usize) -> String {
+pub fn changed_notice(dir: &str, session: &str, room: usize, who: &Reader<'_>) -> String {
     let Some(changes) = changes_for(dir, session) else { return String::new(); };
-    notice(dir, session, changes.as_slice(), room)
+    notice(dir, session, changes.as_slice(), room, who)
+}
+
+/// What to say of a dispute about the user's words: they hold, and it's a question for the user.
+fn question(questioned: &[Change]) -> String {
+    let mut out = String::new();
+    if questioned.is_empty() {
+        return out;
+    }
+    out.push_str("Another session questions what the user said in ");
+    for (i, change) in questioned.iter().take(MOST_SAID).enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(format!("#{} (its note is #{})", change.id, change.by).as_str());
+    }
+    if questioned.len() > MOST_SAID {
+        out.push_str(format!(" and {} more", questioned.len() - MOST_SAID).as_str());
+    }
+    out.push_str(". That changes nothing: what the user said still holds, and only the user can change it. Tell the user of the question.\n");
+    out
+}
+
+/// The questions about the notes that a start hook gives, which then aren't news.
+#[unconfined]
+pub(crate) fn questions(dir: &str, session: &str, ids: &[u64], room: usize) -> String {
+    if ids.is_empty() {
+        return String::new();
+    }
+    let Some(mut changes) = crate::rules::changes_now(dir) else { return String::new(); };
+    changes.retain(|change| change.kind == "questioned" && ids.contains(&change.id));
+    let out = question(changes.as_slice());
+    if out.len() > room {
+        return String::new();
+    }
+    mark_read(dir, session, ids, changes.as_slice());
+    out
+}
+
+/// For whom news is: which of the user's rules hold for it depends on its project.
+#[derive(Drop)]
+pub struct Reader<'a> {
+    pub session: &'a str,
+    pub project: &'a str,
+    /// Its program doesn't say for certain in which project it works.
+    pub unplaced: bool,
 }
 
 #[unconfined]
-pub(crate) fn notice(dir: &str, session: &str, changes: &[Change], room: usize) -> String {
+pub(crate) fn notice(dir: &str, session: &str, changes: &[Change], room: usize, who: &Reader<'_>) -> String {
     if changes.is_empty() || fs::metadata(joined(dir, "damaged").as_str()).is_ok() {
         return String::new();
     }
@@ -361,10 +421,20 @@ pub(crate) fn notice(dir: &str, session: &str, changes: &[Change], room: usize) 
             fresh.push(*change);
         }
     }
+    // One that was replaced in another project only still holds here.
+    if fresh.iter().any(|change| change.kind == "replaced") {
+        let holding = crate::hooks::holding(dir, who);
+        fresh.retain(|change| change.kind != "replaced" || !holding.contains(&change.id));
+    }
     if fresh.is_empty() {
         return String::new();
     }
-    let mut out = String::from("Notes that you were given have changed since: ");
+    let everything = fresh.clone();
+    let (questioned, fresh): (Vec<Change>, Vec<Change>) = fresh.into_iter().partition(|change| change.kind == "questioned");
+    let mut out = question(questioned.as_slice());
+    if !fresh.is_empty() {
+        out.push_str("Notes that you were given have changed since: ");
+    }
     for (i, change) in fresh.iter().take(MOST_SAID).enumerate() {
         if i > 0 {
             out.push_str(", ");
@@ -377,11 +447,13 @@ pub(crate) fn notice(dir: &str, session: &str, changes: &[Change], room: usize) 
     if fresh.len() > MOST_SAID {
         out.push_str(format!(" and {} more", fresh.len() - MOST_SAID).as_str());
     }
-    out.push_str(". Don't go by what they said; look them up with moult_get.\n");
+    if !fresh.is_empty() {
+        out.push_str(". Don't go by what they said; look them up with moult_get.\n");
+    }
     if out.len() > room {
         return String::new();
     }
-    told.extend_from_slice(fresh.as_slice());
+    told.extend_from_slice(everything.as_slice());
     write_told(dir, session, told.as_slice());
     out
 }

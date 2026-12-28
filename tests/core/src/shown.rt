@@ -267,7 +267,7 @@ fn the_line(t: &mut Tally) {
     let mut marked = denied(note(17, Kind::Permission, Trust::User, "user", "No force pushes."));
     marked.head.origin = Origin::Imported { signed: false };
     marked.disputed_by = vec![20, 21];
-    t.check(first_line(line(&Line::of(&marked, NOW), NOW).as_str()) == "#17 permission user 379d [imported, not signed] [denied] [disputed by #20 #21]", "where it came from, a denial and disputes are marks");
+    t.check(first_line(line(&Line::of(&marked, NOW), NOW).as_str()) == "#17 permission user 379d [imported, not signed] [denied] [holds; questioned by #20 #21, which is for the user to decide]", "where it came from, a denial and disputes are marks");
     let mut copied = note(25, Kind::Rule, Trust::Agent, "amber", "Use tabs.");
     copied.body.as_mut().unwrap().said = NOW.saturating_sub(86400 * 400);
     t.check(first_line(line(&Line::of(&copied, NOW), NOW).as_str()) == "#25 rule agent 400d, stored 379d ago [not confirmed, no source]", "a text older than its record shows its own age first");

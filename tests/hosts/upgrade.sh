@@ -17,7 +17,7 @@ export MOULT_DIR="$room/store" MOULT_SESSION=test-agent
 "$old" remember --kind promise "I will count the clips."
 "$old" remember --kind status --key session/test-agent "Queued for tomorrow."
 # The presentation's relative age may change between two invocations.
-without_age() { sed -E 's/ [0-9]+[smhd] ago/ AGE ago/g'; }
+without_age() { sed -E 's/ [0-9]+[smhd]( |,|$)/ AGE\1/g'; }
 read_each() { local binary="$1"; shift; for id in "$@"; do "$binary" get "$id"; done; }
 read_each "$old" 1 2 3 | without_age >"$room/old"
 read_each "$new" 1 2 3 | without_age >"$room/new"

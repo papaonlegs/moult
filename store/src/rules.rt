@@ -564,6 +564,21 @@ impl Notes {
         Ok(out)
     }
 
+    /// What the user forbids or corrects in one project or another, also what was
+    /// replaced since: it can still hold in a project that shares its past.
+    #[unconfined]
+    pub fn projects_words(&self) -> Result<Vec<Note>, Error> {
+        let mut out: Vec<Note> = Vec::new();
+        for head in self.view.heads.iter().rev() {
+            if head.trust.is_user() && is_restriction(head.kind) && self.view.names.text(head.scope).starts_with("project:") {
+                if let Some(note) = self.get(head.id)? {
+                    out.push(note);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Writes the hooks' file if it isn't as it should be, as after a crash
     /// between a write and the file.
     #[unconfined]

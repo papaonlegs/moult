@@ -15,9 +15,9 @@ use mcp_io::{CallContext, Tools, handle_http, serve_stdio};
 use moult_core::show::{date, decimal, safe};
 use moult_core::{Body, Draft, Kind, Line, Note, Trust, board, context, full, gist_of, is_spent, line, no_state, poor_fit, push_framed, said_from};
 use moult_store::credentials::Grant;
-use moult_store::projects::History;
+use moult_store::projects::{Everywhere, History};
 use moult_store::runs::{Lease, earlier, earlier_shown, mark_name};
-use moult_store::{Act, Ask, Error, Notes, busy, changed_notice, last_look, mark_answer, mark_look, now, reach_all, scopes_of, whose};
+use moult_store::{Act, Ask, Error, Notes, Reader, busy, changed_notice, last_look, mark_answer, labelled, mark_look, now, reach_all, scopes_of};
 
 pub const VERSION: &str = "0.4.0";
 
@@ -469,8 +469,15 @@ impl Moult {
         hits.truncate(10);
         let mut all = notes.project_brief(since, &history).map_err(|why| why.message())?;
         all.retain(|note| !is_spent(note, time));
+        let mut labels: Vec<(u64, String)> = Vec::new();
         if self.unplaced {
-            reach_all(&mut all, &mut scopes);
+            let everywhere = Everywhere::read(self.dir.as_str()).unwrap_or_else(|_| {
+                out.push_str("The list of projects can't be read, so rules from before two projects were told apart may be missing here. `moult doctor` says more. Tell the user.\n");
+                Everywhere::empty()
+            });
+            let mut candidates = notes.projects_words().map_err(|why| why.message())?;
+            candidates.retain(|note| !is_spent(note, time));
+            labels = reach_all(&mut all, &mut scopes, candidates, &everywhere);
         }
         if !notes.is_damaged() {
             self.notes = Some(notes);
@@ -485,7 +492,7 @@ impl Moult {
         out.push_str(history.label(hits.as_slice(), text.as_str()).as_str());
         out.push_str(earlier_shown(all.as_slice(), text.as_str(), session.as_str(), self.run(), time).as_str());
         if self.unplaced {
-            out.push_str(whose(all.as_slice(), text.as_str()).as_str());
+            out.push_str(labelled(&labels, text.as_str()).as_str());
             if self.project.is_none() {
                 out.push_str("Moult isn't told which project you work in, so it shows the user's rules of every project, and writes and searches shared notes only.\n");
             }
@@ -764,7 +771,8 @@ impl Tools for Moult {
         } else {
             return CallOutcome::Failed(String::from("no such tool"));
         };
-        let mut out = changed_notice(self.dir.as_str(), self.marks().as_str(), moult_core::HOOK_CAP);
+        let mut out = changed_notice(self.dir.as_str(), self.marks().as_str(), moult_core::HOOK_CAP,
+                                     &Reader { session: self.name(), project: self.project.as_deref().unwrap_or(""), unplaced: self.unplaced });
         match answer {
             Ok(text) => {
                 mark_answer(self.dir.as_str(), self.marks().as_str(), text.as_str());

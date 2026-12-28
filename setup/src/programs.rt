@@ -607,6 +607,22 @@ pub fn started(text: &str, want: &Want) -> Vec<String> {
     out
 }
 
+/// The project that setup's own entries in this text name, if they do.
+pub fn project_in(text: &str, want: &Want) -> Option<String> {
+    for entry in want.entries.iter() {
+        let Entry::Yaml { top, name, block } = entry else { continue; };
+        let Some(own) = yaml::entry(text, top, name) else { continue; };
+        if !is_moults_block(own.as_str(), block.as_str()) {
+            continue;
+        }
+        let words = call(own.as_str())?;
+        if let Some(at) = words.iter().position(|word| word.as_str() == "--project") {
+            return words.get(at.saturating_add(1)).cloned();
+        }
+    }
+    None
+}
+
 /// Whether an entry named after Moult is still in the text: one that the user
 /// wrote, or that somebody changed since.
 pub fn remains(text: &str, want: &Want) -> bool {

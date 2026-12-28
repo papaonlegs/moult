@@ -52,6 +52,13 @@ key, and another gets a refusal.
 another's note a session can only say that it is wrong (`--disputes 12`). What you
 said yourself you end with `moult retire 12`.
 
+**A dispute never weakens what you said.** Your rule, permission, refusal or
+correction is then marked `[holds; questioned by #14, which is for the user to
+decide]`, and the other sessions are told that it still holds and that you should
+hear of the question. It ends when you change it, or when the time you gave it is
+over. Look at the note with `moult get 14`; if it is wrong, `moult retire 14` takes
+it and the mark away.
+
 **Each session keeps its own status** under `session/` and its name, in the scope
 `shared`. The start hook gives it back, also after a compaction, and asks for a
 new one if there is none or nobody looked at it for four hours. The compaction

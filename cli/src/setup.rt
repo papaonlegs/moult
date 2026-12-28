@@ -5,7 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Want, any, applied, count, difference, left, plan, remains, started, strays, taken_out, title};
+use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Want, any, applied, count, difference, left, plan, project_in, remains, started, strays, taken_out, title};
 use moult_setup::who::{above, dotted, lasting, under};
 use moult_core::show::decimal;
 use moult_store::Notes;
@@ -330,6 +330,21 @@ fn check(plan: &Plan, dir: &str) -> Result<(), Stop> {
     if good { Ok(()) } else { Err(Stop::Failed(String::from("it isn't set up fully; the same command without --check does that"))) }
 }
 
+/// The project that an earlier setup was told, which a later one without a word of it keeps.
+#[unconfined]
+fn kept_project(name: &str, homes: &Homes, call: &Call) -> Result<Option<String>, Stop> {
+    let Some(plan) = plan(name, homes, call).filter(|plan| plan.name == "hermes") else { return Ok(None); };
+    for want in plan.files.iter() {
+        let text = text_of(to_read(want.file.as_str()).as_str())?.unwrap_or(String::new());
+        if let Some(project) = project_in(text.as_str(), want) {
+            if moult_setup::remote::word(project.as_str()) && !project.starts_with('-') {
+                return Ok(Some(project));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// The programs that are here, and whether they know of Moult.
 #[unconfined]
 fn overview(homes: &Homes, call: &Call) -> Result<(), Stop> {
@@ -415,6 +430,12 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
         say("\n");
         complain("put this in the program's settings for MCP servers, and its own name in the place of \"agent\"");
         return Ok(());
+    }
+    if call.project.is_none() && !undo {
+        call.project = kept_project(name.as_str(), &homes, &call)?;
+        if let Some(project) = call.project.as_ref().filter(|_| !only_check) {
+            complain(format!("the project {} stays, as it is in the settings; --project NAME names another, and --undo first takes it out", project).as_str());
+        }
     }
     let Some(plan) = plan(name.as_str(), &homes, &call) else {
         return Err(usage("setup doesn't know that program; `moult setup` lists those it knows, and `moult setup any` is for all others"));

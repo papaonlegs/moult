@@ -44,6 +44,11 @@ These are statements about values inside the program. That a request which is
 allowed is also carried out, that an open record gives way only to a note of its
 own scope, and that the printed text says what these values say is tested.
 
+The proofs say that no session can end or replace what you said. They say nothing of
+the words in which a session hears of another's doubt: that those never tell it to
+leave your rule is tested, for the hooks, `moult_context`, `moult_get` and
+`moult_search`.
+
 **Tested, not proved:** that no id is given twice, on which "whose id was asked
 for" rests; that the files hold what these functions decided; that a
 crash loses nothing that was acknowledged; several writers; purging; backups;

@@ -46,8 +46,8 @@ What Moult doesn't do, and what is known to be wrong with it.
   took about a tenth of a second at 1,000 notes and about half a second at 5,000
   (3.6 MB of text). In a local session a search took 2 milliseconds at most. Four
   searches at once took 1.5 seconds and 102 MB at 5,000 notes.
-- Hermes doesn't say in which project a session works. Moult gives it your rules of
-  every project, each with the project's name, and the agent has to tell which are
+- Hermes doesn't say in which project a session works. Moult gives it your rules and
+  refusals of every project, each with the project's name, and the agent has to tell which are
   meant. What you allow in one project only isn't shown there, and notes kept for one
   project may not be found. `moult setup hermes --project NAME` ends all that for a
   Hermes with one project. [More](harnesses.md#what-each-one-can-do)

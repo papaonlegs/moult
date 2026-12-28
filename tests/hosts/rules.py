@@ -160,11 +160,13 @@ def hermes_has_no_folder(moult, root):
     typed(moult, "rule", "--scope", "project:mill", OWN)
     typed(moult, "allow", "--scope", "project:mill", "In the mill, the sacks may be sold.")
     typed(moult, "allow", "The yard may be swept.")
+    typed(moult, "deny", "--scope", "project:mill", "Selling the flour.")
 
     def is_right(out):
         """Every rule with its project. What is allowed in one project isn't said, as it could seem to hold here."""
-        whole = all(words in out for words in (RULE, "Hermes itself", OWN, "yard may be swept"))
+        whole = all(words in out for words in (RULE, "Hermes itself", OWN, "yard may be swept", "Selling the flour"))
         assert whole and "#3 is only for the project mill." in out and "#2 is only for the project hermes-agent." in out, out
+        assert "#6 is only for the project mill." in out and "[denied]" in out, out
         assert "sacks" not in out and "#4" not in out, out
     install = root / "hermes-agent"
     (install / ".git").mkdir(parents=True)
@@ -183,7 +185,7 @@ def hermes_has_no_folder(moult, root):
     typed(moult, "rule", "--scope", "project:mill", "The upper gate stays shut.")
     for talk in ("one", "two"):
         out = prompt(talk, False)
-        assert "upper gate" in out and "#6 is only for the project mill." in out, f"{talk} doesn't hear of the new rule: {out}"
+        assert "upper gate" in out and "#7 is only for the project mill." in out, f"{talk} doesn't hear of the new rule: {out}"
         assert not prompt(talk, False), "it is told once"
     out = prompt("three", True, MOULT_PROJECT="mill")
     assert OWN in out and "Hermes itself" not in out and "Call moult_context with your task before" not in out, out
@@ -212,6 +214,10 @@ def hermes_has_no_folder(moult, root):
     settings = (home / ".hermes" / "config.yaml").read_text()
     assert settings.count("--project") == 2 and "other" not in settings, settings
     subprocess.run([moult, "setup", "hermes", "--check", "--project", "mill"], env=env, check=True, capture_output=True)
+    # Setting it up again keeps the project and says so.
+    again = subprocess.run([moult, "setup", "hermes", "--yes"], env=env, check=True, capture_output=True, text=True)
+    assert "the project mill stays" in again.stderr and (home / ".hermes" / "config.yaml").read_text() == settings, again
+    subprocess.run([moult, "setup", "hermes", "--check"], env=env, check=True, capture_output=True)
     line = shlex.split(json.loads(re.search(r'- command: (".*")', settings).group(1)))
     data = dict(hook_event_name="pre_llm_call", session_id="four", cwd=str(install), extra=dict(is_first_turn=True))
     out = json.loads(subprocess.run(line, cwd=install, input=json.dumps(data), text=True, capture_output=True, check=True).stdout)["context"]
@@ -229,6 +235,50 @@ def hermes_has_no_folder(moult, root):
     note = ("moult_remember", dict(kind="fact", text="The wheel has 12 blades.", scope="project"))
     out, stored = tools(mill, ("moult_context", dict(task="oil the gear")), note)
     assert "sacks" in out and "Hermes itself" in out and "isn't told which project" not in out and stored.startswith("Remembered"), (out, stored)
+
+    # Without the list of projects the rules come all the same, with a warning, and the tools answer.
+    registry = Path(os.environ["MOULT_DIR"]) / "projects"
+    whole = registry.read_bytes()
+    registry.write_bytes(b"moult projects 1\nnonsense\n")
+    out = prompt("unread", True)
+    assert RULE in out and OWN in out and "LIST OF PROJECTS CAN'T BE READ" in out, out
+    out = tools(root, ("moult_context", dict(task="oil the gear")))[0]
+    assert RULE in out and OWN in out and "list of projects can't be read" in out, out
+    registry.write_bytes(whole)
+
+    # Two projects of one name with a past that they share.
+    os.environ["MOULT_DIR"] = str(root / "shared-past")
+    subprocess.run([moult, "init"], check=True, capture_output=True)
+    typed(moult, "rule", "--scope", "project:mill", "The old gate stays shut.")
+    typed(moult, "deny", "--scope", "project:mill", "Selling the old sacks.")
+    first, second = root / "work" / "mill", root / "far" / "mill"
+    (second / ".git").mkdir(parents=True)
+    for folder in (first, second):
+        assert "old gate" in hook(moult, "start", folder, folder.parent.name, source="startup")[0], folder
+
+    def both(out, *ids):
+        for n in ids:
+            assert re.search(rf"#{n} is only for the projects mill(-2)? and mill(-2)?\.", out), (n, out)
+
+    out = prompt("past", True)
+    assert "old gate" in out and "old sacks" in out, out
+    both(out, 1, 2)
+    both(tools(root, ("moult_context", dict(task="gate")))[0], 1, 2)
+    typed(moult, "rule", "--scope", "project:mill", "--replaces", "1", "The new gate stays open.")
+    typed(moult, "deny", "--scope", "project:mill", "--replaces", "2", "Selling the new sacks.")
+    ways = [prompt("past", False), prompt("later", True), tools(root, ("moult_context", dict(task="gate")))[0]]
+    for out in ways:
+        assert all(words in out for words in ("old gate", "old sacks", "new gate", "new sacks")), out
+        assert all(f"#{n} is only for the project {name}." in out for n, name in ((1, "mill-2"), (2, "mill-2"), (3, "mill"), (4, "mill"))), out
+        assert "Don't go by" not in out and "ended these" not in out, out
+    assert not prompt("past", False), "it is told once"
+    # The second mill itself hears nothing either: for it the old ones still hold.
+    out, _ = hook(moult, "prompt", second, "far")
+    assert "Don't go by" not in out and "ended these" not in out, out
+    # Replaced already, it can't be retired any more; a purge ends it in both.
+    typed(moult, "purge", "1")
+    assert "#1 purged" in prompt("past", False)
+    assert "old gate" not in prompt("last", True)
 
     # With many projects: inside the hook's size, and every rule that has no room is named.
     os.environ["MOULT_DIR"] = str(root / "many")

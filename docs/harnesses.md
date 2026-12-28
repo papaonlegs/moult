@@ -40,7 +40,8 @@ selection. `moult project rename OLD NEW` changes the displayed name.
 `moult project join FROM INTO` brings the two projects together. The terminal
 asks for a code for each change. A rule from before two projects were told apart
 holds in both. Replaced in the one that has the name, it stays as it was in the
-other; withdrawn, it ends in both. A choice holds for conversations that begin after
+other; withdrawn, it ends in both. Once it was replaced in the one, only `moult purge`
+ends it in the other too. A choice holds for conversations that begin after
 it: one that is open, or that you resume, keeps the project it has.
 
 When Claude Code supplies a shared conversation ID, the first running session
@@ -69,9 +70,10 @@ to the model:
 
 **Hermes doesn't say in which project a session works**, neither to a hook nor for
 certain to the tools. So Moult gives it your rules of every project and says which
-one each is for. Rules for everywhere come first; if there isn't room for all, it says
-how many are missing. What you allow in one project only isn't shown, and notes kept
-for one project may not be found.
+one each is for, or which ones if several projects share it. What you forbid in one
+project comes in the same way. Rules for everywhere come first; if there isn't room for
+all, it says how many are missing. What you allow in one project only isn't shown, and
+notes kept for one project may not be found.
 
 If a Hermes is for one project, say so and none of that is needed:
 
@@ -79,7 +81,8 @@ If a Hermes is for one project, say so and none of that is needed:
 moult setup hermes --project mill
 ```
 
-It holds for all sessions of that Hermes. For another project take another profile of
+It holds for all sessions of that Hermes, also if you run `moult setup hermes` again
+without it; `--undo` takes it out. For another project take another profile of
 Hermes: `HERMES_HOME=~/.hermes/profiles/barn moult setup hermes --project barn`.
 `moult project use NAME` isn't enough there, because it goes by the folder.
 

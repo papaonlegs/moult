@@ -320,9 +320,16 @@ fn push_marks(out: &mut String, line: &Line) {
         out.push_str(" [denied]");
     }
     if !line.disputed_by.is_empty() {
-        out.push_str(" [disputed by");
-        push_ids(out, " #", line.disputed_by.as_slice());
-        out.push_str("]");
+        // What the user said holds until the user changes it, whatever a session writes about it.
+        if head.trust.is_user() {
+            out.push_str(if line.expired { " [questioned by" } else { " [holds; questioned by" });
+            push_ids(out, " #", line.disputed_by.as_slice());
+            out.push_str(", which is for the user to decide]");
+        } else {
+            out.push_str(" [disputed by");
+            push_ids(out, " #", line.disputed_by.as_slice());
+            out.push_str("]");
+        }
     }
 }
 
