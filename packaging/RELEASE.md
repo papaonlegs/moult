@@ -57,8 +57,8 @@ installer and the formula link.
    checks pass.
 
    Then make the release the latest one: `gh release edit "v$V" --prerelease=false
-   --latest`. Test the public install command and `brew` on each target, and run the
-   workflow Released Moult by hand.
+   --latest`. Test the public install command and `brew` on each target. The switch
+   should start the workflow Released Moult; if it doesn't, run it by hand.
 
 5. **MCP Registry, as `papaonlegs`.** Once the bundle URL is public, run
    `mcp-publisher login github` and `mcp-publisher publish "$out/server.json"`.
