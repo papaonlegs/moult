@@ -1,7 +1,7 @@
 //! The pure core: records and their bytes, limits, names, finding, display.
 
 use moult_core::{
-    Among, Body, Draft, Finder, Head, KINDS, Kind, Names, Note, Origin, Place, Refusal, Trust, age, channel_of, check, decode_body,
+    Among, Body, Draft, Finder, Head, KINDS, Kind, Names, Note, Origin, Place, Refusal, Stays, Trust, age, channel_of, check, decode_body,
     decode_head, encode_body, encode_head, full, Line, gist_of, head_of, line, without,
 };
 
@@ -124,6 +124,17 @@ pub fn records(t: &mut Tally) {
     let mut newer = bytes.clone();
     newer.extend_from_slice(&[200, 0, 0, 0, 2, 7, 7]);
     t.check(decode_body(newer.as_slice()) == Some(body), "a part that this version doesn't know is skipped");
+    let mut settings = Body::new("Keep harbor logs indefinitely.");
+    let plain = settings.clone();
+    settings.forgetting = Some(Stays { logs: u64::MAX, statuses: 2, lore: 3, closed: 4 });
+    let mut settings_bytes = encode_body(&settings);
+    t.check(decode_body(settings_bytes.as_slice()) == Some(settings), "the settings part round trips with distinct numbers");
+    let tag = settings_bytes.len().saturating_sub(37);
+    t.check(settings_bytes.get(tag).copied() == Some(13), "the settings use the next body tag with four eight-byte numbers");
+    if let Some(byte) = settings_bytes.get_mut(tag) {
+        *byte = 200;
+    }
+    t.check(decode_body(settings_bytes.as_slice()) == Some(plain), "an older body reader that skips the settings tag still reads the rest");
     let mut cut = true;
     for at in 0..short.len() {
         match short.get(..at) {

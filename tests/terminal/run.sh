@@ -282,6 +282,22 @@ check "a named log still goes early with never" has 3 "[archived]"
 at_terminal right "$moult" forgetting --usual
 check "reset restores the defaults" periods_unchanged
 check "reset replaces the prior note" has 1 "[replaced by #5]"
+at_terminal right "$moult" forgetting --logs 3650
+check "3650 days is accepted" says "logs: 3650 days" "$moult" forgetting
+"$moult" export "$dir/forgetting-export" >/dev/null
+at_terminal right "$moult" forgetting --usual
+at_terminal right "$moult" restore "$dir/forgetting-export"
+check "restore preserves the settings" says "logs: 3650 days" "$moult" forgetting
 check "only one settings note is current" bash -c "test \"\$('$moult' list --kind rule | grep -c '^#')\" = 1"
 
+export MOULT_DIR=$dir/periods-race
+"$moult" init >/dev/null
+settings_race() {
+    MEANWHILE="'$moult' remember --kind fact --key moult/forgetting 'The shed is open.' >/dev/null" \
+        at_terminal right "$moult" forgetting --logs never
+}
+refuses_settings_race() {
+    ! settings_race && periods_unchanged && has 1 "The shed is open." && none 2
+}
+check "a new key holder while the user is asked prevents the update" refuses_settings_race
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi

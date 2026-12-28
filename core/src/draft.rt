@@ -65,6 +65,14 @@ pub struct Note {
     pub checked: u64,
 }
 
+impl Note {
+    /// Whether this is a settings rule. The rule cache keeps the key number
+    /// even when it omits the key's spelling.
+    pub fn is_forgetting(&self) -> bool {
+        self.head.kind == Kind::Rule && self.head.key != 0 && self.body.as_ref().is_some_and(|body| body.forgetting.is_some())
+    }
+}
+
 fn takes_key(kind: Kind) -> bool {
     kind == Kind::Status || kind == Kind::Fact || kind == Kind::Pointer || kind == Kind::Decision
 }

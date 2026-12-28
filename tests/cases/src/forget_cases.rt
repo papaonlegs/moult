@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use moult_core::{Kind, Origin, Place, Trust, Why};
+use moult_core::{Body, Draft, FORGETTING_KEY, Kind, NEVER, Origin, Place, Stays, Trust, USER, Why};
 use moult_store::{Act, Ask, Error, Notes};
 
 use crate::{TIME, Tally, fresh, note};
@@ -145,6 +145,100 @@ fn going(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(error(notes.archive(Trust::Agent, "amber-otter", 4, later)) == Some(Error::Denied(Why::StillNeeded(4))), "a rule isn't put away by a session");
     notes.archive(Trust::User, "user", 4, later)?;
     t.check(found(&mut notes, "olive", true)? == vec![4], "but by the user");
+    Ok(())
+}
+
+fn settings(stays: Stays, trust: Trust, kind: Kind, origin: Origin, scope: &str) -> Draft {
+    let mut body = Body::new("Forgetting periods for the test store.");
+    body.forgetting = Some(stays);
+    let author = if trust == Trust::User { USER } else { "amber-otter" };
+    let mut draft = Draft::new(kind, author, TIME, body);
+    draft.channel = trust;
+    draft.origin = origin;
+    draft.key = String::from(FORGETTING_KEY);
+    draft.scope = String::from(scope);
+    draft
+}
+
+#[unconfined]
+fn periods(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "periods");
+    let mut notes = filled(dir.as_str())?;
+    notes.remember(note(Kind::Fact, "The hinges are iron."), TIME)?;
+    let mut brass = note(Kind::Fact, "The hinges are brass.");
+    brass.body.replaces = vec![5];
+    notes.remember(brass, TIME)?;
+    notes.remember(note(Kind::Question, "Is the harbor open?"), TIME)?;
+    notes.change(Act::Close, Trust::Agent, "amber-otter", 7, TIME)?;
+    let stays = Stays { logs: NEVER, statuses: 3 * DAY, lore: DAY, closed: 4 * DAY };
+    let id = notes.remember(settings(stays, Trust::User, Kind::Rule, Origin::Written, "shared"), TIME)?.id;
+    t.check(notes.stays()? == stays, "a current shared rule written by the user supplies the periods");
+    t.check(notes.may_go("", TIME + DAY - 1)?.is_empty() && notes.may_go("", TIME + DAY)? == vec![5], "the configured lore period controls the plan to the second");
+    t.check(notes.may_go("", TIME + 3 * DAY)? == vec![2, 5], "the configured status period controls the plan independently");
+    t.check(notes.may_go("", TIME + 4 * DAY)? == vec![2, 5, 7], "the configured closed period controls the plan independently");
+    t.check(error(notes.archive(Trust::Agent, "amber-otter", 1, TIME + 8 * DAY)) == Some(Error::Denied(Why::StillNeeded(1))), "manual archive obeys never");
+    t.check(notes.archive(Trust::Agent, "amber-otter", 5, TIME + 8 * DAY).is_ok(), "manual archive obeys a shorter lore period");
+    t.check(notes.forget("", TIME + 8 * DAY)? == vec![2, 7], "apply uses the configured periods too");
+    t.check(Notes::open(dir.as_str())?.stays()? == stays, "reopening reads the same binary settings");
+    t.check(!moult_store::read_rules(dir.as_str())?.notes.iter().any(|note| note.head.id == id), "the settings note is absent from the rules total");
+
+    let Some(note) = notes.get(id)? else {
+        return Err(Error::NoSuchNote(id));
+    };
+    t.check(moult_core::brief::class_of(&note, "amber-otter", &vec![String::from("shared")], 0).is_none(),
+        "the settings note is absent from the briefing rules total");
+    let export = path(dir.as_str(), "/export");
+    notes.write_export(export.as_str())?;
+    let restored = path(dir.as_str(), "/restored");
+    let back = Notes::read_export(export.as_str(), restored.as_str())?;
+    t.check(back.stays()? == stays && back.get(id)? == notes.get(id)?, "restoring a user's settings preserves all four numbers");
+    notes.archive(Trust::User, USER, id, TIME + 8 * DAY)?;
+    t.check(notes.stays()? == Stays::usual(), "an archived settings note has no effect");
+    notes.change(Act::Restore, Trust::User, USER, id, TIME + 8 * DAY)?;
+    t.check(notes.stays()? == stays, "restoring the user's current settings note brings the periods back");
+    Ok(())
+}
+
+#[unconfined]
+fn untrusted_periods(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let stays = Stays { logs: NEVER, statuses: NEVER, lore: NEVER, closed: NEVER };
+    for (name, trust, kind, origin, scope) in [
+        ("agent", Trust::Agent, Kind::Rule, Origin::Written, "shared"),
+        ("reported", Trust::Reported, Kind::Rule, Origin::Written, "shared"),
+        ("outside", Trust::Outside, Kind::Fact, Origin::Written, "shared"),
+        ("file", Trust::User, Kind::Rule, Origin::Imported { signed: true }, "shared"),
+        ("project", Trust::User, Kind::Rule, Origin::Written, "project:harbor"),
+        ("fact", Trust::User, Kind::Fact, Origin::Written, "shared"),
+    ] {
+        let dir = fresh(base, name);
+        let mut notes = filled(dir.as_str())?;
+        let id = notes.remember(settings(stays, trust, kind, origin, scope), TIME)?.id;
+        let label = format!("remember: {} settings have no effect", name);
+        t.check(notes.stays()? == Stays::usual() && notes.may_go("", TIME + 8 * DAY)? == vec![1, 2], label.as_str());
+
+        let export = path(dir.as_str(), "/export");
+        notes.write_export(export.as_str())?;
+        let restored = path(dir.as_str(), "/restored");
+        let back = Notes::read_export(export.as_str(), restored.as_str())?;
+        let label = format!("restore: {} settings have no effect", name);
+        t.check(back.stays()? == Stays::usual() && back.get(id)?.and_then(|n| n.body).and_then(|b| b.forgetting) == Some(stays), label.as_str());
+        if trust == Trust::Reported {
+            let asked = notes.to_confirm(id, TIME)?;
+            let confirmed = notes.confirm(&asked, TIME)?.id;
+            t.check(notes.get(confirmed)?.and_then(|n| n.body).and_then(|b| b.forgetting).is_none()
+                && notes.stays()? == Stays::usual(), "ordinary confirmation cannot give a session's settings effect");
+        }
+
+        if name == "agent" {
+            let page = path(export.as_str(), "/notes-000001.md");
+            let text = fs::read_to_string(page.as_str()).map_err(|why| Error::Io(why.kind()))?;
+            let import = path(dir.as_str(), "/import");
+            let mut into = filled(import.as_str())?;
+            into.bring("settings.md", text.as_str(), "amber-otter", TIME, TIME)?;
+            t.check(into.heads().len() > 4 && into.stays()? == Stays::usual()
+                && into.may_go("", TIME + 8 * DAY)? == vec![1, 2], "import treats a page with a settings part as ordinary file text");
+        }
+    }
     Ok(())
 }
 
@@ -297,6 +391,11 @@ fn told(t: &mut Tally, result: Result<(), Error>) {
 pub fn all(t: &mut Tally, base: &str) {
     println!("\nforgetting");
     let done = going(t, base);
+    told(t, done);
+    println!("\nforgetting periods");
+    let done = periods(t, base);
+    told(t, done);
+    let done = untrusted_periods(t, base);
     told(t, done);
     println!("\ntrue delete");
     let done = deleting(t, base);

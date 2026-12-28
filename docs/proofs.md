@@ -17,7 +17,11 @@ are in [`core/specs/Lib.antt`](../core/specs/Lib.antt).
 - A replaced record is never among the current ones, and archiving, restoring or
   purging never makes one current again.
 - What may be forgotten never includes a protected record, and forgetting leaves
-  the lists of obligations and of current knowledge as they were. By this rule a
+  the lists of obligations and of current knowledge as they were. The planner,
+  plan execution and individual archive check are proved for any `Stays` values.
+  A plan changes only the location of an eligible record whose id it names.
+  The CLI accepts 1 to 3650 days or `never`, and Moult 0.3.1 uses its fixed
+  periods when reading the same store. By the core rule a
   summary may cover every earlier log of its author in its scope; that it has to
   name the log is asked besides, and tested.
 - What an import makes is a session's unsigned log, whatever the file says.

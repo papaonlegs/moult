@@ -45,12 +45,8 @@ use rattle_words::{likeness, trigrams};
 /// The rules cache carries the key number and the settings part, even when it
 /// omits the key's spelling. A keyed rule with that part is a settings note.
 fn without_settings(mut rules: Rules) -> Rules {
-    rules.notes.retain(|note| !is_settings(note));
+    rules.notes.retain(|note| !note.is_forgetting());
     rules
-}
-
-fn is_settings(note: &Note) -> bool {
-    note.head.kind == Kind::Rule && note.head.key != 0 && note.body.as_ref().is_some_and(|body| body.forgetting.is_some())
 }
 
 #[unconfined]
@@ -1502,7 +1498,7 @@ impl Notes {
         let mut draft = Draft::new(head.kind, USER, now, body);
         draft.channel = Trust::User;
         draft.scope = note.scope.clone();
-        if !is_settings(&note) {
+        if !note.is_forgetting() {
             draft.key = note.key.clone();
         }
         draft.to = note.to.clone();

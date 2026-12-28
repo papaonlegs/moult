@@ -1,5 +1,6 @@
 //! What may be forgotten, and when. All times are seconds, and `now` is given.
 
+use crate::decide::has;
 use crate::head::{Head, Origin, Place, closes, is_current, is_here, is_restriction};
 use crate::record::Kind;
 
@@ -222,24 +223,15 @@ pub(crate) fn at_place(head: &Head, place: Place) -> Head
     next
 }
 
-fn among(ids: &[u64], id: u64) -> bool {
-    for &other in ids {
-        if other == id {
-            return true;
-        }
-    }
-    false
-}
-
 /// What a head becomes when a plan is carried out: it goes to the archive if
 /// the plan names it and it may leave, and stays as it is otherwise.
 fn after_plan(stays: Stays, head: &Head, heads: &[Head], ids: &[u64], now: u64) -> Head
-    ensures { specs.Left stays heads.now now head.now result }
+    ensures { specs.Left stays heads.now ids.now now head.now result }
 {
     if !may_leave(stays, head, heads, now) {
         return *head;
     }
-    if !among(ids, head.id) {
+    if !has(ids, head.id) {
         return *head;
     }
     at_place(head, Place::Archived)
@@ -252,6 +244,7 @@ fn after_plan(stays: Stays, head: &Head, heads: &[Head], ids: &[u64], now: u64) 
 pub fn forget(stays: Stays, heads: &[Head], ids: &[u64], now: u64) -> Vec<Head>
     ensures held { specs.obligations result ≡ specs.obligations heads.now }
     ensures known { specs.knowledge result ≡ specs.knowledge heads.now }
+    ensures only { specs.Matched (specs.Left stays heads.now ids.now now) heads.now result }
     ensures spared { specs.Matched specs.Spared heads.now result }
 {
     let mut out: Vec<Head> = Vec::new();

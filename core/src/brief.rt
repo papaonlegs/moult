@@ -152,7 +152,7 @@ pub(crate) fn in_reach(note: &Note, scopes: &[String]) -> bool {
 /// - or anything but a log that another session recorded after `since`.
 pub fn class_of(note: &Note, me: &str, scopes: &[String], since: u64) -> Option<Class> {
     let head = &note.head;
-    if !is_current(head) {
+    if note.is_forgetting() || !is_current(head) {
         return None;
     }
     if !in_reach(note, scopes) {

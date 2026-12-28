@@ -94,6 +94,25 @@ text, `moult purge ID --text -` a piece of it, read from the input, so that it i
 in your shell's history. Backups, exports and the programs' own records of a
 conversation are yours to clean.
 
+Run `moult forgetting` to see the periods, or `moult forget` to see them with
+the notes that may go. The defaults are 7 days for logs, 2 days after a status is
+replaced, 30 days after a decision, fact or pointer is replaced, and 14 days
+after a promise or question is closed. At a terminal, try
+
+```sh
+moult forgetting --logs 14 --statuses 2 --lore 60 --closed 14
+```
+
+Each value can be 1 to 3650 days or `never`. Omitted options keep their current
+values. A summary that names a log still lets it go early, even with
+`--logs never`. `moult forgetting --usual` resets all four periods. Both changes
+ask you to type a confirmation code at the terminal.
+
+The settings are a shared rule of yours under `moult/forgetting`, visible via
+`moult list` and `moult get`. Hooks skip it when showing or counting rules.
+Moult 0.3.1 skips the settings part when opening the store and uses its own
+fixed periods again.
+
 **A permission for one action** ends when the action is done: `moult used ID`, or
 `moult_update` with `used`. Only the session that wrote it down can do that, and
 never with one that you typed yourself or confirmed, nor with a refusal. It is then

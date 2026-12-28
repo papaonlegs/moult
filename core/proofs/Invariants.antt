@@ -9,7 +9,7 @@ from Rattle.moult_core.crate.given {𝓁} use
     head-obligations-given, decide-has-given, moves-sign-given
 from Prim.Native.Nat use ℕ
 from Rattle.moult_core.specs use
-    Allowed, Each, Lasting, Matched, Spared, covered, current, find, fits, knowledge, leaves, misses, obligations,
+    Allowed, Each, Lasting, Left, Matched, covered, current, find, fits, knowledge, leaves, misses, obligations,
     of_class, pick, plan, copies, runs, tick, In, LineOf, Paired, UsersOwn, words_of, KeyHolder, Signable, Those, holds, made
 from Rattle.moult_core.types use draft-Note as Note, head-Head as Head
 from std.Logic use ◌⊎◌
@@ -82,13 +82,13 @@ forget-plan = record {
 }
 
 -- Each view of the heads that are done, and then of those that are left, is that view of them all.
--- And no protected head has changed.
+-- Each changed head was named and may leave, and only its place has changed.
 abbrev pub forget-forget : forget-forget-given
 forget-forget = record {
   loop-head = λ now.
       (obligations now.out ++ obligations now.head-iterator ≡ obligations now.args.heads.now)
       × (knowledge now.out ++ knowledge now.head-iterator ≡ knowledge now.args.heads.now)
-      × Matched Spared now.args.heads.now (now.out ++ now.head-iterator);
+      × Matched (Left now.args.stays now.args.heads.now now.args.ids.now now.args.now) now.args.heads.now (now.out ++ now.head-iterator);
 }
 
 -- The heads that are done and those that are left are still the same records as at the start.

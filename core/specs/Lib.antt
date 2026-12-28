@@ -322,10 +322,11 @@ plan stays heads now = pick (leaves stays heads now) (λ (head : Head). head.id)
 abbrev pub at_place : Place → Head → Head
 at_place place head = record head { place = place }
 
--- What a plan does to a head: it stays as it was, or it might leave and is now in the archive.
-abbrev pub Left : Stays → List Head → (now : ℕ) → (before after : Head) → Type 0
-Left stays heads now before after =
-    (after ≡ before) ⊎ ((leaves stays heads now before ≡ true) × (after ≡ at_place Archived before))
+-- A plan changes only a named, eligible head, and changes only its place.
+abbrev pub Left : Stays → List Head → List ℕ → (now : ℕ) → (before after : Head) → Type 0
+Left stays heads ids now before after =
+    (after ≡ before)
+    ⊎ ((leaves stays heads now before ≡ true) × In before.id ids × (after ≡ at_place Archived before))
 
 -- ---- What is done to a stored record
 
