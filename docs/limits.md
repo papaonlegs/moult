@@ -42,6 +42,11 @@ What Moult doesn't do, and what is known to be wrong with it.
 - `moult serve` has no encryption of its own. It doesn't run on a Mac yet, nor do
   the hooks over HTTP there; both say so. It reads the store anew for each
   request, so a large store makes each call slower than in a session of its own.
+- Over HTTP nothing proves to an agent that the server is yours: whoever answers
+  at its address gets the credential and can tell the agent anything, though not
+  allow or change a command.
+- `moult project use` holds for conversations that begin after it. One that is open
+  or that you resume keeps its project.
 - Search is by words. It doesn't know that "car" and "vehicle" are alike. Whoever
   stores a note can give other words to find it by (`--also`, the tool's `also`); a
   search can't, so try it again with another word.
