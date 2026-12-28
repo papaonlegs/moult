@@ -264,6 +264,13 @@ fn seat(folder: &str, mut asks: Asks, server: bool, now: u64) -> Result<Lease, E
 /// So long what is kept of a session stays without use.
 const KEPT: u64 = 60 * 24 * 60 * 60;
 
+/// The same for a store that only remote agents use: no session of its own
+/// begins there.
+#[unconfined]
+pub fn tidy(dir: &str, now: u64) {
+    clear_away(joined(dir, "seen").as_str(), now);
+}
+
 /// Takes away what sessions of long ago left behind. If a file of one that
 /// still runs goes, its next hook or call writes it again, and a name that a
 /// server holds is never touched.
