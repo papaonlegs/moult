@@ -20,6 +20,32 @@ project, like `claude-mill`: the project is the nearest folder above it with a
 `.git`. `MOULT_SESSION` and `MOULT_PROJECT` in the program's environment say
 otherwise, if you want two sessions in one project told apart.
 
+## On another machine
+
+`moult setup PROGRAM --remote HOST` prints the SSH MCP entry and the hooks that
+the program supports. Copy those settings to the agent's machine. A hook reports
+when Moult cannot be reached. OpenCode uses the MCP tools for context. [SSH setup](remote.md)
+
+## Project and session names
+
+Two repositories with the same folder name get separate project names. A linked
+Git worktree uses its repository's project. Earlier notes and rules are still
+readable from the second project, with their IDs marked.
+
+Run `moult project` to list names. Use `moult project use mill` to choose the
+project from a terminal, or `moult project use --auto` to resume automatic
+selection. `moult project rename OLD NEW` changes the displayed name.
+`moult project join FROM INTO` brings the two projects together. The terminal
+asks for a code for each change.
+
+When Claude Code supplies a shared conversation ID, the first running session
+uses a name like `claude-mill`, and the next gets a number. A resumed conversation
+can reclaim a free name. `MOULT_SESSION` supplies a name explicitly.
+When the hook and server have no verified shared identity, the program and
+project share one name. `moult status` describes that fallback. Commands from a
+verified Claude shell use the project's existing scope. Use
+`moult remember --scope project` to write a project note there.
+
 ## What each one can do
 
 Every program gets the six tools. The rest depends on what its hooks can pass on

@@ -29,13 +29,16 @@ What Moult doesn't do, and what is known to be wrong with it.
   keeps the line where it first stood as its source. `moult doctor --into` finds
   nothing if the very first write of a store is the damaged one, and of a damaged
   month of the archive it saves only what stands before the damage.
-- A program that was set up with `moult setup` gives a session the name of the
-  program and the project, like `claude-mill`. Two sessions of one program in one
-  project then count as one author, and share one status. So do two projects whose
-  folders have the same name, such as `app`, and their notes for the project are
-  mixed. Give one of them a name of its own, with `MOULT_SESSION` for a session and
-  `MOULT_PROJECT` for a project.
-- One machine, one Unix account, a local disk with working file locks.
+- A hook and server without a verified shared identity use one name for the
+  program and project. These sessions share an author and status.
+- An identified session can continue an earlier run's work under the same name.
+  Withdrawal, purge, import sign-off and use of a permission belong to the run
+  that wrote the note.
+- A program running as your Unix user can set `MOULT_PROJECT`. Use a confirmed
+  folder choice to keep a project selection for that folder.
+- The store belongs to one Unix account on a local disk with working file
+  locks. Remote credentials can read the whole store. Whoever has an agent's
+  host has its SSH key. [SSH setup](remote.md)
 - Search is by words. It doesn't know that "car" and "vehicle" are alike. Whoever
   stores a note can give other words to find it by (`--also`, the tool's `also`); a
   search can't, so try it again with another word.
