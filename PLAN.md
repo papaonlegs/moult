@@ -75,3 +75,10 @@ A `recorded` in the future never counts as old. No subtraction that can wrap.
 | 5 | Applying a plan leaves both views as they were, as lists. |
 
 Each row: the contract, then one planted bug that makes the build fail.
+
+## Later releases
+
+- **The Mac program is built with Open Rattle.** Until then it is built with
+  xymoxy's port, as before. It moves when three things are true: Open Rattle's
+  Mac port is merged, it has the network calls that `moult serve` needs, and all
+  of Moult's tests pass with it on a Mac.
