@@ -135,6 +135,7 @@ before still have it.
     Command { name: "", takes: "", about: "Look after it", options: "", more: "" },
     Command { name: "doctor", takes: "", about: "is the store whole, and what to do if not", options: "--into", more: "  --into FOLDER   save what can be read of a damaged store there
 " },
+    Command { name: "feedback", takes: "[feature|bug] TEXT...", about: "draft a GitHub issue from your feedback", options: "--anyway", more: "  --anyway   include text that looks like a key or password\n  --         take the following arguments literally\n  Send security reports privately at https://github.com/papaonlegs/moult/security/advisories/new\n" },
     Command { name: "check", takes: "", about: "read everything, and say what is there", options: "", more: "" },
     Command { name: "selftest", takes: "", about: "check this program in a temporary folder", options: "", more: "" },
     Command { name: "completions", takes: "bash|zsh|fish", about: "what your shell needs to complete commands", options: "", more: "  bash    moult completions bash > ~/.local/share/bash-completion/completions/moult
@@ -220,8 +221,10 @@ pub fn one(command: &Command) -> String {
     if is_note(command) {
         out.push_str(ABOUT_NOTE);
     }
-    out.push_str("\n");
-    out.push_str(WHERE);
+    if command.name != "feedback" {
+        out.push_str("\n");
+        out.push_str(WHERE);
+    }
     out
 }
 
@@ -276,7 +279,7 @@ fn far(one: &str, two: &str) -> usize {
 
 /// The words after a command, for a shell.
 fn options_of(command: &Command) -> String {
-    let mut out = String::from("--dir --help");
+    let mut out = String::from(if command.name == "feedback" { "--help" } else { "--dir --help" });
     for word in command.options.split(' ') {
         if word.starts_with("--") {
             out.push_str(" ");
@@ -291,6 +294,7 @@ fn options_of(command: &Command) -> String {
         "setup" => out.push_str(" claude codex copilot gemini antigravity cursor hermes opencode any"),
         "hook" => out.push_str(" start compact prompt tool"),
         "completions" => out.push_str(" bash zsh fish"),
+        "feedback" => out.push_str(" feature bug"),
         _ => {}
     }
     out

@@ -64,6 +64,11 @@ moult status                            # what you said last, and which sessions
 also give them your rules at the start, by a hook; with OpenCode and some others
 the agent has to ask ([which](docs/harnesses.md#what-each-one-can-do)).
 
+`moult feedback [feature|bug] TEXT...` prints a GitHub issue draft containing your
+text, Moult version and system, plus a link to send it yourself on GitHub.
+[Report security problems privately](https://github.com/papaonlegs/moult/security/advisories/new)
+instead of filing a public issue.
+
 ## What it doesn't do
 
 - It doesn't understand. Search goes by words: "car" doesn't find "vehicle".
