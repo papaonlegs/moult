@@ -1,7 +1,6 @@
 //! `moult serve`: the tools and the hooks over HTTP, for agents on other hosts.
 //! Off until somebody starts it, and only for those who show a credential.
 
-use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +11,7 @@ use moult_core::entry::{Place, enter, place};
 use moult_mcp::Exchange;
 use moult_setup::remote::{event, program, word};
 use moult_store::credentials::{self, Credential, Grant};
+use moult_store::host::real_folder;
 use moult_store::projects::Registry;
 use moult_store::{Notes, now};
 
@@ -222,8 +222,7 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
     }
     let store = folder(&args)?;
     Notes::open(store.as_str()).map_err(failed)?;
-    let store = fs::canonicalize(store.as_str()).map_err(|_| usage("the store path could not be read"))?;
-    let store = String::from(store.to_str().ok_or(usage("the store path has to be UTF-8"))?);
+    let store = real_folder(store.as_str()).map_err(|_| usage("the store path could not be read"))?;
     let count = credentials::valid_http(store.as_str()).map_err(Stop::Failed)?.len();
     if count == 0 {
         return Err(Stop::Failed(String::from("there is no credential yet, so nobody could log in. Make one for each agent: moult remote add NAME --http")));

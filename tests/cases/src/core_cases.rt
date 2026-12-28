@@ -358,3 +358,21 @@ pub fn display(t: &mut Tally) {
     one.head.place = Place::Purged;
     t.check(has(full(&one, 9).as_str(), "[purged]"), "a purged note says so");
 }
+
+/// Who may knock at `moult serve`, and who gets in.
+pub fn entry(t: &mut Tally) {
+    use moult_core::entry::{Place, enter, place};
+    let of = |text: &str| text.parse::<std::net::IpAddr>().ok().map(place);
+    for here in ["127.0.0.1", "127.9.9.9", "::1", "::ffff:127.0.0.1"] {
+        t.check(of(here) == Some(Place::Here), "a loopback address is this host's");
+    }
+    for near in ["100.64.0.0", "100.127.255.255", "::ffff:100.64.0.7", "fd7a:115c:a1e0::7"] {
+        t.check(of(near) == Some(Place::Tailnet), "an address of the tailnet is known as one");
+    }
+    for far in ["100.63.255.255", "100.128.0.0", "10.0.0.1", "192.168.1.1", "0.0.0.0", "::", "::2", "fd7a:115c:a1e1::7", "fd7b:115c:a1e0::7", "::ffff:192.0.2.1", "::127.0.0.1"] {
+        t.check(of(far) == Some(Place::Outside), "every other address is from outside");
+    }
+    t.check(enter(true, true, Some(5)) == Some(5), "a valid credential from near gets in as itself");
+    t.check(enter(false, true, Some(5)).is_none() && enter(true, false, Some(5)).is_none() && enter::<u64>(true, true, None).is_none(),
+            "nothing else gets in");
+}

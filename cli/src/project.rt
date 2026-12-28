@@ -4,7 +4,8 @@ use std::fs;
 use std::io::Read;
 use std::time::Duration;
 
-use moult_setup::who::{above, project_name, under};
+use moult_setup::who::{above, project_name, under, usual_store};
+use moult_store::host::{own_number, real_folder};
 use moult_store::projects::{Choice, Registry};
 
 use crate::args::Args;
@@ -29,7 +30,7 @@ fn absolute(from: &str, path: &str) -> String {
 
 #[unconfined]
 fn canonical(path: &str) -> Option<String> {
-    Some(String::from(fs::canonicalize(path).ok()?.to_str()?))
+    real_folder(path).ok()
 }
 
 #[unconfined]
@@ -158,9 +159,19 @@ fn place() -> Option<Place> {
     Some(Place { path: start, git: None })
 }
 
+/// A Mac keeps its number nowhere that can be read as a file, so Moult gives it
+/// one, outside the store: a copied store has to tell the machines apart.
+#[unconfined]
+fn own() -> Option<String> {
+    let store = usual_store(variable("XDG_DATA_HOME").as_deref(), variable("HOME").as_deref())?;
+    let dir = above(store.as_str())?;
+    fs::create_dir_all(dir).ok()?;
+    own_number(under(dir, "machine").as_str())
+}
+
 #[unconfined]
 fn local(path: &str) -> Option<String> {
-    let host = text("/etc/machine-id").or_else(|| text("/proc/sys/kernel/hostname"))?;
+    let host = text("/etc/machine-id").or_else(|| text("/proc/sys/kernel/hostname")).or_else(own)?;
     let host = host.trim();
     if host.is_empty() {
         return None;

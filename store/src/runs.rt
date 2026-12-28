@@ -305,6 +305,17 @@ pub(crate) fn need_owner(dir: &str, state: &State, channel: Trust, run: u64, id:
     if moult_core::run::owns_run(channel, run, written) { Ok(()) } else { Err(Error::EarlierRun(id)) }
 }
 
+/// A mark for a conversation that can't be given its run just now. Without one
+/// of its own it would share the mark of every other such conversation, and a
+/// new rule would be told to the first of them only.
+pub fn stray(conversation: &str) -> u64 {
+    if conversation.is_empty() {
+        return 0;
+    }
+    let of = tag(format!("stray\n{}", conversation).as_str());
+    u64::from_str_radix(of.as_str().get(..15).unwrap_or(""), 16).unwrap_or(0).max(1)
+}
+
 /// The file key for a run's hook marks. The author in the mark stays readable.
 pub fn mark_name(name: &str, run: u64) -> String {
     if run == 0 { String::from(name) } else { format!("{}\n{}", name, run) }

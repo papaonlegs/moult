@@ -10,6 +10,7 @@ SESSIONS = ["python3", "tests/hosts/sessions.py"]
 RETRY = ["python3", "tests/hosts/retry.py"]
 RULES = ["python3", "tests/hosts/rules.py"]
 REMOTE = ["python3", "tests/hosts/remote.py"]
+HTTP = ["python3", "tests/hosts/http.py"]
 BINARY = "bazel-bin/cli/moult"
 
 MUTATIONS = [
@@ -55,6 +56,24 @@ MUTATIONS = [
      "        projects::copy_list(self.dir.as_str(), dir)?;\n", "", RULES),
     ("a network with an address in it is taken", "store/src/credentials.rt",
      "&& is_network(bytes.as_slice(), length)", "", REMOTE),
+    ("sessions share one mark while the store is busy", "cli/src/main.rt",
+     "            session::stray(input.as_str())", "            0", RULES),
+    ("a web page's request is taken", "cli/src/serve.rt",
+     "let clean = refused_host_or_origin(head, self.hosts.as_slice()).is_none();", "let clean = true;", HTTP),
+    ("whatever is shown counts as a credential", "store/src/credentials.rt",
+     "if constant_time_eq(key.id.as_bytes(), wanted.as_bytes()) {", "if !key.id.is_empty() || constant_time_eq(key.id.as_bytes(), wanted.as_bytes()) {", HTTP),
+    ("the credential itself is kept", "store/src/credentials.rt",
+     'fingerprint: String::from("HTTP")', "fingerprint: shown.clone()", HTTP),
+    ("the client's project goes before the credential's", "cli/src/serve.rt",
+     "if ticket.who.project.is_empty() {", "if request.head.header(\"moult-project\").is_some() {", HTTP),
+    ("a hook takes half an answer for a whole one", "setup/src/http.rt",
+     "bytes.get(from..from.checked_add(length?)?)?", "bytes.get(from..)?", HTTP),
+    ("a hook reads a credential that others can read", "cli/src/far.rt",
+     "info.permissions().mode() & 0o077 != 0", "info.permissions().mode() & 0o007 == 0o007", HTTP),
+    ("the server starts without a credential", "cli/src/serve.rt",
+     "if count == 0 {", "if count > 1000 {", HTTP),
+    ("one address may take every connection", "cli/src/serve.rt",
+     "config.max_per_source = Some(8);", "config.max_per_source = None;", HTTP),
 ]
 
 

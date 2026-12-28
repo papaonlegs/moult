@@ -1098,7 +1098,7 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
         Ok(None) => 0,
         Err(_) => {
             unsure = true;
-            0
+            session::stray(input.as_str())
         }
     };
     if which == "start" && fresh_session(input.as_str()) {

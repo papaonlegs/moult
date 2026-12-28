@@ -60,7 +60,7 @@ moult now                               # where each piece of work stands
 moult status                            # what you said last, and which sessions were told
 moult project                           # which projects have names
 moult project use mill                  # choose the project for this folder at a terminal
-moult remote list                       # list SSH credentials
+moult remote list                       # which agents may come from other machines
 ```
 
 `moult help` lists the rest. Your agents have the same as six tools. Most programs
@@ -78,7 +78,7 @@ instead of filing a public issue.
 - It doesn't make a model obey. A session reads your rules; nothing forces it to
   keep them.
 - The store lives under one Unix account on one machine. Agents on other
-  machines can use it over SSH.
+  machines can use it over SSH or, inside a tailnet, over HTTP.
 - It isn't a place for secrets. It knows some shapes of passwords and leaves those
   out; others pass.
 - It doesn't replace your files, nor save time or tokens that we could show. Each
@@ -90,7 +90,7 @@ All of them, and the faults that we know of: [docs/limits.md](docs/limits.md).
 
 - [How it works](docs/notes.md): notes, what is true now, age, trust, forgetting
 - [Your program](docs/harnesses.md): what `moult setup` writes, and by hand
-- [Moult over SSH](docs/remote.md)
+- [Moult over SSH](docs/remote.md), and [over HTTP](docs/http.md)
 - [What is proved, tested and assumed](docs/proofs.md)
 - [Backups](docs/backups.md)
 - [Building it yourself](docs/building.md)
