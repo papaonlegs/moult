@@ -138,7 +138,8 @@ fn ask(server: &str, head: &str, body: &[u8], start: Instant) -> Option<(u16, St
 
 /// Whether a second try may help and can't do harm. A server that says 503 has
 /// told nothing. When an answer got lost, news may count as told already; only
-/// a start brings everything again.
+/// a start brings the rules and notes again. What it says once, that a project
+/// goes by another name here, can get lost with the answer.
 #[total]
 fn worth_another(when: &str, got: Option<u16>) -> bool {
     match got {

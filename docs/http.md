@@ -51,6 +51,10 @@ line broke. If it has no whole answer within five seconds in all, it says that M
 can't be reached and that there may be newer rules. A refused credential and a missing one
 have sentences of their own.
 
+A proxy in front of Moult that says 503 by itself after Moult has answered can cost a
+session a piece of news: the second answer no longer has it. The rules come again at
+the next start.
+
 At a start or a prompt the hook sends only the conversation's id, not what you typed.
 Before a tool call it sends the call, because your rules' triggers are looked up in
 it on the server.
