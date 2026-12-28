@@ -6,3 +6,6 @@ contact_links:
   - name: Limits
     url: https://github.com/papaonlegs/moult/blob/main/docs/limits.md
     about: See what Moult can do and where it falls short.
+  - name: Security problem
+    url: https://github.com/papaonlegs/moult/security/advisories/new
+    about: Please report it here in private, not in a public issue.
