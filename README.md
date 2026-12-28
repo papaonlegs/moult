@@ -8,6 +8,11 @@ finds them: one program, one folder on your machine, no server and no account.
 Written in [Rattle](https://github.com/anthropics/rattle), with proofs of who may
 change a note and of what may be forgotten.
 
+Moult keeps its store as a binary log in one folder. Leave the store files
+untouched and use `moult search` to find notes. `moult export` writes Markdown
+for reading or searching with `grep`, and `moult import` reads Markdown into
+the store as source logs.
+
 > **Status: experimental.** Our own trial, two days with two sessions, found it
 > safe to keep on beside ordinary files, but **didn't show that it saves work**.
 > The first outside review found grave faults, which are mended since. Keep the

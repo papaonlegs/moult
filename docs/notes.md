@@ -3,6 +3,12 @@
 What a note is, what counts as true now, who may change what, and what is ever
 forgotten. What it can't do is in [limits.md](limits.md).
 
+The store is a binary log in one folder. Leave its files untouched and use
+`moult search` to find notes. `moult export FOLDER` writes Markdown pages that
+you can read or search with `grep`. `moult import FILE.md` brings Markdown in
+as source logs. To bring back a complete export with its note metadata, use
+`moult restore FOLDER`.
+
 **By hand.** `moult help` lists every command, `moult help COMMAND` explains one.
 `--dir FOLDER` names the store for one command; else it is the folder in
 `MOULT_DIR`, or `~/.local/share/moult/store`. `moult rule`, `allow` and `deny` ask

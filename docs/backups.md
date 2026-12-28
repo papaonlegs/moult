@@ -1,5 +1,11 @@
 # Backups
 
+The live store is a binary log in one folder. Leave the files untouched. Use
+`moult search` on the store, or `moult export FOLDER` to write Markdown pages
+you can read and search with `grep`. `moult import FILE.md` brings Markdown in
+as source logs. Use `moult restore FOLDER` to bring back a whole export with
+its note metadata.
+
 ```sh
 moult backup ~/moult-2026-12-28       # a folder that isn't there yet
 moult restore ~/moult-2026-12-28      # at a terminal; asks first
