@@ -12,6 +12,7 @@ use mcp_core::{MAX_SCHEMA_DEPTH, Annotations, CallOutcome, Json, RegisterError, 
 use mcp_io::{CallContext, Tools, serve_stdio};
 use moult_core::show::{date, decimal, safe};
 use moult_core::{Body, Draft, Kind, Line, Note, Trust, board, context, full, gist_of, is_spent, line, no_state, poor_fit, push_framed, said_from};
+use moult_store::projects::History;
 use moult_store::{Act, Ask, Error, Notes, busy, last_look, mark_look, now, scopes_of};
 
 pub const VERSION: &str = "0.3.1";
@@ -57,6 +58,11 @@ impl Moult {
     /// The scopes that this session sees unless it asks for more.
     fn scopes(&self) -> Vec<String> {
         scopes_of(self.name(), self.project.as_deref().unwrap_or(""))
+    }
+
+    #[unconfined]
+    fn history(&self) -> Result<History, String> {
+        History::read(self.dir.as_str(), self.project.as_deref().unwrap_or("")).map_err(|why| why.message())
     }
 
     fn name(&self) -> &str {
@@ -344,6 +350,8 @@ impl Moult {
         ask.at = now();
         if !is_set(arguments, "everywhere") {
             ask.scopes = self.scopes();
+            ask.history = self.history()?;
+            ask.history.add_scopes(&mut ask.scopes);
         }
         ask.archived = is_set(arguments, "archived");
         ask.author = String::from(text_of(arguments, "author"));
@@ -361,7 +369,9 @@ impl Moult {
         if !notes.is_damaged() {
             self.notes = Some(notes);
         }
-        out.push_str(lines(&found, now()).as_str());
+        let text = lines(&found, now());
+        out.push_str(text.as_str());
+        out.push_str(ask.history.label(found.as_slice(), text.as_str()).as_str());
         let poor = poor_fit(ask.query.as_str(), found.as_slice());
         if !poor.is_empty() {
             out.push_str(poor.as_str());
@@ -385,7 +395,9 @@ impl Moult {
     fn context(&mut self, arguments: &Json) -> Result<String, String> {
         let time = now();
         let session = String::from(self.name());
-        let scopes = self.scopes();
+        let mut scopes = self.scopes();
+        let history = self.history()?;
+        history.add_scopes(&mut scopes);
         let given = number_of(arguments, "budget");
         // A token is about four bytes.
         let budget = if given >= 200 && given <= 10000 { (given as usize).saturating_mul(4) } else { 6000 };
@@ -393,13 +405,14 @@ impl Moult {
         let mut ask = Ask::new(text_of(arguments, "task"), 50);
         ask.at = now();
         ask.scopes = scopes.clone();
+        ask.history = history.clone();
         let (mut notes, mut out) = self.readable()?;
         let since = last_look(self.dir.as_str(), session.as_str(), time);
         let hits = if ask.query.is_empty() { Vec::new() } else { notes.search(&ask).map_err(|why| why.message())? };
         let mut hits = hits;
         hits.retain(|note| !is_spent(note, time));
         hits.truncate(10);
-        let mut all = notes.to_brief(since).map_err(|why| why.message())?;
+        let mut all = notes.project_brief(since, &history).map_err(|why| why.message())?;
         all.retain(|note| !is_spent(note, time));
         if !notes.is_damaged() {
             self.notes = Some(notes);
@@ -408,7 +421,10 @@ impl Moult {
                 let _ = mark_look(self.dir.as_str(), session.as_str(), time);
             }
         }
-        out.push_str(context(all.as_slice(), hits.as_slice(), session.as_str(), scopes.as_slice(), since, time, budget).as_str());
+        let text = context(all.as_slice(), hits.as_slice(), session.as_str(), scopes.as_slice(), since, time, budget);
+        out.push_str(text.as_str());
+        out.push_str(history.label(all.as_slice(), text.as_str()).as_str());
+        out.push_str(history.label(hits.as_slice(), text.as_str()).as_str());
         Ok(out)
     }
 
@@ -453,11 +469,13 @@ impl Moult {
     /// What is true now, by its key and by no search.
     #[unconfined]
     fn state(&self, notes: &Notes, key: &str) -> Result<String, String> {
-        let scopes = self.scopes();
-        let mut found = notes.board(key, scopes.as_slice()).map_err(|why| why.message())?;
+        let mut scopes = self.scopes();
+        let history = self.history()?;
+        history.add_scopes(&mut scopes);
+        let mut found = notes.project_board(key, scopes.as_slice(), &history).map_err(|why| why.message())?;
         if found.is_empty() {
             let mut keys: Vec<String> = Vec::new();
-            for note in notes.board("", scopes.as_slice()).map_err(|why| why.message())? {
+            for note in notes.project_board("", scopes.as_slice(), &history).map_err(|why| why.message())? {
                 keys.push(note.key);
             }
             let everywhere = notes.board(key, &[]).map_err(|why| why.message())?;
@@ -466,6 +484,8 @@ impl Moult {
         let more = found.len().saturating_sub(BOARD);
         found.truncate(BOARD);
         let mut out = board(found.as_slice(), now());
+        let label = history.label(found.as_slice(), out.as_str());
+        out.push_str(label.as_str());
         if more > 0 {
             out.push_str(decimal(more as u64).as_str());
             out.push_str(" more: give a longer key.");

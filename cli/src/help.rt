@@ -29,7 +29,7 @@ const ABOUT_NOTE: &str = "  --source S      where it comes from: a file with its
 ";
 
 /// An empty name begins a group.
-pub const COMMANDS: [Command; 40] = [
+pub const COMMANDS: [Command; 41] = [
     Command { name: "", takes: "", about: "Begin", options: "", more: "" },
     Command { name: "setup", takes: "[PROGRAM]", about: "have a program use Moult; without a name, list them", options: "--check --undo --yes", more: "\
 It shows what it would change in the program's settings and asks before it
@@ -45,6 +45,7 @@ writes. Everything else in them stays as it is.
     Command { name: "init", takes: "", about: "make a store, if you want one without setup", options: "", more: "  moult init                       in the usual place
   moult init --dir /home/sam/notes
 " },
+    Command { name: "project", takes: "[use NAME | use --auto | rename OLD NEW | join FROM INTO]", about: "list projects or change their names and folder choices", options: "--auto", more: "" },
     Command { name: "status", takes: "", about: "what you said last, who was told, what needs you", options: "", more: "" },
     Command { name: "", takes: "", about: "Write", options: "", more: "" },
     Command { name: "remember", takes: "--kind KIND TEXT", about: "store a note", options: "KIND --kind --outside --to --open --covers", more: "\

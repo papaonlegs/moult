@@ -1,0 +1,126 @@
+"""Project splits preserve old reads without pulling in new project notes."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+def run(*words, cwd=None):
+    return subprocess.check_output(words, cwd=cwd, text=True, stdin=subprocess.DEVNULL)
+
+
+def confirm(*words, cwd=None):
+    import pty
+
+    pid, terminal = pty.fork()
+    if pid == 0:
+        if cwd is not None:
+            os.chdir(cwd)
+        os.execv(words[0], words)
+    output = b""
+    answered = False
+    try:
+        while True:
+            try:
+                chunk = os.read(terminal, 4096)
+            except OSError as error:
+                if error.errno != 5:
+                    raise
+                break
+            if not chunk:
+                break
+            output += chunk
+            code = re.search(rb"Type (\d+) to agree:", output)
+            if code and not answered:
+                os.write(terminal, code[1] + b"\n")
+                answered = True
+    finally:
+        os.close(terminal)
+        _, result = os.waitpid(pid, 0)
+    assert answered and result == 0, output.decode()
+
+
+def tool(moult, repo, name, arguments):
+    def wire(ident, method, params):
+        message = dict(jsonrpc="2.0", method=method, params=params)
+        if ident is not None:
+            message["id"] = ident
+        return json.dumps(message) + "\n"
+
+    request = wire(1, "initialize", dict(
+        protocolVersion="2025-11-25", capabilities={},
+        clientInfo=dict(name="project-test", version="1"),
+    ))
+    request += wire(None, "notifications/initialized", {})
+    request += wire(2, "tools/call", dict(name=name, arguments=arguments))
+    completed = subprocess.run(
+        [moult, "mcp", "--as", "qwen"], cwd=repo, input=request, text=True,
+        capture_output=True, check=True, timeout=10,
+    )
+    replies = [json.loads(line) for line in completed.stdout.splitlines()]
+    reply = next(item for item in replies if item.get("id") == 2)
+    result = reply["result"]
+    assert not result.get("isError"), result
+    return "\n".join(part["text"] for part in result["content"])
+
+
+def main(moult):
+    with tempfile.TemporaryDirectory() as room:
+        room = Path(room)
+        for key in ("MOULT_SESSION", "MOULT_PROJECT", "CLAUDE_PROJECT_DIR"):
+            os.environ.pop(key, None)
+        os.environ["MOULT_DIR"] = str(room / "store")
+        run(moult, "init")
+        first, second = (room / part / "mill" for part in ("one", "two"))
+        for index, repo in enumerate((first, second)):
+            run("git", "init", "-q", str(repo))
+            run("git", "-C", str(repo), "remote", "add", "origin",
+                f"https://example.invalid/group/repo{index}")
+        confirm(moult, "rule", "--scope", "project:mill",
+                "Keep the jade hopper shut.")
+        tool(moult, first, "moult_remember", dict(
+            text="The hopper handle is copper.", kind="fact", scope="project",
+            key="hopper/handle",
+        ))
+        start = run(moult, "hook", "start", "--as", "qwen", cwd=second)
+        assert "Keep the jade hopper shut." in start, start
+        assert "from before the two were told apart" in start, start
+        later = tool(moult, first, "moult_remember", dict(
+            text="The hopper handle has a new guard.", kind="fact", scope="project",
+        ))
+        assert "#" in later
+        search = tool(moult, second, "moult_search", dict(query="hopper"))
+        assert "copper" in search and "new guard" not in search, search
+        assert "from before the two were told apart" in search, search
+        state = tool(moult, second, "moult_get", dict(now="hopper/handle"))
+        assert "copper" in state, state
+        confirm(moult, "rule", "--scope", "project:mill", "--replaces", "1",
+                "Keep the jade hopper open.")
+        start = run(moult, "hook", "start", "--as", "qwen", cwd=second)
+        assert "Keep the jade hopper shut." in start, start
+        assert "Keep the jade hopper open." not in start, start
+        summary = tool(moult, second, "moult_context", {})
+        assert "Keep the jade hopper shut." in summary, summary
+        assert "Keep the jade hopper open." not in summary, summary
+
+        confirm(moult, "project", "use", "mill", cwd=second)
+        start = run(moult, "hook", "start", "--as", "qwen", cwd=second)
+        assert "session/qwen-mill" in start and "session/qwen-mill-2" not in start, start
+        assert "Keep the jade hopper open." in start, start
+        confirm(moult, "project", "use", "--auto", cwd=second)
+        confirm(moult, "project", "rename", "mill-2", "foundry")
+        start = run(moult, "hook", "start", "--as", "qwen", cwd=second)
+        assert "session/qwen-foundry" in start, start
+        assert "Keep the jade hopper shut." in start, start
+        confirm(moult, "project", "join", "foundry", "mill")
+        start = run(moult, "hook", "start", "--as", "qwen", cwd=second)
+        assert "session/qwen-mill" in start, start
+        assert "Keep the jade hopper open." in start, start
+        assert "Keep the jade hopper shut." not in start, start
+
+
+if __name__ == "__main__":
+    main(str(Path(sys.argv[1]).resolve()))

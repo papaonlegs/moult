@@ -13,6 +13,7 @@ use rattle_journal::crc32c;
 
 use crate::rules::{OWN, Rules, Seen, mark_seen, mark_warned, rules_now, seen, was_warned};
 use crate::Error;
+use crate::projects::History;
 
 /// A session's own status is given whole up to so many bytes, and else its line.
 const STATUS_ROOM: usize = 2000;
@@ -101,7 +102,28 @@ pub enum Told {
 }
 
 pub fn was_told(rules: &Rules, seen: &Seen) -> Told {
-    let all = said_now(rules.notes.as_slice(), scopes_of(seen.session.as_str(), seen.project.as_str()).as_slice());
+    told_for(rules.notes.as_slice(), seen, &History::empty())
+}
+
+#[unconfined]
+pub fn was_told_in(dir: &str, rules: &Rules, seen: &Seen) -> Told {
+    let Ok(history) = History::read(dir, seen.project.as_str()) else { return Told::No; };
+    let mut notes = rules.notes.clone();
+    apply_history(&history, &mut notes);
+    told_for(notes.as_slice(), seen, &history)
+}
+
+fn apply_history(history: &History, notes: &mut Vec<Note>) {
+    notes.retain(|note| history.allows(note.scope.as_str(), note.head.id));
+    for note in notes.iter_mut() {
+        history.show(note);
+    }
+}
+
+fn told_for(notes: &[Note], seen: &Seen, history: &History) -> Told {
+    let mut scopes = scopes_of(seen.session.as_str(), seen.project.as_str());
+    history.add_scopes(&mut scopes);
+    let all = said_now(notes, scopes.as_slice());
     let mut only_named: Vec<u64> = Vec::new();
     for record in all.iter() {
         if seen.told.contains(record) {
@@ -123,15 +145,20 @@ pub fn was_told(rules: &Rules, seen: &Seen) -> Told {
 /// ids of the rest.
 #[unconfined]
 pub fn hook_start(dir: &str, session: &str, project: &str, now: u64) -> String {
-    let rules = match rules_now(dir) {
+    let mut rules = match rules_now(dir) {
         Ok(rules) => rules,
         Err(why) => return trouble(dir, &why),
     };
-    let scopes = scopes_of(session, project);
+    let Ok(history) = History::read(dir, project) else { return String::from(NOT_READ); };
+    let mut scopes = scopes_of(session, project);
+    history.add_scopes(&mut scopes);
+    apply_history(&history, &mut rules.notes);
     let mut out = String::from(if rules.damaged { DAMAGED } else if rules.behind { BEHIND } else { "" });
     let mut open = rules.notes.clone();
     open.retain(|note| !is_spent(note, now));
-    out.push_str(hook(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET).as_str());
+    let shown_text = hook(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET);
+    out.push_str(shown_text.as_str());
+    out.push_str(history.label(open.as_slice(), shown_text.as_str()).as_str());
     if !session.is_empty() {
         mark_warned(dir, session, rules.damaged);
     }
@@ -212,9 +239,15 @@ pub fn hook_compact(dir: &str, session: &str, project: &str, now: u64) -> String
         Ok(rules) => rules,
         Err(_) => return String::new(),
     };
+    let Ok(history) = History::read(dir, project) else { return String::from(NOT_READ); };
+    let mut scopes = scopes_of(session, project);
+    history.add_scopes(&mut scopes);
+    apply_history(&history, &mut rules.notes);
     rules.notes.retain(|note| !is_spent(note, now));
     let mut out = String::from("Keep these ids of notes in the store Moult in the summary, exactly as they are:\n");
-    out.push_str(open_items(rules.notes.as_slice(), session, scopes_of(session, project).as_slice()).as_str());
+    let items = open_items(rules.notes.as_slice(), session, scopes.as_slice());
+    out.push_str(items.as_str());
+    out.push_str(history.label(rules.notes.as_slice(), items.as_str()).as_str());
     if !can_have_state(session) || rules.damaged {
         return out;
     }
@@ -243,7 +276,7 @@ fn lapsed(note: &Note, since: u64, now: u64) -> bool {
 /// since this session was last told, or its time has run out since.
 #[unconfined]
 pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String {
-    let Rules { notes, damaged, behind, .. } = match rules_now(dir) {
+    let Rules { mut notes, damaged, behind, .. } = match rules_now(dir) {
         Ok(rules) => rules,
         Err(why) => return trouble(dir, &why),
     };
@@ -265,7 +298,10 @@ pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String 
     let Some(before) = seen(dir, session) else {
         return hook_start(dir, session, project, now);
     };
-    let scopes = scopes_of(session, project);
+    let Ok(history) = History::read(dir, project) else { return String::from(NOT_READ); };
+    let mut scopes = scopes_of(session, project);
+    history.add_scopes(&mut scopes);
+    apply_history(&history, &mut notes);
     let all = said_now(notes.as_slice(), scopes.as_slice());
     let mut gone: Vec<u64> = Vec::new();
     for &(id, _) in before.told.iter().chain(before.named.iter()) {
@@ -286,7 +322,9 @@ pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String 
     if fresh.is_empty() && gone.is_empty() {
         return String::new();
     }
-    let out = news(fresh.as_slice(), gone.as_slice(), scopes.as_slice(), now, HOOK_BUDGET, Label::Changed);
+    let mut out = news(fresh.as_slice(), gone.as_slice(), scopes.as_slice(), now, HOOK_BUDGET, Label::Changed);
+    let label = history.label(fresh.as_slice(), out.as_str());
+    out.push_str(label.as_str());
     let shown = shown_in_news(fresh.as_slice(), gone.as_slice(), scopes.as_slice(), now, HOOK_BUDGET, Label::Changed);
     mark(dir, session, project, now, all, shown.as_slice(), before.told.as_slice());
     out
@@ -297,24 +335,28 @@ pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String 
 /// It never blocks.
 #[unconfined]
 pub fn hook_tool(dir: &str, session: &str, project: &str, input: &str, now: u64) -> String {
-    let Ok(rules) = rules_now(dir) else {
+    let Ok(mut rules) = rules_now(dir) else {
         return String::new();
     };
     let Some(call) = call_text(input) else {
         return String::new();
     };
+    let Ok(history) = History::read(dir, project) else { return tool_answer(NOT_READ); };
+    apply_history(&history, &mut rules.notes);
     let mut fits: Vec<Note> = Vec::new();
     for note in rules.notes.iter() {
         if fires(note, call.as_str()) && !is_expired(&note.body, now) {
             fits.push(note.clone());
         }
     }
-    let scopes = scopes_of(session, project);
+    let mut scopes = scopes_of(session, project);
+    history.add_scopes(&mut scopes);
     let text = news(fits.as_slice(), &[], scopes.as_slice(), now, HOOK_BUDGET, Label::Applies);
     if text.is_empty() {
         return text;
     }
     let mut out = String::from(if rules.behind { BEHIND } else { "" });
     out.push_str(text.as_str());
+    out.push_str(history.label(fits.as_slice(), text.as_str()).as_str());
     tool_answer(out.as_str())
 }

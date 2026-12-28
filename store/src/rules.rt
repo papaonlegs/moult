@@ -19,6 +19,7 @@ use rattle_journal::{Stopped, crc32c, frame_all, read_first, read_from, scratch_
 use rattle_store::State;
 
 use crate::carry;
+use crate::projects::{History, Registry};
 use crate::{Error, Notes, View, body_of, is_state, patience, refusal};
 
 /// So long a hook waits for whoever has the store. The session waits with it.
@@ -120,12 +121,13 @@ fn beginning(count: usize) -> Vec<u8> {
 }
 
 /// The records of the file for this state, the newest first behind its beginning.
-fn records_for(state: &State, view: &View) -> Result<Vec<Vec<u8>>, Error> {
+fn records_for(state: &State, view: &View, projects: Option<&Registry>) -> Result<Vec<Vec<u8>>, Error> {
     let mut records: Vec<Vec<u8>> = Vec::new();
-    records.push(beginning(view.heads.iter().filter(|head| is_told(head) || is_own_state(head, view)).count()));
+    records.push(Vec::new());
     for head in view.heads.iter().rev() {
         let own = is_own_state(head, view);
-        if !own && !is_told(head) {
+        let inherited = projects.is_some_and(|registry| registry.keeps_rule(view.names.text(head.scope), head));
+        if !own && !is_told(head) && !inherited {
             continue;
         }
         let mut out: Vec<u8> = Vec::new();
@@ -145,6 +147,10 @@ fn records_for(state: &State, view: &View) -> Result<Vec<Vec<u8>>, Error> {
         }
         records.push(out);
     }
+    let count = records.len().saturating_sub(1);
+    if let Some(first) = records.first_mut() {
+        *first = beginning(count);
+    }
     Ok(records)
 }
 
@@ -156,7 +162,8 @@ fn records_for(state: &State, view: &View) -> Result<Vec<Vec<u8>>, Error> {
 pub(crate) fn publish(dir: &str, state: &State, view: &View) {
     carry::note_ids(dir, state);
     let path = joined(dir, RULES);
-    let written = match records_for(state, view).and_then(|records| frame_all(&records).ok_or(Error::Full)) {
+    let projects = Registry::read(dir).ok();
+    let written = match records_for(state, view, projects.as_ref()).and_then(|records| frame_all(&records).ok_or(Error::Full)) {
         Ok(bytes) => {
             let same = match fs::read(path.as_str()) {
                 Ok(there) => there == bytes,
@@ -335,7 +342,8 @@ pub fn rules_now(dir: &str) -> Result<Rules, Error> {
         Ok(mut notes) => {
             // If somebody has the store, the next hook or writer does this.
             let _ = notes.republish_within(Duration::from_millis(0));
-            return rules_in(&records_for(notes.store.state(), &notes.view)?, false);
+            let projects = Registry::read(dir).ok();
+            return rules_in(&records_for(notes.store.state(), &notes.view, projects.as_ref())?, false);
         }
         Err(Error::Busy) => {}
         // This leaves word if the store is damaged.
@@ -492,12 +500,18 @@ impl Notes {
     /// like, what is open, and what was recorded after `since`.
     #[unconfined]
     pub fn to_brief(&self, since: u64) -> Result<Vec<Note>, Error> {
+        self.project_brief(since, &History::empty())
+    }
+
+    #[unconfined]
+    pub fn project_brief(&self, since: u64, history: &History) -> Result<Vec<Note>, Error> {
         let mut out: Vec<Note> = Vec::new();
         for head in self.view.heads.iter().rev() {
             let news = head.kind != Kind::Log && head.recorded > since;
-            if is_current(head) && (is_restriction(head.kind) || closes(head.kind) || news) {
+            let scope = self.view.names.text(head.scope);
+            if history.allows(scope, head.id) && is_current(&history.head(scope, head)) && (is_restriction(head.kind) || closes(head.kind) || news) {
                 match self.get(head.id)? {
-                    Some(note) => out.push(note),
+                    Some(mut note) => { history.show(&mut note); out.push(note); }
                     None => {}
                 }
             }

@@ -19,11 +19,12 @@ mod archive;
 mod carry;
 mod damage;
 mod hooks;
+pub mod projects;
 mod rules;
 
 pub use carry::{Brought, LIVE_BYTES, Source};
 pub use damage::{Replayed, Salvaged};
-pub use hooks::{Told, hook_compact, hook_prompt, hook_start, hook_tool, scopes_of, was_told};
+pub use hooks::{Told, hook_compact, hook_prompt, hook_start, hook_tool, scopes_of, was_told, was_told_in};
 pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, read_rules, rules_now, seen};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,6 +85,7 @@ pub enum Error {
     Busy,
     /// The store has no format number, so Moult didn't make it.
     NotRead,
+    ProjectsChanged,
     /// Another version of Moult made it.
     OtherFormat(u64),
     /// The record is not written as records have to be.
@@ -143,6 +145,7 @@ impl Error {
             ),
             Error::Exists => String::from("there is a store here already"),
             Error::Busy => String::from("busy: another process has had the store open for 5 seconds"),
+            Error::ProjectsChanged => String::from("the project registry changed while you were asked"),
             Error::NotRead => String::from("the store has no format number; Moult didn't make it"),
             Error::OtherFormat(found) => with_number("the store has a format this version can't read: ", *found),
             Error::Refused(why) => String::from(why.message()),
@@ -809,7 +812,9 @@ impl View {
         let author = self.names.number(ask.author.as_str());
         let mut out = Among::new();
         for head in self.heads.iter() {
-            let fits = is_wanted(head, ask.archived)
+            let scope = self.names.text(head.scope);
+            let projected = ask.history.head(scope, head);
+            let fits = ask.history.allows(scope, head.id) && is_wanted(&projected, ask.archived)
                 && (ask.scopes.is_empty() || scopes.contains(&head.scope))
                 && (ask.kinds.is_empty() || ask.kinds.contains(&head.kind))
                 && (ask.author.is_empty() || head.author == author)
@@ -817,7 +822,7 @@ impl View {
                     Which::All => true,
                     Which::Gone => self.gone_since(head) != 0,
                     Which::Holding => self.gone_since(head) == 0,
-                    Which::State => is_state(head),
+                    Which::State => is_state(&projected),
                 };
             if fits {
                 out.add(head.id);
@@ -849,6 +854,7 @@ pub struct Ask {
     pub query: String,
     pub limit: usize,
     pub scopes: Vec<String>,
+    pub history: projects::History,
     pub kinds: Vec<Kind>,
     pub author: String,
     /// Look among the archived records instead.
@@ -861,7 +867,7 @@ pub struct Ask {
 
 impl Ask {
     pub fn new(query: &str, limit: usize) -> Ask {
-        Ask { query: String::from(query), limit, scopes: Vec::new(), kinds: Vec::new(), author: String::new(), archived: false, at: 0 }
+        Ask { query: String::from(query), limit, scopes: Vec::new(), history: projects::History::empty(), kinds: Vec::new(), author: String::new(), archived: false, at: 0 }
     }
 }
 
@@ -2170,6 +2176,22 @@ impl Notes {
         if ask.archived {
             return self.search_archive(ask);
         }
+        let mut earlier = Finder::new();
+        let mut extra = false;
+        for head in self.view.heads.iter() {
+            if head.replaced_by != 0 && is_wanted(&ask.history.head(self.view.names.text(head.scope), head), false) {
+                extra = true;
+                break;
+            }
+        }
+        if extra {
+            for head in self.view.heads.iter() {
+                if is_wanted(&ask.history.head(self.view.names.text(head.scope), head), false) {
+                    self.view.index_one(&mut earlier, self.store.state(), head)?;
+                }
+            }
+            return self.found(&earlier, ask);
+        }
         self.view.with_finder(self.store.state())?;
         match &self.view.finder {
             Some(finder) => self.found(finder, ask),
@@ -2302,13 +2324,18 @@ impl Notes {
     /// none is named.
     #[unconfined]
     pub fn board(&self, key: &str, scopes: &[String]) -> Result<Vec<Note>, Error> {
+        self.project_board(key, scopes, &projects::History::empty())
+    }
+
+    #[unconfined]
+    pub fn project_board(&self, key: &str, scopes: &[String], history: &projects::History) -> Result<Vec<Note>, Error> {
         let mut found: Vec<(String, u64)> = Vec::new();
         for head in self.view.heads.iter() {
-            if head.key == 0 || !is_current(head) || self.view.gone_since(head) != 0 {
+            let scope = self.view.names.text(head.scope);
+            if head.key == 0 || !history.allows(scope, head.id) || !is_current(&history.head(scope, head)) || self.view.gone_since(head) != 0 {
                 continue;
             }
             let own = self.view.names.text(head.key);
-            let scope = self.view.names.text(head.scope);
             if is_under(own, key) && (scopes.is_empty() || scopes.iter().any(|one| one.as_str() == scope)) {
                 found.push((String::from(own), head.id));
             }
@@ -2317,7 +2344,7 @@ impl Notes {
         let mut out: Vec<Note> = Vec::new();
         for (_, id) in found.iter() {
             match self.get(*id)? {
-                Some(note) => out.push(note),
+                Some(mut note) => { history.show(&mut note); out.push(note); }
                 None => {}
             }
         }
@@ -2387,7 +2414,7 @@ impl Notes {
         let mut out: Vec<Note> = Vec::new();
         for id in ids {
             match self.get(id)? {
-                Some(note) => out.push(note),
+                Some(mut note) => { ask.history.show(&mut note); out.push(note); }
                 None => {}
             }
         }
