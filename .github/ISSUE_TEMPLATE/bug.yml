@@ -1,0 +1,40 @@
+name: Bug report
+description: Tell us what went wrong and how to see it.
+body:
+  - type: markdown
+    attributes:
+      value: Please leave out your notes, keys, and any private text. Use made-up examples.
+  - type: input
+    id: version
+    attributes:
+      label: Moult version
+      description: Run `moult --version`.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system and processor
+      placeholder: For example, macOS 15 on Apple silicon
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent program and version
+      description: Write "none" if you used Moult on its own.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see the problem?
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: Say what you expected to happen too.
+    validations:
+      required: true
