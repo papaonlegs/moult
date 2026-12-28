@@ -46,6 +46,11 @@ What Moult doesn't do, and what is known to be wrong with it.
   took about a tenth of a second at 1,000 notes and about half a second at 5,000
   (3.6 MB of text). In a local session a search took 2 milliseconds at most. Four
   searches at once took 1.5 seconds and 102 MB at 5,000 notes.
+- On a Mac Moult can't tell which running Claude Code it belongs to. After `/clear`
+  the session still counts as the one from before: it isn't told that an earlier
+  conversation wrote a note, and can withdraw it. A `moult` command that the agent
+  runs in its shell signs as `terminal`, not with the session's name. The tools
+  sign with the right name.
 - Over HTTP nothing proves to an agent that the server is yours: whoever answers
   at its address gets the credential and can tell the agent anything, though not
   allow or change a command.

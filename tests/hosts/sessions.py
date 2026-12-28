@@ -198,6 +198,9 @@ if __name__ == "__main__":
         clear(moult, Path(sys.argv[2]))
     else:
         main(moult)
+        if not Path("/proc/self/exe").exists():
+            print("not run: /clear, because Moult can't follow it without /proc (docs/limits.md)")
+            raise SystemExit
         with tempfile.TemporaryDirectory() as room:
             # As npm installs it, and as Claude Code's own installer does.
             for number, name in enumerate(("claude", "claude/versions/2.1.358")):
