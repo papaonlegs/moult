@@ -1,0 +1,11 @@
+name: Feedback
+description: Tell us how Moult works for you.
+body:
+  - type: textarea
+    id: works
+    attributes:
+      label: What works for you?
+  - type: textarea
+    id: doesnt_work
+    attributes:
+      label: What doesn't work for you?

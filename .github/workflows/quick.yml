@@ -1,0 +1,41 @@
+name: Quick checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  quick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: quick-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Shell and Python syntax
+        run: python3 tools/ci/quick.py syntax
+      - name: Links in the documentation
+        if: ${{ !cancelled() }}
+        run: python3 tools/ci/quick.py links
+      - name: Release version
+        if: ${{ !cancelled() }}
+        run: python3 tools/ci/quick.py version
+      - name: Proof settings
+        if: ${{ !cancelled() }}
+        run: python3 tools/ci/quick.py proofs
+      - name: Compiled files
+        if: ${{ !cancelled() }}
+        run: python3 tools/ci/quick.py binaries
+      - name: Issue form schema
+        if: ${{ !cancelled() }}
+        run: ruby tools/ci/issue_forms.rb
+      - name: Packaging tests
+        if: ${{ !cancelled() }}
+        run: PYTHONPATH=tools python3 -B -m unittest discover -s tools/ci
