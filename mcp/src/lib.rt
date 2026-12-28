@@ -272,7 +272,7 @@ impl Moult {
                 return Ok(out);
             }
         };
-        let saved = match notes.remember(draft, time) {
+        let saved = match notes.remember_retry(draft, time) {
             Ok(saved) => saved,
             Err(why) => {
                 // Refused, so nothing about the store has changed.
@@ -280,11 +280,19 @@ impl Moult {
                 return Err(if why == Error::Busy { busy(self.dir.as_str()) } else { why.message() });
             }
         };
+        if let Some(held @ moult_store::retry::Previous::Holds(_)) = saved.previous {
+            self.notes = Some(notes);
+            return Ok(held.say());
+        }
         let mut out = String::from("Remembered as #");
         out.push_str(decimal(saved.id).as_str());
         for &id in saved.replaced.iter() {
             out.push_str(", replaces #");
             out.push_str(decimal(id).as_str());
+        }
+        if let Some(previous) = saved.previous {
+            out.push_str(". ");
+            out.push_str(previous.say().as_str());
         }
         if saved.blanked {
             out.push_str(LEFT_OUT);

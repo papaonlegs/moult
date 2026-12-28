@@ -21,6 +21,7 @@ mod damage;
 mod hooks;
 pub mod projects;
 mod rules;
+pub mod retry;
 pub mod runs;
 
 pub use carry::{Brought, LIVE_BYTES, Source};
@@ -88,6 +89,7 @@ pub enum Error {
     NotRead,
     ProjectsChanged,
     EarlierRun(u64),
+    RetryDenied(Why, retry::Previous),
     SessionEnded,
     /// Another version of Moult made it.
     OtherFormat(u64),
@@ -149,6 +151,7 @@ impl Error {
             Error::Exists => String::from("there is a store here already"),
             Error::Busy => String::from("busy: another process has had the store open for 5 seconds"),
             Error::SessionEnded => String::from("this server's conversation ended. Restart its MCP connection"),
+            Error::RetryDenied(why, earlier) => format!("{} {}", denial(*why), earlier.say()),
             Error::EarlierRun(id) => with_number("an earlier session wrote #", *id),
             Error::ProjectsChanged => String::from("the project registry changed while you were asked"),
             Error::NotRead => String::from("the store has no format number; Moult didn't make it"),
@@ -884,6 +887,7 @@ pub struct Saved {
     pub replaced: Vec<u64>,
     /// Something in it looked like a password or a key and was left out.
     pub blanked: bool,
+    pub previous: Option<retry::Previous>,
 }
 
 /// A change to a record that is there.
@@ -1422,7 +1426,16 @@ impl Notes {
     /// Stores a note if the records shown with it are still as shown.
     #[unconfined]
     pub fn remember_shown(&mut self, draft: Draft, shown: &[Note], now: u64) -> Result<Saved, Error> {
-        match self.keep(vec![draft], None, None, shown, None, now)?.saved.pop() {
+        match self.keep(vec![draft], None, None, shown, None, false, now)?.saved.pop() {
+            Some(saved) => Ok(saved),
+            None => Err(Error::Full),
+        }
+    }
+
+    /// Remembering through MCP can repeat a write that was already committed.
+    #[unconfined]
+    pub fn remember_retry(&mut self, draft: Draft, now: u64) -> Result<Saved, Error> {
+        match self.keep(vec![draft], None, None, &[], None, true, now)?.saved.pop() {
             Some(saved) => Ok(saved),
             None => Err(Error::Full),
         }
@@ -1431,7 +1444,7 @@ impl Notes {
     /// Stores several records, all of them or none.
     #[unconfined]
     pub fn remember_all(&mut self, drafts: Vec<Draft>, now: u64) -> Result<Vec<Saved>, Error> {
-        Ok(self.keep(drafts, None, None, &[], None, now)?.saved)
+        Ok(self.keep(drafts, None, None, &[], None, false, now)?.saved)
     }
 
     /// Stores a note that waited, and notes that it is stored. It is
@@ -1440,7 +1453,7 @@ impl Notes {
     #[unconfined]
     pub(crate) fn remember_waiting(&mut self, draft: Draft, row: u64, own: &BTreeSet<u64>, now: u64) -> Result<u64, Error> {
         let turn = Turn { row, own };
-        match self.keep(vec![draft], None, None, &[], Some(&turn), now)?.saved.pop() {
+        match self.keep(vec![draft], None, None, &[], Some(&turn), false, now)?.saved.pop() {
             Some(saved) => Ok(saved.id),
             None => Err(Error::Full),
         }
@@ -1515,7 +1528,7 @@ impl Notes {
         let mut draft = asked.draft.clone();
         draft.recorded = now;
         drafts.push(draft);
-        match self.keep(drafts, None, Some(asked), &[], None, now)?.saved.pop() {
+        match self.keep(drafts, None, Some(asked), &[], None, false, now)?.saved.pop() {
             Some(saved) => Ok(saved),
             None => Err(Error::Full),
         }
@@ -1524,7 +1537,7 @@ impl Notes {
     /// Stores records, and of those that come from a file only the ones that
     /// didn't come from it before. All of them or none.
     #[unconfined]
-    fn keep(&mut self, drafts: Vec<Draft>, from: Option<&Arrival<'_>>, asked: Option<&Asked>, shown: &[Note], turn: Option<&Turn>, now: u64) -> Result<Kept, Error> {
+    fn keep(&mut self, drafts: Vec<Draft>, from: Option<&Arrival<'_>>, asked: Option<&Asked>, shown: &[Note], turn: Option<&Turn>, retries: bool, now: u64) -> Result<Kept, Error> {
         let mut writer = self.store.write(patience()).map_err(refusal)?;
         let news = writer.take_news();
         self.view.follow(writer.state(), &news)?;
@@ -1610,6 +1623,20 @@ impl Notes {
                 None => {}
             }
             check(&draft).map_err(|why| Error::Refused(why))?;
+            draft.body.retry.clear();
+            let previous = if retries && !blanked {
+                let mark = retry::mark(writer.state(), &draft)?;
+                let author = names.number(draft.author.as_str());
+                let previous = retry::previous(self.dir.as_str(), writer.state(), heads.as_slice(), author, mark.as_slice(), now)?;
+                draft.body.retry = mark;
+                previous
+            } else {
+                None
+            };
+            if let Some(retry::Previous::Holds(old)) = previous {
+                out.push(Saved { id: old, replaced: Vec::new(), blanked: false, previous });
+                continue;
+            }
             for name in [&draft.author, &draft.scope, &draft.key, &draft.to].iter() {
                 match names.learn(name.as_str()) {
                     Some(number) => put(&mut batch, NAMES, number, rattle_store::text(name.as_str()))?,
@@ -1621,7 +1648,7 @@ impl Notes {
             let by = Writer { channel, author: head.author };
             let answer = decide(by, &head, draft.body.replaces.as_slice(), draft.body.disputes.as_slice(), heads.as_slice());
             match answer {
-                Answer::Refused(why) => return Err(Error::Denied(why)),
+                Answer::Refused(why) => return Err(previous.map(|old| Error::RetryDenied(why, old)).unwrap_or(Error::Denied(why))),
                 Answer::Accepted { replaces, disputes } => {
                     match asked {
                         Some(asked) => {
@@ -1663,13 +1690,13 @@ impl Notes {
                         Some(turn) => put(&mut batch, ABOUT, turn.row, int(id).unwrap_or(Value::Int(0)))?,
                         None => {}
                     }
-                    out.push(Saved { id, replaced: replaces, blanked });
+                    out.push(Saved { id, replaced: replaces, blanked, previous });
                 }
             }
             id = id.saturating_add(1);
         }
         let mut left: u64 = 0;
-        let mut moved = !out.is_empty();
+        let mut moved = out.iter().any(|saved| !matches!(saved.previous, Some(retry::Previous::Holds(_))));
         let mut turned: Vec<(u64, u64)> = Vec::new();
         for (mark, (id, gone, there)) in known.iter() {
             if !*there {
@@ -1688,7 +1715,7 @@ impl Notes {
                 return Err(Error::ImportChanged);
             }
         }
-        if from.is_some() && !moved {
+        if (from.is_some() || retries) && !moved {
             return Ok(kept);
         }
         let changed = put_changed(&mut batch, self.view.heads.as_slice(), heads.as_slice())?;

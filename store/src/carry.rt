@@ -62,7 +62,7 @@ fn is_waiting(head: &Head) -> bool {
     head.origin == Origin::Imported { signed: false } && head.place == Place::Here
 }
 
-fn salt(state: &State) -> Result<Vec<u8>, Error> {
+pub(crate) fn salt(state: &State) -> Result<Vec<u8>, Error> {
     match state.get(SALT, key1(&Value::Int(1)).as_slice()).map_err(refusal)? {
         Some(fields) => match fields.get(1) {
             Some(Value::Bytes(salt)) => Ok(salt.clone()),
@@ -274,7 +274,7 @@ impl Notes {
         if self.live_bytes()?.saturating_add(text.len() as u64) > LIVE_BYTES && !Self::has_all(&arrival) {
             return Err(Error::TooMuch);
         }
-        let kept = self.keep(drafts, Some(&arrival), None, &[], None, now)?;
+        let kept = self.keep(drafts, Some(&arrival), None, &[], None, false, now)?;
         let added = kept.saved.len() as u64;
         Ok(Brought { added, known: all.saturating_sub(added), gone: kept.gone })
     }

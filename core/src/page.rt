@@ -359,6 +359,7 @@ fn body_at(json: &Json, text: String) -> Option<Body> {
     Some(Body {
         gist: text_at(json, "gist")?,
         run: number_at(json, "run")?,
+        retry: Vec::new(),
         text,
         source: text_at(json, "source")?,
         quote: text_at(json, "quote")?,
