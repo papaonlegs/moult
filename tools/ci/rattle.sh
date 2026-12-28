@@ -11,14 +11,16 @@ verify() {
         { echo "Missing or incorrect Rattle compiler for $commit" >&2; exit 1; }
 }
 
-case "${1:?usage: rattle.sh source|compile|verify}" in
+case "${1:?usage: rattle.sh source|first|compile|verify}" in
     source)
         git init -q "$source_dir"
         git -C "$source_dir" fetch --no-tags --depth 1 https://github.com/anthropics/rattle.git "$commit"
         git -C "$source_dir" checkout -q --detach FETCH_HEAD
         test "$(git -C "$source_dir" rev-parse HEAD)" = "$commit"
         ;;
-    compile)
+    # GitHub ends a job after six hours, and stage 1 alone can take almost five. So `first` ends after it,
+    # and `compile` goes on from its result if build/ has one. The checksum at the end covers both.
+    first|compile)
         if [[ -f "$binary" ]]; then
             verify
             exit
@@ -33,12 +35,16 @@ case "${1:?usage: rattle.sh source|compile|verify}" in
         source bootstrap/steps.sh
         export ANTT_CACHE_DIR=$PWD/build/stage1/antt-cache JOBS=3 CARGO_BUILD_JOBS=4
         mkdir -p build/stage{1..5}
-        printf 'Stage 0 at %s\n' "$(date -u)"
-        build_antt
-        generate_sources
-        bootstrap/mounts/generate.sh
-        printf 'Stage 1 at %s\n' "$(date -u)"
-        compile_with_antt build/stage1/bootstrap
+        if [[ ! -f build/stage1/done ]]; then
+            printf 'Stage 0 at %s\n' "$(date -u)"
+            build_antt
+            generate_sources
+            bootstrap/mounts/generate.sh
+            printf 'Stage 1 at %s\n' "$(date -u)"
+            compile_with_antt build/stage1/bootstrap
+            touch build/stage1/done
+        fi
+        [[ $1 == compile ]] || exit 0
         printf 'Stage 2 at %s\n' "$(date -u)"
         compile_with_prover build/stage1/bootstrap build/stage2
         build_image
