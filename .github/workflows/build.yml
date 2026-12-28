@@ -130,6 +130,9 @@ jobs:
       - name: Terminal behavior
         if: ${{ !cancelled() && steps.prove.outcome == 'success' }}
         run: tests/terminal/run.sh ./bazel-bin/cli/moult
+      - name: Rules, hosts, sessions, feedback, installer and gate
+        if: ${{ !cancelled() && steps.prove.outcome == 'success' }}
+        run: tools/ci/suites.sh ./bazel-bin/cli/moult
       - name: Upgrade and return to the latest release
         if: ${{ !cancelled() && steps.prove.outcome == 'success' }}
         run: bash tools/ci/upgrade.sh ./bazel-bin/cli/moult
