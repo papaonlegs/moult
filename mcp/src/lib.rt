@@ -10,8 +10,8 @@
 mod remote;
 
 use mcp_core::schema::validate;
-use mcp_core::{MAX_SCHEMA_DEPTH, Annotations, CallOutcome, Json, RegisterError, Server, ServerInfo, Tool, ToolResult, read};
-use mcp_io::{CallContext, Tools, serve_stdio};
+use mcp_core::{MAX_SCHEMA_DEPTH, Annotations, CallOutcome, Json, RegisterError, Server, ServerInfo, Session, Tool, ToolResult, read};
+use mcp_io::{CallContext, HttpResponse, Tools, handle_http, serve_stdio};
 use moult_core::show::{date, decimal, safe};
 use moult_core::{Body, Draft, Kind, Line, Note, Trust, board, context, full, gist_of, is_spent, line, no_state, poor_fit, push_framed, said_from};
 use moult_store::credentials::Grant;
@@ -479,6 +479,9 @@ impl Moult {
         out.push_str(history.label(all.as_slice(), text.as_str()).as_str());
         out.push_str(history.label(hits.as_slice(), text.as_str()).as_str());
         out.push_str(earlier_shown(all.as_slice(), text.as_str(), session.as_str(), self.run(), time).as_str());
+        if self.remote.is_some() && self.project.is_none() {
+            out.push_str("Moult wasn't told which project this session works on, so it shows and writes shared notes only.\n");
+        }
         Ok(out)
     }
 
@@ -856,4 +859,25 @@ pub fn serve_remote(dir: &str, author: String, project: Option<String>, grant: G
     moult.remote = Some(grant);
     moult.remote_run = run;
     remote::serve(&server, &mut moult)
+}
+
+/// What a request over HTTP brings, besides who sends it.
+#[derive(Drop)]
+pub struct Exchange<'a> {
+    pub method: &'a str,
+    pub content_type: Option<&'a str>,
+    pub accept: Option<&'a str>,
+    pub version: Option<&'a str>,
+    pub body: &'a [u8],
+}
+
+/// One request over HTTP. Nothing of it is kept for the next one.
+#[unconfined]
+pub fn answer_http(dir: &str, author: String, project: Option<String>, grant: Grant, run: u64, asked: &Exchange<'_>) -> Option<HttpResponse> {
+    let server = server()?;
+    let mut moult = Moult::new(dir, Some(author), project);
+    moult.remote = Some(grant);
+    moult.remote_run = run;
+    Some(handle_http(&server, &mut Session::stateless(), &mut moult, &CallContext::empty(),
+                     asked.method, asked.content_type, asked.accept, asked.version, asked.body))
 }

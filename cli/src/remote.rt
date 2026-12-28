@@ -5,7 +5,8 @@ use std::fs;
 use std::io::{self, Read};
 
 use moult_core::{USER, age};
-use moult_setup::programs::{Homes, applied, remote_plan};
+use moult_setup::http::Far;
+use moult_setup::programs::{Homes, Plan, applied, remote_plan};
 use moult_setup::remote::{Action, Remote, author, host, request, word};
 use moult_setup::spoken::{is_first, spoken};
 use moult_store::credentials::{self, Grant};
@@ -32,17 +33,70 @@ fn confirm(question: &str, detail: &str) -> Result<(), Stop> {
     Ok(())
 }
 
+/// The folders that hold credentials: that of SSH, and that beside the store.
+#[unconfined]
+fn places(args: &Args, ssh: &str) -> Result<Vec<String>, Stop> {
+    let mut out = Vec::new();
+    if fs::exists(ssh).unwrap_or(false) {
+        out.push(String::from(ssh));
+    }
+    if let Ok(store) = fs::canonicalize(folder(args)?.as_str()) {
+        let http = credentials::http_folder(store.to_str().ok_or(usage("the store path has to be UTF-8"))?);
+        if fs::exists(http.as_str()).unwrap_or(false) {
+            out.push(http);
+        }
+    }
+    Ok(out)
+}
+
+/// A credential's name is the author of what is written with it, so both ways
+/// together have it once.
+#[unconfined]
+fn free_name(args: &Args, ssh: &str, name: &str) -> Result<(), Stop> {
+    for place in places(args, ssh)? {
+        if credentials::list(place.as_str()).map_err(Stop::Failed)?.iter().any(|old| old.author.as_str() == name) {
+            return Err(Stop::Failed(String::from("that credential name is already in use")));
+        }
+    }
+    Ok(())
+}
+
+#[unconfined]
+fn add_http(args: &Args) -> Result<(), Stop> {
+    let [action, name] = args.rest.as_slice() else { return Err(usage("remote add NAME --http [--project NAME]")); };
+    let project = args.option("--project").unwrap_or("");
+    if action.as_str() != "add" || args.option("--from").is_some() || !word(name.as_str()) || name.as_str() == USER
+        || !project.is_empty() && (!word(project) || project.starts_with('-')) {
+        return Err(usage("remote add NAME --http [--project NAME], with simple names"));
+    }
+    let store = folder(args)?;
+    Notes::open(store.as_str()).map_err(failed)?;
+    let store = fs::canonicalize(store.as_str()).map_err(|_| usage("the store path could not be read"))?;
+    let store = store.to_str().ok_or(usage("the store path has to be UTF-8"))?;
+    let (_, ssh) = ssh_folder()?;
+    free_name(args, ssh.as_str(), name.as_str())?;
+    confirm("Moult will make a credential for its HTTP server. Whoever has it can read the whole store and write notes under this name.", name.as_str())?;
+    let (credential, shown) = credentials::issue_http(name.as_str(), project, store).map_err(Stop::Failed)?;
+    credentials::add_http(store, credential).map_err(Stop::Failed)?;
+    say(format!("{}\nThis is shown once. On the agent's host put it into ~/.config/moult/key, a file that only the agent's user can read.\n", shown).as_str());
+    Ok(())
+}
+
 #[unconfined]
 pub fn command(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir", "--project", "--from"]).map_err(Stop::Usage)?;
+    let args = Args::read(given, &["--dir", "--project", "--from", "--http"]).map_err(Stop::Usage)?;
+    if args.option("--http").is_some() {
+        return add_http(&args);
+    }
     let (home, ssh) = ssh_folder()?;
     match args.rest.as_slice() {
         [action] if action.as_str() == "list" && args.option("--project").is_none() && args.option("--from").is_none() => {
-            if !fs::exists(ssh.as_str()).unwrap_or(false) {
-                return Ok(());
+            let mut all = Vec::new();
+            for place in places(&args, ssh.as_str())? {
+                all.append(&mut credentials::list(place.as_str()).map_err(Stop::Failed)?);
             }
-            for credential in credentials::list(ssh.as_str()).map_err(Stop::Failed)? {
-                let used = if credential.revoked { String::from("revoked, key removal pending") }
+            for credential in all {
+                let used = if credential.revoked { String::from("revoked, removal pending") }
                     else if credential.last == 0 { String::from("never used") } else { format!("used {} ago", age(now(), credential.last)) };
                 say(format!("{} {} {}\n", credential.author, credential.fingerprint, used).as_str());
             }
@@ -64,6 +118,7 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
             let mut text = String::new();
             key_file.take(64 * 1024).read_to_string(&mut text).map_err(|_| usage("the public key file could not be read"))?;
             let key = credentials::key(text.as_str()).ok_or(usage("give one OpenSSH public key without authorized_keys options"))?;
+            free_name(&args, ssh.as_str(), name.as_str())?;
             // The entry has to work after an upgrade too, like those of `setup`.
             let executable = crate::setup::lasting_program()?;
             let credential = credentials::issue(name.as_str(), project, store, &key).map_err(Stop::Failed)?;
@@ -78,9 +133,15 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
         }
         [action, name] if action.as_str() == "revoke" && args.option("--project").is_none() && args.option("--from").is_none() => {
             confirm("Moult will revoke this credential.", name.as_str())?;
-            credentials::revoke(ssh.as_str(), name.as_str()).map_err(Stop::Failed)?;
+            let mut at = ssh.clone();
+            for place in places(&args, ssh.as_str())? {
+                if credentials::list(place.as_str()).map_err(Stop::Failed)?.iter().any(|old| old.author == *name) {
+                    at = place;
+                }
+            }
+            credentials::revoke(at.as_str(), name.as_str()).map_err(Stop::Failed)?;
         }
-        _ => return Err(usage("remote add NAME KEYFILE --from ADDRESS [--project NAME] | remote list | remote revoke NAME")),
+        _ => return Err(usage("remote add NAME KEYFILE --from ADDRESS [--project NAME] | remote add NAME --http [--project NAME] | remote list | remote revoke NAME")),
     }
     Ok(())
 }
@@ -108,45 +169,85 @@ pub fn gate(given: Vec<String>) -> Result<(), Stop> {
             }
         }
         Action::Hook { program, event } => {
-            let project = project.as_deref().unwrap_or("");
-            let program = program.as_str();
-            let event = event.as_str();
-            let time = now();
             let mut input = String::new();
-            if event == "tool" || program == "hermes" && event == "prompt" {
+            if has_input(program.as_str(), event.as_str()) {
                 io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input).map_err(|_| usage("the hook input could not be read"))?;
             }
-            let mut out = match event {
-                "start" => session_start(store, name, project, run, time),
-                "compact" => session_compact(store, name, project, run, time),
-                "prompt" if is_first(program, input.as_str()) => session_start(store, name, project, run, time),
-                "prompt" => session_prompt(store, name, project, run, time),
-                "tool" => hook_tool(store, name, project, input.as_str(), time),
-                _ => return Err(usage("unrecognized SSH hook")),
-            };
-            if event == "start" || event == "prompt" && is_first(program, input.as_str()) {
-                if let Ok(Some(name)) = Registry::announce(store, project) {
-                    out.push_str(format!("Moult calls this project {}. Its earlier notes are from before the two were told apart.\n", name).as_str());
-                }
-            }
-            say(spoken(program, event, out.as_str()).as_str());
+            let who = Caller { store, name, project: project.as_deref().unwrap_or(""), run };
+            say(hook_text(&who, program.as_str(), event.as_str(), input.as_str()).ok_or(usage("unrecognized SSH hook"))?.as_str());
         }
     }
     Ok(())
+}
+
+/// Whether what the program gives a remote hook is needed there.
+#[total]
+pub fn has_input(program: &str, event: &str) -> bool {
+    event == "tool" || program == "hermes" && event == "prompt"
+}
+
+/// A remote agent, as its credential says.
+#[derive(Drop)]
+pub struct Caller<'a> {
+    pub store: &'a str,
+    pub name: &'a str,
+    pub project: &'a str,
+    pub run: u64,
+}
+
+/// What a hook of a remote agent prints.
+#[unconfined]
+pub fn hook_text(who: &Caller<'_>, program: &str, event: &str, input: &str) -> Option<String> {
+    let time = now();
+    let first = event == "prompt" && is_first(program, input);
+    let mut out = match event {
+        "start" => session_start(who.store, who.name, who.project, who.run, time),
+        "compact" => session_compact(who.store, who.name, who.project, who.run, time),
+        "prompt" if first => session_start(who.store, who.name, who.project, who.run, time),
+        "prompt" => session_prompt(who.store, who.name, who.project, who.run, time),
+        "tool" => hook_tool(who.store, who.name, who.project, input, time),
+        _ => return None,
+    };
+    if event == "start" || first {
+        if let Ok(Some(name)) = Registry::announce(who.store, who.project) {
+            out.push_str(format!("Moult calls this project {}. Its earlier notes are from before the two were told apart.\n", name).as_str());
+        }
+        if who.project.is_empty() {
+            out.push_str("Moult wasn't told which project this session works on, so it shows and writes shared notes only.\n");
+        }
+    }
+    Some(spoken(program, event, out.as_str()))
 }
 
 #[unconfined]
 pub fn setup(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--remote", "--project"]).map_err(Stop::Usage)?;
     let program = args.only().ok_or(usage("setup PROGRAM --remote HOST [--project NAME]"))?;
-    let target = args.option("--remote").ok_or(usage("give the server's SSH host"))?;
+    let target = args.option("--remote").ok_or(usage("give the server's SSH host, or http://HOST:PORT"))?;
     let project = args.option("--project");
+    if project.is_some_and(|name| !word(name) || name.starts_with('-')) {
+        return Err(usage("give a simple project name"));
+    }
+    if target.contains("://") {
+        let server = moult_setup::http::address(target).ok_or(usage(moult_setup::http::WRITTEN))?;
+        return shown(moult_setup::programs::http_plan(program, &homes(), &Far { server, project: project.map(String::from) }));
+    }
     if !host(target) || project.is_some_and(|name| !word(name) || name.starts_with('-')) {
         return Err(usage("give an SSH host or alias and a simple project name"));
     }
     let call = Remote { host: String::from(target), project: project.map(String::from) };
-    let homes = Homes { home: String::from("~"), codex: None, copilot: None, hermes: None, config: None };
-    let plan = remote_plan(program, &homes, &call).ok_or(usage("give a supported program for remote setup"))?;
+    shown(remote_plan(program, &homes(), &call))
+}
+
+#[total]
+fn homes() -> Homes {
+    Homes { home: String::from("~"), codex: None, copilot: None, hermes: None, config: None }
+}
+
+/// Prints what to put into the settings on the agent's host.
+#[unconfined]
+fn shown(plan: Option<Plan>) -> Result<(), Stop> {
+    let plan = plan.ok_or(usage("give a supported program for remote setup"))?;
     for file in plan.files.iter() {
         let settings = applied("", file).map_err(usage)?;
         say(format!("{}\n{}\n", file.file, settings).as_str());

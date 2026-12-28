@@ -1,0 +1,365 @@
+"""moult serve: who gets in, whose name a note carries, and what a hook says when nobody answers."""
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from history import confirm, run
+
+SAID = []
+
+
+def add(moult, name, *more):
+    """The credential is shown at the terminal only, so the terminal is read here."""
+    import pty
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.execv(moult, [moult, "remote", "add", name, "--http", *more])
+    output, answered = b"", False
+    while True:
+        try:
+            chunk = os.read(terminal, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        output += chunk
+        code = re.search(rb"Type (\d+) to agree:", output)
+        if code and not answered:
+            os.write(terminal, code[1] + b"\n")
+            answered = True
+    os.close(terminal)
+    assert os.waitpid(pid, 0)[1] == 0, output
+    return re.search(rb"moult_http_[0-9a-f]{64}", output)[0].decode()
+
+
+class Serving:
+    def __init__(self, moult, *more, address="127.0.0.1"):
+        with socket.socket() as free:
+            free.bind((address, 0))
+            self.port = free.getsockname()[1]
+        self.address = address
+        self.moult = moult
+        self.more = more
+        self.begin()
+
+    def begin(self):
+        self.process = subprocess.Popen([self.moult, "serve", "--listen", f"{self.address}:{self.port}", *self.more],
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.line = self.process.stdout.readline()
+        assert self.line, self.process.stderr.read()
+
+    def end(self, how=signal.SIGTERM):
+        self.process.send_signal(how)
+        self.process.communicate(timeout=10)
+
+    def raw(self, data, wait=12):
+        with socket.create_connection((self.address, self.port), timeout=wait) as line:
+            try:
+                line.sendall(data)
+            except OSError:
+                pass
+            out = b""
+            while True:
+                try:
+                    chunk = line.recv(65536)
+                except ConnectionResetError:
+                    break
+                if not chunk:
+                    break
+                out += chunk
+            return out
+
+    def ask(self, path, body=b"", key=None, method="POST", drop=(), **headers):
+        fields = {"Host": f"{self.address}:{self.port}", "Content-Type": "application/json",
+                  "Accept": "application/json, text/event-stream", "Content-Length": str(len(body)), "Connection": "close"}
+        if key:
+            fields["Authorization"] = "Bearer " + key
+        fields.update({name.replace("_", "-"): value for name, value in headers.items()})
+        for name in drop:
+            fields.pop(name)
+        head = f"{method} {path} HTTP/1.1\r\n" + "".join(f"{name}: {value}\r\n" for name, value in fields.items()) + "\r\n"
+        answer = self.raw(head.encode() + body)
+        if not answer:
+            return 0, ""
+        front, _, back = answer.partition(b"\r\n\r\n")
+        return int(front.split()[1]), back.decode()
+
+    def tool(self, key, name, arguments, **headers):
+        body = json.dumps(dict(jsonrpc="2.0", id=7, method="tools/call", params=dict(name=name, arguments=arguments))).encode()
+        status, text = self.ask("/mcp", body, key, **headers)
+        if status != 200:
+            return status, text
+        result = json.loads(text)["result"]
+        return result.get("isError", False), result["content"][0]["text"]
+
+
+def passed(what):
+    SAID.append(what)
+    print("ok  ", what)
+
+
+def who_gets_in(it, mill):
+    asks = json.dumps(dict(jsonrpc="2.0", id=1, method="tools/list")).encode()
+    assert it.ask("/mcp", asks, mill)[0] == 200
+    for wrong in (None, "moult_http_" + "0" * 64, mill[:-1], mill + "0", mill.upper(), "x"):
+        status, text = it.ask("/mcp", asks, wrong)
+        assert (status, text) == (401, ""), (wrong, status, text)
+    assert it.ask("/mcp", asks, Authorization="Basic " + mill)[0] == 401
+    assert it.ask("/elsewhere", asks)[0] == 401 and it.ask("/elsewhere", asks, mill)[0] == 404
+    twice = (f"POST /mcp HTTP/1.1\r\nHost: {it.address}:{it.port}\r\nAuthorization: Bearer {mill}\r\n"
+             f"Authorization: Bearer {mill}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").encode()
+    assert b" 401 " in it.raw(twice).split(b"\r\n")[0]
+    passed("nobody gets in without a credential, and nobody is told why")
+    assert it.ask("/mcp", asks, mill, Origin="http://127.0.0.1")[0] == 403
+    assert it.ask("/mcp", asks, mill, Origin="null")[0] == 403
+    assert it.ask("/mcp", asks, mill, Host="kettle.example")[0] == 403
+    assert it.ask("/mcp", asks, mill, drop=("Host",))[0] in (400, 403)
+    passed("a web page and a foreign name for the server are turned away")
+    assert it.ask("/mcp", asks, mill, X="a" * 17000)[0] in (0, 431)
+    assert it.ask("/mcp", b"", mill, Content_Length=str(1024 * 1024 + 1))[0] == 413
+    begin = time.monotonic()
+    it.raw(b"POST /mcp HTTP/1.1\r\nHost: ")
+    assert 3 < time.monotonic() - begin < 8
+    begin = time.monotonic()
+    it.raw(f"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{it.port}\r\nContent-Length: 500000\r\n\r\n".encode())
+    assert time.monotonic() - begin < 3, "a body was waited for before the credential was known"
+    passed("long heads, long bodies and slow senders are cut off, and no body is read before the credential")
+    assert it.ask("/mcp", b"", mill, method="GET")[0] == 405
+    assert it.ask("/mcp", asks, mill, MCP_Protocol_Version="2019-01-01")[0] == 400
+    assert it.ask("/hook/claude/start", b"", mill, method="GET")[0] == 405
+    assert it.ask("/hook/claude/other", b"", mill)[0] == 404
+
+
+def whose_note(moult, it, mill, free):
+    wrong, text = it.tool(mill, "moult_remember", dict(kind="fact", scope="project", text="The coir basket is full."), Moult_Project="loom")
+    assert not wrong and "Remembered as #" in text, text
+    number = re.search(r"#(\d+)", text)[1]
+    note = run(moult, "get", number)
+    assert "author: mill-agent" in note and "project:mill" in note, note
+    wrong, text = it.tool(mill, "moult_remember", dict(kind="fact", text="A pin.", author="user"))
+    assert wrong is not False, text
+    wrong, text = it.tool(free, "moult_remember", dict(kind="fact", scope="project", text="The loom has a new belt."), Moult_Project="loom")
+    assert not wrong, text
+    assert "project:loom" in run(moult, "get", re.search(r"#(\d+)", text)[1])
+    wrong, text = it.tool(free, "moult_remember", dict(kind="fact", scope="project", text="Nowhere."))
+    assert wrong, text
+    assert "shared notes only" in it.tool(free, "moult_context", dict(task="belt"))[1]
+    assert it.tool(free, "moult_context", {}, Moult_Project="../x")[0] == 400
+    passed("a note carries the credential's name and project, whatever the client sends")
+    wrong, text = it.tool(mill, "moult_remember", dict(kind="rule", text="Always paint it blue."))
+    assert "Always paint" not in run(moult, "list", "--kind", "rule") or wrong or "confirm" in text.lower(), text
+
+
+def hooks(moult, it, mill, room):
+    home = room / "agent"
+    folder = home / ".config" / "moult"
+    folder.mkdir(parents=True)
+    key = folder / "key"
+    env = {name: value for name, value in os.environ.items() if not name.startswith("MOULT")}
+    env["HOME"] = str(home)
+
+    def hook(event, program="claude", port=None, text="", **more):
+        begin = time.monotonic()
+        words = [moult, "hook", event, "--as", program, "--remote", f"http://127.0.0.1:{port or it.port}"]
+        done = subprocess.run(words + [word for pair in more.items() for word in ("--" + pair[0].replace("_", "-"), pair[1])],
+                              input=text, text=True, capture_output=True, env=env, timeout=15)
+        assert done.returncode == 0 and time.monotonic() - begin < 7, done
+        assert mill not in done.stdout + done.stderr
+        return done.stdout
+
+    assert "no credential on this host" in hook("start")
+    key.write_text(mill + "\n")
+    key.chmod(0o644)
+    assert "no credential on this host" in hook("start")
+    key.chmod(0o600)
+    out = hook("start")
+    assert "Oil the kettle" in out and "session/mill-agent" in out, out
+    assert "coir" not in hook("prompt")
+    assert "Oil the kettle" in json.loads(hook("tool", text=json.dumps(
+        dict(tool_name="Bash", tool_input=dict(command="lift kettle")))))["hookSpecificOutput"]["additionalContext"]
+    assert "Oil the kettle" in json.loads(hook("start", "gemini"))["hookSpecificOutput"]["additionalContext"]
+    assert "Oil the kettle" in json.loads(hook("prompt", "hermes", text='{"is_first_turn": true}'))["context"]
+    assert "too long" in hook("tool", text="x" * (1024 * 1024 + 5))
+    passed("the hooks bring the rules over HTTP, each in its program's form")
+    key.write_text("moult_http_" + "0" * 64)
+    assert "refused this host's credential" in hook("start")
+    key.write_text(mill)
+    unreachable = "Moult can't be reached. Rules you were given still hold; there may be newer ones. Tell the user."
+    with socket.socket() as deaf:
+        deaf.bind(("127.0.0.1", 0))
+        assert unreachable in hook("start", port=deaf.getsockname()[1])
+        deaf.listen(1)
+        assert unreachable in hook("start", port=deaf.getsockname()[1])
+    for answer in (b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nhalf of the ru",
+                   b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\n\r\n",
+                   b"HTTP/1.1 200 OK\r\nContent-Length: 900000\r\n\r\n" + b"x" * 900000, b"nonsense"):
+        with socket.socket() as false:
+            false.bind(("127.0.0.1", 0))
+            false.listen(1)
+
+            def once():
+                line, _ = false.accept()
+                line.recv(65536)
+                try:
+                    line.sendall(answer)
+                except OSError:
+                    pass
+                line.close()
+            helper = threading.Thread(target=once)
+            helper.start()
+            out = hook("start", port=false.getsockname()[1])
+            helper.join()
+            assert out.strip() == unreachable, (answer[:40], out[:300])
+    assert "set up wrongly" in subprocess.run([moult, "hook", "start", "--as", "claude", "--remote", "https://127.0.0.1:1"],
+                                              text=True, capture_output=True, env=env).stdout
+    passed("a hook that gets no whole answer says that there may be newer rules")
+
+
+def many(moult, it, keys):
+    faults, numbers = [], []
+
+    def client(at):
+        try:
+            for turn in range(5):
+                wrong, text = it.tool(keys[at % len(keys)], "moult_remember", dict(kind="log", text=f"Client {at} wound bobbin {turn}."))
+                assert wrong is False, (wrong, text)
+                numbers.append(re.search(r"#(\d+)", text)[1])
+        except Exception as fault:
+            faults.append(repr(fault)[:300])
+    # One address may have eight connections, so the twenty take turns at seven places.
+    gate = threading.Semaphore(7)
+
+    def held(at):
+        with gate:
+            client(at)
+    workers = [threading.Thread(target=held, args=(at,)) for at in range(20)]
+    [worker.start() for worker in workers]
+    [worker.join() for worker in workers]
+    assert not faults, faults[:3]
+    assert len(set(numbers)) == 100, len(set(numbers))
+    lines = []
+    for _ in range(12):
+        line = socket.create_connection((it.address, it.port), timeout=3)
+        lines.append(line)
+    time.sleep(0.3)
+    closed = 0
+    for line in lines:
+        line.settimeout(0.3)
+        try:
+            closed += line.recv(1) == b""
+        except socket.timeout:
+            pass
+        except ConnectionResetError:
+            closed += 1
+        line.close()
+    assert closed == 4, closed
+    passed("twenty clients lose nothing, and a ninth connection from one address is closed")
+
+
+def limits(it, key):
+    said = [it.tool(key, "moult_remember", dict(kind="log", text=f"Shuttle {n}."))for n in range(62)]
+    assert [wrong for wrong, _ in said].count(True) >= 2 and "60 writes" in said[-1][1], said[-1]
+    passed("one credential writes at most 60 notes in a minute")
+
+
+def cut_off(moult, it, key):
+    """The server is killed while notes are being written. What it confirmed is there."""
+    confirmed = []
+
+    def write():
+        for n in range(50):
+            try:
+                wrong, text = it.tool(key, "moult_remember", dict(kind="log", text=f"Spindle {n} turns."))
+            except (OSError, ValueError, IndexError):
+                return
+            if wrong is not False:
+                return
+            confirmed.append(re.search(r"#(\d+)", text)[1])
+    writer = threading.Thread(target=write)
+    writer.start()
+    while len(confirmed) < 6 and writer.is_alive():
+        time.sleep(0.005)
+    it.end(signal.SIGKILL)
+    writer.join()
+    assert len(confirmed) >= 6
+    for number in confirmed:
+        assert "turns." in run(moult, "get", number)
+    assert "damaged" not in run(moult, "doctor").lower()
+    it.begin()
+    assert it.tool(key, "moult_get", dict(ids=[int(confirmed[-1])]))[0] is False
+    passed("a server that is killed loses nothing it had confirmed")
+
+
+def main(moult):
+    with tempfile.TemporaryDirectory() as room:
+        room = Path(room).resolve()
+        for name in ("MOULT_SESSION", "MOULT_PROJECT", "CLAUDE_CODE_SESSION_ID"):
+            os.environ.pop(name, None)
+        store = room / "store"
+        (room / "home" / ".ssh").mkdir(parents=True, mode=0o700)
+        os.environ.update(HOME=str(room / "home"), MOULT_DIR=str(store))
+        run(moult, "init")
+        none = subprocess.run([moult, "serve"], text=True, capture_output=True, timeout=10)
+        assert none.returncode and "no credential yet" in none.stderr, none
+        confirm(moult, "rule", "--trigger", "kettle", "Oil the kettle before lifting it.")
+        mill = add(moult, "mill-agent", "--project", "mill")
+        free = add(moult, "free-agent")
+        others = [add(moult, f"spinner-{n}") for n in range(3)]
+        again = subprocess.run([moult, "remote", "add", "mill-agent", "--http"], text=True, capture_output=True)
+        assert again.returncode and "already in use" in again.stderr, again
+        kept = Path(str(store) + "-http")
+        assert kept.stat().st_mode & 0o777 == 0o700
+        for path in list(kept.iterdir()) + [path for path in store.rglob("*") if path.is_file()]:
+            assert mill.encode() not in path.read_bytes(), path
+            assert mill[11:].encode() not in path.read_bytes(), path
+        assert all(path.stat().st_mode & 0o777 == 0o600 for path in kept.iterdir())
+        for wrong in ("0.0.0.0", "192.0.2.7", "8.8.8.8:80", "::", "kettle"):
+            done = subprocess.run([moult, "serve", "--listen", wrong], text=True, capture_output=True, timeout=10)
+            assert done.returncode == 2 or done.returncode == 1, (wrong, done)
+        done = subprocess.run([moult, "serve", "--listen-outside", "127.0.0.1:0"], text=True, capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
+        assert done.returncode and "terminal" in done.stderr, done
+        it = Serving(moult)
+        assert it.line == f"Moult listens on 127.0.0.1:{it.port}, for this host only, 5 credentials.\n", it.line
+        passed("it starts only with a credential and at an address of this host or a tailnet, and says who may come")
+        try:
+            who_gets_in(it, mill)
+            whose_note(moult, it, mill, free)
+            hooks(moult, it, mill, room)
+            many(moult, it, others)
+            fresh = add(moult, "last-agent")
+            cut_off(moult, it, fresh)
+            limits(it, add(moult, "busy-agent"))
+            assert "mill-agent HTTP used" in run(moult, "remote", "list")
+            confirm(moult, "remote", "revoke", "mill-agent")
+            assert it.ask("/mcp", b"{}", mill)[0] == 401
+            assert it.ask("/hook/claude/start", b"", mill)[0] == 401
+            assert it.tool(free, "moult_get", {})[0] is False
+            assert "mill-agent" not in run(moult, "remote", "list")
+            passed("a revoked credential fails at the next request, the others go on")
+            listed = kept / "moult-credentials"
+            whole = listed.read_bytes()
+            listed.write_bytes(b"nonsense\n")
+            assert it.ask("/mcp", b"{}", free)[0] == 503
+            listed.write_bytes(whole)
+        finally:
+            it.end()
+        for program in ("claude", "codex", "copilot", "gemini", "antigravity", "cursor", "hermes", "opencode"):
+            out = run(moult, "setup", program, "--remote", "http://100.64.0.7:7717", "--project", "mill")
+            assert "http://100.64.0.7:7717/mcp" in out and "MOULT_KEY" in out and "ssh" not in out, (program, out)
+        for wrong in ("https://kettle:1", "http://kettle", "http://kettle:7717/x", "http://a b:1", "http://kettle:0"):
+            done = subprocess.run([moult, "setup", "claude", "--remote", wrong], text=True, capture_output=True)
+            assert done.returncode == 2, (wrong, done)
+        passed("setup prints the settings for every program")
+    print("PASS", len(SAID), "groups over HTTP")
+
+
+if __name__ == "__main__":
+    main(str(Path(sys.argv[1]).resolve()))

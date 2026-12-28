@@ -33,11 +33,11 @@ pub fn host(text: &str) -> bool {
     }
 }
 
-fn event(name: &str) -> bool {
+pub fn event(name: &str) -> bool {
     ["start", "compact", "prompt", "tool"].contains(&name)
 }
 
-fn program(name: &str) -> bool {
+pub fn program(name: &str) -> bool {
     PROGRAMS.iter().any(|(known, _)| *known == name)
 }
 
@@ -99,8 +99,13 @@ pub fn ssh_args(remote: &Remote, action: &[&str]) -> Vec<String> {
 }
 
 pub fn local_failure(program: &str, event: &str) -> String {
+    said_here(program, event, UNREACHABLE)
+}
+
+/// A sentence that the agent's host says by itself, in the form of the hook.
+pub fn said_here(program: &str, event: &str, sentence: &str) -> String {
     if event == "tool" {
-        return format!("{{\"hookSpecificOutput\":{{\"hookEventName\":\"PreToolUse\",\"additionalContext\":{}}}}}\n", json_string(UNREACHABLE).as_str());
+        return format!("{{\"hookSpecificOutput\":{{\"hookEventName\":\"PreToolUse\",\"additionalContext\":{}}}}}\n", json_string(sentence).as_str());
     }
-    spoken(program, event, format!("{}\n", UNREACHABLE).as_str())
+    spoken(program, event, format!("{}\n", sentence).as_str())
 }

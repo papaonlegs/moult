@@ -4,6 +4,7 @@
 
 use crate::calls::{behind, call, commands, is_same, speaks};
 use crate::jsonc;
+use crate::http::Far;
 use crate::remote::{Remote, local_failure, ssh_args};
 use crate::toml::{self, quoted};
 use crate::who::under;
@@ -97,6 +98,7 @@ struct Invocation<'a> {
     program: &'a str,
     store: Option<&'a str>,
     remote: Option<&'a Remote>,
+    far: Option<&'a Far>,
 }
 
 impl<'a> Invocation<'a> {
@@ -119,6 +121,14 @@ impl<'a> Invocation<'a> {
                 out.push(String::from(store));
             }
             None => {}
+        }
+        if let Some(far) = self.far {
+            out.push(String::from("--remote"));
+            out.push(format!("http://{}", far.server));
+            if let Some(project) = &far.project {
+                out.push(String::from("--project"));
+                out.push(project.clone());
+            }
         }
         out
     }
@@ -158,6 +168,17 @@ impl<'a> Invocation<'a> {
 
     /// The tool server as most programs take it.
     fn server(&self, name: &str, more: &str) -> String {
+        if let Some(far) = self.far {
+            // Each program has its own word for the address and for a variable.
+            let (kind, address, key) = match name {
+                "copilot" => ("\"type\": \"http\",\n  \"tools\": [\"*\"],\n  ", "url", "${MOULT_KEY}"),
+                "gemini" => ("", "httpUrl", "${MOULT_KEY}"),
+                "antigravity" => ("", "serverUrl", "${MOULT_KEY}"),
+                "opencode" => ("\"type\": \"remote\",\n  \"oauth\": false,\n  ", "url", "{env:MOULT_KEY}"),
+                _ => ("", "url", "${env:MOULT_KEY}"),
+            };
+            return format!("{{\n  {}\"{}\": {},\n  \"headers\": {}\n}}", kind, address, quoted(far.tools().as_str()), far.headers(key));
+        }
         let mut out = String::from("{\n  \"command\": ");
         out.push_str(quoted(self.program).as_str());
         out.push_str(",\n  \"args\": ");
@@ -204,11 +225,19 @@ fn folder(own: &Option<String>, home: &str, usual: &str) -> String {
 
 /// What has to be done for a program, or `None` if Moult doesn't know it.
 pub fn plan(name: &str, homes: &Homes, call: &Call) -> Option<Plan> {
-    plan_for(name, homes, &Invocation { program: call.program.as_str(), store: call.store.as_deref(), remote: None })
+    plan_for(name, homes, &Invocation { program: call.program.as_str(), store: call.store.as_deref(), remote: None, far: None })
 }
 
 pub fn remote_plan(name: &str, homes: &Homes, remote: &Remote) -> Option<Plan> {
-    plan_for(name, homes, &Invocation { program: "ssh", store: None, remote: Some(remote) })
+    plan_for(name, homes, &Invocation { program: "ssh", store: None, remote: Some(remote), far: None })
+}
+
+/// The same over HTTP. The tools take the credential from MOULT_KEY, so it
+/// stands in no settings file; the hooks read it from its own file.
+pub fn http_plan(name: &str, homes: &Homes, far: &Far) -> Option<Plan> {
+    let mut plan = plan_for(name, homes, &Invocation { program: "moult", store: None, remote: None, far: Some(far) })?;
+    plan.by_hand.push(String::from("install Moult on this host for the hooks, put the credential into ~/.config/moult/key with mode 0600, and start the program with MOULT_KEY=\"$(cat ~/.config/moult/key)\""));
+    Some(plan)
 }
 
 fn plan_for(name: &str, homes: &Homes, call: &Invocation<'_>) -> Option<Plan> {
@@ -231,6 +260,10 @@ fn plan_for(name: &str, homes: &Homes, call: &Invocation<'_>) -> Option<Plan> {
             });
             // Claude Code writes ~/.claude.json itself all the time, so that file
             // is left to it.
+            if let Some(far) = call.far {
+                by_hand.push(far.claude());
+                return finish(name, place, files, by_hand);
+            }
             let mut add = String::from("claude mcp add --scope user --transport stdio moult -- ");
             add.push_str(shell(call.program).as_str());
             for word in call.words(&["mcp"], name).iter() {
@@ -246,6 +279,12 @@ fn plan_for(name: &str, homes: &Homes, call: &Invocation<'_>) -> Option<Plan> {
             block.push_str(quoted(call.program).as_str());
             block.push_str("\nargs = ");
             block.push_str(call.list(name, false).as_str());
+            if let Some(far) = call.far {
+                block = format!("[mcp_servers.moult]\nurl = {}\nbearer_token_env_var = \"MOULT_KEY\"", quoted(far.tools().as_str()));
+                if let Some(project) = &far.project {
+                    block.push_str(format!("\nhttp_headers = {{ \"Moult-Project\" = {} }}", quoted(project.as_str())).as_str());
+                }
+            }
             files.push(Want { file: under(place.as_str(), "config.toml"), entries: vec![Entry::Toml(block)] });
             files.push(Want {
                 file: under(place.as_str(), "hooks.json"),
@@ -290,6 +329,12 @@ fn plan_for(name: &str, homes: &Homes, call: &Invocation<'_>) -> Option<Plan> {
             server.push_str(quoted(call.program).as_str());
             server.push_str("\n  args: ");
             server.push_str(call.list(name, false).as_str());
+            if let Some(far) = call.far {
+                server = format!("moult:\n  url: {}\n  headers:\n    Authorization: \"Bearer ${{MOULT_KEY}}\"", quoted(far.tools().as_str()));
+                if let Some(project) = &far.project {
+                    server.push_str(format!("\n    Moult-Project: {}", quoted(project.as_str())).as_str());
+                }
+            }
             let mut hook = String::from("pre_llm_call:\n  - command: ");
             hook.push_str(quoted(call.hook("prompt", name).as_str()).as_str());
             files.push(Want {
@@ -304,19 +349,26 @@ fn plan_for(name: &str, homes: &Homes, call: &Invocation<'_>) -> Option<Plan> {
             let mut value = String::from("{\n  \"type\": \"local\",\n  \"command\": ");
             value.push_str(call.list(name, true).as_str());
             value.push_str("\n}");
+            if call.far.is_some() {
+                value = call.server(name, "");
+            }
             files.push(Want { file: under(place.as_str(), "opencode.json"), entries: vec![Entry::Json { path: vec!["mcp", "servers", "moult"], value }] });
             by_hand.push(String::from("OpenCode runs no commands as hooks, so say in its AGENTS.md: call moult_context with your task before you start"));
             place
         }
         _ => return None,
     };
+    finish(name, place, files, by_hand)
+}
+
+fn finish(name: &str, folder: String, files: Vec<Want>, by_hand: Vec<String>) -> Option<Plan> {
     let name = PROGRAMS.iter().find(|known| known.0 == name)?.0;
-    Some(Plan { name, folder: place, files, by_hand })
+    Some(Plan { name, folder, files, by_hand })
 }
 
 /// The entry for any other program that takes the usual shape.
 pub fn any(call: &Call) -> String {
-    let call = Invocation { program: call.program.as_str(), store: call.store.as_deref(), remote: None };
+    let call = Invocation { program: call.program.as_str(), store: call.store.as_deref(), remote: None, far: None };
     let mut out = String::from("{\n  \"mcpServers\": {\n    \"moult\": ");
     out.push_str(call.server("agent", "").replace("\n", "\n    ").as_str());
     out.push_str("\n  }\n}");

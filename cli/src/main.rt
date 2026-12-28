@@ -3,12 +3,14 @@
 #![targets("x86_64-linux")]
 
 mod args;
+mod far;
 mod feedback;
 mod help;
 mod project;
 mod remote;
 mod sample;
 mod selftest;
+mod serve;
 mod session;
 mod setup;
 mod terminal;
@@ -116,6 +118,12 @@ fn open(args: &Args) -> Result<Notes, Stop> {
         notes.watch(mark_name(name.as_str(), run).as_str());
     }
     Ok(notes)
+}
+
+/// The Mac port still reports linux and x86_64 in std::env::consts.
+#[unconfined]
+fn on_a_mac() -> bool {
+    fs::exists("/System/Library/CoreServices/SystemVersion.plist").unwrap_or(false)
 }
 
 #[unconfined]
@@ -1033,10 +1041,14 @@ fn plainly(program: &str) -> (Option<String>, Choice) {
 /// with exit code 2 Claude Code would even stop the prompt or the call.
 #[unconfined]
 fn hook(given: Vec<String>) -> Result<(), Stop> {
-    let Ok(args) = Args::read(given, &["--dir", "--as"]) else {
+    let Ok(args) = Args::read(given, &["--dir", "--as", "--remote", "--project", "--key-file"]) else {
         say(MISCALLED);
         return Ok(());
     };
+    if args.option("--remote").is_some() {
+        far::hook(&args);
+        return Ok(());
+    }
     let program = args.option("--as").unwrap_or("");
     let which = args.only().unwrap_or("");
     let Ok(dir) = folder(&args) else {
@@ -1615,6 +1627,7 @@ fn run() -> Result<(), Stop> {
         "project" => project::command(rest),
         "remote" => remote::command(rest),
         "remote-gate" => remote::gate(rest),
+        "serve" => serve::command(rest),
         "remember" => remember(rest),
         "search" => search(rest),
         "list" => list(rest),

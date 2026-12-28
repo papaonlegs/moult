@@ -1,0 +1,107 @@
+//! What an agent's host and a Moult that serves over HTTP say to each other,
+//! and the settings for it. Pure.
+
+/// The server as the settings name it, and the project that they send along.
+#[derive(Drop)]
+pub struct Far {
+    /// HOST:PORT
+    pub server: String,
+    pub project: Option<String>,
+}
+
+impl Far {
+    /// The address of the tools.
+    pub fn tools(&self) -> String {
+        format!("http://{}/mcp", self.server)
+    }
+
+    /// The headers for the tools as JSON, with this program's way to name the
+    /// variable that holds the credential.
+    pub fn headers(&self, key: &str) -> String {
+        let mut out = format!("{{\"Authorization\": \"Bearer {}\"", key);
+        if let Some(project) = &self.project {
+            out.push_str(format!(", \"Moult-Project\": \"{}\"", project).as_str());
+        }
+        out.push_str("}");
+        out
+    }
+
+    /// Claude Code keeps its list of servers itself.
+    pub fn claude(&self) -> String {
+        let mut out = format!("claude mcp add --scope user --transport http moult {} --header 'Authorization: Bearer ${{MOULT_KEY}}'", self.tools());
+        if let Some(project) = &self.project {
+            out.push_str(format!(" --header 'Moult-Project: {}'", project).as_str());
+        }
+        out
+    }
+}
+
+pub const WRITTEN: &str = "give the server as http://HOST:PORT, without a path. Moult has no encryption of its own; over the open internet use SSH";
+
+/// HOST:PORT out of `http://HOST:PORT`. The port has to be said, because the
+/// usual one of HTTP isn't Moult's.
+pub fn address(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("http://")?;
+    let rest = rest.strip_suffix("/").unwrap_or(rest);
+    let (host, port) = rest.rsplit_once(':')?;
+    let bare = match host.strip_prefix("[") {
+        Some(inner) => {
+            let inner = inner.strip_suffix("]")?;
+            if !inner.contains(':') || !inner.bytes().all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.') {
+                return None;
+            }
+            inner
+        }
+        None => {
+            if !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+                return None;
+            }
+            host
+        }
+    };
+    let number = port.parse::<u16>().ok()?;
+    if bare.is_empty() || bare.starts_with('-') || rest.len() > 256 || number == 0 { None } else { Some(String::from(rest)) }
+}
+
+/// The request of a hook. The caller has checked every part of it: none holds
+/// a line break.
+pub fn request(far: &Far, program: &str, event: &str, key: &str, length: usize) -> String {
+    let mut out = format!("POST /hook/{}/{} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\n", program, event, far.server, key);
+    if let Some(project) = &far.project {
+        out.push_str(format!("Moult-Project: {}\r\n", project).as_str());
+    }
+    out.push_str(format!("Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", length).as_str());
+    out
+}
+
+/// The longest answer that a hook takes, its head included.
+pub const LONGEST: usize = 272 * 1024;
+
+fn head_end(bytes: &[u8]) -> Option<usize> {
+    bytes.windows(4).position(|four| four == b"\r\n\r\n")
+}
+
+/// The status and the text of a whole answer; `None` for one that is cut off or
+/// isn't one.
+pub fn answer(bytes: &[u8]) -> Option<(u16, String)> {
+    let end = head_end(bytes)?;
+    let head = String::from_utf8(bytes.get(..end)?.to_vec()).ok()?;
+    let mut lines = head.split("\r\n");
+    let status = lines.next()?.strip_prefix("HTTP/1.1 ")?.get(..3)?.parse::<u16>().ok()?;
+    let mut length: Option<usize> = None;
+    for line in lines {
+        let (name, value) = line.split_once(':')?;
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return None;
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            if length.is_some() {
+                return None;
+            }
+            length = Some(value.trim().parse::<usize>().ok()?);
+        }
+    }
+    let from = end.saturating_add(4);
+    let body = bytes.get(from..from.checked_add(length?)?)?;
+    Some((status, String::from_utf8(body.to_vec()).ok()?))
+}
