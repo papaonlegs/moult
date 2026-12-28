@@ -132,8 +132,8 @@ impl<'a> Invocation<'a> {
         }
         if self.remote.is_some() {
             let fallback = local_failure(name, which);
-            return format!("if moult_context=$({}); then if [ -n \"$moult_context\" ]; then printf '%s\\n' \"$moult_context\"; fi; else printf '%s' {}; fi",
-                           out, shell(fallback.as_str()));
+            return format!("if moult_context=$({}); then if [ -n \"$moult_context\" ]; then printf '%s\\n' \"$moult_context\"; fi; else printf '%s\\n' {}; fi",
+                           out, shell(fallback.trim_end_matches('\n')));
         }
         out
     }

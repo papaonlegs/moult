@@ -9,6 +9,7 @@ use crate::{Stop, failed, variable};
 struct Pair {
     hint: String,
     process: String,
+    fixed: bool,
 }
 
 #[unconfined]
@@ -22,24 +23,25 @@ fn pair(program: &str, payload: Option<&str>) -> Option<Pair> {
     if id.is_empty() || id.len() > 128 || (id != inherited.as_str() && process.is_empty()) {
         return None;
     }
-    let hint = format!("claude\n{}\n{}", process, id);
-    Some(Pair { hint, process })
+    let name = variable("MOULT_SESSION");
+    let hint = format!("claude\n{}\n{}\n{}", process, id, name.as_deref().unwrap_or(""));
+    Some(Pair { hint, process, fixed: name.is_some() })
 }
 
 #[unconfined]
 pub fn claim(dir: &str, program: &str, input: Option<&str>, name: &str, project: &str, server: bool) -> Result<Option<Lease>, Stop> {
-    if name.is_empty() || project.is_empty() || variable("MOULT_SESSION").is_some() {
+    if name.is_empty() || project.is_empty() {
         return Ok(None);
     }
     let payload = input.and_then(moult_mcp::hook_session);
     let Some(pair) = pair(program, payload.as_deref()) else { return Ok(None); };
-    runs::claim(dir, pair.hint.as_str(), name, project, pair.process.as_str(), server, moult_store::now()).map(Some).map_err(failed)
+    runs::claim(dir, pair.hint.as_str(), name, project, pair.process.as_str(), server, pair.fixed, moult_store::now()).map(Some).map_err(failed)
 }
 
 #[unconfined]
 pub fn shell(dir: &str) -> Option<Lease> {
     let pair = pair("claude", None)?;
-    if pair.process.is_empty() || variable("MOULT_SESSION").is_some() {
+    if pair.process.is_empty() {
         return None;
     }
     runs::active(dir, pair.hint.as_str())

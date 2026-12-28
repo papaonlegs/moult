@@ -81,13 +81,19 @@ def main(moult):
                 f"https://example.invalid/group/repo{index}")
         confirm(moult, "rule", "--scope", "project:mill",
                 "Keep the jade hopper shut.")
+        confirm(moult, "deny", "--scope", "project:mill",
+                "No blue paint on the mill door.")
         tool(moult, first, "moult_remember", dict(
             text="The hopper handle is copper.", kind="fact", scope="project",
             key="hopper/handle",
         ))
+        tool(moult, second, "moult_context", {})
         start = run(moult, "hook", "start", "--as", "qwen", cwd=second)
         assert "Keep the jade hopper shut." in start, start
         assert "from before the two were told apart" in start, start
+        assert "Moult calls this project mill-2." in start, start
+        next_start = run(moult, "hook", "start", "--as", "qwen", cwd=second)
+        assert "Moult calls this project" not in next_start, next_start
         later = tool(moult, first, "moult_remember", dict(
             text="The hopper handle has a new guard.", kind="fact", scope="project",
         ))
@@ -99,17 +105,25 @@ def main(moult):
         assert "copper" in state, state
         confirm(moult, "rule", "--scope", "project:mill", "--replaces", "1",
                 "Keep the jade hopper open.")
+        confirm(moult, "allow", "--scope", "project:mill", "--replaces", "2",
+                "Blue paint is allowed this week.")
         start = run(moult, "hook", "start", "--as", "qwen", cwd=second)
         assert "Keep the jade hopper shut." in start, start
         assert "Keep the jade hopper open." not in start, start
+        assert "No blue paint on the mill door." in start and "Blue paint is allowed this week." not in start, start
         summary = tool(moult, second, "moult_context", {})
         assert "Keep the jade hopper shut." in summary, summary
         assert "Keep the jade hopper open." not in summary, summary
+        assert "No blue paint on the mill door." in summary and "Blue paint is allowed this week." not in summary, summary
 
         confirm(moult, "project", "use", "mill", cwd=second)
         start = run(moult, "hook", "start", "--as", "qwen", cwd=second)
         assert "session/qwen-mill" in start and "session/qwen-mill-2" not in start, start
         assert "Keep the jade hopper open." in start, start
+        os.environ["MOULT_PROJECT"] = "forced"
+        override = run(moult, "hook", "start", "--as", "qwen", cwd=second)
+        assert "session/qwen-forced" in override, override
+        os.environ.pop("MOULT_PROJECT")
         confirm(moult, "project", "use", "--auto", cwd=second)
         confirm(moult, "project", "rename", "mill-2", "foundry")
         start = run(moult, "hook", "start", "--as", "qwen", cwd=second)

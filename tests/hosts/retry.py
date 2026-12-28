@@ -36,18 +36,18 @@ def main(moult):
             old = stored(write(a, **fact))
             a.tool("moult_update", id=int(old), action="withdraw")
             retry = write(a, **fact)
-            assert stored(retry) != old and f"#{old}" in retry and "withdrawn" in retry, retry
+            assert stored(retry) != old and f"The earlier #{old} was withdrawn." in retry, retry
 
             old = stored(write(a, kind="fact", text="The spigot is lead."))
             write(b, kind="correction", text="The spigot is tin.", disputes=[int(old)])
             retry = write(a, kind="fact", text="The spigot is lead.")
-            assert stored(retry) != old and f"#{old}" in retry and "disputed" in retry, retry
+            assert stored(retry) != old and f"The earlier #{old} was disputed." in retry, retry
 
             promise = dict(kind="promise", text="I will inventory the jars.")
             old = stored(write(a, **promise))
             a.tool("moult_update", id=int(old), action="close")
             retry = write(a, **promise)
-            assert stored(retry) != old and f"#{old}" in retry and "closed" in retry, retry
+            assert stored(retry) != old and f"The earlier #{old} was closed." in retry, retry
 
             batch = dict(kind="fact", text="The first spool is green.", more=[
                 dict(kind="fact", text="The second spool is red."),

@@ -136,6 +136,9 @@ fn records_for(state: &State, view: &View, projects: Option<&Registry>) -> Resul
         push_part(&mut out, view.names.text(head.scope).as_bytes());
         push_part(&mut out, view.names.text(head.to).as_bytes());
         let body = if own || is_quoted(head) { body_of(state, head.id)? } else { None };
+        if inherited && head.kind == Kind::Permission && !body.as_ref().is_some_and(|body| body.denies) {
+            continue;
+        }
         match body {
             Some(body) => push_part(&mut out, encode_body(&body).as_slice()),
             None => push_part(&mut out, &[]),
@@ -514,10 +517,14 @@ impl Notes {
         for head in self.view.heads.iter().rev() {
             let news = head.kind != Kind::Log && head.recorded > since;
             let scope = self.view.names.text(head.scope);
-            if history.allows(scope, head.id) && is_current(&history.head(scope, head)) && (is_restriction(head.kind) || closes(head.kind) || news) {
-                match self.get(head.id)? {
-                    Some(mut note) => { history.show(&mut note); out.push(note); }
-                    None => {}
+            let denial = head.kind == Kind::Permission && head.trust.is_user() && history.was_replaced_after(scope, head);
+            if history.allows(scope, head.id) && (is_current(&history.head(scope, head)) || denial)
+                && (is_restriction(head.kind) || closes(head.kind) || news) {
+                if let Some(mut note) = self.get(head.id)? {
+                    history.show(&mut note);
+                    if is_current(&note.head) {
+                        out.push(note);
+                    }
                 }
             }
         }

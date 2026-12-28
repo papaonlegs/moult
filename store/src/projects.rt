@@ -323,16 +323,26 @@ impl History {
     /// cannot be used as a grant.
     pub(crate) fn head(&self, scope: &str, head: &moult_core::Head) -> moult_core::Head {
         let mut head = *head;
-        if self.end(scope).is_some_and(|end| end != 0 && head.id < end && head.replaced_by >= end)
-            && head.replaced_by != head.id && head.kind != moult_core::Kind::Permission {
+        if head.kind != moult_core::Kind::Permission && self.was_replaced_after(scope, &head) {
             head.replaced_by = 0;
             head.replaced_at = 0;
         }
         head
     }
 
+    pub(crate) fn was_replaced_after(&self, scope: &str, head: &moult_core::Head) -> bool {
+        self.end(scope).is_some_and(|end| end != 0 && head.id < end && head.replaced_by >= end)
+            && head.replaced_by != head.id
+    }
+
     pub fn show(&self, note: &mut moult_core::Note) {
         note.head = self.head(note.scope.as_str(), &note.head);
+        if note.head.kind == moult_core::Kind::Permission && note.head.trust.is_user()
+            && note.body.as_ref().is_some_and(|body| body.denies)
+            && self.was_replaced_after(note.scope.as_str(), &note.head) {
+            note.head.replaced_by = 0;
+            note.head.replaced_at = 0;
+        }
     }
 
     pub fn label(&self, notes: &[moult_core::Note], printed: &str) -> String {
@@ -373,7 +383,7 @@ impl Registry {
     /// project. The head is stored unchanged for old readers of the cache.
     pub(crate) fn keeps_rule(&self, scope: &str, head: &moult_core::Head) -> bool {
         if !head.trust.is_user() || head.replaced_by == 0 || head.replaced_by == head.id || !moult_core::is_restriction(head.kind)
-            || head.place != moult_core::Place::Here || head.kind == moult_core::Kind::Permission {
+            || head.place != moult_core::Place::Here {
             return false;
         }
         self.projects.iter().any(|p| p.split != 0 && head.id < p.split && p.split <= head.replaced_by && scope.strip_prefix("project:") == Some(p.base.as_str()))

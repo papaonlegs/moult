@@ -17,6 +17,7 @@ def main():
     key, known, address, port, account, *host = args
     host = host[0] if host else "127.0.0.1"
     client = ["ssh", "-T", "-oBatchMode=yes", "-oIdentitiesOnly=yes",
+              "-oConnectTimeout=4", "-oServerAliveInterval=3", "-oServerAliveCountMax=2",
               "-oStrictHostKeyChecking=yes", f"-oUserKnownHostsFile={known}",
               "-i", key, "-b", address, "-p", port, f"{account}@{host}"]
     packets = [
@@ -30,11 +31,11 @@ def main():
     ]
     request = "".join(json.dumps(packet) + "\n" for packet in packets)
     result = subprocess.run(client + ["mcp"], input=request, text=True,
-                            capture_output=True, timeout=20, check=True)
-    assert "Remembered as #1" in result.stdout, result
+                            capture_output=True, timeout=18)
+    assert result.returncode == 0 and "Remembered as #1" in result.stdout, result
     result = subprocess.run(client + ["hook", "claude", "start"], input="", text=True,
-                            capture_output=True, timeout=20, check=True)
-    assert "session/wire-agent" in result.stdout, result
+                            capture_output=True, timeout=18)
+    assert result.returncode == 0 and "session/wire-agent" in result.stdout, result
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -53,7 +54,9 @@ class Session:
 
 
 def stored(text):
-    return re.search(r"Remembered as #(\d+)", text)[1]
+    match = re.search(r"Remembered as #(\d+)", text)
+    assert match is not None, text
+    return match[1]
 
 
 def main(moult):
@@ -102,6 +105,61 @@ def main(moult):
             for session in sessions:
                 session.close()
 
+        os.environ["MOULT_SESSION"] = "fixed-name"
+        first = Session(moult, "fixed-thread", root)
+        try:
+            id_ = stored(first.tool("moult_remember", kind="fact", text="The flax bundle is ready."))
+        finally:
+            first.close()
+        successor = Session(moult, "fixed-thread", root)
+        try:
+            successor.tool("moult_update", id=int(id_), action="withdraw", error=True)
+            assert "author: fixed-name" in run(moult, "get", id_)
+        finally:
+            successor.close()
+
+
+def clear(moult, root):
+    """The ancestor is a test executable named claude, with separate hook IDs."""
+    os.environ["MOULT_DIR"] = str(root / "store")
+    os.environ["MOULT_PROJECT"] = "mill"
+    os.environ.pop("MOULT_SESSION", None)
+    run(moult, "init")
+    before = Session(moult, "before-clear", root)
+    try:
+        id_ = stored(before.tool("moult_remember", kind="fact", text="The rolling pin is ready."))
+        hook = subprocess.run(
+            [moult, "hook", "start", "--as", "claude"], cwd=root, env=before.env,
+            input='{"session_id":"after-clear"}', text=True, capture_output=True,
+            check=True, timeout=10,
+        )
+        assert "session/claude-mill-2" in hook.stdout, hook.stdout
+        ended = before.tool("moult_search", query="rolling", error=True)
+        assert "conversation ended" in ended, ended
+        after = Session(moult, "after-clear", root)
+        try:
+            shell_env = dict(after.env, MOULT_PROJECT="other")
+            wrote = subprocess.run(
+                [moult, "remember", "--kind", "fact", "--scope", "project", "The rolling pin is washed."],
+                cwd=root, env=shell_env, text=True, capture_output=True, check=True, timeout=10,
+            )
+            note_id = re.search(r"#(\d+)", wrote.stdout)[1]
+            note = run(moult, "get", note_id)
+            assert "scope: project:mill" in note and "author: claude-mill-2" in note, note
+            assert "author: claude-mill" in run(moult, "get", id_)
+        finally:
+            after.close()
+    finally:
+        before.close()
+
 
 if __name__ == "__main__":
-    main(str(Path(sys.argv[1]).resolve()))
+    moult = str(Path(sys.argv[1]).resolve())
+    if len(sys.argv) == 3:
+        clear(moult, Path(sys.argv[2]))
+    else:
+        main(moult)
+        with tempfile.TemporaryDirectory() as room:
+            executable = Path(room) / "claude"
+            shutil.copy2(sys.executable, executable)
+            subprocess.run([str(executable), __file__, moult, room], check=True, timeout=30)
