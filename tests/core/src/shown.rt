@@ -316,6 +316,15 @@ fn the_line(t: &mut Tally) {
     body.replaces = vec![5];
     quoted.body = Some(body);
     t.check(full(&quoted, NOW) == "#24 rule reported 379d recorded=2026-01-01T00:00:00Z replaces=#5\n```\nauthor: amber\nscope: shared\nkey: pushing\nsource: chat, 3 May\nthe user, as quoted: don't push\\u{a}to main\n\nNever push to main.\n```\n", "a whole record with key, source and quote, exactly");
+    let words = "Never move the kettle.\nLeave the lid open.";
+    let mut same = note(25, Kind::Rule, Trust::User, "user", words);
+    let mut body = Body::new(words);
+    body.quote = String::from(words);
+    same.body = Some(body);
+    let whole = full(&same, NOW);
+    t.check(times(whole.as_str(), "Never move the kettle.") == 1
+        && has_text(whole.as_str(), "the user:\nNever move the kettle.\nLeave the lid open.\n")
+        && one_frame(whole.as_str()), "an exact duplicate quote is shown once, whole and attributed");
 }
 
 fn ids_of_lines(made: &Vec<Line>) -> Vec<u64> {
