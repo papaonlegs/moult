@@ -4,7 +4,7 @@ use std::fs;
 use std::io::Read;
 use std::time::Duration;
 
-use moult_setup::who::{above, project_name, under, usual_store};
+use moult_setup::who::{above, project_name, under};
 use moult_store::host::{own_number, real_folder};
 use moult_store::projects::{Choice, Registry};
 
@@ -160,18 +160,21 @@ fn place() -> Option<Place> {
 }
 
 /// A Mac keeps its number nowhere that can be read as a file, so Moult gives it
-/// one, outside the store: a copied store has to tell the machines apart.
+/// one, outside the store: a copied store has to tell the machines apart. Where
+/// there is no store yet, nothing is made.
 #[unconfined]
-fn own() -> Option<String> {
-    let store = usual_store(variable("XDG_DATA_HOME").as_deref(), variable("HOME").as_deref())?;
-    let dir = above(store.as_str())?;
-    fs::create_dir_all(dir).ok()?;
-    own_number(under(dir, "machine").as_str())
+fn own(store: &str) -> Option<String> {
+    if !fs::exists(store).ok()? {
+        return None;
+    }
+    let dir = under(variable("HOME")?.as_str(), ".config/moult");
+    fs::create_dir_all(dir.as_str()).ok()?;
+    own_number(under(dir.as_str(), "machine").as_str())
 }
 
 #[unconfined]
-fn local(path: &str) -> Option<String> {
-    let host = text("/etc/machine-id").or_else(|| text("/proc/sys/kernel/hostname")).or_else(own)?;
+fn local(store: &str, path: &str) -> Option<String> {
+    let host = text("/etc/machine-id").or_else(|| text("/proc/sys/kernel/hostname")).or_else(|| own(store))?;
     let host = host.trim();
     if host.is_empty() {
         return None;
@@ -203,13 +206,13 @@ pub fn choose(dir: &str, auto: bool, wait: Duration) -> Result<Choice, Stop> {
         return Ok(Choice::none());
     }
     let Some(place) = place() else { return Ok(Choice::none()); };
-    if let Some(key) = local(place.path.as_str()) {
+    if let Some(key) = local(dir, place.path.as_str()) {
         if let Some(name) = registry.folder(key.as_str()) {
             return Ok(registry.named(name.as_str()));
         }
     }
     let repo = place.git.as_deref().and_then(|git| text(under(git, "config").as_str())).and_then(|config| origin(config.as_str()).and_then(address));
-    let identity = repo.or_else(|| local(place.git.as_deref().unwrap_or(place.path.as_str())));
+    let identity = repo.or_else(|| local(dir, place.git.as_deref().unwrap_or(place.path.as_str())));
     let naming = place.git.as_deref().and_then(|git| git.strip_suffix("/.git")).unwrap_or(place.path.as_str());
     let name = project_name(naming, variable("HOME").unwrap_or(String::new()).as_str());
     match identity {
@@ -254,7 +257,7 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
 #[unconfined]
 fn change_folder(dir: &str, name: &str) -> Result<(), Stop> {
     let Some(place) = place() else { return Err(usage("the project folder can't be read")); };
-    let Some(key) = local(place.path.as_str()) else { return Err(usage("the host has no local identity")); };
+    let Some(key) = local(dir, place.path.as_str()) else { return Err(usage("the host has no local identity")); };
     let change = if name.is_empty() {
         format!("Choose the project automatically in {}.", place.path)
     } else {
