@@ -26,6 +26,13 @@ class Moult < Formula
 
   def caveats
     text = "Run `moult setup` to set up your agent."
+    text += <<~EOS if OS.linux?
+
+      After each `brew upgrade` of Moult, run `moult setup` for your agent again:
+      the settings name the folder of this version, which Homebrew removes then.
+      For Claude Code, also run the two `claude mcp` commands that
+      `moult setup claude --undo` and `moult setup claude` end with.
+    EOS
     text += <<~EOS if OS.mac?
 
       The program for Macs is experimental. It is made by xymoxy's fork of Rattle,
