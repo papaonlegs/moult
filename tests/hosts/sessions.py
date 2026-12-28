@@ -145,6 +145,7 @@ def clear(moult, root):
     os.environ["MOULT_DIR"] = str(root / "store")
     os.environ["MOULT_PROJECT"] = "mill"
     os.environ.pop("MOULT_SESSION", None)
+    os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
     run(moult, "init")
     before = Session(moult, "before-clear", root)
     try:
