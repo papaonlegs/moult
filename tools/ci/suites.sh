@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The suites that need only the finished program, a few side by side. Each one's
-# whole output is shown if it fails, and its last line if it passes.
+# whole output is shown if it fails, the lines with the fault first, and its last
+# line if it passes.
 #
 #   tools/ci/suites.sh ./bazel-bin/cli/moult
 set -uo pipefail
@@ -17,7 +18,10 @@ one() {
     else
         echo "FAIL $name, exit $?"
         echo "::group::$name"
-        tail -n 200 "$logs/$name"
+        # What failed comes first: it may stand far above the end.
+        grep -naE 'FAIL|Error|error:|panic' "$logs/$name" | head -n 40 | cut -c1-400
+        echo '-- the whole output'
+        head -c 400000 "$logs/$name"
         echo '::endgroup::'
         touch "$logs/failed"
     fi
