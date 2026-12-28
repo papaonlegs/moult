@@ -236,6 +236,19 @@ def hermes_has_no_folder(moult, root):
     out, stored = tools(mill, ("moult_context", dict(task="oil the gear")), note)
     assert "sacks" in out and "Hermes itself" in out and "isn't told which project" not in out and stored.startswith("Remembered"), (out, stored)
 
+    # What the tools gave and somebody changed since is news at the next prompt, though hook and tools have two names.
+    def fact(text): subprocess.run([moult, "remember", "--kind", "fact", "--key", "sluice/port", text], check=True, capture_output=True,
+                                   env=dict(os.environ, MOULT_SESSION="claude-mill"))
+    fact("The sluice answers on port 3000.")
+    prompt("news", True)
+    for folder in (root, install):
+        assert "sluice" in tools(folder, ("moult_search", dict(query="sluice port")))[0]
+        assert not prompt("news", False), "nothing is new"
+        fact(f"The sluice answers on another port, says {folder.name}.")
+        out = prompt("news", False)
+        assert re.search(r"have changed since: #\d+ replaced by #\d+\. Don't go by", out), out
+        assert not prompt("news", False), "it is told once"
+
     # Without the list of projects the rules come all the same, with a warning, and the tools answer.
     registry = Path(os.environ["MOULT_DIR"]) / "projects"
     whole = registry.read_bytes()
