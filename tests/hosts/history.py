@@ -103,6 +103,15 @@ def main(moult):
         assert "from before the two were told apart" in search, search
         state = tool(moult, second, "moult_get", dict(now="hopper/handle"))
         assert "copper" in state, state
+        # For one of the two alone it can't be replaced: the other would lose it.
+        for scope in ("project:mill-2", "shared"):
+            try:
+                confirm(moult, "rule", "--scope", scope, "--replaces", "1", "Keep the jade hopper ajar.")
+            except AssertionError as why:
+                assert "from before mill and mill-2 were told apart" in str(why), why
+            else:
+                raise AssertionError(f"a rule for {scope} took the place of one that holds in both")
+        assert "Keep the jade hopper shut." in run(moult, "hook", "start", "--as", "qwen", cwd=first)
         confirm(moult, "rule", "--scope", "project:mill", "--replaces", "1",
                 "Keep the jade hopper open.")
         confirm(moult, "allow", "--scope", "project:mill", "--replaces", "2",

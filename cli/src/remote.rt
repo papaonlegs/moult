@@ -128,14 +128,16 @@ pub fn gate(given: Vec<String>) -> Result<(), Stop> {
             let event = event.as_str();
             let time = now();
             let mut input = String::new();
-            if event == "tool" || program == "hermes" && event == "prompt" {
-                io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input).map_err(|_| usage("the hook input could not be read"))?;
+            if has_input(program, event) {
+                // What can't be read is no reason to keep the rules back.
+                let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input);
             }
+            let talk = moult_mcp::hook_session(input.as_str()).unwrap_or(String::new());
             let mut out = match event {
-                "start" => session_start(store, name, project, run, time),
+                "start" => session_start(store, name, project, run, talk.as_str(), time),
                 "compact" => session_compact(store, name, project, run, time),
-                "prompt" if is_first(program, input.as_str()) => session_start(store, name, project, run, time),
-                "prompt" => session_prompt(store, name, project, run, time),
+                "prompt" if is_first(program, input.as_str()) => session_start(store, name, project, run, talk.as_str(), time),
+                "prompt" => session_prompt(store, name, project, run, talk.as_str(), time),
                 "tool" => hook_tool(store, name, project, input.as_str(), time),
                 _ => return Err(usage("unrecognized SSH hook")),
             };
@@ -148,6 +150,13 @@ pub fn gate(given: Vec<String>) -> Result<(), Stop> {
         }
     }
     Ok(())
+}
+
+/// Whether what the program gives a remote hook is needed there: the tool call,
+/// or which conversation this is. Another program might never close it.
+#[total]
+pub fn has_input(program: &str, event: &str) -> bool {
+    event == "tool" || program == "hermes" && event == "prompt" || ["claude", "codex"].contains(&program)
 }
 
 #[unconfined]

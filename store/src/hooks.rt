@@ -16,7 +16,7 @@ use crate::rules::{OWN, Rules, Seen, mark_seen_for, mark_warned, seen, was_warne
 use crate::given::{changes_for, mark_given, notice};
 use crate::Error;
 use crate::projects::History;
-use crate::runs::{earlier, earlier_shown, mark_name};
+use crate::runs::{earlier, earlier_shown, mark_name, stray};
 
 /// A session's own status is given whole up to so many bytes, and else its line.
 const STATUS_ROOM: usize = 2000;
@@ -150,7 +150,7 @@ fn told_for(notes: &[Note], seen: &Seen, history: &History) -> Told {
 /// ids of the rest.
 #[unconfined]
 pub fn hook_start(dir: &str, session: &str, project: &str, now: u64) -> String {
-    session_start(dir, session, project, 0, now)
+    session_start(dir, session, project, 0, "", now)
 }
 
 /// What this project may read of an earlier one. Without the list of projects
@@ -170,9 +170,21 @@ fn add(out: &mut String, text: &str) {
     }
 }
 
+/// Under what it is kept which of the user's rules a conversation was told. All
+/// conversations of a remote agent have the one run of its credential: with one
+/// mark for all, a new rule would be told to the first of them only.
+fn told_name(session: &str, run: u64, talk: &str) -> String {
+    if talk.is_empty() {
+        return mark_name(session, run);
+    }
+    mark_name(session, stray(format!("{}\n{}", run, talk).as_str()))
+}
+
+/// `talk` is the conversation, if the run doesn't say which it is.
 #[unconfined]
-pub fn session_start(dir: &str, session: &str, project: &str, run: u64, now: u64) -> String {
+pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &str, now: u64) -> String {
     let marks = mark_name(session, run);
+    let told = told_name(session, run, talk);
     let mut rules = match rules_now(dir) {
         Ok(rules) => rules,
         Err(why) => return trouble(dir, &why),
@@ -212,11 +224,11 @@ pub fn session_start(dir: &str, session: &str, project: &str, run: u64, now: u64
         mark_given(dir, marks.as_str(), given.as_slice());
     }
     if !session.is_empty() {
-        mark_warned(dir, marks.as_str(), rules.damaged);
+        mark_warned(dir, told.as_str(), rules.damaged);
     }
     if !rules.damaged {
         let shown = shown_at_start(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET);
-        mark(dir, session, marks.as_str(), project, now, said_now(rules.notes.as_slice(), scopes.as_slice()), shown.as_slice(), &[]);
+        mark(dir, session, told.as_str(), project, now, said_now(rules.notes.as_slice(), scopes.as_slice()), shown.as_slice(), &[]);
         let status = status_part(&rules, session, run, now);
         if out.len().saturating_add(status.len()) <= HOOK_CAP {
             out.push_str(status.as_str());
@@ -348,14 +360,14 @@ fn lapsed(note: &Note, since: u64, now: u64) -> bool {
 /// since this session was last told, or its time has run out since.
 #[unconfined]
 pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String {
-    session_prompt(dir, session, project, 0, now)
+    session_prompt(dir, session, project, 0, "", now)
 }
 
 #[unconfined]
-pub fn session_prompt(dir: &str, session: &str, project: &str, run: u64, now: u64) -> String {
+pub fn session_prompt(dir: &str, session: &str, project: &str, run: u64, talk: &str, now: u64) -> String {
     let marks = mark_name(session, run);
     let changes = changes_for(dir, marks.as_str());
-    let mut out = prompt_rules(dir, session, project, run, now);
+    let mut out = prompt_rules(dir, session, project, run, talk, now);
     if let Some(changes) = changes {
         let text = notice(dir, marks.as_str(), changes.as_slice(), HOOK_CAP.saturating_sub(out.len()));
         out.push_str(text.as_str());
@@ -364,8 +376,9 @@ pub fn session_prompt(dir: &str, session: &str, project: &str, run: u64, now: u6
 }
 
 #[unconfined]
-fn prompt_rules(dir: &str, session: &str, project: &str, run: u64, now: u64) -> String {
+fn prompt_rules(dir: &str, session: &str, project: &str, run: u64, talk: &str, now: u64) -> String {
     let marks = mark_name(session, run);
+    let told = told_name(session, run, talk);
     let Rules { mut notes, damaged, behind, .. } = match rules_now(dir) {
         Ok(rules) => rules,
         Err(why) => return trouble(dir, &why),
@@ -375,9 +388,9 @@ fn prompt_rules(dir: &str, session: &str, project: &str, run: u64, now: u64) -> 
     }
     // Permissions are hidden while the store is damaged, so a session that has
     // some in mind has to hear of it, and again when it is whole.
-    let warned = was_warned(dir, marks.as_str());
+    let warned = was_warned(dir, told.as_str());
     if damaged != warned {
-        return session_start(dir, session, project, run, now);
+        return session_start(dir, session, project, run, talk, now);
     }
     if damaged {
         return String::new();
@@ -385,8 +398,8 @@ fn prompt_rules(dir: &str, session: &str, project: &str, run: u64, now: u64) -> 
     if behind {
         return String::from(BEHIND);
     }
-    let Some(before) = seen(dir, marks.as_str()) else {
-        return session_start(dir, session, project, run, now);
+    let Some(before) = seen(dir, told.as_str()) else {
+        return session_start(dir, session, project, run, talk, now);
     };
     let (history, warning) = history_of(dir, project);
     let mut scopes = scopes_of(session, project);
@@ -450,7 +463,7 @@ fn prompt_rules(dir: &str, session: &str, project: &str, run: u64, now: u64) -> 
         out.push_str(ended.as_str());
     }
     let shown = shown_in_news(fresh.as_slice(), gone.as_slice(), scopes.as_slice(), now, HOOK_BUDGET, Label::Changed);
-    mark(dir, session, marks.as_str(), project, now, all, shown.as_slice(), before.told.as_slice());
+    mark(dir, session, told.as_str(), project, now, all, shown.as_slice(), before.told.as_slice());
     mark_given(dir, marks.as_str(), shown.as_slice());
     out
 }

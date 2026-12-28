@@ -60,3 +60,10 @@ writes in a minute. A batch counts each requested note.
 Every credential can read the whole store, including other projects. Whoever
 has the agent's host has its key. The server account can read the store and
 the credential list.
+
+## Several conversations with one key
+
+They are one author with one status. Claude Code, Codex and Hermes say which
+conversation a hook is for, so a new rule reaches each of them. With other programs,
+and for changes to notes that aren't rules, the first conversation to ask hears it
+and the others don't. Give each agent its own key.

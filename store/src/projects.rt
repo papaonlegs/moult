@@ -152,6 +152,20 @@ impl Registry {
         Choice { name: Some(String::from(name)), scope: Some(String::from(scope)) }
     }
 
+    /// Whether a note is from before two projects were told apart, and one that
+    /// takes its place would be of only one of them: the other would lose it
+    /// without a word, or go on with it beside the new one. Says the two names.
+    pub(crate) fn would_part(&self, old: &str, id: u64, new: &str) -> Option<(String, String)> {
+        let base = old.strip_prefix("project:")?;
+        let ours = self.root(base);
+        if new.strip_prefix("project:").is_some_and(|new| self.root(new) == ours) {
+            return None;
+        }
+        let other = self.projects.iter().find(|p| p.split != 0 && id < p.split && p.base.as_str() == base && self.root(p.scope.as_str()) != ours)?;
+        let name = self.project(ours).map(|p| p.name.as_str()).unwrap_or(ours);
+        Some((String::from(name), other.name.clone()))
+    }
+
     pub fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.projects.iter().filter(|p| self.root(p.scope.as_str()) == p.scope.as_str()).map(|p| p.name.clone()).collect();
         names.sort();
