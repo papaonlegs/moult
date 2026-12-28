@@ -50,6 +50,12 @@ fn key(args: &Args) -> Option<String> {
     if is_shown(text) { Some(String::from(text)) } else { None }
 }
 
+/// What is left of the five seconds; `None` when they are over.
+#[unconfined]
+fn left(start: Instant) -> Option<Duration> {
+    limit().checked_sub(start.elapsed()).filter(|left| !left.is_zero())
+}
+
 /// Where the thread puts what it found.
 type Found = Arc<Mutex<Option<Vec<SocketAddr>>>>;
 
@@ -67,7 +73,7 @@ fn look_up(name: String, found: Found) {
 /// Looks a name up in a thread of its own, because nothing else can end the wait
 /// for a name server that doesn't answer. The thread ends with the program.
 #[unconfined]
-fn addresses(server: &str, left: &dyn Fn() -> Option<Duration>) -> Option<Vec<SocketAddr>> {
+fn addresses(server: &str, start: Instant) -> Option<Vec<SocketAddr>> {
     if let Ok(at) = server.parse::<SocketAddr>() {
         return Some(vec![at]);
     }
@@ -82,7 +88,7 @@ fn addresses(server: &str, left: &dyn Fn() -> Option<Duration>) -> Option<Vec<So
         if done.is_some() {
             return done;
         }
-        left()?;
+        left(start)?;
         std::thread::try_sleep(Duration::from_millis(5)).ok()?;
     }
 }
@@ -90,10 +96,9 @@ fn addresses(server: &str, left: &dyn Fn() -> Option<Duration>) -> Option<Vec<So
 #[unconfined]
 fn ask(server: &str, head: &str, body: &[u8]) -> Option<(u16, String)> {
     let start = Instant::now();
-    let left = || limit().checked_sub(start.elapsed()).filter(|left| !left.is_zero());
     let mut stream: Option<TcpStream> = None;
-    for at in addresses(server, &left)? {
-        if let Ok(open) = TcpStream::connect_timeout(&at, left()?) {
+    for at in addresses(server, start)? {
+        if let Ok(open) = TcpStream::connect_timeout(&at, left(start)?) {
             stream = Some(open);
             break;
         }
@@ -101,7 +106,7 @@ fn ask(server: &str, head: &str, body: &[u8]) -> Option<(u16, String)> {
     let mut stream = stream?;
     for part in head.as_bytes().chunks(16384).chain(body.chunks(16384)) {
         // Set anew each time: whoever reads slowly has the same five seconds.
-        stream.set_write_timeout(Some(left()?)).ok()?;
+        stream.set_write_timeout(Some(left(start)?)).ok()?;
         if stream.write_all(part).is_err() {
             // An answer may come before the whole body is taken, so this alone is no fault.
             break;
@@ -113,7 +118,7 @@ fn ask(server: &str, head: &str, body: &[u8]) -> Option<(u16, String)> {
         if let Some(done) = answer(got.as_slice()) {
             return Some(done);
         }
-        stream.set_read_timeout(Some(left()?)).ok()?;
+        stream.set_read_timeout(Some(left(start)?)).ok()?;
         let n = match stream.read(&mut piece) {
             Ok(n) => n,
             Err(why) if why.kind() == io::ErrorKind::Interrupted => continue,
