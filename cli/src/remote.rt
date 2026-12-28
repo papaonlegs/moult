@@ -16,7 +16,7 @@ use moult_store::{Notes, now, session_compact, session_prompt, session_start, to
 
 use crate::args::Args;
 use crate::terminal::{Consent, ask};
-use crate::{Stop, failed, folder, say, usage, variable};
+use crate::{Stop, complain, failed, folder, say, usage, variable};
 
 #[unconfined]
 fn ssh_folder() -> Result<(String, String), Stop> {
@@ -71,16 +71,26 @@ fn add_http(args: &Args) -> Result<(), Stop> {
         return Err(usage("remote add NAME --http [--project NAME], with simple names"));
     }
     let store = folder(args)?;
-    Notes::open(store.as_str()).map_err(failed)?;
+    let notes = Notes::open(store.as_str()).map_err(failed)?;
     let store = real_folder(store.as_str()).map_err(|_| usage("the store path could not be read"))?;
     let store = store.as_str();
     let (_, ssh) = ssh_folder()?;
     free_name(args, ssh.as_str(), name.as_str())?;
+    warn_of_author(&notes, name.as_str());
     confirm("Moult will make a credential for its HTTP server. Whoever has it can read the whole store and write notes under this name.", name.as_str())?;
     let (credential, shown) = credentials::issue_http(name.as_str(), project, store).map_err(Stop::Failed)?;
     credentials::add_http(store, credential).map_err(Stop::Failed)?;
     say(format!("{}\nThis is shown once. On the agent's host put it into ~/.config/moult/key, a file that only the agent's user can read.\n", shown).as_str());
     Ok(())
+}
+
+/// Who has written under this name before: the agent could replace what that
+/// one has stored under a key.
+#[unconfined]
+fn warn_of_author(notes: &Notes, name: &str) {
+    if notes.knows(name) {
+        complain(format!("The name {} is in the store already. If a session wrote under it, this agent can take the place of its notes; choose another name if you don't mean that.", name).as_str());
+    }
 }
 
 #[unconfined]
@@ -109,7 +119,7 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
                 return Err(usage("use a simple name for the credential and its project"));
             }
             let store = folder(&args)?;
-            Notes::open(store.as_str()).map_err(failed)?;
+            let notes = Notes::open(store.as_str()).map_err(failed)?;
             let store = real_folder(store.as_str()).map_err(|_| usage("the store path could not be read"))?;
             let store = store.as_str();
             if store == "/" || ssh.as_str() == store || ssh.as_str().strip_prefix(store).is_some_and(|rest| rest.starts_with('/')) {
@@ -124,6 +134,7 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
             let executable = crate::setup::lasting_program()?;
             let credential = credentials::issue(name.as_str(), project, store, &key).map_err(Stop::Failed)?;
             let line = credentials::authorized(ssh.as_str(), executable.as_str(), source, &credential, &key).map_err(Stop::Failed)?;
+            warn_of_author(&notes, name.as_str());
             confirm(if source == credentials::ANYWHERE {
                 "Moult will add this restricted SSH key. It works from any address, so whoever has the key gets in."
             } else {
@@ -160,7 +171,11 @@ pub fn gate(given: Vec<String>) -> Result<(), Stop> {
     let run = credential.run();
     let project = if credential.project.is_empty() { wanted.project.as_deref() } else { Some(credential.project.as_str()) };
     let project = match project {
-        Some(name) => Registry::read(store).map_err(failed)?.named(name).scope,
+        Some(name) => match wanted.action {
+            // The rules are given whatever is wrong with the list of projects.
+            Action::Hook { .. } => Registry::for_hook(store, name).scope,
+            Action::Mcp => Registry::read(store).map_err(failed)?.named(name).scope,
+        },
         None => None,
     };
     match wanted.action {
@@ -221,8 +236,8 @@ pub fn hook_words(who: &Caller<'_>, program: &str, event: &str, input: &str) -> 
         _ => return None,
     };
     if event == "start" || first {
-        if let Ok(Some(name)) = Registry::announce(who.store, who.project) {
-            out.push_str(format!("Moult calls this project {}. Its earlier notes are from before the two were told apart.\n", name).as_str());
+        if let Ok(Some(said)) = Registry::announce(who.store, who.project) {
+            out.push_str(said.as_str());
         }
         if who.project.is_empty() {
             out.push_str("Moult wasn't told which project this session works on, so it shows and writes shared notes only.\n");

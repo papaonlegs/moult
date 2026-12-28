@@ -162,20 +162,25 @@ impl Registry {
     /// discovered the collision first. Only one hook claims it.
     #[unconfined]
     pub fn announce(dir: &str, scope: &str) -> Result<Option<String>, Error> {
+        let is_new = |p: &Project| p.scope.as_str() == scope && p.scope != p.base && !p.announced;
         if scope.is_empty() {
             return Ok(None);
         }
         let initial = Registry::read(dir)?;
-        if !initial.projects.iter().any(|p| p.scope.as_str() == scope && p.split != 0 && !p.announced) {
+        if !initial.projects.iter().any(is_new) {
             return Ok(None);
         }
         let _lock = crate::carry::hold(dir, std::time::Duration::from_millis(10))?;
         let mut registry = Registry::read(dir)?;
-        if let Some(project) = registry.projects.iter_mut().find(|p| p.scope.as_str() == scope && p.split != 0 && !p.announced) {
+        if let Some(project) = registry.projects.iter_mut().find(|p| is_new(&**p)) {
             project.announced = true;
-            let name = project.name.clone();
+            let mut said = format!("Moult calls this project {}, because another one had the name {} first.", project.name, project.base);
+            if project.split != 0 {
+                said.push_str(" Its earlier notes are from before the two were told apart.");
+            }
+            said.push_str("\n");
             registry.write(dir)?;
-            return Ok(Some(name));
+            return Ok(Some(said));
         }
         Ok(None)
     }
@@ -217,6 +222,22 @@ impl Registry {
         current.write(dir)
     }
 
+    /// Whether anything in the list goes by this name.
+    fn is_taken(&self, name: &str) -> bool {
+        self.project(name).is_some() || self.folders.iter().any(|(_, chosen)| chosen.as_str() == name)
+            || self.joins.iter().any(|(from, into)| from.as_str() == name || into.as_str() == name)
+    }
+
+    /// The choice for a remote hook. If the list can't be read, the name stands
+    /// as it is; the hook gives the rules and says what may be missing.
+    #[unconfined]
+    pub fn for_hook(dir: &str, name: &str) -> Choice {
+        match Registry::read(dir) {
+            Ok(registry) => registry.named(name),
+            Err(_) => Choice { name: Some(String::from(name)), scope: Some(String::from(name)) },
+        }
+    }
+
     pub fn folder(&self, path: &str) -> Option<String> {
         let key = checksum(path);
         self.folders.iter().find(|(identity, _)| *identity == key).map(|(_, name)| name.clone())
@@ -246,14 +267,21 @@ impl Registry {
             return Ok(self.named(project.name.as_str()));
         }
         let mut notes = Notes::open_within(dir, wait)?;
-        let writer = notes.store.write(wait).map_err(refusal)?;
+        let mut writer = notes.store.write(wait).map_err(refusal)?;
+        let news = writer.take_news();
+        notes.view.follow(writer.state(), &news)?;
+        let names = &notes.view.names;
         let mut registry = Registry::read(dir)?;
         if let Some(project) = registry.projects.iter().find(|p| p.identity == key) {
             return Ok(registry.named(project.name.as_str()));
         }
         let mut name = String::from(base);
         let mut number: u64 = 1;
-        while registry.project(name.as_str()).is_some() {
+        // The first of a name has the notes that are there under it. A number
+        // makes a new name, so it passes over every one that has notes already:
+        // they are of another folder, or of a MOULT_PROJECT, that isn't in the
+        // list yet.
+        while registry.is_taken(name.as_str()) || number > 1 && names.number(format!("project:{}", name).as_str()) != 0 {
             number = number.checked_add(1).ok_or(Error::Full)?;
             let tail = format!("-{}", number);
             let room = 60usize.saturating_sub(tail.len());

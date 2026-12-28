@@ -78,7 +78,11 @@ impl Door {
             Some(ticket.who.project.as_str())
         };
         let project = match wanted {
-            Some(name) => Registry::read(store).map_err(|why| why.message())?.named(name).scope,
+            Some(name) => match ticket.route {
+                // The rules are given whatever is wrong with the list of projects.
+                Route::Hook { .. } => Registry::for_hook(store, name).scope,
+                Route::Tools => Registry::read(store).map_err(|why| why.message())?.named(name).scope,
+            },
             None => None,
         };
         match ticket.route {

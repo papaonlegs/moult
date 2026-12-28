@@ -54,6 +54,36 @@ def hook_formats(moult, root):
                 assert FAILURE in json.dumps(packet), packet
 
 
+def rules_over_ssh(moult, ssh, credential):
+    """A remote hook gives the rules with a damaged list, and where nothing can be written."""
+    confirm(moult, "rule", "Snuff the candle at dusk.")
+
+    def hook():
+        done = subprocess.run([moult, "remote-gate", str(ssh), credential], text=True, capture_output=True, stdin=subprocess.DEVNULL,
+                              env=dict(os.environ, SSH_ORIGINAL_COMMAND="hook claude start"), timeout=15)
+        assert done.returncode == 0 and "Snuff the candle" in done.stdout, done
+        return done.stdout
+    assert "LIST OF PROJECTS" not in hook()
+    listed = Path(os.environ["MOULT_DIR"]) / "projects"
+    whole = listed.read_bytes() if listed.exists() else None
+    listed.write_bytes(b"nonsense\n")
+    assert "LIST OF PROJECTS CAN'T BE READ" in hook()
+    listed.unlink() if whole is None else listed.write_bytes(whole)
+    # The time of last use is due to be written, and can't be.
+    kept = ssh / "moult-credentials"
+    before = kept.read_text()
+    lines = before.splitlines()
+    parts = lines[1].split("\t")
+    parts[6] = "5"
+    kept.write_text("\n".join([lines[0], "\t".join(parts), *lines[2:]]) + "\n")
+    ssh.chmod(0o500)
+    try:
+        hook()
+    finally:
+        ssh.chmod(0o700)
+        kept.write_text(before)
+
+
 def main(moult):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
@@ -101,6 +131,7 @@ def main(moult):
             limited = session.tool("moult_remember", kind="log", text="The limit is reached.", error=True)
             assert "60 writes" in limited, limited
             assert "used" in run(moult, "remote", "list")
+            rules_over_ssh(moult, ssh, credential)
             # Left by a program that was stopped while it wrote; one is the user's.
             (ssh / "moult-credentials.moult-new").write_bytes(b"moult cred")
             (ssh / "authorized_keys.moult-new").write_bytes(b"half")

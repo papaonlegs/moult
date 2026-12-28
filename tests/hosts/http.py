@@ -193,6 +193,12 @@ def hooks(moult, it, mill, room):
     assert "Oil the kettle" in json.loads(hook("prompt", "hermes", text='{"is_first_turn": true}'))["context"]
     assert "too long" in hook("tool", text="x" * (1024 * 1024 + 5))
     passed("the hooks bring the rules over HTTP, each in its program's form")
+    listed = Path(os.environ["MOULT_DIR"]) / "projects"
+    whole = listed.read_bytes() if listed.exists() else None
+    listed.write_bytes(b"nonsense\n")
+    out = hook("start")
+    assert "Oil the kettle" in out and "LIST OF PROJECTS CAN'T BE READ" in out, out
+    listed.unlink() if whole is None else listed.write_bytes(whole)
     key.write_text("moult_http_" + "0" * 64)
     assert "refused this host's credential" in hook("start")
     key.write_text(mill)

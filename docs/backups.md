@@ -11,6 +11,11 @@ moult backup ~/moult-2026-12-28       # a folder that isn't there yet
 moult restore ~/moult-2026-12-28      # at a terminal; asks first
 ```
 
+Going back to Moult 0.3.1 loses no note. But that version doesn't tell projects
+of one name apart: the second one, which 0.4.0 calls `mill-2`, is `mill` again
+there. It doesn't see the notes and rules of `mill-2`, and what it writes meanwhile
+belongs to `mill` after the next upgrade.
+
 Keep the `replaced-...` folder that a restore names until you have looked at the
 notes that came back.
 

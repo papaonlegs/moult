@@ -1117,8 +1117,8 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
         }
     };
     if which == "start" || which == "prompt" && is_first(program, input.as_str()) {
-        if let Ok(Some(name)) = moult_store::projects::Registry::announce(dir, project) {
-            out.push_str(format!("Moult calls this project {}. Its earlier notes are from before the two were told apart.\n", name).as_str());
+        if let Ok(Some(said)) = moult_store::projects::Registry::announce(dir, project) {
+            out.push_str(said.as_str());
         }
     }
     if unsure && which != "tool" {

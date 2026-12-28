@@ -1,0 +1,83 @@
+name: Proofs and tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RATTLE_CACHE_KEY: rattle-linux-x64-3237c1496bb7566637d2bacf51c67d8c984d4e56-f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0
+
+jobs:
+  compiler:
+    name: Rattle compiler from source
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    concurrency:
+      group: rattle-compiler-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: compiler
+        with:
+          path: ${{ runner.temp }}/rattle/rattle/build/rattle
+          key: ${{ env.RATTLE_CACHE_KEY }}
+      - name: Build the exact compiler
+        if: steps.compiler.outputs.cache-hit != 'true'
+        run: bash tools/ci/seed-rattle.sh
+      - name: Verify compiler checksum
+        run: bash tools/ci/rattle.sh verify
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: steps.compiler.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/rattle/rattle/build/rattle
+          key: ${{ env.RATTLE_CACHE_KEY }}
+
+  build:
+    name: Prove, build and test Moult
+    needs: compiler
+    if: ${{ !cancelled() && (needs.compiler.result == 'success' || (github.event_name == 'pull_request' && needs.compiler.result == 'skipped')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    concurrency:
+      group: build-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Get pinned Rattle source
+        run: bash tools/ci/rattle.sh source
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/rattle/rattle/build/rattle
+          key: ${{ env.RATTLE_CACHE_KEY }}
+      - name: Require the verified compiler
+        run: |
+          if ! bash tools/ci/rattle.sh verify; then
+            echo '::error::Compiler cache missing or invalid. Run Proofs and tests on main to seed it, then rerun this job.'
+            exit 1
+          fi
+      - name: Bazel build and proofs
+        id: prove
+        run: bash tools/ci/bazel.sh build
+      - name: Bazel tests
+        if: ${{ !cancelled() && steps.prove.outcome == 'success' }}
+        run: bash tools/ci/bazel.sh test
+      - name: Agent setup
+        if: ${{ !cancelled() && steps.prove.outcome == 'success' }}
+        run: tests/setup/run.sh ./bazel-bin/cli/moult
+      - name: Terminal behavior
+        if: ${{ !cancelled() && steps.prove.outcome == 'success' }}
+        run: tests/terminal/run.sh ./bazel-bin/cli/moult
+      - name: Upgrade and return to the latest release
+        if: ${{ !cancelled() && steps.prove.outcome == 'success' }}
+        run: bash tools/ci/upgrade.sh ./bazel-bin/cli/moult
