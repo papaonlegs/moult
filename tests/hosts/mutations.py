@@ -28,7 +28,7 @@ MUTATIONS = [
     ("a rule that still holds in one project counts as replaced", "store/src/projects.rt",
      "            history.show(&mut there);\n", "", RULES),
     ("a replacement elsewhere is news where the rule still holds", "store/src/given.rt",
-     'change.kind != "replaced" || !holding.contains(&change.id)', 'change.kind != "replaced" || holding.is_empty()', RULES),
+     'change.kind != "replaced" || !holding.contains(&change.id)', 'change.kind != "replaced" || change.id != 0 || holding.is_empty()', RULES),
     ("a second setup forgets the project of Hermes", "cli/src/setup.rt",
      "    if call.project.is_none() && !undo {", "    if call.project.is_none() && undo {", RULES),
     ("project checksum uses the basename", "store/src/projects.rt",
