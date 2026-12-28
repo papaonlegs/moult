@@ -91,7 +91,8 @@ def main(moult):
                     out, _ = hook(moult, "tool", folder, thread, tool_name="Bash", tool_input={"command": "lift kettle"})
                     assert RULE in out, (state, folder, out)
                     out, _ = hook(moult, "compact", folder, thread)
-                    assert "#1" in out, (state, folder, out)
+                    # The rules themselves come whole with the start after it.
+                    assert "the first step after it is to renew" in out, (state, folder, out)
             finally:
                 if held:
                     held.close()
