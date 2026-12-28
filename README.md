@@ -4,7 +4,8 @@
 
 Notes that your AI agents share. Claude Code, Codex, Copilot and others write
 down rules, decisions, promises and where their work stands, and the next session
-finds them: one program, one folder on your machine, no server and no account.
+finds them: one program, one folder on your machine, no account, and a server
+only if agents on other machines are to share the notes over HTTP.
 Written in [Rattle](https://github.com/anthropics/rattle), with proofs of who may
 change a note and of what may be forgotten.
 
