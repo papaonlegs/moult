@@ -10,11 +10,12 @@ use std::time::{Duration, Instant};
 
 use moult_setup::http::{Far, LONGEST, address, answer, request};
 use moult_setup::remote::{UNREACHABLE, event, program, said_here, word};
-use moult_setup::spoken::from_afar;
+use moult_setup::spoken::{from_afar, is_first, json_string};
 use moult_store::credentials::is_shown;
 
 use crate::args::Args;
 use crate::remote::has_input;
+use crate::terminal::is_typed;
 use crate::{on_a_mac, say, variable};
 
 const MISCALLED: &str = "Moult's hook on this host is set up wrongly, so you have not been given the user's rules. Tell the user: it takes hook EVENT --as PROGRAM --remote http://HOST:PORT.";
@@ -83,6 +84,14 @@ fn ask(server: &str, head: &str, body: &[u8]) -> Option<(u16, String)> {
     }
 }
 
+/// Of what a hook is given at a start or a prompt only which conversation it is
+/// goes to the server. The user's prompt stands there too, and stays here.
+fn conversation(program: &str, given: &str) -> String {
+    let id = moult_mcp::hook_session(given).unwrap_or(String::new());
+    let first = if is_first(program, given) { ", \"is_first_turn\": true" } else { "" };
+    format!("{{\"session_id\": {}{}}}", json_string(id.as_str()), first)
+}
+
 #[unconfined]
 fn text(args: &Args, name: &str, when: &str) -> Result<String, &'static str> {
     let server = args.option("--remote").and_then(address).ok_or(MISCALLED)?;
@@ -95,10 +104,16 @@ fn text(args: &Args, name: &str, when: &str) -> Result<String, &'static str> {
     }
     let key = key(args).ok_or(NO_KEY)?;
     let mut input: Vec<u8> = Vec::new();
-    if has_input(name, when) {
-        io::stdin().take(MOST as u64 + 1).read_to_end(&mut input).map_err(|_| UNREACHABLE)?;
-        if input.len() > MOST {
-            return Err(TOO_LONG);
+    if has_input(name, when) && !is_typed() {
+        if when == "tool" {
+            io::stdin().take(MOST as u64 + 1).read_to_end(&mut input).map_err(|_| UNREACHABLE)?;
+            if input.len() > MOST {
+                return Err(TOO_LONG);
+            }
+        } else {
+            let mut given = String::new();
+            let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut given);
+            input = conversation(name, given.as_str()).into_bytes();
         }
     }
     let far = Far { server, project: project.map(String::from) };

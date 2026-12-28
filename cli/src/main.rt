@@ -1106,10 +1106,10 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     }
     let (dir, session, project) = (dir.as_str(), session.as_str(), project.as_str());
     let mut out = match args.only() {
-        Some("start") => session_start(dir, session, project, run, now()),
-        Some("prompt") if is_first(program, input.as_str()) => session_start(dir, session, project, run, now()),
+        Some("start") => session_start(dir, session, project, run, "", now()),
+        Some("prompt") if is_first(program, input.as_str()) => session_start(dir, session, project, run, "", now()),
         Some("compact") => session_compact(dir, session, project, run, now()),
-        Some("prompt") => session_prompt(dir, session, project, run, now()),
+        Some("prompt") => session_prompt(dir, session, project, run, "", now()),
         Some("tool") => hook_tool(dir, session, project, input.as_str(), now()),
         _ => {
             say(spoken(program, which, MISCALLED).as_str());

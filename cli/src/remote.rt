@@ -187,7 +187,8 @@ pub fn gate(given: Vec<String>) -> Result<(), Stop> {
         Action::Hook { program, event } => {
             let mut input = String::new();
             if has_input(program.as_str(), event.as_str()) {
-                io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input).map_err(|_| usage("the hook input could not be read"))?;
+                // What can't be read is no reason to keep the rules back.
+                let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input);
             }
             let who = Caller { store, name, project: project.as_deref().unwrap_or(""), run };
             say(hook_text(&who, program.as_str(), event.as_str(), input.as_str()).ok_or(usage("unrecognized SSH hook"))?.as_str());
@@ -196,10 +197,11 @@ pub fn gate(given: Vec<String>) -> Result<(), Stop> {
     Ok(())
 }
 
-/// Whether what the program gives a remote hook is needed there.
+/// Whether what the program gives a remote hook is needed there: the tool call,
+/// or which conversation this is. Another program might never close it.
 #[total]
 pub fn has_input(program: &str, event: &str) -> bool {
-    event == "tool" || program == "hermes" && event == "prompt"
+    event == "tool" || program == "hermes" && event == "prompt" || ["claude", "codex"].contains(&program)
 }
 
 /// A remote agent, as its credential says.
@@ -227,11 +229,12 @@ pub fn hook_text(who: &Caller<'_>, program: &str, event: &str, input: &str) -> O
 pub fn hook_words(who: &Caller<'_>, program: &str, event: &str, input: &str) -> Option<String> {
     let time = now();
     let first = event == "prompt" && is_first(program, input);
+    let talk = moult_mcp::hook_session(input).unwrap_or(String::new());
     let mut out = match event {
-        "start" => session_start(who.store, who.name, who.project, who.run, time),
+        "start" => session_start(who.store, who.name, who.project, who.run, talk.as_str(), time),
         "compact" => session_compact(who.store, who.name, who.project, who.run, time),
-        "prompt" if first => session_start(who.store, who.name, who.project, who.run, time),
-        "prompt" => session_prompt(who.store, who.name, who.project, who.run, time),
+        "prompt" if first => session_start(who.store, who.name, who.project, who.run, talk.as_str(), time),
+        "prompt" => session_prompt(who.store, who.name, who.project, who.run, talk.as_str(), time),
         "tool" => tool_words(who.store, who.name, who.project, input, time),
         _ => return None,
     };

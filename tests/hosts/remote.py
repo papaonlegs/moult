@@ -69,6 +69,19 @@ def rules_over_ssh(moult, ssh, credential):
     listed.write_bytes(b"nonsense\n")
     assert "LIST OF PROJECTS CAN'T BE READ" in hook()
     listed.unlink() if whole is None else listed.write_bytes(whole)
+    # Two conversations on one key: a rule that comes later is told to both.
+    def talk(event, conversation):
+        done = subprocess.run([moult, "remote-gate", str(ssh), credential], text=True, capture_output=True, timeout=15,
+                              input=json.dumps(dict(session_id=conversation)), env=dict(os.environ, SSH_ORIGINAL_COMMAND=f"hook claude {event}"))
+        assert done.returncode == 0, done
+        return done.stdout
+    for conversation in ("one", "two"):
+        assert "Snuff the candle" in talk("start", conversation)
+        assert "Snuff the candle" not in talk("prompt", conversation)
+    confirm(moult, "rule", "Trim the wick at noon.")
+    for conversation in ("one", "two"):
+        assert "Trim the wick" in talk("prompt", conversation), conversation
+        assert "Trim the wick" not in talk("prompt", conversation), conversation
     # The time of last use is due to be written, and can't be.
     kept = ssh / "moult-credentials"
     before = kept.read_text()
@@ -130,6 +143,14 @@ def main(moult):
                 session.tool("moult_remember", kind="log", text=f"Test spool {count}.")
             limited = session.tool("moult_remember", kind="log", text="The limit is reached.", error=True)
             assert "60 writes" in limited, limited
+            # As after a clock that was an hour ahead was set back.
+            kept = ssh / "moult-credentials"
+            lines = kept.read_text().splitlines()
+            parts = lines[1].split("\t")
+            assert len(parts[7].split()) == 60, parts
+            parts[7] = " ".join(str(int(at) + 3600) for at in parts[7].split())
+            kept.write_text("\n".join([lines[0], "\t".join(parts), *lines[2:]]) + "\n")
+            session.tool("moult_remember", kind="log", text="The clock is right again.")
             assert "used" in run(moult, "remote", "list")
             rules_over_ssh(moult, ssh, credential)
             # Left by a program that was stopped while it wrote; one is the user's.

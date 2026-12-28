@@ -50,6 +50,10 @@ When a hook gets no whole answer within five seconds, it says that Moult can't b
 reached and that there may be newer rules. A refused credential and a missing one
 have sentences of their own.
 
+At a start or a prompt the hook sends only the conversation's id, not what you typed.
+Before a tool call it sends the call, because your rules' triggers are looked up in
+it on the server.
+
 The hook shows the agent what the server says as a text and nothing else, so an
 answer can't allow a command or change one. But whoever answers at that address
 gets the credential. While `moult serve` is down, any user of the server's machine
