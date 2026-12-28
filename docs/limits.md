@@ -42,6 +42,10 @@ What Moult doesn't do, and what is known to be wrong with it.
 - `moult serve` has no encryption of its own. It doesn't run on a Mac yet, nor do
   the hooks over HTTP there; both say so. It reads the store anew for each
   request, so a large store makes each call slower than in a session of its own.
+  On a small server with two processors and made-up notes, a search or a new note
+  took about a tenth of a second at 1,000 notes and about half a second at 5,000
+  (3.6 MB of text). In a local session a search took 2 milliseconds at most. Four
+  searches at once took 1.5 seconds and 102 MB at 5,000 notes.
 - Over HTTP nothing proves to an agent that the server is yours: whoever answers
   at its address gets the credential and can tell the agent anything, though not
   allow or change a command.
