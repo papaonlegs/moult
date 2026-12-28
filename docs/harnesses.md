@@ -5,7 +5,9 @@ and writes it. It changes nothing else in them: comments, order and other entrie
 stay, a link stays a link, and settings that it doesn't fully understand are left
 alone, with the entry printed for you to put in. `--check` says what is there and
 what is missing. `--undo` takes Moult out again. `--yes` doesn't ask. With `--dir
-FOLDER` the program gets a store of its own.
+FOLDER` the program gets a store of its own. On a Mac, `setup` can't tell where a
+link leads: settings that are a link stay as they are, and you put the printed
+entry in yourself.
 
 One setup serves all your projects. A session is called after its program and its
 project, like `claude-mill`: the project is the nearest folder above it with a

@@ -39,29 +39,33 @@ fn text_of(file: &str) -> Result<Option<String>, Stop> {
 }
 
 /// The file itself, if this is a link to it. People keep their settings
-/// elsewhere and link to them. A link that can't be followed stops everything,
-/// or it would be replaced by a file. The library's own way comes first; it
-/// gives no answer on a Mac.
+/// elsewhere and link to them. `None` if the link can't be followed: Rattle's
+/// library can't read one on a Mac.
 #[unconfined]
-fn real(file: &str) -> Result<String, Stop> {
+fn real(file: &str) -> Option<String> {
     match fs::canonicalize(file) {
         Ok(path) => match path.to_str() {
-            Some(path) => return Ok(String::from(path)),
+            Some(path) => return Some(String::from(path)),
             None => {}
         },
         Err(_) => {}
     }
-    let lost = || stop(file, "it is a link that can't be followed, so nothing was changed");
     let mut at = String::from(file);
     for _ in 0..40 {
         if !fs::symlink_metadata(at.as_str()).is_ok_and(|about| about.file_type().is_symlink()) {
-            return Ok(at);
+            return Some(at);
         }
-        let to = fs::read_link(at.as_str()).map_err(|_| lost())?;
-        let to = to.to_str().ok_or(lost())?;
+        let to = fs::read_link(at.as_str()).ok()?;
+        let to = to.to_str()?;
         at = if to.starts_with("/") { String::from(to) } else { under(above(at.as_str()).unwrap_or("/"), to) };
     }
-    Err(lost())
+    None
+}
+
+/// The same for reading only, which goes through a link by itself.
+#[unconfined]
+fn to_read(file: &str) -> String {
+    real(file).unwrap_or(String::from(file))
 }
 
 #[unconfined]
@@ -99,11 +103,18 @@ fn write(change: &Change) -> Result<(), Stop> {
 fn changes(plan: &Plan, undo: bool) -> Result<Vec<Change>, Stop> {
     let mut out: Vec<Change> = Vec::new();
     for want in plan.files.iter() {
-        let file = real(want.file.as_str())?;
+        let file = to_read(want.file.as_str());
         let old = text_of(file.as_str())?;
         let text = old.as_ref().map_or("", |text| text.as_str());
         let new = if undo { taken_out(text, want) } else { applied(text, want).map_err(|why| by_hand(file.as_str(), why, want))? };
         if new.as_str() != text {
+            // A file put in a link's place would part the user from their own.
+            if real(want.file.as_str()).is_none() {
+                if undo {
+                    return Err(stop(file.as_str(), "it is a link that Moult can't follow here. Nothing was changed. Take the lines with moult out by hand"));
+                }
+                return Err(by_hand(file.as_str(), "it is a link that Moult can't follow here", want));
+            }
             out.push(Change { file, old, new });
         }
     }
@@ -174,7 +185,7 @@ fn call(dir: Option<&str>) -> Result<Call, Stop> {
 /// The state of one file in a line.
 #[unconfined]
 fn state(want: &Want) -> Result<(bool, String), Stop> {
-    let file = real(want.file.as_str())?;
+    let file = to_read(want.file.as_str());
     let text = text_of(file.as_str())?.unwrap_or(String::new());
     let (there, all) = count(text.as_str(), want);
     let mut out = String::from(if there == all { "ok       " } else if there == 0 { "missing  " } else { "partly   " });
@@ -319,7 +330,7 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
         say(if undo { "Done. The store and its notes stay.\n" } else { "Done.\n" });
     }
     for want in plan.files.iter() {
-        let file = real(want.file.as_str())?;
+        let file = to_read(want.file.as_str());
         let text = text_of(file.as_str())?.unwrap_or(String::new());
         if strays(text.as_str(), plan.name) > 0 {
             complain("there are hooks of Moult's that this didn't write; take them out by hand, or both speak:");

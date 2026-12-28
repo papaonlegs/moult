@@ -20,6 +20,11 @@ printf '{\n  // kept\n  "model": "m",\n  "hooks": {"Stop": [{"hooks": [{"type": 
 ln -s ../dots/claude.json "$HOME/.claude/settings.json"; chmod 640 "$HOME/dots/claude.json"
 printf 'model = "m"\n\n[mcp_servers.other]\ncommand = "x"\n' >"$HOME/.codex/config.toml"
 printf 'model: m\nmcp_servers:\n  other:\n    command: x\n' >"$HOME/.hermes/config.yaml"
+# On a Mac nobody can say where a link leads, so such settings stay as they are.
+if [ "$(uname)" = Darwin ]; then
+    check "linked settings are left alone where a link can't be followed" bash -c "! '$moult' setup claude --yes </dev/null && test -L '$HOME/.claude/settings.json' && ! grep -q moult '$HOME/dots/claude.json'"
+    rm "$HOME/.claude/settings.json"; cp -p "$HOME/dots/claude.json" "$HOME/.claude/settings.json"
+fi
 cp -rP "$HOME" "$dir/was"
 
 for p in $all; do
@@ -33,7 +38,9 @@ for p in $all; do
     check "$p: found so" "$moult" setup "$p" --check
     check "$p: a second time changes nothing" bash -c "'$moult' setup $p --yes </dev/null | grep -q 'there already'"
 done
-check "a link stays a link, and the file its rights" test -L "$HOME/.claude/settings.json" -a "$(ls -l "$HOME/dots/claude.json" | cut -c1-10)" = "-rw-r-----"
+rights() { ls -lL "$HOME/.claude/settings.json" | cut -c1-10; }
+[ "$(uname)" = Darwin ] || check "a link stays a link" test -L "$HOME/.claude/settings.json"
+check "and the file keeps its rights" test "$(rights)" = "-rw-r-----"
 check "the store is there" "$moult" status
 
 cd "$HOME/mill/deep" || exit 2
@@ -79,7 +86,7 @@ check "every program was tried" test "$(grep -c 'good$' "$dir/ran")" -ge "$(grep
 check "each writes under its own name, from the project above" bash -c "'$moult' search 'came by' --limit 20 --scope project:mill 2>/dev/null; '$moult' list --author gemini-mill | grep -q 'gemini-mill: Came by'"
 cd "$dir" || exit 2
 for p in $all; do check "$p: taken out" "$moult" setup "$p" --undo --yes </dev/null; done
-check "the user's own settings are as they were" bash -c "cmp '$dir/was/dots/claude.json' '$HOME/dots/claude.json' && cmp '$dir/was/.codex/config.toml' '$HOME/.codex/config.toml' && cmp '$dir/was/.hermes/config.yaml' '$HOME/.hermes/config.yaml'"
+check "the user's own settings are as they were" bash -c "cmp '$dir/was/.claude/settings.json' '$HOME/.claude/settings.json' && cmp '$dir/was/.codex/config.toml' '$HOME/.codex/config.toml' && cmp '$dir/was/.hermes/config.yaml' '$HOME/.hermes/config.yaml'"
 check "nothing of Moult is left in any" not grep -rq moult "$HOME/.claude" "$HOME/dots" "$HOME/.codex" "$HOME/.copilot/mcp-config.json" "$HOME/.gemini" "$HOME/.cursor" "$HOME/.hermes" "$HOME/.config"
 check "and the notes stay" "$moult" status
 echo '{broken' >"$HOME/.cursor/mcp.json"
