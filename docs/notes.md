@@ -17,6 +17,9 @@ session says that you said, not as yours, and say so. A search gives ten notes;
 `--limit` (up to 1,000), `--kind`, `--author` and `--archived` change what it looks
 at. If no note has every word of it, it says how many the best one has.
 
+`moult feedback [feature|bug] TEXT...` prints a draft with your text, Moult
+version and system, and a GitHub link where you can send it yourself.
+
 **A note** has a kind (rule, permission, promise, question, correction,
 decision, fact, pointer, status, log or summary), a text of at most 8 KB, a gist
 of one line, an author, a scope and a source. It never changes. A newer one

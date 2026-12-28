@@ -3,6 +3,7 @@
 #![targets("x86_64-linux")]
 
 mod args;
+mod feedback;
 mod help;
 mod project;
 mod remote;
@@ -926,6 +927,7 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
             None => {}
         }
         let Some(done) = done else {
+            out.push_str(feedback::DOCTOR_HINT);
             say(out.as_str());
             return Ok(());
         };
@@ -941,6 +943,9 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
             out.push_str("Files in the folder `queue` that can't be read, or not to their end: ");
             out.push_str(decimal(done.unreadable).as_str());
             out.push_str(".\n");
+        }
+        if done.refused > 0 || done.unreadable > 0 {
+            out.push_str(feedback::DOCTOR_HINT);
         }
         say(out.as_str());
         return Ok(());
@@ -1630,6 +1635,7 @@ fn run() -> Result<(), Stop> {
         "import" => bring(rest),
         "files" => files(rest),
         "doctor" => doctor(rest),
+        "feedback" => feedback::run(rest),
         "export" => export(rest),
         "restore" => put_store_back(rest),
         "archive" => put_away(rest),
@@ -1700,7 +1706,7 @@ fn given_folder() -> String {
 
 #[unconfined]
 fn main() -> u8 {
-    match run() {
+    let status = match run() {
         Ok(()) => 0,
         Err(Stop::Failed(why)) => {
             complain(why.as_str());
@@ -1730,5 +1736,9 @@ fn main() -> u8 {
             complain(out.as_str());
             2
         }
+    };
+    if status == 1 && first_word().as_deref() == Some("doctor") {
+        say(feedback::DOCTOR_HINT);
     }
+    status
 }

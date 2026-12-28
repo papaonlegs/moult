@@ -2,7 +2,7 @@
 -- promise. A `Head` is what decisions know of one record, and the model is a list of heads.
 -- The last four parts are about what a session is shown: a text is the list of its bytes.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌*◌, ◌/◌, ◌%◌
 from RattleGenerated.Prelude use Err, Ok, Result
 from Rattle.moult_core.types use
     Accepted, Refused, decide-Answer as Answer, draft-Draft as Draft,
@@ -843,3 +843,29 @@ words_of (part ∷ rest) = word_of part ++ words_of rest
 abbrev pub Grown : Note → (before after : List Words) → Type 0
 Grown note before after =
     (after ≡ before) ⊎ ((words : Words) × Says note words × (after ≡ before ++ [ words ]))
+
+-- A single URL query value uses RFC 3986 unreserved ASCII and uppercase %XX.
+abbrev pub url_unreserved : ℕ → Bool
+url_unreserved b =
+    (leb 65 b && leb b 90) || (leb 97 b && leb b 122) || (leb 48 b && leb b 57)
+    || eqb b 45 || eqb b 46 || eqb b 95 || eqb b 126
+
+abbrev pub url_hex : ℕ → ℕ
+url_hex n = cond (ltb n 10) (48 + n) (65 + (n - 10))
+
+abbrev pub url_piece : ℕ → List ℕ
+url_piece b = cond (url_unreserved b) [ b ] (37 ∷ url_hex (b / 16) ∷ url_hex (b % 16) ∷ [])
+
+
+-- The decoding relation: each literal is unreserved. A percent always consumes
+-- exactly two uppercase hex digits, in high-first order.
+pub data UrlDecodes : List ℕ → List ℕ → Type 0 where
+    url-empty : UrlDecodes [] []
+    url-literal : (byte : ℕ) (encoded decoded : List ℕ)
+        → url_unreserved byte ≡ true
+        → UrlDecodes encoded decoded
+        → UrlDecodes (byte ∷ encoded) (byte ∷ decoded)
+    url-escape : (high low : ℕ) (encoded decoded : List ℕ)
+        → high < 16 → low < 16
+        → UrlDecodes encoded decoded
+        → UrlDecodes (37 ∷ url_hex high ∷ url_hex low ∷ encoded) ((16 * high + low) ∷ decoded)

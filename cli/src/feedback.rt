@@ -1,0 +1,155 @@
+//! A GitHub issue draft made solely from the command line and the build.
+
+use moult_core::feedback::percent_encode;
+use moult_core::{cleaned, show::safe};
+use moult_mcp::VERSION;
+
+use crate::{Stop, say, terminal, usage};
+
+const FORM: &str = "https://github.com/papaonlegs/moult/issues/new";
+const MAX_LINK_BYTES: usize = 8000;
+const SECURITY: &str = "Report security problems privately at https://github.com/papaonlegs/moult/security/advisories/new instead of in a public issue.\n";
+pub const DOCTOR_HINT: &str = "To report a problem with Moult, use `moult feedback bug TEXT`.\n";
+
+#[derive(Drop, Clone, Copy)]
+enum Kind {
+    Feedback,
+    Feature,
+    Bug,
+}
+
+#[derive(Drop)]
+struct Form {
+    file: &'static str,
+    text: &'static str,
+    version: &'static str,
+    system: &'static str,
+}
+
+/// An empty metadata field name puts that value in the main text field.
+#[total]
+fn form_for(kind: Kind) -> Form {
+    match kind {
+        Kind::Feedback => Form { file: "feedback.yml", text: "doesnt_work", version: "", system: "" },
+        Kind::Feature => Form { file: "feature.yml", text: "goal", version: "", system: "" },
+        Kind::Bug => Form { file: "bug.yml", text: "happened", version: "version", system: "system" },
+    }
+}
+
+#[unconfined]
+fn system() -> &'static str {
+    // The Darwin port still reports linux and x86_64 in std::env::consts.
+    if std::fs::exists("/System/Library/CoreServices/SystemVersion.plist").unwrap_or(false) {
+        "macos-arm64"
+    } else {
+        "linux-x86_64"
+    }
+}
+
+#[total]
+fn has_address(text: &str) -> bool {
+    for word in text.split(|c: char| c.is_whitespace() || "<>()[]\"',;:`".contains(c)) {
+        if let Some((name, host)) = word.trim_end_matches('.').split_once('@') {
+            if !name.is_empty() && name.chars().any(|c| c.is_alphanumeric()) {
+                if let Some((domain, suffix)) = host.rsplit_once('.') {
+                    if !domain.is_empty() && !suffix.is_empty() && suffix.chars().all(|c| c.is_alphabetic()) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+#[total]
+fn field(link: &mut String, name: &str, value: &str) {
+    link.push_str("&");
+    link.push_str(name);
+    link.push_str("=");
+    link.push_str(percent_encode(value).as_str());
+}
+
+#[unconfined]
+pub fn run(given: Vec<String>) -> Result<(), Stop> {
+    let mut kind = Kind::Feedback;
+    let mut text = String::new();
+    let mut anyway = false;
+    let mut literal = false;
+    let mut first = true;
+    let mut has_text = false;
+    for word in given {
+        let word = word.as_str();
+        if !literal {
+            match word {
+                "--" => { literal = true; continue; }
+                "--anyway" => { anyway = true; continue; }
+                _ if word.starts_with('-') => return Err(usage("use -- before feedback text that starts with a dash")),
+                _ => {}
+            }
+            if first {
+                first = false;
+                match word {
+                    "feature" => { kind = Kind::Feature; continue; }
+                    "bug" => { kind = Kind::Bug; continue; }
+                    _ => {}
+                }
+            }
+        }
+        if has_text {
+            text.push(' ');
+        }
+        text.push_str(word);
+        has_text = true;
+    }
+    if text.is_empty() {
+        if matches!(kind, Kind::Bug) {
+            say(SECURITY);
+        }
+        return Err(usage("use moult feedback [--anyway] [feature|bug] TEXT..."));
+    }
+    if cleaned(text.as_str()) != text {
+        say("Warning: the feedback looks like it contains a key or password.\n");
+        if !anyway {
+            say("Remove it from the text or pass --anyway to include it.\n");
+            return Ok(());
+        }
+    }
+    if matches!(kind, Kind::Bug) {
+        say(SECURITY);
+    }
+    if text.as_str().contains("/home/") || text.as_str().contains("/Users/") || has_address(text.as_str()) {
+        say("Warning: the feedback may contain a home folder path or email address. Check it before sending.\n");
+    }
+
+    let form = form_for(kind);
+    let system = system();
+    let metadata = format!("Moult version: {}\nSystem: {}", VERSION, system);
+    let mut link = format!("{}?template={}", FORM, form.file);
+    // Even without encoding every byte takes at least one byte in the URL.
+    if text.len() <= MAX_LINK_BYTES {
+        if form.version.is_empty() {
+            let body = format!("{}\n\n{}", text.as_str(), metadata.as_str());
+            field(&mut link, form.text, body.as_str());
+        } else {
+            field(&mut link, form.text, text.as_str());
+            field(&mut link, form.version, VERSION);
+            field(&mut link, form.system, system);
+        }
+    }
+    let too_long = text.len() > MAX_LINK_BYTES || link.len() > MAX_LINK_BYTES;
+    if too_long {
+        say("The link is too long. Copy the text below into the issue form.\n");
+    }
+    let preview = safe(text.as_str(), true);
+    if preview != text {
+        say("Control or invisible characters are shown as escapes in the preview.\n");
+    }
+    say(format!("Issue form: {}\n\n{}\n\n{}\n\n", form.file, preview, metadata).as_str());
+    say(if too_long { FORM } else { link.as_str() });
+    say("\n");
+    if !terminal::is_somebody_there() {
+        say("Show this link to your user. Only they can send it.\n");
+    }
+    Ok(())
+}

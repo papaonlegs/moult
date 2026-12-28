@@ -69,7 +69,7 @@ pub fn is_typed() -> bool {
 
 /// Whether somebody can read what is printed and type an answer.
 #[unconfined]
-fn is_somebody_there() -> bool {
+pub fn is_somebody_there() -> bool {
     is_typed() && (io::stdout().is_terminal() || is_a_ttys("/dev/fd/1"))
 }
 

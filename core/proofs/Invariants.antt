@@ -6,11 +6,11 @@ from std.List use List, ◌++◌
 from Rattle.moult_core.crate.given {𝓁} use
     decide-decide-given, decide-find-given, forget-covered-given, forget-forget-given,
     forget-plan-given, head-current-given, brief-add_class-given, brief-fill-given, frame-longest-given, frame-push_fence-given, hook-add_ids-given, hook-add_own-given, hook-said_parts-given, show-lines-given, moves-with_change-given, head-knowledge-given,
-    head-obligations-given, decide-has-given, moves-sign-given
+    head-obligations-given, decide-has-given, moves-sign-given, feedback-percent_encode-given
 from Prim.Native.Nat use ℕ
 from Rattle.moult_core.specs use
     Allowed, Each, Lasting, Left, Matched, covered, current, find, fits, knowledge, leaves, misses, obligations,
-    of_class, pick, plan, copies, runs, tick, In, LineOf, Paired, UsersOwn, words_of, KeyHolder, Signable, Those, holds, made
+    of_class, pick, plan, copies, runs, tick, In, LineOf, Paired, UsersOwn, words_of, KeyHolder, Signable, Those, holds, made, UrlDecodes
 from Rattle.moult_core.types use draft-Note as Note, head-Head as Head
 from std.Logic use ◌⊎◌
 from std.Bool use true
@@ -171,4 +171,13 @@ show-lines = record {
       (done : List Note)
       × (done ++ at.note-iterator ≡ at.notes.now)
       × Paired (λ note line. LineOf note at.now line) done at.out;
+}
+
+-- The emitted prefix decodes to the bytes consumed so far.
+abbrev pub feedback-percent_encode : feedback-percent_encode-given
+feedback-percent_encode = record {
+  loop-byte = λ now.
+      (done : List ℕ)
+      × (done ++ now.byte-iterator ≡ now.bytes.now)
+      × UrlDecodes now.out done;
 }
