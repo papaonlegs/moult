@@ -69,10 +69,38 @@ pub fn under(folder: &str, path: &str) -> String {
     out
 }
 
+/// A spelling that may walk through a link before going up a folder.
+pub fn dotted(path: &str) -> bool {
+    path.split('/').any(|part| part == "." || part == "..")
+}
+
+/// Work out the version's folder from the spelling when links can't be followed.
+fn without_dots(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => { let _ = parts.pop(); }
+            part => parts.push(part),
+        }
+    }
+    let mut out = String::new();
+    for part in parts.iter() {
+        out.push_str("/");
+        out.push_str(part);
+    }
+    out
+}
+
 /// Where Homebrew keeps a program for good. It puts each version in a folder of
 /// its own, `PREFIX/Cellar/NAME/VERSION/bin`, and deletes that with the next one;
 /// the links in `PREFIX/bin` and `PREFIX/opt` stay. `None` for any other path.
 pub fn lasting(path: &str) -> Option<Vec<String>> {
+    if !path.starts_with("/") {
+        return None;
+    }
+    let clean = without_dots(path);
+    let path = clean.as_str();
     let at = path.rfind("/Cellar/")?;
     let prefix = path.get(..at)?;
     let parts: Vec<&str> = path.get(at.saturating_add(8)..)?.split('/').collect();

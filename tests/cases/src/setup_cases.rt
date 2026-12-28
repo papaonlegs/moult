@@ -170,6 +170,9 @@ fn names(t: &mut Tally) {
     t.check(project_name("/srv/a b\n\u{202e}c", "") == "a-b--c", "and none has anything that hides or breaks a line");
     t.check(session_name("claude", "mill") == "claude-mill", "a session is called after its program and project");
     t.check(session_name("claude", "x".repeat(500).as_str()).len() <= 128, "within what a name may be long");
+    t.check(lasting("/brew/Cellar/moult/1/share/../bin/moult") == lasting("/brew/Cellar/moult/1/bin/moult"), "a path from share still names a Homebrew version");
+    t.check(lasting("/brew/Cellar/moult/1/bin/./moult") == lasting("/brew/Cellar/moult/1/bin/moult"), "a dot can still name a Homebrew version");
+    t.check(lasting("/brew/Cellar/moult/1/../../bin/moult").is_none(), "a name can also leave the Cellar");
     t.check(above("/a/b") == Some("/a") && above("/a") == Some("/") && above("/").is_none(), "one folder up, and none above the top");
     t.check(usual_store(None, Some("/home/sam")) == Some(String::from("/home/sam/.local/share/moult/store")), "the usual store");
     t.check(usual_store(Some("/data"), Some("/home/sam")) == Some(String::from("/data/moult/store")), "in the folder for data, if that is set");
