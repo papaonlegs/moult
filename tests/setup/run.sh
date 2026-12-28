@@ -154,6 +154,9 @@ check "a Cellar on another disk: the link that was called" wrote "$dir/far/bin/m
 check "a link of the user's own" wrote "$dir/own/moult" "$dir/own/moult"
 check "a folder that is just called Cellar" wrote "$dir/Cellar/moult/build/moult" "$dir/Cellar/moult/build/moult"
 check "Homebrew below a folder called Cellar" wrote "$dir/Cellar/a/brew/bin/moult" "$dir/Cellar/a/brew/bin/moult"
+# Without any link on the way to it, as in /opt/homebrew. On a Mac the folder of mktemp has one.
+real=$(cd "$cellar" && pwd -P); check "the folder of a version by its real name" bash -c 'HOME="$1" "$2/0.3.1/bin/moult" setup codex --yes && grep -qF "\"$3\"" "$4"' - "$dir/b" "$real" "$(cd "$brew/bin" && pwd -P)/moult" "$toml"
+rm -rf "$dir/b/.codex"
 # A name relative to share points to the version, even when its spelling doesn't.
 # It starts from the folder's real name, which on a Mac isn't the one of mktemp.
 mkdir -p "$cellar/0.3.1/share" "$cellar/0.3.1/bin"

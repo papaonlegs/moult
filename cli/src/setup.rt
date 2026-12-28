@@ -232,9 +232,12 @@ fn to_last(path: String) -> Result<String, Stop> {
         return Ok(path);
     };
     let itself = fs::canonicalize(path.as_str()).ok();
-    if itself.is_none() {
-        // On a Mac a link can't be followed. The one in `opt` belongs to the
-        // formula; in `bin` there could be another program of that name.
+    // On a Mac a link can't be followed: not in this path, or not at its end in
+    // one of the places. Then nothing says whether that is this program.
+    let unsure = itself.is_none() || places.iter().any(|place| fs::canonicalize(place.as_str()).is_err_and(|why| why.kind() == io::ErrorKind::Unsupported));
+    if unsure {
+        // The one in `opt` belongs to the formula; in `bin` there could be
+        // another program of that name.
         places.reverse();
     }
     // The name it was called by, for one whose Cellar is elsewhere.
@@ -243,7 +246,7 @@ fn to_last(path: String) -> Result<String, Stop> {
         _ => {}
     }
     for place in places.iter() {
-        let same = itself.is_none() || fs::canonicalize(place.as_str()).ok() == itself;
+        let same = unsure || fs::canonicalize(place.as_str()).ok() == itself;
         if same && fs::metadata(place.as_str()).is_ok_and(|about| about.is_file()) {
             return Ok(place.clone());
         }
