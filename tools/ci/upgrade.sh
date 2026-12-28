@@ -7,20 +7,16 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 repo=https://github.com/papaonlegs/moult
-metadata=$(curl -fsSL https://api.github.com/repos/papaonlegs/moult/releases/latest)
-read -r tag filename checksum < <(python3 -c '
-import json, re, sys
-release = json.load(sys.stdin)
-tag = release["tag_name"]
-if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
-    sys.exit(f"unexpected release tag: {tag}")
-filename = f"moult-{tag[1:]}-linux-x86_64.tar.gz"
-asset, = (asset for asset in release["assets"] if asset["name"] == filename)
-digest = asset["digest"]
-if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
-    sys.exit(f"missing SHA-256 for {filename}")
-print(tag, filename, digest.removeprefix("sha256:"))
-' <<< "$metadata")
+
+# As in released.sh: GitHub's API would refuse many runners without a login.
+latest=$(curl -fsS -o /dev/null -w '%{redirect_url}' "$repo/releases/latest")
+tag=${latest##*/}
+[[ $latest == "$repo/releases/tag/$tag" && $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+    echo "unexpected address of the latest release: $latest" >&2; exit 1; }
+filename="moult-${tag#v}-linux-x86_64.tar.gz"
+curl -fsSL "$repo/releases/download/$tag/SHA256SUMS" -o "$work/SHA256SUMS"
+checksum=$(awk -v name="$filename" '$2 == name || $2 == "*" name { print $1 }' "$work/SHA256SUMS")
+[[ $checksum =~ ^[0-9a-f]{64}$ ]] || { echo "no single SHA-256 for $filename" >&2; exit 1; }
 curl -fsSL "$repo/releases/download/$tag/$filename" -o "$work/release.tar.gz"
 printf '%s  %s\n' "$checksum" "$work/release.tar.gz" | sha256sum --check
 tar -xzOf "$work/release.tar.gz" moult > "$work/released"
