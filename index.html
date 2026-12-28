@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moult: notes that your AI agents share</title>
+<meta name="description" content="Moult keeps rules, decisions and the state of work for your AI coding agents. One program, one folder on your machine, no server and no account.">
+<meta property="og:title" content="Moult: notes that your AI agents share">
+<meta property="og:description" content="Rules, decisions and the state of your work, for every agent on your machine. No server, no account.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://moult.onle.gs/">
+<meta property="og:image" content="https://moult.onle.gs/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="moult-icon-small.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="#top"><img src="moult-icon.svg" alt="" width="56" height="56">Moult</a>
+  <nav aria-label="Main">
+    <a href="#download">Download</a>
+    <a href="#agents">Your agents</a>
+    <a href="#develop">Develop</a>
+    <a href="#limits">Limits</a>
+    <a href="https://github.com/papaonlegs/moult">GitHub</a>
+  </nav>
+</header>
+<main id="top">
+  <h1>Your agents forget. Moult keeps what still holds.</h1>
+  <p class="lead">Claude Code, Codex and other agents write down your rules, their decisions and where the work stands. The next session finds it, even if it's a different agent. It's one program and one folder on your machine, with no server and no account.</p>
+  <div class="actions">
+    <a class="button main" href="#download">Get Moult 0.1.3</a>
+    <a class="button" href="https://github.com/papaonlegs/moult">Read the code</a>
+  </div>
+
+  <figure class="moulting">
+    <div class="note old">
+      <b>Replaced</b>
+      <p>Tests pass. Next: somebody reviews it.</p>
+      <p><code>claude-mill</code></p>
+    </div>
+    <div class="note new">
+      <b>What holds now</b>
+      <p>Reviewed, one typo mended. Next: merge.</p>
+      <p><code>codex-mill</code></p>
+    </div>
+    <figcaption>Two agents, one piece of work. The newer status takes the old one's place, like a snake leaving its skin, and the old one says what replaced it.</figcaption>
+  </figure>
+
+  <section id="what">
+    <h2>What it does</h2>
+    <ul class="lines">
+      <li><strong>Keeps your rules in front of every session.</strong> <span>In Claude Code, a session gets your rules word for word when it starts and again after a compaction.</span></li>
+      <li><strong>Knows what is true now.</strong> <span>A new status, decision or fact replaces the old one under the same key. Nothing is replaced just because two texts look alike.</span></li>
+      <li><strong>Shows how old a note is.</strong> <span>A status that nobody has checked for a day is marked as possibly out of date.</span></li>
+      <li><strong>Keeps your word apart from theirs.</strong> <span>A rule counts as yours only if you confirm it at a terminal. A session can't replace or withdraw it.</span></li>
+      <li><strong>Forgets with care.</strong> <span>Old logs and finished promises can go to an archive, and you can bring them back. <code>purge</code> is for passwords and private data: it destroys the text.</span></li>
+    </ul>
+    <p>Moult is written in <a href="https://github.com/anthropics/rattle">Rattle</a>, a language whose compiler checks proofs. Who may change a note and what may be forgotten is proved on every build. Reading and writing files is tested, not proved.</p>
+    <div class="status">
+      <p><strong>Moult is experimental.</strong> In our own two-day trial it was safe to run beside ordinary files, but it <strong>didn't show that it saves work</strong>. Keep the files you have now.</p>
+    </div>
+  </section>
+
+  <section id="download">
+    <h2>Download</h2>
+    <p>Version 0.1.3 runs on 64-bit Linux (x86-64) and comes as source code, so you build it yourself. That needs a Rattle compiler, and building one of those from source takes hours. A ready-made program is planned for the next release. To hear about it, choose <em>Watch</em>, then <em>Custom</em> and <em>Releases</em> <a href="https://github.com/papaonlegs/moult">on GitHub</a>.</p>
+    <ol class="steps">
+      <li>Download the source and check it.
+        <div class="code" data-copy><pre tabindex="0"><code>curl -LO https://github.com/papaonlegs/moult/releases/download/v0.1.3/moult-0.1.3.tar.gz
+echo "948fd0cce7bb385da931c8233aae255a1e78e5164316c85a77fb2bb9d0f08482  moult-0.1.3.tar.gz" | sha256sum -c
+tar xzf moult-0.1.3.tar.gz &amp;&amp; cd moult-0.1.3</code></pre></div></li>
+      <li>Point it at your Rattle checkout, which has to be bootstrapped, and build it with <a href="https://bazel.build/install/bazelisk">Bazel</a>. This also checks every proof.
+        <div class="code" data-copy><pre tabindex="0"><code>echo "common --override_module=rattle=/path/to/rattle/rattle" &gt; user.bazelrc
+bazel build //cli:moult
+mkdir -p ~/.local/bin &amp;&amp; install bazel-bin/cli/moult ~/.local/bin/moult</code></pre></div></li>
+      <li>Make a store and try it.
+        <div class="code" data-copy><pre tabindex="0"><code>export MOULT_DIR="$HOME/moult-notes"
+moult init
+moult rule "Never push to main."      # asks you to type a code
+moult remember --kind fact "The copper kettle is in the cedar cellar."
+moult search "cedar kettle"</code></pre></div></li>
+    </ol>
+    <h3>Bring the notes you have</h3>
+    <p><code>moult import</code> reads Markdown files and makes a note of each paragraph. Your files stay as they are, and importing one again adds only what is new. <code>moult export</code> writes everything back as Markdown.</p>
+    <div class="code" data-copy><pre tabindex="0"><code>moult import NOTES.md docs/decisions.md
+moult export ~/moult-as-markdown</code></pre></div>
+  </section>
+
+  <section id="agents">
+    <h2>Set up your agents</h2>
+    <p>Any program that takes local MCP servers can use Moult's six tools. For Claude Code, Moult 0.1.3 also documents four hooks, which show your rules without the agent having to ask. In each example, use the full path of your store.</p>
+    <div data-tabs="Choose your agent">
+      <div role="tabpanel" id="claude-code">
+        <h3>Claude Code</h3>
+        <p>Give it the tools, in your project's <code>.mcp.json</code>:</p>
+        <div class="code" data-copy><pre tabindex="0"><code>{ "mcpServers": { "moult": { "command": "moult", "args": ["mcp"],
+    "env": { "MOULT_DIR": "/home/you/moult-notes",
+             "MOULT_SESSION": "claude-mill", "MOULT_PROJECT": "mill" } } } }</code></pre></div>
+        <p>Then the hooks, in the project's <code>.claude/settings.json</code>:</p>
+        <div class="code" data-copy><pre tabindex="0"><code>{ "env": { "MOULT_DIR": "/home/you/moult-notes",
+           "MOULT_SESSION": "claude-mill", "MOULT_PROJECT": "mill" },
+  "hooks": {
+    "SessionStart":     [{ "hooks": [{ "type": "command", "command": "moult hook start" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "moult hook prompt" }] }],
+    "PreCompact":       [{ "hooks": [{ "type": "command", "command": "moult hook compact" }] }],
+    "PreToolUse":       [{ "hooks": [{ "type": "command", "command": "moult hook tool" }] }] } }</code></pre></div>
+        <p>If those files exist already, add the entries to what is there. Start a new session and ask: “What does Moult know?”</p>
+      </div>
+      <div role="tabpanel" id="codex">
+        <h3>Codex</h3>
+        <p>Add this to <code>~/.codex/config.toml</code>:</p>
+        <div class="code" data-copy><pre tabindex="0"><code>[mcp_servers.moult]
+command = "moult"
+args = ["mcp"]
+env = { MOULT_DIR = "/home/you/moult-notes", MOULT_SESSION = "codex-mill", MOULT_PROJECT = "mill" }</code></pre></div>
+        <p>This gives Codex the tools but not your rules at the start, so tell it in <code>AGENTS.md</code> to ask:</p>
+        <div class="code" data-copy><pre tabindex="0"><code>Before a task and after a compaction, call moult_context with what you are about to do.</code></pre></div>
+      </div>
+      <div role="tabpanel" id="others">
+        <h3>Copilot, Cursor, Gemini and others</h3>
+        <p>These programs take the same entry, each in its own file:</p>
+        <div class="code" data-copy><pre tabindex="0"><code>{ "mcpServers": { "moult": { "command": "/full/path/to/moult", "args": ["mcp"],
+    "env": { "MOULT_DIR": "/home/you/moult-notes",
+             "MOULT_SESSION": "cursor-mill", "MOULT_PROJECT": "mill" } } } }</code></pre></div>
+        <div class="wide"><table>
+          <thead><tr><th scope="col">Program</th><th scope="col">File</th></tr></thead>
+          <tbody>
+            <tr><td>GitHub Copilot CLI</td><td><code>~/.copilot/mcp-config.json</code></td></tr>
+            <tr><td>Cursor</td><td><code>~/.cursor/mcp.json</code></td></tr>
+            <tr><td>Gemini CLI</td><td><code>~/.gemini/settings.json</code></td></tr>
+            <tr><td>Antigravity</td><td><code>~/.gemini/config/mcp_config.json</code></td></tr>
+          </tbody>
+        </table></div>
+        <p>Hermes Agent and OpenCode take local MCP servers too, in a format of their own. Use the same command, argument and three variables.</p>
+        <p>Put this in the instructions that the program always reads:</p>
+        <div class="code" data-copy><pre tabindex="0"><code>Before a task and after a compaction, call moult_context with what you are about to do.</code></pre></div>
+      </div>
+    </div>
+    <p class="muted">With the development version, we ran real sessions in Claude Code and Codex. Hermes Agent and OpenCode connected, and Cursor's, Copilot's and Antigravity's command-line programs read the entry. Gemini CLI read it too, but started the server only in folders that it trusts, so we haven't seen it run.</p>
+  </section>
+
+  <section id="together">
+    <h2>Several agents on one project</h2>
+    <p>Three settings let agents work together:</p>
+    <ul class="lines">
+      <li><strong>The same <code>MOULT_DIR</code> for all.</strong> <span>They share one store. Several can write at the same time.</span></li>
+      <li><strong>A different <code>MOULT_SESSION</code> for each.</strong> <span>It is the name on every note. Two sessions with the same name count as one author.</span></li>
+      <li><strong>One key for each piece of work.</strong> <span>For example <code>pr/mill/7</code>. The next status under it replaces the last.</span></li>
+    </ul>
+    <p>An agent can replace only its own notes, unless they were left open. So use <code>--open yes</code> for work that you hand from one to another:</p>
+    <div class="code"><span>The example from the top of this page</span><pre tabindex="0"><code>MOULT_SESSION=claude-mill moult remember --kind status --key pr/mill/7 --open yes \
+  "Tests pass. Next: somebody reviews it."
+
+MOULT_SESSION=codex-mill moult remember --kind status --key pr/mill/7 --open yes \
+  "Reviewed, one typo mended. Next: merge."
+
+moult now pr
+<i>#2 status agent 0s, not checked since … open=yes replaces=#1
+author: codex-mill
+key: pr/mill/7
+
+Reviewed, one typo mended. Next: merge.</i></code></pre></div>
+    <p>Agents do the same through the tools. <code>moult status</code> shows you which sessions have been told your latest rules.</p>
+    <p>All of this happens on one machine, under one user account. Moult doesn't sync between machines.</p>
+  </section>
+
+  <section id="develop">
+    <h2>Use it in your own code, or help build it</h2>
+    <h3>Import it into a Rattle program</h3>
+    <p>Moult is in <a href="https://rattle.onle.gs">Rattle on Legs</a>, a community registry. Add the registry to your <code>.bazelrc</code>:</p>
+    <div class="code" data-copy><pre tabindex="0"><code>common --registry=https://rattle.onle.gs
+common --registry=https://bcr.bazel.build</code></pre></div>
+    <p>Then the module to your <code>MODULE.bazel</code>:</p>
+    <div class="code" data-copy><pre tabindex="0"><code>bazel_dep(name = "rattle")
+bazel_dep(name = "moult", version = "0.1.3")
+
+local_path_override(module_name = "rattle", path = "/path/to/rattle/rattle")</code></pre></div>
+    <p>And depend on the part you need:</p>
+    <div class="wide"><table>
+      <thead><tr><th scope="col">Library</th><th scope="col">What it is</th></tr></thead>
+      <tbody>
+        <tr><td><code>@moult//core:moult_core</code></td><td>Every decision, as pure functions with proofs. Reads and writes nothing.</td></tr>
+        <tr><td><code>@moult//store:moult_store</code></td><td>The notes on disk: writing, archive, repair, backups.</td></tr>
+        <tr><td><code>@moult//mcp:moult_mcp</code></td><td>The six tools, as an MCP server.</td></tr>
+      </tbody>
+    </table></div>
+    <h3>Work on Moult</h3>
+    <div class="code" data-copy><pre tabindex="0"><code>git clone https://github.com/papaonlegs/moult &amp;&amp; cd moult
+echo "common --override_module=rattle=/path/to/rattle/rattle" &gt; user.bazelrc
+bazel build //...     # builds and proves everything
+bazel test //...      # the tests that need no terminal</code></pre></div>
+    <p>The <a href="https://github.com/papaonlegs/moult#building">README</a> lists the heavier tests: killed writers, a full disk, damaged files. What is proved is written in <a href="https://github.com/papaonlegs/moult/blob/main/core/specs/Lib.antt"><code>core/specs/Lib.antt</code></a>. Moult is plain Rattle, with no axioms and no skipped proofs, and changes should keep it that way.</p>
+    <p>Found a fault, or a program it doesn't work with? <a href="https://github.com/papaonlegs/moult/issues">Open an issue</a>.</p>
+  </section>
+
+  <section id="limits">
+    <h2>What it doesn't do</h2>
+    <ul class="lines">
+      <li><strong>It doesn't make a model obey.</strong> <span>A session is shown your rules. Nothing forces it to follow them.</span></li>
+      <li><strong>It doesn't understand meaning.</strong> <span>Search goes by words, so “car” doesn't find “vehicle”.</span></li>
+      <li><strong>It isn't a place for secrets.</strong> <span>It leaves out some common shapes of passwords and keys. Others get through.</span></li>
+      <li><strong>It doesn't stop a hostile program.</strong> <span>Anything that runs under your account can edit the files.</span></li>
+      <li><strong>It isn't on macOS, Windows or ARM Linux yet.</strong> <span>Only 64-bit x86 Linux is released and tested.</span></li>
+    </ul>
+    <p>The README has <a href="https://github.com/papaonlegs/moult#limits">the full list, with the faults we know of</a>.</p>
+  </section>
+</main>
+<footer>
+  <p>Moult is made by <a href="https://papa.onle.gs">Farouk Umar</a> with the help of AI agents, and is free under the MIT licence. It isn't affiliated with the makers of the programs named here. This page sets no cookies and has no tracking.</p>
+</footer>
+<script src="main.js" defer></script>
+</body>
+</html>
