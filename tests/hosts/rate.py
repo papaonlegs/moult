@@ -8,7 +8,7 @@ s = importlib.util.module_from_spec(spec); spec.loader.exec_module(s)
 moult, mode, most = str(Path(sys.argv[1]).resolve()), sys.argv[2], int(sys.argv[3])
 s.passed = lambda what: None
 WAYS = ("purge", "a piece", "restore", "blind")
-n = {w: dict(turns=0, left=0, copies=0, unready=0) for w in WAYS}
+n = {w: dict(turns=0, after8=0, left=0, copies=0, unready=0) for w in WAYS}
 state = dict(servers=0, broken=0, slowest=0.0, again=0)
 places, kinds, now = Counter(), Counter(), {}
 
@@ -47,25 +47,46 @@ def heap(pid, at):
             return f"unreadable: {why}", "unreadable"
 
 
+def show(process, text, left):
+    out = []
+    for one in left:
+        at = int(one.split()[0], 16)
+        text_of, kind = heap(process.pid, at)
+        out.append((at, re.sub(r"heap \d+", "a heap", kind)))
+        print("    ", one[:330], "\n        ", kind, "|", text_of, flush=True)
+    return out
+
+
 def leaves(process, text, what):
-    began = time.monotonic()
-    while s.in_memory(process, text) and time.monotonic() - began < 35:
-        time.sleep(0.5)
-    state["slowest"] = max(state["slowest"], round(time.monotonic() - began, 1))
+    """Gone is what isn't found three times in a row; what is there after 35 seconds stayed."""
+    began, clear, told, took = time.monotonic(), 0, False, 0.0
+    while clear < 3 and time.monotonic() - began < 35:
+        if s.in_memory(process, text):
+            clear, took = 0, time.monotonic() - began
+        else:
+            clear += 1
+        if not told and time.monotonic() - began > 8 and clear == 0:
+            told = True
+            n[now["way"]]["after8"] += 1
+            print(f"after 8 s {now['way']}, turn {now['turn']}, {text}", flush=True)
+            show(process, text, s.left_in(process, text))
+        time.sleep(0.4)
+    state["slowest"] = max(state["slowest"], round(took, 1))
+    if clear >= 3:
+        if told:
+            print(f"gone after {took:.1f} s: {text}", flush=True)
+        return True
     left = s.left_in(process, text)
-    if left:
-        now["left"] = len(left)
-        print(f"LEFT {now['way']}, turn {now['turn']}, {text}: {len(left)}", flush=True)
-        for one in left:
-            at = int(one.split()[0], 16)
-            text_of, kind = heap(process.pid, at)
-            now["at"].append(at); places[f"{process.pid}:{at:#x}"] += 1; kinds[re.sub(r"heap \d+", "a heap", kind)] += 1
-            print("    ", one[:330], "\n        ", kind, "|", text_of, flush=True)
+    now["left"] = len(left)
+    print(f"STAYED {now['way']}, turn {now['turn']}, {text}: {len(left)}", flush=True)
+    for at, kind in show(process, text, left):
+        places[f"{process.pid}:{at:#x}"] += 1
+        kinds[kind] += 1
     return not left
 
 
 def step(way, turn, moult, it, one, two, copy):
-    now.update(way=way, turn=turn, left=0, at=now.get("at", []))
+    now.update(way=way, turn=turn, left=0)
     n[way]["turns"] += 1
     try:
         s.blind(it, one, two, turn) if way == "blind" else s.forgets(moult, it, one, two, copy, way, turn)
