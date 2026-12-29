@@ -27,6 +27,9 @@ rule as the reason. With `--stop` the step is stopped instead.
 | others with a hook of `moult hook tool`, or one without `--as` | no, as Codex | if it takes Claude Code's answer |
 | programs without a hook before a tool call | no | no: the rule comes at the start as before |
 
+Tried in real sessions on 29 December 2026, with Claude Code 2.1.358 and Codex 0.179.0.
+Not tried: Codex without its sandbox, and Codex's subagents.
+
 In Codex, after your yes, run the step yourself or end the guard for that time: an
 agent that tries again is stopped again. Codex has to trust the hook once (`/hooks`).
 
