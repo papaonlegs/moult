@@ -53,7 +53,7 @@ Plain matching, no model. If you give more than one, all have to fit.
   and commands that name the path: also as the program that is run, behind `>`, with
   `~` or `$HOME` in front, and after `cd`, `pushd` or `git -C`. Tools that only read go
   on, unless `--tool` names one; a command that reads the path is caught, because Moult
-  can't tell. `..` and links are followed.
+  can't tell. `..` and links are followed; on a Mac only links to folders, not to a file.
 - `--tool "mcp__mail__*"`: a tool by its name, or by how it begins.
 
 **It doesn't see a command on a folder above.** With `--path infra/prod`, `rm -rf infra`

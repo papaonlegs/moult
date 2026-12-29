@@ -20,6 +20,7 @@ use moult_core::{Call, Form, Guard, Kind, Named, Note, Standing, answer, call_of
 use rattle_journal::{scratch_name, write_atomically};
 use rattle_store::State;
 
+use crate::host::real_folder;
 use crate::hooks::{apply_history, history_of, scopes_of, words_for};
 use crate::{Error, View, body_of, rules_now};
 
@@ -245,8 +246,8 @@ fn real(path: &str) -> Option<String> {
     let mut front = String::from(path);
     let mut behind = String::new();
     for _ in 0..64 {
-        if let Ok(found) = fs::canonicalize(front.as_str()) {
-            let mut out = String::from(found.to_str()?);
+        // On a Mac this finds folders only, so there a link to a file isn't followed.
+        if let Ok(mut out) = real_folder(front.as_str()) {
             out.push_str(behind.as_str());
             return Some(out);
         }

@@ -153,7 +153,7 @@ check "the user can" bash -c "'$moult' get '$well' | grep -q 'checked [0-9]s ago
 check "and refuses a key that nobody has" bash -c "! '$moult' checked pr/mill/8 2>/dev/null"
 check "a refused note says only why" bash -c "! '$moult' rule 'Knock.' --key gate 2>&1 </dev/null | grep -q 'stored as reported'"
 check "status names what was written as the user" says "Pushing to main" "$moult" status
-start=$(env MOULT_SESSION=new-session "$moult" hook start | wc -c)
+start=$(env MOULT_SESSION=new-session "$moult" hook start | wc -c | tr -d ' ')
 check "status says how much a new session gets ($start bytes)" says "new session here: about $start bytes at its start" "$moult" status
 check "a hook gives the user's words" says "Pushing to main" "$moult" hook start
 check "status says who was told" says "quiet-heron: yes" "$moult" status
@@ -372,6 +372,19 @@ at_terminal right "$moult" restore "$dir/guarded-backup"
 check "so has a backup" decides claude deny
 check "a password in a guard is refused" bash -c "! '$moult' guard 4 --command 'login ghp_0123456789abcdefghijABCDEFGHIJ012345' 2>&1 </dev/null | grep -q '^#'"
 check "a fact can't have a guard" says "only a rule of your own" "$moult" guard 3 --tool Edit
+mkdir -p "$dir/water/deep"
+ln -s "$dir/water" "$dir/way"
+export MOULT_DIR=$dir/guarded-links
+"$moult" init >/dev/null
+at_terminal right "$moult" rule "'Ask me before the water.'"
+at_terminal right "$moult" guard 1 --path "$dir/water"
+write() { printf '{"tool_name":"Write","tool_input":{"file_path":"%s","content":"x"}}' "$1"; }
+check "a guard on a folder holds for a new file in it" decides claude ask "$(write "$dir/water/new.txt")"
+check "and behind a link to the folder" decides claude ask "$(write "$dir/way/new.txt")"
+check "but not beside it" bash -c "! printf '%s' '$(write "$dir/other.txt")' | '$moult' hook tool --as claude | grep -q permissionDecision"
+at_terminal right "$moult" guard 2 --path "$dir/way/deep"
+check "a guard on a link holds for what it leads to" decides claude ask "$(write "$dir/water/deep/a.txt")"
+export MOULT_DIR=$dir/guarded
 mv "$dir/guarded" "$dir/guarded-away"
 check "with the store away the session is told" bash -c "printf '%s' '$flash' | '$moult' hook tool --as claude | grep -q \"CAN'T BE READ\""
 mv "$dir/guarded-away" "$dir/guarded"
