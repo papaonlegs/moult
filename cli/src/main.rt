@@ -1026,7 +1026,7 @@ fn error_of<T: Drop>(result: Result<T, Error>) -> Option<String> {
     }
 }
 
-/// `doctor` fails if notes are missing, so that a script hears of it too.
+/// Fails if notes are missing, so that a script hears of it too.
 fn missing(lost: Option<String>) -> Result<(), Stop> {
     if lost.is_some() { Err(Stop::Failed(String::from("notes are missing"))) } else { Ok(()) }
 }
@@ -1150,8 +1150,13 @@ fn export(given: Vec<String>) -> Result<(), Stop> {
     }
     let mut out = String::from(decimal(open(&args)?.write_export(to).map_err(failed)?).as_str());
     out.push_str(" notes\n");
+    // An export has no place for it, so whoever makes one has to hear it now.
+    let lost = cut_line(folder(&args)?.as_str());
+    if let Some(line) = &lost {
+        out.push_str(line.as_str());
+    }
     say(out.as_str());
-    Ok(())
+    missing(lost)
 }
 
 /// Said before there is a store, and after the whole folder was lost: a hook can't
@@ -1419,6 +1424,10 @@ fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
     };
     let mut out = notes.summary().map_err(failed)?.line();
     out.push_str("\n");
+    // What was put back may itself be a copy of a store that was cut.
+    if let Some(line) = cut_line(dir.as_str()) {
+        out.push_str(line.as_str());
+    }
     for name in put_aside(dir.as_str()) {
         if !before.contains(&name) {
             out.push_str("The store that was there is kept whole, with every text it held, in ");
@@ -1698,7 +1707,7 @@ fn cut_line(dir: &str) -> Option<String> {
     out.push_str(date(when).as_str());
     out.push_str(format!(" the file store.log was {} bytes long, and Moult had left {}. Something else cut it or put an older one there, and what was stored in between is gone. `moult restore FOLDER` puts a backup in its place. If you know why and that is all right, delete the file ", left, was).as_str());
     out.push_str(under(dir, "store.cut").as_str());
-    out.push_str(", and this ends.\n");
+    out.push_str(", and this ends. A copy of such a store has that file too.\n");
     Some(out)
 }
 
@@ -1736,11 +1745,17 @@ fn backup(given: Vec<String>) -> Result<(), Stop> {
         return Err(Stop::Failed(String::from("the copy isn't the same as the store; don't use it")));
     }
     let mut out = copy.line();
+    let lost = cut_line(to);
+    if let Some(line) = &lost {
+        out.push_str("\n");
+        out.push_str(line.as_str());
+        out.push_str("The copy lacks the same notes. Keep the backups from before.");
+    }
     out.push_str("\nRead back and the same as the store. To put it in the store's place: moult restore ");
     out.push_str(safe(to, false).as_str());
     out.push_str("\n");
     say(out.as_str());
-    Ok(())
+    missing(lost)
 }
 
 #[unconfined]

@@ -764,7 +764,6 @@ impl Notes {
         }
         // Only lock files are left in it.
         let _ = fs::remove_dir_all(ready.as_str());
-        rules::forget_cut(dir);
         let mut notes = Notes::open(dir)?;
         notes.republish()?;
         Ok(notes)
@@ -813,7 +812,8 @@ impl Notes {
             let mark = joined(aside.as_str(), MOVING);
             fs::write(mark.as_str(), b"").map_err(io_error)?;
             sync_dir(aside.as_str()).map_err(io_error)?;
-            swap(dir, aside.as_str(), &["store.log", "rules", "store.snap", "archive"])?;
+            // Whether notes are missing goes with the store that lacks them.
+            swap(dir, aside.as_str(), &["store.log", "rules", "store.snap", "archive", rules::CUT])?;
             // A backup from before 0.4.0 has no list of projects, and then the
             // one that is here still says which note is of which.
             if fs::metadata(joined(ready, projects::FILE).as_str()).is_ok() {
@@ -831,7 +831,9 @@ impl Notes {
             }
             sync_dir(aside.as_str()).map_err(io_error)?;
         }
-        swap(ready, dir, &["archive", projects::FILE, "store.snap", "rules", "store.log"])
+        // One that stood there without a store.
+        rules::forget_cut(dir);
+        swap(ready, dir, &[rules::CUT, "archive", projects::FILE, "store.snap", "rules", "store.log"])
     }
 }
 
