@@ -193,7 +193,37 @@ def clear(moult, root):
         before.close()
 
 
+def below_claude():
+    """Whether this runs somewhere below a program called claude. Moult counts everything
+    below one as a single session, and then this test would fail for no fault of Moult's."""
+    pid = os.getppid()
+    while pid > 1 and Path(f"/proc/{pid}").exists():
+        try:
+            path = os.readlink(f"/proc/{pid}/exe")
+        except OSError:
+            path = ""
+        if "claude" in path.split("/"):
+            return True
+        pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    return False
+
+
+def apart():
+    """Runs this file again without that ancestor, waits, and gives its exit code."""
+    with tempfile.TemporaryDirectory() as room:
+        code = Path(room) / "code"
+        start = 'setsid sh -c \'"$@"; echo $? >"$CODE"\' sh "$@" &'
+        with subprocess.Popen(["sh", "-c", start, "sh", sys.executable, "-B", *sys.argv], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, env=dict(os.environ, CODE=str(code)), text=True) as started:
+            # The pipe ends when the last program that writes to it does.
+            for line in started.stdout:
+                print(line, end="", flush=True)
+        return int(code.read_text())
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 2 and below_claude():
+        raise SystemExit(apart())
     moult = str(Path(sys.argv[1]).resolve())
     if len(sys.argv) == 3:
         clear(moult, Path(sys.argv[2]))
