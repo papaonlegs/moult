@@ -6,6 +6,7 @@
 
 It changes files of the source and puts them back, so use a copy of your own. A suite
 has to pass first without any fault: one that always fails would catch everything.
+Where a proof is named instead of a suite, the build has to fail at that proof.
 BUILD is the command that builds //cli:moult, if it isn't `bazel build`.
 """
 import os
@@ -28,6 +29,8 @@ AGENTS_MD = ["python3", "tests/hosts/agents_md.py"]
 PLUGIN = ["python3", "tests/hosts/plugin.py"]
 SETUP = ["bash", "tests/setup/run.sh"]
 TERMINAL = ["bash", "tests/terminal/run.sh"]
+# A fault that the build itself has to refuse, at the proof that is named beside this.
+PROOF = "proof"
 BINARY = "bazel-bin/cli/moult"
 
 MUTATIONS = [
@@ -154,7 +157,7 @@ MUTATIONS = [
      "call_of(found).is_some_and(|there| Some(there) == call_of(own.server(\"claude\", \"\").as_str()))",
      "call_of(found).is_some()", SETUP),
     ("an agent's note may have the mark", "core/src/published.rt",
-     "    if !draft.channel.is_user() {\n        return false;\n    }\n", "", AGENTS_MD),
+     "    if !draft.channel.is_user() {\n        return false;\n    }\n", "", (PROOF, "published-may_publish")),
     ("a file gets another project's notes", "core/src/published.rt",
      "&& in_reach(note, scopes) &&", "&& (in_reach(note, scopes) || !scopes.is_empty()) &&", AGENTS_MD),
     ("a confirmed note keeps the mark", "store/src/lib.rt",
@@ -234,6 +237,8 @@ def main():
     if built.returncode:
         raise SystemExit(f"The program doesn't build without a fault either:\n{built.stdout}{built.stderr}")
     for test in {tuple(MUTATIONS[number - 1][4]) for number in numbers}:
+        if test[0] == PROOF:
+            continue
         said = fails(test)
         if said:
             raise SystemExit(f"{test[-1]} fails without any fault:\n{said}")
@@ -246,11 +251,17 @@ def main():
         try:
             path.write_text(intact.decode().replace(old, new))
             built = build()
+            if test[0] == PROOF:
+                # No other fault of the build counts, and neither does a program.
+                refusal = f"error: `{test[1]}` has goals that its tactic doesn't prove"
+                if built.returncode and refusal in built.stdout + built.stderr:
+                    print(f"{number}: CAUGHT by the proof {test[1]} ({label})", flush=True)
+                    continue
             if built.returncode:
                 print(f"{number}: BUILD FAILED ({label})\n{built.stdout}{built.stderr}", flush=True)
                 failed.append(number)
                 continue
-            said = fails(test)
+            said = "" if test[0] == PROOF else fails(test)
             if said:
                 lines = said.strip().splitlines()
                 named = [line for line in lines if line.startswith("FAIL ")]
