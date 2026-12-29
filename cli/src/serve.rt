@@ -2,6 +2,7 @@
 //! Off until somebody starts it, and only for those who show a credential.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,7 @@ use moult_setup::remote::{event, program, word};
 use moult_store::credentials::{self, Credential, Grant};
 use moult_store::host::real_folder;
 use moult_store::projects::Registry;
-use moult_store::{Notes, now};
+use moult_store::{Mark, Notes, mark, now};
 
 use crate::args::Args;
 use crate::far::MOST;
@@ -30,6 +31,19 @@ const KEEP: u64 = 300;
 /// How long a call waits, in milliseconds, for the store that another one is using.
 const TURN: u64 = 250;
 
+/// How often the server looks, in milliseconds, whether a text was purged or the store
+/// restored, and for how many looks without a call it gives freed memory back after
+/// that: a request that was under way holds its own until it ends.
+const LOOK: u64 = 1000;
+const LOOKS: u32 = 60;
+
+/// Together more than two of the blocks that the heap takes from the system.
+const PIECE: usize = 8192;
+const PIECES: u32 = 600;
+
+const MOST_AT_ONCE: usize = 64;
+const ENDING: u32 = 160;
+
 /// The store as the last request for the tools left it, and when it was read.
 #[derive(Drop)]
 struct Kept {
@@ -37,6 +51,8 @@ struct Kept {
     since: Instant,
     /// A request took it, and nobody has come back since.
     out: bool,
+    /// One that was read before this isn't kept: it may hold what was purged.
+    from: Instant,
 }
 
 /// What a request got: the open store, or none, and then it opens it for itself.
@@ -69,6 +85,10 @@ struct Door {
     /// One for all requests for the tools. The hooks don't use it, so the user's rules
     /// don't wait for a tool call.
     kept: Mutex<Kept>,
+    /// How many requests were answered.
+    answered: AtomicU64,
+    /// Nobody looks for purges.
+    blind: AtomicBool,
 }
 
 #[total]
@@ -86,6 +106,34 @@ fn route(path: &str) -> Option<Route> {
 
 fn plain(status: u16, text: &str) -> Response<NoStream> {
     Response::text(status, text).header("cache-control", "no-store")
+}
+
+/// The stacks of ended requests hold pieces of what was asked. The system gets them back
+/// when later threads end: at the latest once twice as many have ended as were still
+/// running at the last look, and no more than `MOST_AT_ONCE` requests run. So this lets
+/// enough threads end that do nothing.
+#[unconfined]
+fn forget_stacks() {
+    for _ in 0..ENDING {
+        match std::thread::Builder::new().spawn(|| ()) {
+            Ok(handle) => drop(handle),
+            Err(_) => return,
+        }
+    }
+}
+
+/// Gives freed memory back to the system. The heap keeps one empty block of 2 MB for
+/// the next small pieces, with what was in it. So this takes more than that, in small
+/// pieces, and writes over it.
+#[unconfined]
+fn forget_free() {
+    std::alloc::release_kept();
+    let mut over: Vec<Vec<u8>> = Vec::new();
+    for _ in 0..PIECES {
+        over.push(vec![0xA5; PIECE]);
+    }
+    drop(std::hint::black_box(over));
+    std::alloc::release_kept();
 }
 
 impl Door {
@@ -113,12 +161,63 @@ impl Door {
         }
     }
 
+    /// Lets go of the open store, unless a request has it.
+    #[unconfined]
+    fn let_go(&self) -> bool {
+        let old = {
+            let mut kept = self.kept.lock();
+            if kept.out {
+                return false;
+            }
+            kept.from = Instant::now();
+            kept.notes.take()
+        };
+        drop(old);
+        true
+    }
+
+    /// After a purge or a restore the old text has to leave this process's memory, also
+    /// when nobody calls: letting go only frees it, so what is free goes back to the system.
+    #[unconfined]
+    fn watch(&self, mut last: Mark) {
+        let mut held = false;
+        let mut looks: u32 = 0;
+        let mut answered: u64 = 0;
+        while std::thread::try_sleep(Duration::from_millis(LOOK)).is_ok() {
+            let found = mark(self.store.as_str());
+            // Where it can't look, a purge may have been: then no store is kept.
+            if found != last || !found.seen {
+                last = found;
+                held = true;
+                looks = LOOKS;
+            }
+            if held && self.let_go() {
+                held = false;
+            }
+            if looks > 0 {
+                let count = self.answered.load(Ordering::SeqCst);
+                if count == answered {
+                    looks = looks.saturating_sub(1);
+                }
+                if count != answered || looks > LOOKS - 5 {
+                    forget_stacks();
+                }
+                answered = count;
+                forget_free();
+            }
+        }
+        // Nobody looks any more, so from now on each request reads the store for itself.
+        self.blind.store(true, Ordering::SeqCst);
+        self.let_go();
+        complain("the server can't look for purged texts any more and no longer keeps the store open; start it again");
+    }
+
     /// Whoever comes back last is kept: each store catches up before it's used.
     #[unconfined]
     fn give_back(&self, turn: Turn) {
         let mut kept = self.kept.lock();
         kept.out = false;
-        if turn.notes.is_some() {
+        if turn.notes.is_some() && turn.since >= kept.from && !self.blind.load(Ordering::SeqCst) {
             kept.since = turn.since;
             kept.notes = turn.notes;
         }
@@ -126,6 +225,7 @@ impl Door {
 
     #[unconfined]
     fn answer(&self, ticket: Ticket, request: &Request) -> Result<Response<NoStream>, String> {
+        self.answered.fetch_add(1, Ordering::SeqCst);
         let grant = Grant { folder: credentials::http_folder(self.store.as_str()), id: ticket.who.id.clone() };
         let store = self.store.as_str();
         let run = ticket.who.run();
@@ -256,7 +356,7 @@ fn limits() -> Config {
     config.head_timeout = Duration::from_secs(5);
     config.body_timeout = Some(Duration::from_secs(10));
     config.write_timeout = Some(Duration::from_secs(10));
-    config.max_connections = 64;
+    config.max_connections = MOST_AT_ONCE;
     config.max_per_source = Some(8);
     config
 }
@@ -292,7 +392,12 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
         }
     }
     let store = folder(&args)?;
-    Notes::open(store.as_str()).map_err(failed)?;
+    // In a thread of its own: what this one has read, its memory never gives back.
+    let checked = store.clone();
+    match std::thread::Builder::new().spawn(move || Notes::open(checked.as_str()).map(|_| ())).map(|check| check.join()) {
+        Ok(opened) => opened.map_err(failed)?,
+        Err(_) => return Err(Stop::Failed(String::from("can't start the thread that reads the store"))),
+    }
     let store = real_folder(store.as_str()).map_err(|_| usage("the store path could not be read"))?;
     let count = credentials::valid_http(store.as_str()).map_err(Stop::Failed)?.len();
     if count == 0 {
@@ -309,6 +414,11 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
         else if place(local.ip()) == Place::Here { "this host only" } else { "this host and the tailnet" };
     let hosts = hosts_served(local.ip(), extra.as_slice());
     say(format!("Moult listens on {}, for {}, {} credential{}.\n", local, reach, count, if count == 1 { "" } else { "s" }).as_str());
-    server.serve(limits(), Arc::new(Door { store, own: at.ip(), outside, hosts, kept: Mutex::new(Kept { notes: None, since: Instant::now(), out: false }) }));
+    let last = mark(store.as_str());
+    let door = Arc::new(Door { store, own: at.ip(), outside, hosts, kept: Mutex::new(Kept { notes: None, since: Instant::now(), out: false, from: Instant::now() }), answered: AtomicU64::new(0), blind: AtomicBool::new(false) });
+    let watched = door.clone();
+    std::thread::Builder::new().spawn(move || watched.watch(last)).map_err(|_| Stop::Failed(String::from("can't start the thread that looks for purged texts")))?;
+    std::alloc::release_kept();
+    server.serve(limits(), door);
     Ok(())
 }

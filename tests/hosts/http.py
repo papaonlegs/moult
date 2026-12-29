@@ -454,6 +454,64 @@ def in_turn(moult, it, one, two, room):
     passed("a backup that is put in the store's place counts at the next request")
 
 
+def in_memory(process, text):
+    """How often the text stands in what the process can write to."""
+    found = 0
+    with open(f"/proc/{process.pid}/mem", "rb", 0) as memory:
+        for line in Path(f"/proc/{process.pid}/maps").read_text().splitlines():
+            where, may = line.split()[:2]
+            if may.startswith("rw"):
+                begin, end = (int(part, 16) for part in where.split("-"))
+                try:
+                    memory.seek(begin)
+                    found += memory.read(end - begin).count(text.encode())
+                except (OSError, ValueError):
+                    pass
+    return found
+
+
+def forgotten(moult, it, one, two, room):
+    """What is purged leaves the memory of a server that nobody calls."""
+    copy = room / "before"
+    run(moult, "backup", str(copy))
+    for how in ("purge", "a piece", "restore"):
+        word = f"zircon-{how[0]}-marmalade-7731"
+        wrong, text = it.tool(one, "moult_remember", dict(kind="fact", text=f"The cellar word is {word} for now."))
+        assert wrong is False, text
+        note = re.search(r"Remembered as #(\d+)", text)[1]
+        for key in (one, two, one):
+            assert word in it.tool(key, "moult_search", dict(query="cellar word"))[1]
+        assert in_memory(it.process, word) > 0, how
+        if how == "purge":
+            confirm(moult, "purge", note)
+        elif how == "a piece":
+            confirm(moult, "purge", note, "--text", word)
+        else:
+            confirm(moult, "restore", str(copy))
+        end = time.monotonic() + 8
+        while in_memory(it.process, word) and time.monotonic() < end:
+            time.sleep(0.5)
+        assert in_memory(it.process, word) == 0, (how, in_memory(it.process, word))
+        assert word not in it.tool(two, "moult_search", dict(query="cellar word"))[1]
+    passed("a text that was purged, or that a restore took away, leaves the server's memory though nobody calls")
+    # While it can't look, a purge may have been: it keeps no store then, and goes on afterwards.
+    word, store = "zircon-x-marmalade-7731", Path(os.environ["MOULT_DIR"])
+    assert it.tool(two, "moult_remember", dict(kind="fact", text=f"The cellar word is {word} for now."))[0] is False
+    assert word in it.tool(one, "moult_search", dict(query="cellar word"))[1] and in_memory(it.process, word) > 0
+    may = store.stat().st_mode & 0o777
+    store.chmod(0)
+    try:
+        end = time.monotonic() + 8
+        while in_memory(it.process, word) and time.monotonic() < end:
+            time.sleep(0.5)
+        left = in_memory(it.process, word)
+    finally:
+        store.chmod(may)
+    assert left == 0, left
+    assert word in it.tool(one, "moult_search", dict(query="cellar word"))[1]
+    passed("a server that can't look at its store lets go of it, and answers again when it can")
+
+
 def held_up(it, keys):
     """Another program keeps the store to itself. Nobody waits behind the others, and the hooks bring the rules."""
     folder, took = Path(os.environ["MOULT_DIR"]), []
@@ -556,6 +614,8 @@ def main(moult):
             turners = add(moult, "turner-0"), add(moult, "turner-1")
             held_up(it, turners)
             in_turn(moult, it, *turners, room)
+            fresh = add(moult, "turner-2"), add(moult, "turner-3")
+            forgotten(moult, it, *fresh, room)
             fresh = add(moult, "last-agent")
             cut_off(moult, it, fresh)
             limits(it, add(moult, "busy-agent"))

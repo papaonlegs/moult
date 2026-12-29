@@ -36,7 +36,7 @@ pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, seen};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moult_core::show::decimal;
@@ -1379,6 +1379,28 @@ fn is_as_shown(dir: &str, heads: &[Head], state: &State, note: &Note) -> Result<
 struct Turn<'a> {
     row: u64,
     own: &'a BTreeSet<u64>,
+}
+
+/// Which files the store stands on now.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    snapshot: Option<(u64, u64, Option<SystemTime>)>,
+    restored: Option<carry::Reserved>,
+    /// Whether all of it could be looked at. That there is no snapshot yet is known too.
+    pub seen: bool,
+}
+
+/// It changes with every purge and every restore: both put a new snapshot in the
+/// place of the old one. It changes at other times too, when the log has grown long.
+#[unconfined]
+pub fn mark(dir: &str) -> Mark {
+    let folder = fs::metadata(dir).is_ok();
+    let (snapshot, known) = match fs::metadata(joined(dir, "store.snap").as_str()) {
+        Ok(about) => (Some((about.ino(), about.len(), about.modified().ok())), true),
+        Err(why) => (None, why.kind() == io::ErrorKind::NotFound),
+    };
+    let restored = carry::restore_stamp(dir);
+    Mark { snapshot, restored, seen: folder && known && restored.is_some() }
 }
 
 /// A store of records, as this process last read it.
