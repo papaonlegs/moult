@@ -246,7 +246,7 @@ def kin(base):
 
     def fresh(said):
         """Marks the rule that was just stored."""
-        place.must("agents-md", "--mark", re.findall(r"as #(\d+)", said)[-1])
+        place.must("agents-md", "--mark", re.findall(r"#(\d+)", said.split("to agree:")[1])[0])
 
     def both(label, *wanted):
         """What is in the file of each, and that the list and --check agree with it."""
