@@ -4,6 +4,10 @@ on:
   schedule:
     - cron: '19 2 * * *'
   workflow_dispatch:
+    inputs:
+      seed:
+        description: Seed of an earlier night, to repeat it
+        required: false
 
 permissions:
   contents: read
@@ -43,16 +47,25 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y -qq bc
           fi
+      # The same seed every night would only repeat the first night.
+      - name: Seed of this night
+        env:
+          ASKED: ${{ inputs.seed }}
+        run: |
+          seed=${ASKED:-$(date -u +%y%m%d)}
+          [[ $seed =~ ^[0-9]{1,9}$ ]]
+          echo "SEED=$seed" >> "$GITHUB_ENV"
+          echo "Seed $seed. To repeat this night, run this workflow by hand with it."
       - name: Agree with the model
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           command -v bc
-          tests/agree/run.sh ./bazel-bin/tests/agree/agree 1 10000 30 4
+          tests/agree/run.sh ./bazel-bin/tests/agree/agree "$SEED" 10000 30 4
       - name: Fuzz readers
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           command -v bc
-          tests/fuzz/run.sh ./bazel-bin/tests/fuzz/fuzz 1 10000 4 600
+          tests/fuzz/run.sh ./bazel-bin/tests/fuzz/fuzz "$SEED" 10000 4 600
       - name: Kill writers
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: tests/kill/run.sh ./bazel-bin/tests/kill/kill 100 4
