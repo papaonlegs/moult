@@ -45,7 +45,7 @@ const OF_EACH: usize = 192 * 1024;
 /// With --end-after-purge: how many seconds the server runs at least, so that many
 /// purges in a row don't keep it from answering; how long it waits for requests that are
 /// under way; for how many milliseconds none may be, as the last answer has to leave;
-/// and after how many looks it tries again to read a store that it couldn't read.
+/// and for how many looks at most it rests after one that failed.
 const LEAST: u64 = 5;
 const FINISH: u64 = 20;
 const QUIET: u64 = 500;
@@ -387,7 +387,7 @@ impl Handler for Door {
 #[unconfined]
 fn was_purged(mut known: Known) -> bool {
     let start = Instant::now();
-    let mut skip: u32 = 0;
+    let (mut skip, mut misses): (u32, u32) = (0, 0);
     while std::thread::try_sleep(Duration::from_millis(LOOK)).is_ok() {
         if skip > 0 {
             skip = skip.saturating_sub(1);
@@ -398,9 +398,13 @@ fn was_purged(mut known: Known) -> bool {
                 while start.elapsed().as_secs() < LEAST && std::thread::try_sleep(Duration::from_millis(LOOK)).is_ok() {}
                 return true;
             }
-            Ok(false) => {}
-            // What it can't read says nothing yet.
-            Err(_) => skip = AGAIN,
+            Ok(false) => misses = 0,
+            // What it can't read says nothing yet. A restore is through in a moment, a
+            // damaged file may stay for long.
+            Err(_) => {
+                skip = misses;
+                misses = misses.saturating_add(1).min(AGAIN);
+            }
         }
     }
     false
