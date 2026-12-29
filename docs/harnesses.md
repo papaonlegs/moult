@@ -271,6 +271,7 @@ outside Claude Code and actions without a tool call bypass this hook.
 **Codex CLI.** A trusted `SessionStart` hook for the root session runs after
 compaction. A trusted `PreToolUse` hook supplies matching rules as
 `additionalContext` for shell calls and MCP calls made by the model. Moult
-leaves the call free to run, unless you gave the rule a [guard](guards.md). Direct calls from an MCP App, hosted tools,
-and input sent to an existing shell through `write_stdin` bypass this hook.
+leaves the call free to run, unless you gave the rule a [guard](guards.md). Direct
+calls from an MCP App, hosted tools, and input sent to an existing shell through
+`write_stdin` bypass this hook.
 [Codex hook reference](https://developers.openai.com/codex/hooks)

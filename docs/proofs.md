@@ -41,7 +41,9 @@ are in [`core/specs/Lib.antt`](../core/specs/Lib.antt).
   with your trust that are current in the list it was given.
 - Only a rule that you write yourself can have a guard, and what a hook acts on is
   the guard of a record with your trust that is current. With the lines above: no
-  session makes, changes or ends one.
+  session makes, changes or ends one. The proof is about records as they are read. If
+  an older Moult left the guards out of the file that the hook reads, they come from the
+  list beside the store; that this list says what the store says is tested, not proved.
 
 These are statements about values inside the program. That a request which is
 allowed is also carried out, that an open record gives way only to a note of its

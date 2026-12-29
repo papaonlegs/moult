@@ -849,7 +849,7 @@ Says note words =
 -- user's trust and is current (`Guards`). Who may replace, close, withdraw or put away such a
 -- record is said above: a head with the user's trust changes only on the user's channel, so nobody
 -- else widens, loosens or ends a guard, and it ends with its rule. What a guard catches isn't
--- promised here; the cases test it.
+-- promised here, nor that the files a hook reads say what the store says; the cases test both.
 
 -- The guard of a record, if it has one.
 abbrev pub guard_in : Option Body → Option Guard
