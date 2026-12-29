@@ -191,7 +191,7 @@ check "--apply yes lists what stays out" grep -q "1 without a text" "$dir/applie
 check "and what gets lost" bash -c "grep -q 'an end that Moult can.t read' '$dir/applied' && grep -q 'such as: trust' '$dir/applied'"
 printf '{"format":"artificial-persona.memory.v1","notes":[]}' >"$dir/empty.json"
 cp "$dir/empty.json" "$dir/other.json"
-check "an empty file says how many it would mark" says "2 from before are no longer in the file and would be marked so" "$moult" import --under "$dir" "$dir/other.json"
+check "an empty file says how many it would mark" says "2 from before are no longer in the file (marked so once this is stored)" "$moult" import --under "$dir" "$dir/other.json"
 check "as text from outside" says "outside" "$moult" search birch
 check "an export for that program says what stays here" says "rules and permissions" "$moult" export --format artificial-persona.memory.v1 "$dir/given.json"
 check "it holds the note" grep -qF "The spool is of birch." "$dir/given.json"

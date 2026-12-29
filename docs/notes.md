@@ -170,8 +170,9 @@ name of the format is taken too. Such notes are text from outside that nobody
 has signed off, whatever the file says of them: never your word, never a rule or a
 permission. They replace nothing: a key from there becomes a word to search for. If
 you bring a newer file of the same name, only what changed comes in, and a note that
-is no longer in the file is marked. A note whose end can't be read comes in without
-one, and is counted. `moult export --format
+is no longer in the file is marked. So is one that has expired there since, or that
+Moult would refuse now. A note whose end can't be read comes in without one, and is
+counted. `moult export --format
 artificial-persona.memory.v1 FILE.json` writes the shared facts, decisions and
 statuses that hold into one new file. It lists what stays out, such as your rules, and
 what gets lost, such as whose word a note is. The format was read from that

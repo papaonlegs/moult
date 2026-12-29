@@ -804,7 +804,7 @@ fn taken_text(name: &str, taken: &Taken, brought: &Brought, done: bool) -> Strin
     out.push_str(if done { "Brought in, " } else { "This would bring in, " });
     out.push_str("as text from outside that nobody has signed off:\n");
     out.push_str(format!("  {} new, {} known already\n", brought.added, brought.known).as_str());
-    push_count(&mut out, brought.gone, if done { "from before are no longer in the file and are marked so" } else { "from before are no longer in the file and would be marked so" });
+    push_count(&mut out, brought.gone, if done { "from before are no longer in the file and are marked so" } else { "from before are no longer in the file (marked so once this is stored)" });
     out.push_str("New and known together:\n");
     push_count(&mut out, taken.facts, "as facts");
     push_count(&mut out, taken.decisions, "as decisions");

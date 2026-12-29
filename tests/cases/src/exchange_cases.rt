@@ -3,8 +3,9 @@
 use std::fs;
 
 use moult_core::{Body, Draft, EXCHANGE, Foreign, Kind, Origin, Taken, Trust, check, clean, from_exchange, to_exchange};
-use moult_store::{Ask, Error, Notes};
+use moult_store::{Ask, Error, Notes, now};
 
+use crate::mcp_cases::Peer;
 use crate::{TIME, Tally, fresh};
 
 fn path(dir: &str, name: &str) -> String {
@@ -178,6 +179,46 @@ fn stored(t: &mut Tally, base: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// A whole store of another program, brought in just now, doesn't crowd out what a new
+/// session needs from here.
+#[unconfined]
+fn crowded(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "exchange-crowd");
+    let store = path(dir.as_str(), "/store");
+    let file = path(dir.as_str(), "/notes.json");
+    let time = now();
+    let mut notes = Notes::create(store.as_str())?;
+    notes.remember(Draft::new(Kind::Status, "calm-heron", time, Body::new("At: the stairs, third step.")), time)?;
+    for n in 0..5 {
+        notes.remember(Draft::new(Kind::Fact, "sly-fox", time, Body::new(format!("Sack {} went to the loft.", n).as_str())), time)?;
+    }
+    let old = time.saturating_sub(300 * 86400);
+    let mut text = String::from("[");
+    for n in 0..60 {
+        if n > 0 { text.push(','); }
+        let kind = if n % 2 == 0 { "handoff" } else { "fact" };
+        let words = if n == 7 { "The sluice jams at the ninth tooth of its winch." } else { "The harbour has a long quay with many bollards and a crane beside its northern end." };
+        text.push_str(format!("{{\"id\":\"f{}\",\"topic\":\"far\",\"text\":\"Faraway {}: {}\",\"kind\":\"{}\",\"createdAt\":{}000,\"updatedAt\":{}000}}", n, n, words, kind, old, old).as_str());
+    }
+    text.push(']');
+    let text = format!("{{\"format\":\"artificial-persona.memory.v1\",\"notes\":{}}}", text);
+    fs::write(file.as_str(), text.as_bytes()).map_err(|why| Error::Io(why.kind()))?;
+    let Some(it) = taken(text.as_str()) else { return Err(Error::BadFile); };
+    let done = notes.bring_taken("notes.json", text.as_str(), file.as_str(), &it, time)?;
+    t.check(done.added == 60, "a store of sixty notes comes in");
+    let tools = moult_mcp::Moult::new(store.as_str(), Some(String::from("amber-wren")), Some(String::from("mill")));
+    let Some(mut next) = Peer::open(tools) else { return Err(Error::Full); };
+    let got = next.call("moult_context", r#"{"task":"paint the door"}"#);
+    let got = got.as_str();
+    t.check(got.find("third step").is_some_and(|at| got.find("Faraway").is_none_or(|far| at < far)), "a new session has the state from here, before all that came from outside");
+    t.check(got.contains("Sack 0 ") && got.contains("Sack 4 "), "and the facts from here");
+    t.check(got.contains(" other notes are left out"), "and is told how many notes are left out");
+    let tools = moult_mcp::Moult::new(store.as_str(), Some(String::from("brisk-owl")), Some(String::from("mill")));
+    let Some(mut other) = Peer::open(tools) else { return Err(Error::Full); };
+    t.check(other.call("moult_context", r#"{"task":"mend the winch of the sluice"}"#).contains("ninth tooth"), "a note from outside that fits the task is still there");
+    Ok(())
+}
+
 #[unconfined]
 fn made(t: &mut Tally) {
     let given = to_exchange([].as_slice(), 0, TIME);
@@ -189,6 +230,8 @@ pub fn all(t: &mut Tally, base: &str) {
     read_only(t);
     read_oddly(t);
     made(t);
+    let done = crowded(t, base);
+    t.check(done.is_ok(), format!("the case with a whole store brought in ran: {:?}", done).as_str());
     let done = stored(t, base);
     t.check(done.is_ok(), format!("the cases with another program's notes ran: {:?}", done).as_str());
 }
