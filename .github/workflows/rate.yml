@@ -22,13 +22,18 @@ jobs:
           key: ${{ env.RATTLE_CACHE_KEY }}
       - run: bash tools/ci/rattle.sh verify
       - run: bash tools/ci/bazel.sh build
-      - name: Both programs
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: bin
+          key: rate-52496276544
+          fail-on-cache-miss: true
+      - name: The programs
         run: |
-          mkdir bin && cp bazel-bin/cli/moult bin/moult-0.4.7
+          cp bazel-bin/cli/moult bin/moult-new
           curl -fsSL -o m.tar.gz https://github.com/papaonlegs/moult/releases/download/v0.4.6/moult-0.4.6-linux-x86_64.tar.gz
-          mkdir old && tar -xzf m.tar.gz -C old && cp "$(find old -name moult -type f)" bin/moult-0.4.6
+          mkdir old && tar -xzf m.tar.gz -C old && cmp "$(find old -name moult -type f)" bin/moult-0.4.6
           chmod +x bin/*; sha256sum bin/*
-          echo "0c1c07aefa65e725ce6f63eb2b03e8a25aed584c872abe29d9e79629ab05db04  bin/moult-0.4.6" | sha256sum -c
+          printf "%b\n" "0c1c07aefa65e725ce6f63eb2b03e8a25aed584c872abe29d9e79629ab05db04  bin/moult-0.4.6\nc1101b07a24dc39941c8bf0009bdb99fd69d21f149238a6e19daf84f0ad4c665  bin/moult-0.4.7" | sha256sum -c
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: bin
@@ -38,8 +43,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [0.4.7, 0.4.6]
-        how: [fresh 1200, fresh 1201, long 110]
+        version: [new, 0.4.7, 0.4.6]
+        how: [fresh 1200, fresh 1201, fresh 1202]
+        include:
+          - version: new
+            how: long 90
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
