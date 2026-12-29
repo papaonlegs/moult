@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/hooks.schema.json",
+  "hooks": {
+    "SessionStart": [
+      {
+        "command": "sh",
+        "args": ["${PLUGIN_ROOT}/scripts/moult-hook.sh", "start"]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "command": "sh",
+        "args": ["${PLUGIN_ROOT}/scripts/moult-hook.sh", "prompt"]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "command": "sh",
+        "args": ["${PLUGIN_ROOT}/scripts/moult-hook.sh", "tool"]
+      }
+    ]
+  }
+}

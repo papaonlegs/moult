@@ -227,6 +227,18 @@ model, and the tools worked. Codex's wasn't tried. Use a plugin or `moult setup`
 both, or both speak. If there never was a store in the usual place, the server makes
 one, and its first answer says so.
 
+## The skill, and one package for other programs
+
+The plugins carry a [skill](skill.md), a page that tells the agent how to work
+with Moult. `moult setup` doesn't install it.
+
+`packaging/plugins/common/` is a fourth package, in the format Agent Plugins
+1.1.0: the server, the skill and three hooks. The format can't ask you before a
+step, and it can't add a reminder there, so it does less than the plugins above.
+It also needs a session and a project name from you.
+[What it needs and what gets lost](../packaging/plugins/common/README.md). No
+program was tried with it.
+
 ## By hand
 
 Without `--as`, a hook and the server take the session's name and the project from
