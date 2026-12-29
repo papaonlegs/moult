@@ -15,14 +15,16 @@ mod session;
 mod setup;
 mod terminal;
 
+use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::time::Duration;
 
 use args::{Args, number};
 use moult_mcp::{TOOLS_SIZE, VERSION};
 use moult_core::hook::fresh_session;
 use moult_core::show::{date, decimal, safe};
-use moult_core::{Body, Draft, FORGETTING_KEY, Kind, Line, NEVER, Note, Stays, Trust, USER, age, board, full, line, no_state, poor_fit, said_from};
+use moult_core::{Body, Draft, EXCHANGE, FORGETTING_KEY, Foreign, Given, Kind, MOST_NOTES, Taken, Line, NEVER, Note, Stays, Trust, USER, age, board, from_exchange, full, line, no_state, poor_fit, said_from};
 use moult_store::projects::{Choice, History, Registry};
 use moult_store::runs::mark_name;
 use moult_store::{
@@ -789,15 +791,109 @@ fn changed_at(path: &str) -> u64 {
     }
 }
 
+/// A line with a number, if there is something to count.
+fn push_count(out: &mut String, count: u64, what: &str) {
+    if count > 0 {
+        out.push_str(format!("  {} {}\n", count, what).as_str());
+    }
+}
+
+/// What an import from another program's store would do, or has done.
+fn taken_text(name: &str, taken: &Taken, brought: &Brought, done: bool) -> String {
+    let mut out = format!("{}: notes of another program ({})\n", safe(name, false), EXCHANGE);
+    out.push_str(if done { "Brought in, " } else { "This would bring in, " });
+    out.push_str("as text from outside that nobody has signed off:\n");
+    out.push_str(format!("  {} new, {} known already\n", brought.added, brought.known).as_str());
+    push_count(&mut out, brought.gone, if done { "from before are no longer in the file and are marked so" } else { "from before are no longer in the file (marked so once this is stored)" });
+    out.push_str("New and known together:\n");
+    push_count(&mut out, taken.facts, "as facts");
+    push_count(&mut out, taken.decisions, "as decisions");
+    push_count(&mut out, taken.statuses, "as statuses, called handoff there");
+    if taken.drafts.is_empty() {
+        out.push_str("  none\n");
+    }
+    let changed = taken.renamed > 0 || taken.keys > 0 || taken.pinned > 0 || taken.blanked > 0 || taken.endless > 0 || taken.cut > 0 || taken.strange > 0;
+    if changed {
+        out.push_str("Of these, this doesn't come along as it was:\n");
+        push_count(&mut out, taken.renamed, "called something else there, such as convention or preference; the source of the note says what");
+        push_count(&mut out, taken.keys, "with a key; it becomes a word to search for, so that it replaces nothing here");
+        push_count(&mut out, taken.pinned, "pinned there; Moult has nothing like it");
+        push_count(&mut out, taken.blanked, "with something that looks like a password or a key; it is taken out");
+        push_count(&mut out, taken.endless, "with an end that Moult can't read; they come in without one and stay until somebody withdraws them");
+        push_count(&mut out, taken.cut, "with a name, a key or a source that is too long here and is cut");
+        push_count(&mut out, taken.strange, "with fields that Moult has no use for or can't read; what is in them is left out");
+        if taken.strange > 0 {
+            let names: Vec<String> = taken.fields.iter().map(|name| safe(name.as_str(), false)).collect();
+            out.push_str(format!("    such as: {}\n", names.join(", ")).as_str());
+        }
+    }
+    if taken.expired > 0 || taken.empty > 0 || taken.long > 0 || taken.twice > 0 || taken.refused > 0 {
+        out.push_str("These stay out:\n");
+        push_count(&mut out, taken.expired, "expired");
+        push_count(&mut out, taken.empty, "without a text");
+        push_count(&mut out, taken.long, "over 8,192 bytes");
+        push_count(&mut out, taken.twice, "in the file twice");
+        push_count(&mut out, taken.refused, "that don't fit into the store, such as a text that is over 8,192 bytes once a password is marked in it");
+    }
+    out
+}
+
+/// What went into a file for another program, and what didn't.
+fn given_text(given: &Given) -> String {
+    let mut out = format!("{} notes\n", given.notes);
+    if given.notes > 0 {
+        out.push_str("What gets lost: who may change a note, which project it is from, what it replaced, its sources and further words.\n");
+        push_count(&mut out, given.users, "with your own word; over there nothing says so");
+        push_count(&mut out, given.outside, "from outside; over there nothing warns of that");
+        push_count(&mut out, given.quotes, "without the words of yours that stand with them here");
+        push_count(&mut out, given.keys, "without a key, because that format doesn't take it");
+        push_count(&mut out, given.cut, "with a name or an author over 64 characters, which is cut");
+    }
+    let left = given.rules > 0 || given.kinds > 0 || given.scopes > 0 || given.disputed > 0 || given.expired > 0 || given.over > 0 || given.away > 0 || !given.long.is_empty();
+    if left {
+        out.push_str("These stayed here:\n");
+        push_count(&mut out, given.rules, "rules and permissions: over there they would be notes like any other");
+        push_count(&mut out, given.kinds, "of a kind that the format doesn't have, such as questions, promises and logs");
+        push_count(&mut out, given.scopes, "of one project or one session");
+        push_count(&mut out, given.disputed, "disputed");
+        push_count(&mut out, given.expired, "expired");
+        push_count(&mut out, given.over, "no longer in force");
+        push_count(&mut out, given.away, "replaced or archived");
+        push_count(&mut out, given.long.len() as u64, "over 1,200 characters");
+        push_ids(&mut out, " ", &given.long);
+    }
+    if given.notes > MOST_NOTES as u64 {
+        out.push_str(format!("That program itself takes {} notes at most.\n", MOST_NOTES).as_str());
+    }
+    out
+}
+
+/// Writes a new file that only its owner can read.
+#[unconfined]
+fn write_given(path: &str, text: &str) -> Result<(), Stop> {
+    let mut out = match OpenOptions::new().write(true).create_new(true).mode(0o600).open(path) {
+        Ok(out) => out,
+        Err(why) if why.kind() == io::ErrorKind::AlreadyExists => return Err(Stop::Failed(String::from("there is a file of this name; export writes only a new one"))),
+        Err(_) => return Err(Stop::Failed(String::from("the file can't be written"))),
+    };
+    let done = out.write_all(text.as_bytes()).and_then(|()| out.sync_all());
+    if done.is_err() {
+        drop(std::fs::remove_file(path));
+        return Err(Stop::Failed(String::from("the file couldn't be written whole, so it is gone again")));
+    }
+    Ok(())
+}
+
 /// The largest file that is brought in.
 const MOST_BYTES: u64 = 8 * 1024 * 1024;
 
 #[unconfined]
 fn bring(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir", "--author", "--under"]).map_err(Stop::Usage)?;
+    let args = Args::read(given, &["--dir", "--author", "--under", "--apply"]).map_err(Stop::Usage)?;
     if args.rest.is_empty() {
         return Err(usage("import takes one or more files"));
     }
+    let apply = is_yes(&args, "--apply")?;
     let author = match args.option("--author") {
         Some(name) => String::from(name),
         None => session(&args),
@@ -809,11 +905,14 @@ fn bring(given: Vec<String>) -> Result<(), Stop> {
     let mut notes = open(&args)?;
     let mut failures: u64 = 0;
     let mut added = false;
+    let mut waits = false;
     for path in args.rest.iter() {
         let name = path.as_str().strip_prefix(under.as_str()).unwrap_or(path.as_str());
         let mut out = safe(name, false);
-        match brought_from(&mut notes, path.as_str(), name, author.as_str()) {
-            Ok(done) => {
+        match brought_from(&mut notes, path.as_str(), name, author.as_str(), apply) {
+            // Shown already.
+            Ok(None) => waits = waits || !apply,
+            Ok(Some(done)) => {
                 out.push_str(": ");
                 added = added || done.added > 0;
                 out.push_str(decimal(done.added).as_str());
@@ -835,11 +934,14 @@ fn bring(given: Vec<String>) -> Result<(), Stop> {
     if added {
         say("The new ones are logs. `moult list --from FILE` shows them.\n");
     }
+    if waits {
+        say("Nothing of that is stored yet. To store it, run this again with `--apply yes`.\n");
+    }
     if failures == 0 { Ok(()) } else { Err(Stop::Failed(String::from("not every file was brought in"))) }
 }
 
 #[unconfined]
-fn brought_from(notes: &mut Notes, path: &str, name: &str, author: &str) -> Result<Brought, String> {
+fn brought_from(notes: &mut Notes, path: &str, name: &str, author: &str, apply: bool) -> Result<Option<Brought>, String> {
     notes.refresh().map_err(|why| why.message())?;
     match std::fs::metadata(path) {
         Ok(about) => {
@@ -857,7 +959,20 @@ fn brought_from(notes: &mut Notes, path: &str, name: &str, author: &str) -> Resu
     let Ok(text) = String::from_utf8(bytes) else {
         return Err(String::from("isn't UTF-8"));
     };
-    notes.bring_read(name, text.as_str(), path, author, recorded, now()).map_err(|why| why.message())
+    match from_exchange(name, text.as_str(), author, recorded, now()) {
+        Foreign::Other => {}
+        Foreign::Unreadable => return Err(format!("it isn't whole, or another version than {}, the one that Moult reads. Nothing of it was stored", EXCHANGE)),
+        Foreign::Notes(taken) => {
+            let brought = if apply {
+                notes.bring_taken(name, text.as_str(), path, &taken, now())
+            } else {
+                notes.would_take(name, text.as_str(), path, &taken)
+            }.map_err(|why| why.message())?;
+            say(taken_text(name, &taken, &brought, apply).as_str());
+            return Ok(None);
+        }
+    }
+    notes.bring_read(name, text.as_str(), path, author, recorded, now()).map(|done| Some(done)).map_err(|why| why.message())
 }
 
 #[unconfined]
@@ -1001,10 +1116,20 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
 
 #[unconfined]
 fn export(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let args = Args::read(given, &["--dir", "--format"]).map_err(Stop::Usage)?;
     let Some(to) = args.only() else {
-        return Err(usage("export takes one folder, a new one"));
+        return Err(usage("export takes one folder, a new one, or with --format one new file"));
     };
+    match args.option("--format") {
+        None => {}
+        Some(name) if name == EXCHANGE => {
+            let given = open(&args)?.given_out(now()).map_err(failed)?;
+            write_given(to, given.json.as_str())?;
+            say(given_text(&given).as_str());
+            return Ok(());
+        }
+        Some(_) => return Err(Stop::Usage(format!("--format takes {}; without it, export writes Markdown", EXCHANGE))),
+    }
     let mut out = String::from(decimal(open(&args)?.write_export(to).map_err(failed)?).as_str());
     out.push_str(" notes\n");
     say(out.as_str());
