@@ -7,7 +7,8 @@
 //! can lie:
 //!
 //! - in an empty page of a block that is still in use: `to_the_end` writes over all of it;
-//! - in a free piece of a page that is in use: `over_each_size` takes such pieces. The heap
+//! - in a page that is in use, in a free piece or in the part that was never given out since
+//!   the page serves this size: `over_each_size` takes such pieces. The heap
 //!   gives out those of a page that an ended thread has left only once more than a
 //!   sixteenth of the page is free, and those of a page that a running thread has only to
 //!   that thread. **These may stay**;
@@ -15,15 +16,16 @@
 //!   when it is freed.
 
 /// The largest piece that shares a block with others, and how many bytes are written over
-/// in pieces of each size.
+/// in pieces of each size: two large pages.
 const LARGEST: usize = 256 * 1024;
-const OF_EACH: usize = 192 * 1024;
+const OF_EACH: usize = 1024 * 1024;
 
 /// The sizes that write over an empty page to its end. The first page of a block is 4,608
 /// bytes shorter and the last one 16. In a page of 64 KB, 512 fits without a rest but for
 /// the last, and there 240 does. In one of 512 KB no single size fits everywhere: of the
 /// first page 3,584 bytes at the end are out of reach of every size, and of the last one
-/// 2,032. No piece can have been there while the block had such pages. If it had small
+/// 2,032. In a large page in use the rest behind its last piece is out of reach, less than
+/// one piece. No piece can have been there while the block had such pages. If it had small
 /// ones before, and wasn't given back in between, old text can be there and stays.
 const SMALL: [usize; 2] = [512, 240];
 const LARGE: [usize; 3] = [16_384, 12_288, 10_240];
@@ -58,16 +60,17 @@ fn write_over(over: &mut Vec<Vec<u8>>, size: usize, bytes: usize) {
     }
 }
 
-/// Writes over free pieces of every size. Of the last page for each size only the front is
-/// needed, so this alone leaves the rest of it as it was, and at the next look too.
+/// Writes over free pieces of every size, and over the part of a page in use that was
+/// never given out: what the page held before still stands there. If the pages in use of
+/// one size have more room than `OF_EACH`, the rest stays. Of empty pages it reaches only the front.
 #[unconfined]
 pub fn over_each_size() {
     std::alloc::release_kept();
-    let mut over: Vec<Vec<u8>> = Vec::new();
     for size in sizes() {
-        write_over(&mut over, size, if size > OF_EACH / 2 { size.saturating_mul(2) } else { OF_EACH });
+        let mut over: Vec<Vec<u8>> = Vec::new();
+        write_over(&mut over, size, OF_EACH);
+        drop(std::hint::black_box(over));
     }
-    drop(std::hint::black_box(over));
     std::alloc::release_kept();
 }
 
