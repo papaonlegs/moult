@@ -136,7 +136,8 @@ newest states, all that is open and ten other notes, however old they are. What 
 from outside stands behind what sessions wrote here. It says how many it leaves out.
 Later it gives what is new since then. If open promises or questions don't
 fit, it names the oldest of them. `moult_search` with an empty `query` and
-`"kinds":["promise","question"]` lists all that are open, oldest first.
+`"kinds":["promise","question"]` lists all that are open, oldest first. To see what
+one session still owes, use its name: `moult list --open --author NAME`.
 Stored text is shown between fences that it can't close, as data. One call of
 `moult_remember` stores up to 20 notes, the further ones in `more`; one that is
 refused doesn't keep the others out, and the answer names it. Only if the first
