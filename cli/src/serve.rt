@@ -41,6 +41,11 @@ const LOOKS: u32 = 30;
 /// over in pieces of each size.
 const LARGEST: usize = 256 * 1024;
 const OF_EACH: usize = 192 * 1024;
+/// The sizes that reach the whole of an empty page together: the first two of a page of
+/// 64 KB, for pieces up to 8 KB, and the others of one of 512 KB.
+const FILLING: [usize; 5] = [512, 240, 16_384, 12_288, 10_240];
+/// So many bytes in each of them, more than all empty pages together usually have.
+const OF_EMPTY: usize = 24 * 1024 * 1024;
 
 const MOST_AT_ONCE: usize = 64;
 const ENDING: u32 = 160;
@@ -133,16 +138,30 @@ fn forget_free() {
     let mut over: Vec<Vec<u8>> = Vec::new();
     let mut size: usize = 16;
     while size <= LARGEST {
-        let mut taken: usize = 0;
-        while taken < OF_EACH || taken < size.saturating_mul(2) {
-            over.push(vec![0xA5; size]);
-            taken = taken.saturating_add(size);
-        }
+        write_over(&mut over, size, if size > OF_EACH / 2 { size.saturating_mul(2) } else { OF_EACH });
         // The heap's sizes: steps of 16 up to 1,024, then four in each doubling.
         size = size.saturating_add(if size < 1024 { 16 } else { size.saturating_add(1).checked_next_power_of_two().unwrap_or(LARGEST) / 8 });
     }
     drop(std::hint::black_box(over));
+    // Of the last page for each size only the front was needed just now. An empty page
+    // serves any size, so these fill all empty ones to their end, each what the others
+    // leave there.
+    for size in FILLING {
+        std::alloc::release_kept();
+        let mut over: Vec<Vec<u8>> = Vec::new();
+        write_over(&mut over, size, OF_EMPTY);
+        drop(std::hint::black_box(over));
+    }
     std::alloc::release_kept();
+}
+
+/// Takes so many bytes in pieces of this size and writes over them.
+fn write_over(over: &mut Vec<Vec<u8>>, size: usize, bytes: usize) {
+    let mut taken: usize = 0;
+    while taken < bytes {
+        over.push(vec![0xA5; size]);
+        taken = taken.saturating_add(size);
+    }
 }
 
 impl Door {
