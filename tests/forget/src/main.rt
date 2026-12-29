@@ -2,7 +2,8 @@
 //! fills pages of every size with one byte and ends; of every fourth size a piece stays in
 //! use, so that no block of the heap can go back to the system whole. Then another thread
 //! clears: `forget all`, or `forget sizes` with only the first half, which is known to
-//! leave something. After each step it says so and waits for a line; run.py looks.
+//! leave something. `forget edges` plants in small pages of blocks that then get large
+//! ones: at their edges a little is out of reach. After each step it says so and waits for a line; run.py looks.
 
 #![targets("x86_64-linux")]
 
@@ -34,6 +35,24 @@ fn planted() -> Vec<Vec<u8>> {
     stay
 }
 
+/// Fills blocks with small pages of the text, frees them, and takes a piece of each large
+/// size in the same blocks. Gives those back.
+#[unconfined]
+fn edges() -> Vec<Vec<u8>> {
+    let mut text: Vec<Vec<u8>> = Vec::new();
+    for _ in 0..98_304_usize {
+        text.push(vec![TEXT; 64]);
+    }
+    drop(std::hint::black_box(text));
+    let mut stay: Vec<Vec<u8>> = Vec::new();
+    for size in sizes() {
+        if size > 8192 {
+            stay.push(vec![1; size]);
+        }
+    }
+    stay
+}
+
 #[unconfined]
 fn step(what: &str) {
     println!("{}", what);
@@ -43,8 +62,9 @@ fn step(what: &str) {
 
 #[unconfined]
 fn main() -> u8 {
-    let all = std::env::args().nth(1).is_none_or(|part| part != "sizes");
-    let stay = std::thread::spawn(planted).join();
+    let part = std::env::args().nth(1).unwrap_or(String::new());
+    let all = part != "sizes";
+    let stay = if part == "edges" { std::thread::spawn(edges).join() } else { std::thread::spawn(planted).join() };
     step("planted");
     for _ in 0..3 {
         std::thread::spawn(move || if all { forget_free() } else { over_each_size() }).join();
