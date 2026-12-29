@@ -52,7 +52,10 @@ case $name in
         python3 tests/test_core_differential.py
         python3 tests/test_live.py
         ;;
-    rattle-search) "$bin/cases/cases" --full ;;
+    rattle-search)
+        "$bin/cases/cases"
+        "$bin/cases/cases" --full
+        ;;
     rattle-sqlite) python3 tests/difftest.py --dump "$bin/dump/dump" --dbs 300 --fuzz 3000 ;;
     rattle-store)
         "$bin/cases/cases" "$work"
@@ -60,6 +63,7 @@ case $name in
         ;;
     rattle-time) "$bin/cases/cases" tests/cases/vectors.txt ;;
     rattle-toml)
+        "$bin/getters/getters"
         python3 tests/toml_test.py "$bin/runner/runner"
         python3 tests/differential.py "$bin/runner/runner"
         ;;
