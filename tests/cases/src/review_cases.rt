@@ -489,7 +489,7 @@ fn third_look(t: &mut Tally, base: &str) -> Result<(), Error> {
     let dir = dir.as_str();
     let mut notes = Notes::create(dir)?;
     notes.remember(note(Kind::Log, "Painted the harbor gate cobalt this morning."), TIME)?;
-    notes.remember(note(Kind::Fact, "The cellar code is 7391 until May."), TIME)?;
+    notes.remember(note(Kind::Fact, "The cellar code is heron-gate until May."), TIME)?;
     notes.remember(note(Kind::Fact, "The winch is oiled."), TIME)?;
     notes.remember(note(Kind::Log, "Old rope went to the shed."), TIME)?;
     notes.archive(Trust::User, "user", 4, TIME + 8 * DAY)?;
@@ -503,7 +503,7 @@ fn third_look(t: &mut Tally, base: &str) -> Result<(), Error> {
     let snapshot = rattle_journal::scratch_name(path(dir, "/store.snap").as_str());
     let _ = fs::create_dir_all(path(snapshot.as_str(), "/x").as_str());
     t.check(notes.purge(Trust::User, "user", 1, TIME + 9 * DAY).is_err(), "control: a purge is cut short");
-    t.check(notes.blank(Trust::User, "user", 2, "7391", TIME + 9 * DAY).is_err(), "control: and so is cutting a piece out");
+    t.check(notes.blank(Trust::User, "user", 2, "heron-gate", TIME + 9 * DAY).is_err(), "control: and so is cutting a piece out");
     t.check(notes.purge(Trust::User, "user", 6, TIME + 9 * DAY).is_err(), "control: and the purge of a later note");
     let _ = fs::remove_dir_all(block.as_str());
     let _ = fs::remove_dir_all(snapshot.as_str());
@@ -521,7 +521,7 @@ fn third_look(t: &mut Tally, base: &str) -> Result<(), Error> {
     let saved = notes.salvage(to.as_str())?;
     t.check(saved.purged == vec![1, 2], "what was purged after the damage is said");
     t.check(!anywhere(to.as_str(), "Painted the harbor"), "a store that is saved doesn't have a text that was purged after the damage");
-    t.check(!anywhere(to.as_str(), "7391") && anywhere(to.as_str(), "until May"), "nor a piece that was cut out after it, while the rest of that note is written beside the store");
+    t.check(!anywhere(to.as_str(), "heron-gate") && anywhere(to.as_str(), "until May"), "nor a piece that was cut out after it, while the rest of that note is written beside the store");
     t.check(!anywhere(to.as_str(), "marzipan"), "nor a note that was written and purged after it");
     t.check(anywhere(to.as_str(), "This one is hit") || anywhere(to.as_str(), "Old rope"), "control: other texts are there");
     t.check(fs::metadata(path(to.as_str(), "/rules").as_str()).is_ok(), "and it has a rules file for the hooks");
