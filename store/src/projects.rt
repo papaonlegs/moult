@@ -197,6 +197,25 @@ impl Registry {
         Ok(None)
     }
 
+    /// Why `revise` would refuse this, in words for the user.
+    pub fn refuses(&self, operation: &str, from: &str, into: &str) -> Option<String> {
+        let unknown = |name: &str| format!("Moult doesn't know a project {}. `moult project` lists those it knows; one is added when an agent or `moult` first works in its folder", moult_core::show::safe(name, false));
+        let Some(old) = self.project(from) else { return Some(unknown(from)); };
+        let named = moult_core::show::safe(from, false);
+        if self.root(old.scope.as_str()) != old.scope.as_str() {
+            return Some(format!("the project {} was joined to another one already", named));
+        }
+        if operation == "join" {
+            let Some(target) = self.project(into) else { return Some(unknown(into)); };
+            if self.root(target.scope.as_str()) == old.scope.as_str() {
+                return Some(format!("the project {} is the same one, so there is nothing to join", moult_core::show::safe(into, false)));
+            }
+        } else if self.project(into).is_some() {
+            return Some(format!("there is a project {} already. `moult project join {} {}` makes one of the two", moult_core::show::safe(into, false), named, moult_core::show::safe(into, false)));
+        }
+        if name_ok(into) { None } else { Some(String::from("a project's name is one line of at most 120 bytes without a tab")) }
+    }
+
     /// Apply exactly the edit that the user saw, against the same registry.
     #[unconfined]
     pub fn revise(&self, dir: &str, operation: &str, from: &str, into: &str) -> Result<(), Error> {

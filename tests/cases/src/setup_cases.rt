@@ -109,6 +109,8 @@ fn programs(t: &mut Tally) {
     let stored = Call { program: String::from("/bin/moult"), store: Some(String::from("/home/sam/the notes")), project: None };
     t.check(claude_server(added, &plain) == Server::Same, "claude: the server that the user added is found");
     t.check(claude_server(added, &stored) == Server::Other, "claude: one with another store is another");
+    t.check(added.contains("\"args\"") && claude_server(added.replace("\"args\"", "\"env\":{\"MOULT_DIR\":\"/other\"},\"args\"").as_str(), &plain) == Server::Other, "claude: and one whose environment names a store");
+    t.check(claude_server(added.replace("\"args\"", "\"env\":{\"LANG\":\"C\"},\"args\"").as_str(), &plain) == Server::Same, "claude: another variable makes no difference");
     t.check(claude_server(added.replace("/bin/moult", "/old/moult").as_str(), &plain) == Server::Other, "claude: one of another program too");
     t.check(claude_server(added.replace("\"moult\"", "\"other\"").as_str(), &plain) == Server::Absent, "claude: somebody else's server isn't Moult's");
     t.check(claude_server("", &plain) == Server::Absent && claude_server("{broken", &plain) == Server::Absent, "claude: nor is there one in a text that can't be read");

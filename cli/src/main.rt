@@ -280,8 +280,11 @@ fn draft(args: &Args, kind: Kind, author: &str, body: Body) -> Result<Draft, Sto
             },
         }.ok_or(usage("there is no project for this note"))?;
         format!("project:{}", project)
-    } else {
+    } else if scope == "shared" || scope.strip_prefix("session:").is_some_and(|name| !name.is_empty()) {
         String::from(scope)
+    } else {
+        // No session reads any other: the note would be stored and never seen.
+        return Err(usage(format!("--scope takes shared, project, project:NAME or session:NAME, and not {}", moult_core::show::safe(scope, false)).as_str()));
     };
     Ok(out)
 }

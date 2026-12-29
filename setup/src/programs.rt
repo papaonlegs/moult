@@ -646,8 +646,12 @@ pub enum Server {
 /// Looks for the server in the text of `~/.claude.json`, which setup only reads.
 pub fn claude_server(text: &str, call: &Call) -> Server {
     let own = Invocation { program: call.program.as_str(), store: call.store.as_deref(), project: None, remote: None, far: None };
+    // Without a store in the command the environment says which one it is.
+    let elsewhere = call.store.is_none()
+        && ["MOULT_DIR", "XDG_DATA_HOME", "HOME"].iter().any(|name| jsonc::value_at(text, &["mcpServers", "moult", "env", *name]).is_some());
     match jsonc::value_at(text, &["mcpServers", "moult"]) {
         None => Server::Absent,
+        Some(_) if elsewhere => Server::Other,
         // Word for word: another program or another store isn't this one.
         Some(found) if call_of(found).is_some_and(|there| Some(there) == call_of(own.server("claude", "").as_str())) => Server::Same,
         Some(_) => Server::Other,

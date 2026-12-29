@@ -496,4 +496,16 @@ check "with no mark left the block goes, and the file is as it was" cmp -s "$fil
 ln -s "$file" "$dir/work/mill/LINK.md"
 check "a link isn't written through" says_in mill "is a link" "$moult" agents-md LINK.md --write
 check "two wishes at once are refused" says_in mill "agents-md \[FILE\]" "$moult" agents-md --write --check
+# A note in a scope that no session reads, and projects that Moult never met.
+count() { "$moult" check | grep -o '^[0-9]*'; }
+before=$(count)
+for scope in mill session session: Shared "project mill"; do
+    check "a scope that nobody reads is refused: $scope" bash -c "! '$moult' remember --kind fact --scope '$scope' 'The hoist is red.' >'$dir/out' 2>&1 && grep -q 'project:NAME' '$dir/out'"
+done
+check "and nothing was stored" test "$(count)" = "$before"
+check "a project that Moult never met is named, and no code is asked for" bash -c "! '$moult' project join loft dam 2>&1 | grep -q 'Type'"
+check "with what to do" bash -c "'$moult' project join loft dam 2>&1 | grep -q \"doesn't know a project loft\""
+check "also as the one to join" bash -c "'$moult' project join dam loft 2>&1 | grep -q \"doesn't know a project loft\""
+check "a name that is taken points to join" bash -c "'$moult' project rename mill dam 2>&1 | grep -q 'project join mill dam'"
+check "a project isn't joined to itself" bash -c "'$moult' project join mill mill 2>&1 | grep -q 'nothing to join'"
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi
