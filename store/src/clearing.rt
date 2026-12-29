@@ -51,11 +51,17 @@ pub fn sizes() -> Vec<usize> {
     out
 }
 
-/// Takes so many bytes in pieces of this size and writes over them.
+/// Takes so many bytes in pieces of this size and writes over them. If the system has no
+/// more memory it stops there: what isn't had can't be written over, and the server goes on.
 fn write_over(over: &mut Vec<Vec<u8>>, size: usize, bytes: usize) {
     let mut taken: usize = 0;
     while taken < bytes {
-        over.push(vec![0xA5; size]);
+        let mut piece: Vec<u8> = Vec::new();
+        if over.try_reserve(1).is_err() || piece.try_reserve_exact(size).is_err() {
+            return;
+        }
+        piece.resize(size, 0xA5);
+        over.push(piece);
         taken = taken.saturating_add(size);
     }
 }
