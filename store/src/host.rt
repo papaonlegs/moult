@@ -15,6 +15,11 @@ use crate::random;
 /// `/` if it can't. Meanwhile the whole program is in that folder: other paths
 /// it uses have to be absolute, and **two threads must not ask at once**.
 /// `moult serve` would, so it needs another way before it runs on a Mac.
+///
+/// A hook that looks at a guard can come here twice: after its two seconds run out,
+/// the look goes on to the guard's folder while the first thread may still be here.
+/// That is harmless, because `paths` in `guards.rt` is false by then: the call already
+/// counts as one that a guard may have missed.
 #[unconfined]
 pub fn real_folder(path: &str) -> io::Result<String> {
     let found = match fs::canonicalize(path) {

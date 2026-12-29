@@ -466,50 +466,63 @@ def in_turn(moult, it, one, two, room):
     passed("a backup that is put in the store's place counts at the next request")
 
 
-def in_memory(process, text):
-    """How often the text stands in what the process can write to."""
-    found = 0
+def written_to(process):
+    """What the process can write to, block by block with its address. The heap takes and gives
+    back 2 MB at a time, also while this reads: then only that block is missing."""
+    block = 2 * 1024 * 1024
     with open(f"/proc/{process.pid}/mem", "rb", 0) as memory:
         for line in Path(f"/proc/{process.pid}/maps").read_text().splitlines():
-            where, may = line.split()[:2]
-            if may.startswith("rw"):
-                begin, end = (int(part, 16) for part in where.split("-"))
+            where, may, *_ = parts = line.split()
+            begin, end = (int(part, 16) for part in where.split("-"))
+            while may.startswith("rw") and begin < end:
+                until = min(end, (begin // block + 1) * block)
                 try:
                     memory.seek(begin)
-                    found += memory.read(end - begin).count(text.encode())
+                    yield begin, memory.read(until - begin), f"{where} {' '.join(parts[5:])}"
                 except (OSError, ValueError):
                     pass
-    return found
+                begin = until
+
+
+def in_memory(process, text):
+    """How often the text stands in what the process can write to."""
+    return sum(held.count(text.encode()) for _, held, _ in written_to(process))
 
 
 def left_in(process, text):
     """Where the text stands in the process's memory, with what is around it."""
     out = []
-    with open(f"/proc/{process.pid}/mem", "rb", 0) as memory:
-        for line in Path(f"/proc/{process.pid}/maps").read_text().splitlines():
-            where, may, *_ = parts = line.split()
-            begin, end = (int(part, 16) for part in where.split("-"))
-            if not may.startswith("rw"):
-                continue
-            try:
-                memory.seek(begin)
-                held = memory.read(end - begin)
-            except (OSError, ValueError):
-                continue
-            at = held.find(text.encode())
-            while at >= 0:
-                page = held[at & ~4095:(at & ~4095) + 4096]
-                out.append(f"{begin + at:#x} in {where} {' '.join(parts[5:])}, {page.count(0xA5)} bytes of its page "
-                           f"written over: {held[max(0, at - 80):at + len(text) + 60]!r}")
-                at = held.find(text.encode(), at + 1)
+    for begin, held, where in written_to(process):
+        at = held.find(text.encode())
+        while at >= 0:
+            page = held[at & ~4095:(at & ~4095) + 4096]
+            out.append(f"{begin + at:#x} in {where}, {page.count(0xA5)} bytes of its page "
+                       f"written over: {held[max(0, at - 80):at + len(text) + 60]!r}")
+            at = held.find(text.encode(), at + 1)
     return out
+
+
+def is_held(it, keys, word):
+    """The server has the text in its memory. If the store was swapped just before, it still
+    notices that at its next look, up to a second later, and lets go of what it has read."""
+    for _ in range(5):
+        for key in keys:
+            found = it.tool(key, "moult_search", dict(query="cellar word"))[1]
+            assert word in found, f"stored a moment ago and not found: {found}"
+        time.sleep(1.5)
+        if in_memory(it.process, word):
+            return
+    raise AssertionError(f"{word} was searched for five times and is never in the server's memory")
 
 
 def leaves(process, text, what):
     """Whether the text leaves the memory while the server looks for it, which is about half
-    a minute. If not, it says where it lies."""
+    a minute. If not, it says where it lies. While the server clears, a look can miss a
+    block, so it has to be gone twice in a row."""
     end = time.monotonic() + 35
-    while in_memory(process, text) and time.monotonic() < end:
+    gone = 0
+    while gone < 2 and time.monotonic() < end:
+        gone = 0 if in_memory(process, text) else gone + 1
         time.sleep(0.5)
     left = left_in(process, text)
     if left:
@@ -518,8 +531,8 @@ def leaves(process, text, what):
 
 
 def forgotten(moult, it, one, two, room):
-    """What is purged usually leaves the memory of a server that nobody calls. About once in
-    a thousand times a piece stays (docs/limits.md), so a second one is a fault. It is never shown."""
+    """What is purged usually leaves the memory of a server that nobody calls. How often a
+    copy stayed when it was measured stands in docs/limits.md. It is never shown."""
     copy = room / "before"
     run(moult, "backup", str(copy))
     for how in ("purge", "a piece", "restore"):
@@ -549,9 +562,7 @@ def forgets(moult, it, one, two, copy, how, turn):
     wrong, text = it.tool(one, "moult_remember", dict(kind="fact", text=f"The cellar word is {word} for now."))
     assert wrong is False, text
     note = re.search(r"Remembered as #(\d+)", text)[1]
-    for key in (one, two, one):
-        assert word in it.tool(key, "moult_search", dict(query="cellar word"))[1]
-    assert in_memory(it.process, word) > 0, how
+    is_held(it, (one, two, one), word)
     take_away(moult, how, note, word, copy)
     gone = leaves(it.process, word, how)
     assert word not in it.tool(two, "moult_search", dict(query="cellar word"))[1]
@@ -562,7 +573,7 @@ def blind(it, one, two, turn):
     """While it can't look, a purge may have been: it keeps no store then, and goes on afterwards."""
     word, store = f"zircon-x{turn}-marmalade-7731", Path(os.environ["MOULT_DIR"])
     assert it.tool(two, "moult_remember", dict(kind="fact", text=f"The cellar word is {word} for now."))[0] is False
-    assert word in it.tool(one, "moult_search", dict(query="cellar word"))[1] and in_memory(it.process, word) > 0
+    is_held(it, (one,), word)
     may = store.stat().st_mode & 0o777
     store.chmod(0)
     try:
