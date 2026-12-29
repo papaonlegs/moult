@@ -126,8 +126,10 @@ fn busy_day(t: &mut Tally, base: &str) -> Result<(), Error> {
     let dir = dir.as_str();
     let mut notes = Notes::create(dir)?;
     let time = now();
+    let long_ago = time.saturating_sub(9 * DAY);
     let mut put = |author: &str, kind: Kind, text: &str| -> Result<u64, Error> {
-        let mut one = Draft::new(kind, author, time, Body::new(text));
+        // What was left behind is nine days old, the sacks are from today.
+        let mut one = Draft::new(kind, author, if author == "sly-fox" { time } else { long_ago }, Body::new(text));
         if author == "user" { one.channel = Trust::User; }
         Ok(notes.remember(one, time)?.id)
     };
@@ -145,10 +147,10 @@ fn busy_day(t: &mut Tally, base: &str) -> Result<(), Error> {
     let got = got.as_str();
     t.check(has(got, "Never open the sluice at night."), "a new session has the user's rule");
     t.check(has(got, "ninth tooth"), "and the note for its task, though eighty newer ones came after it");
-    t.check(has(got, "north bearing") && has(got, "key of the grain loft"), "and what others left open");
+    t.check(has(got, "north bearing") && has(got, "key of the grain loft"), "and what others left open nine days ago");
     t.check(has(got, "third step") && has(got, "the stairs are not"), "and the newest state and summary");
     t.check(has(got, "Sack 79 ") && !has(got, "Sack 12 "), "of the rest it has the newest");
-    t.check(has(got, "so 70 older notes of others are left out of the news. moult_search finds them."), "and it is told how many are left out, and how to find them");
+    t.check(has(got, "leaves out 70 older notes of others. moult_search finds them."), "and it is told how many are left out, and how to find them");
     t.check(has(next.call("moult_search", r#"{"query":"sack 12"}"#).as_str(), "Sack 12 "), "which is so");
     let again = next.call("moult_context", r#"{"task":"mend the winch of the sluice"}"#);
     t.check(!has(again.as_str(), "You are new here"), "the second time it isn't new any more");
