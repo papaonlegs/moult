@@ -112,6 +112,20 @@ impl Moult {
         }
     }
 
+    /// Keeps the store for the next call. After an error that isn't plainly a refusal
+    /// it may have missed what others wrote, so then the next call reads it anew.
+    fn back(&mut self, notes: Notes, why: Option<&Error>) {
+        let sound = match why {
+            None => true,
+            Some(Error::Denied(_)) | Some(Error::Refused(_)) | Some(Error::Busy) | Some(Error::RetryDenied(_, _)) => true,
+            Some(Error::EarlierRun(_)) | Some(Error::NoSuchNote(_)) | Some(Error::NotToUse(_)) | Some(Error::NotYoursToUse(_)) => true,
+            Some(_) => false,
+        };
+        if sound {
+            self.notes = Some(notes);
+        }
+    }
+
     /// The store as it is now. Whoever calls this gives it back if all is well.
     #[unconfined]
     fn current(&mut self) -> Result<Notes, String> {
@@ -308,8 +322,7 @@ impl Moult {
         let saved = match notes.remember_retry(draft, time) {
             Ok(saved) => saved,
             Err(why) => {
-                // Refused, so nothing about the store has changed.
-                self.notes = Some(notes);
+                self.back(notes, Some(&why));
                 return Err(if why == Error::Busy { busy(self.dir.as_str()) } else { why.message() });
             }
         };
@@ -362,7 +375,7 @@ impl Moult {
             if let Ok(saved) = &answer {
                 notes.gave(self.marks().as_str(), &[saved.id]);
             }
-            self.notes = Some(notes);
+            self.back(notes, answer.as_ref().err());
             let saved = answer.map_err(|why| why.message())?;
             return Ok(format!("#{} is used up; #{} says so", id, saved.id));
         }
@@ -378,7 +391,7 @@ impl Moult {
         let mut notes = self.current()?;
         let time = now();
         let answer = notes.change(act, Trust::Agent, author.as_str(), id, time);
-        self.notes = Some(notes);
+        self.back(notes, answer.as_ref().err());
         answer.map_err(|why| why.message())?;
         let mut out = String::from(done);
         out.push_str(decimal(id).as_str());
@@ -391,7 +404,7 @@ impl Moult {
         let time = now();
         let mut notes = self.current()?;
         let answer = forget_own(&mut notes, author.as_str(), arguments, time);
-        self.notes = Some(notes);
+        self.back(notes, answer.as_ref().err());
         answer.map_err(|why| why.message())
     }
 

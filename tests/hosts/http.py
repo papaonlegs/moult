@@ -1,4 +1,5 @@
 """moult serve: who gets in, whose name a note carries, and what a hook says when nobody answers."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -427,6 +428,8 @@ def in_turn(moult, it, one, two, room):
             assert wrong is True and f"#{note}: this record is another session's" in text, (name, note, text)
     assert "ochre" in found(two, "reel ochre") and "teal" in found(one, "bobbin teal")
     assert it.tool(one, "moult_update", dict(id=hers, action="withdraw"))[0] is False
+    # What one does itself is news to the other only.
+    assert f"#{hers} withdrawn" not in found(one, "bobbin teal") and f"#{hers} withdrawn" in found(two, "bobbin teal")
     passed("callers who take turns keep their own names and can't touch each other's notes")
     # The name alone isn't enough: a new credential of an old name is somebody else.
     old = number(it.tool(two, "moult_remember", dict(kind="fact", text="The spool is violet."))[1])
@@ -449,6 +452,32 @@ def in_turn(moult, it, one, two, room):
     wrong, text = it.tool(two, "moult_remember", dict(kind="fact", text="The treadle squeaks."))
     assert wrong is False and "treadle" in run(moult, "get", str(number(text))) and "treadle" in found(one, "treadle squeaks"), text
     passed("a backup that is put in the store's place counts at the next request")
+
+
+def held_up(it, keys):
+    """Another program keeps the store to itself. Nobody waits behind the others, and the hooks bring the rules."""
+    folder, took = Path(os.environ["MOULT_DIR"]), []
+
+    def ask(key, note):
+        begin = time.monotonic()
+        wrong, text = it.tool(key, "moult_remember", dict(kind="log", text=note))
+        took.append((time.monotonic() - begin, wrong, text))
+    it.tool(keys[0], "moult_search", dict(query="kettle"))
+    with (folder / "store.gate").open("r+") as gate, (folder / "store.lock").open("r+") as lock:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        many = [threading.Thread(target=ask, args=(keys[n % 2], f"The shuttle went by {n} times.")) for n in range(6)]
+        for one in many:
+            one.start()
+        time.sleep(1)
+        begin = time.monotonic()
+        status, text = it.ask("/hook/claude/start", b"", keys[0])
+        assert status == 200 and "Oil the kettle" in text and time.monotonic() - begin < 4, (status, text[:200])
+        for one in many:
+            one.join()
+    assert len(took) == 6 and max(took)[0] < 14 and all(wrong for _, wrong, _ in took), took
+    assert it.tool(keys[0], "moult_remember", dict(kind="log", text="The shuttle rests."))[0] is False
+    passed("while another program has the store, each caller hears so in its own time and the hooks bring the rules")
 
 
 def limits(it, key):
@@ -524,7 +553,9 @@ def main(moult):
             hooks(moult, it, mill, room)
             many(moult, it, others)
             replaced_meanwhile(it, mill, kept / "moult-credentials")
-            in_turn(moult, it, add(moult, "turner-0"), add(moult, "turner-1"), room)
+            turners = add(moult, "turner-0"), add(moult, "turner-1")
+            held_up(it, turners)
+            in_turn(moult, it, *turners, room)
             fresh = add(moult, "last-agent")
             cut_off(moult, it, fresh)
             limits(it, add(moult, "busy-agent"))
