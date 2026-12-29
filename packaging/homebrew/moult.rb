@@ -1,5 +1,5 @@
 class Moult < Formula
-  desc "Notes shared by agents on one machine"
+  desc "Notes shared by AI agents, on one machine or several"
   homepage "https://github.com/papaonlegs/moult"
   if OS.mac?
     url "https://github.com/papaonlegs/moult/releases/download/v0.4.6/moult-0.4.6-macos-arm64.tar.gz"
