@@ -32,7 +32,7 @@ pub use carry::{Brought, LIVE_BYTES, Source};
 pub use damage::{Replayed, Salvaged};
 pub use given::{Reader, changed_notice, mark_answer, mark_given, reset_given};
 pub use hooks::{Told, UNPLACED, hook_compact, hook_prompt, hook_start, hook_tool, labelled, reach_all, scopes_of, tool_words, session_compact, session_prompt, session_start, start_size, was_told, was_told_in};
-pub use rules::{Rules, Seen, all_seen, has_looked, last_look, mark_look, mark_seen, seen};
+pub use rules::{Rules, Seen, all_seen, cut, has_looked, last_look, mark_look, mark_seen, seen};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -1578,6 +1578,8 @@ impl Notes {
     #[unconfined]
     pub(crate) fn open_within(dir: &str, wait: Duration) -> Result<Notes, Error> {
         let restored = carry::restore_stamp(dir);
+        // Before this process writes: then the log may be as long as it was.
+        rules::watch_length(dir);
         let (store, _) = Store::open(dir, &schema(), wait).map_err(refusal)?;
         match about(store.state(), FORMAT_ROW)? {
             Some(found) => {
@@ -1601,6 +1603,7 @@ impl Notes {
     #[unconfined]
     pub fn refresh(&mut self) -> Result<(), Error> {
         let restored = carry::restore_stamp(self.dir.as_str());
+        rules::watch_length(self.dir.as_str());
         let news = self.store.refresh(patience()).map_err(refusal)?;
         self.view.follow(self.store.state(), &news)?;
         self.restored = restored;

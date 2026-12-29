@@ -7,7 +7,7 @@ use std::time::Duration;
 use moult_core::{Kind, Trust, read_page};
 use moult_mcp::Moult;
 use moult_store::projects::Registry;
-use moult_store::{Error, Notes, Replayed};
+use moult_store::{Error, Notes, Replayed, cut};
 
 use crate::mcp_cases::Peer;
 use crate::{TIME, Tally, fresh, has, note};
@@ -152,9 +152,55 @@ fn shared_past(t: &mut Tally, base: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Something other than Moult cuts the end off the log. What is left reads like a
+/// whole store, so Moult has to know how long the log was.
+#[unconfined]
+fn cut_short(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let (dir, copy) = (fresh(base, "damage-cut"), fresh(base, "damage-cut-copy"));
+    let (dir, copy) = (dir.as_str(), copy.as_str());
+    let mut notes = Notes::create(dir)?;
+    for n in 0..6u64 {
+        notes.remember(note(Kind::Fact, format!("Kettle {} is in the cellar.", n).as_str()), TIME)?;
+    }
+    drop(notes.copy_to(copy)?);
+    let log = path(dir, "/store.log");
+    let io = |why: std::io::Error| Error::Io(why.kind());
+    let whole = fs::read(log.as_str()).map_err(io)?;
+    drop(Notes::open(dir)?);
+    t.check(cut(dir).is_none(), "a store that nobody touched isn't called cut");
+    // The open one notices when it looks again, before it writes more than was lost.
+    let half = whole.len() / 2;
+    fs::write(log.as_str(), whole.get(..half).unwrap_or(&[])).map_err(io)?;
+    let mut again = Notes::open(dir)?;
+    let seen = cut(dir);
+    t.check(seen.is_some_and(|(was, left, when)| was == whole.len() as u64 && left == half as u64 && when > 0), "a log that is shorter than Moult left it is noticed");
+    t.check(again.heads().len() < 6, "and notes are gone from it");
+    for n in 0..12u64 {
+        again.remember(note(Kind::Fact, format!("Spool {} is of birch, and this line is longer than the ones before.", n).as_str()), TIME)?;
+    }
+    drop(Notes::open(dir)?);
+    t.check(cut(dir) == seen, "it stays written down when the log has grown past its old length");
+    drop(Notes::put_back(copy, dir, TIME + 60)?);
+    t.check(cut(dir).is_none(), "until a backup is in its place");
+    // A new snapshot begins the log anew, and that is Moult's own doing.
+    let mut own = Notes::open(dir)?;
+    for n in 0..400u64 {
+        own.remember(note(Kind::Log, format!("Turn {} of the wheel. {}", n, "Oil and water. ".repeat(60)).as_str()), TIME + 60)?;
+    }
+    let shrunk = fs::metadata(log.as_str()).map_err(io)?.len();
+    own.refresh()?;
+    drop(Notes::open(dir)?);
+    t.check(shrunk < 400 * 900 && cut(dir).is_none(), "a log that Moult itself began anew isn't called cut");
+    Ok(())
+}
+
 #[unconfined]
 pub fn all(t: &mut Tally, base: &str) {
     println!("\ndamage");
+    match cut_short(t, base) {
+        Ok(()) => {}
+        Err(why) => t.check(false, why.message().as_str()),
+    }
     let past = shared_past(t, base).is_ok();
     t.check(past, "waiting notes of a shared past run through");
     match cases(t, base) {

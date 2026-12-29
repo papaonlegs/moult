@@ -1026,6 +1026,11 @@ fn error_of<T: Drop>(result: Result<T, Error>) -> Option<String> {
     }
 }
 
+/// `doctor` fails if notes are missing, so that a script hears of it too.
+fn missing(lost: Option<String>) -> Result<(), Stop> {
+    if lost.is_some() { Err(Stop::Failed(String::from("notes are missing"))) } else { Ok(()) }
+}
+
 #[unconfined]
 fn doctor(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir", "--into"]).map_err(Stop::Usage)?;
@@ -1047,11 +1052,15 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
             Err(why) => (None, Some(why.message())),
         };
         notes.republish().map_err(failed)?;
-        let mut out = String::from("The store is whole: ");
+        let lost = cut_line(dir.as_str());
+        let mut out = String::from(if lost.is_some() { "What is there can be read to its end: " } else { "The store is whole: " });
         out.push_str(notes.summary().map_err(failed)?.line().as_str());
         out.push_str(".\n");
         if Registry::read(dir.as_str()).is_err() {
             out.push_str("THE LIST OF PROJECTS CAN'T BE READ. It is the file `projects` in the store's folder, and says which notes are of which project of the same name. Put back the one of the last backup. Without it Moult makes a new one, and two projects of one name may change places.\n");
+        }
+        if let Some(line) = &lost {
+            out.push_str(line.as_str());
         }
         match stuck {
             Some(why) => {
@@ -1064,7 +1073,7 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
         let Some(done) = done else {
             out.push_str(feedback::DOCTOR_HINT);
             say(out.as_str());
-            return Ok(());
+            return missing(lost);
         };
         if done.stored > 0 || done.refused > 0 {
             out.push_str("Notes that waited for this: ");
@@ -1083,7 +1092,7 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
             out.push_str(feedback::DOCTOR_HINT);
         }
         say(out.as_str());
-        return Ok(());
+        return missing(lost);
     }
     let mut out = match lacking {
         Some(why) => {
@@ -1302,6 +1311,10 @@ fn status(given: Vec<String>) -> Result<(), Stop> {
     let mut notes = open(&args)?;
     notes.republish().map_err(failed)?;
     let mut out = notes.summary().map_err(failed)?.line();
+    if let Some(line) = cut_line(dir.as_str()) {
+        out.push_str("\n\n");
+        out.push_str(line.trim_end());
+    }
     out.push_str("\n\nWritten with your authority, latest first:\n");
     let mut listed: usize = 0;
     let mut all: usize = 0;
@@ -1677,6 +1690,18 @@ fn get(given: Vec<String>) -> Result<(), Stop> {
     }
 }
 
+/// What to tell the user if something other than Moult cut the log.
+#[unconfined]
+fn cut_line(dir: &str) -> Option<String> {
+    let (was, left, when) = moult_store::cut(dir)?;
+    let mut out = String::from("NOTES ARE MISSING. On ");
+    out.push_str(date(when).as_str());
+    out.push_str(format!(" the file store.log was {} bytes long, and Moult had left {}. Something else cut it or put an older one there, and what was stored in between is gone. `moult restore FOLDER` puts a backup in its place. If you know why and that is all right, delete the file ", left, was).as_str());
+    out.push_str(under(dir, "store.cut").as_str());
+    out.push_str(", and this ends.\n");
+    Some(out)
+}
+
 #[unconfined]
 fn check(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
@@ -1687,8 +1712,11 @@ fn check(given: Vec<String>) -> Result<(), Stop> {
     let mut out = summary.line();
     out.push_str("\n");
     say(out.as_str());
-    match misfit {
-        Some(id) => Err(failed(Error::Mixed(id))),
+    if let Some(id) = misfit {
+        return Err(failed(Error::Mixed(id)));
+    }
+    match cut_line(folder(&args)?.as_str()) {
+        Some(line) => Err(Stop::Failed(String::from(line.trim_end()))),
         None => Ok(()),
     }
 }

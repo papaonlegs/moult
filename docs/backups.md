@@ -32,3 +32,10 @@ is lost too, the new ones begin at a number of 16 digits, made of the time. An
 export is put back only whole. Its pages name the export they belong to, and a
 page of another one is refused, as are notes of which two hold one key, or two say
 that they took the same place. `moult check` looks for that in a store.
+
+If something other than Moult cuts the file `store.log`, or puts an older one in its
+place, the notes stored since are gone, and what is left reads like a whole store.
+Moult writes down how long that file was, so `moult doctor`, `moult check` and `moult
+status` say that notes are missing, until a backup is put back or you delete the file
+`store.cut`. It can't see that if `rules.at` or the whole folder was put back with it,
+or if a Moult older than this one wrote first.

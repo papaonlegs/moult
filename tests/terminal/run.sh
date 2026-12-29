@@ -202,6 +202,15 @@ check "and waits for a sign-off" says "1 waiting" "$moult" files
 "$moult" deny "No boats at night." --quote "no boats, please" >/dev/null 2>&1 </dev/null
 check "a refusal that a session reports has the user's words" says "as quoted: no boats, please" "$moult" get "$("$moult" search "boats night" | grep -o '^#[0-9]*' | head -1 | tr -d '#')"
 check "doctor finds a whole store" says "The store is whole" "$moult" doctor
+# Something else cuts the end off the log. The rest reads like a whole store.
+cut_one="$dir/cut-store"
+(export MOULT_DIR=$cut_one; "$moult" init; for n in 1 2 3 4 5 6; do "$moult" remember --kind fact "Kettle $n is in the cellar."; done
+ python3 -I -c 'import os, sys; os.truncate(sys.argv[1], os.path.getsize(sys.argv[1]) // 2)' "$cut_one/store.log") >/dev/null 2>&1
+for one in doctor check; do
+    check "$one says that notes are missing from a log that was cut" bash -c "! MOULT_DIR='$cut_one' '$moult' $one >'$dir/cut-says' 2>&1 && grep -q 'NOTES ARE MISSING.*store.cut' '$dir/cut-says' && ! grep -q 'is whole' '$dir/cut-says'"
+done
+check "status says so too, also after a new note" bash -c "export MOULT_DIR='$cut_one'; '$moult' remember --kind fact 'A much longer note about the kettles, the cellar and the stairs that lead there.' && '$moult' status | grep -q 'NOTES ARE MISSING'"
+check "and it ends when the user takes the file away" bash -c "rm '$cut_one/store.cut' && MOULT_DIR='$cut_one' '$moult' doctor | grep -q 'The store is whole'"
 # Hooks whose settings are incomplete must not stop a session's prompts and calls.
 silent() { env -u MOULT_DIR -u HOME -u XDG_DATA_HOME "$moult" hook "$1" </dev/null; }
 check "a hook that isn't told which store says so and doesn't fail" bash -c "env -u MOULT_DIR -u HOME -u XDG_DATA_HOME '$moult' hook prompt | grep -q MOULT_DIR"
