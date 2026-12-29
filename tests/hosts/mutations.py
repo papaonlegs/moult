@@ -115,6 +115,18 @@ MUTATIONS = [
      "if count == 0 {", "if count > 1000 {", HTTP),
     ("one address may take every connection", "cli/src/serve.rt",
      "config.max_per_source = Some(8);", "config.max_per_source = None;", HTTP),
+    ("a call passes for the one before it", "mcp/src/lib.rt",
+     "                Ok(()) => Ok(notes.in_run(self.run())),", "                Ok(()) => Ok(notes),", HTTP),
+    ("the server doesn't see what others wrote", "mcp/src/lib.rt",
+     "Some(mut notes) => match notes.refresh() {",
+     "Some(mut notes) => match if self.remote.is_some() { Ok(()) } else { notes.refresh() } {", HTTP),
+    ("the server goes on with a store that a backup replaced", "mcp/src/lib.rt",
+     "Err(_) => Notes::open(self.dir.as_str()).map(|notes| notes.in_run(self.run())).map_err(|why| why.message()),",
+     "Err(_) => Ok(notes.in_run(self.run())),", HTTP),
+    ("what a caller does itself is news to it", "mcp/src/lib.rt",
+     "        opened.watch(self.marks().as_str());\n", "", HTTP),
+    ("callers wait behind the one who waits", "cli/src/serve.rt",
+     "start.elapsed() >= Duration::from_millis(TURN)", "start.elapsed() >= Duration::from_secs(TURN)", HTTP),
 ]
 
 

@@ -1,4 +1,5 @@
 """moult serve: who gets in, whose name a note carries, and what a hook says when nobody answers."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -403,6 +404,82 @@ def replaced_meanwhile(it, key, listed):
     passed("a list of credentials that is replaced just now refuses nobody, and one that others can read is still refused")
 
 
+def in_turn(moult, it, one, two, room):
+    """The server keeps its store open between requests. Nothing of the last caller or of
+    the store as it was may reach the next one."""
+    def number(text):
+        # News about other notes may stand before it.
+        return int(re.search(r"Remembered as #(\d+)|^#(\d+)$", text, re.M)[0].split("#")[1])
+
+    def found(key, words):
+        wrong, text = it.tool(key, "moult_search", dict(query=words))
+        assert wrong is False, text
+        return text
+    copy = room / "copy"
+    run(moult, "backup", str(copy))
+    hers = number(it.tool(one, "moult_remember", dict(kind="fact", key="reel/colour", text="The reel is ochre."))[1])
+    his = number(it.tool(two, "moult_remember", dict(kind="fact", text="The bobbin is teal."))[1])
+    assert "author: turner-0" in run(moult, "get", str(hers)) and "author: turner-1" in run(moult, "get", str(his))
+    # Each right after the other: neither passes for the writer of the other's note.
+    for key, note in ((two, hers), (one, his)):
+        for name, arguments in (("moult_update", dict(id=note, action="withdraw")),
+                                ("moult_remember", dict(kind="fact", text="It is grey.", replaces=[note]))):
+            wrong, text = it.tool(key, name, arguments)
+            assert wrong is True and f"#{note}: this record is another session's" in text, (name, note, text)
+    assert "ochre" in found(two, "reel ochre") and "teal" in found(one, "bobbin teal")
+    # What one does itself is news to the other only.
+    assert it.tool(one, "moult_update", dict(id=hers, action="withdraw")) == (False, f"Withdrawn: #{hers}")
+    assert f"#{hers} withdrawn" not in found(one, "bobbin teal") and f"#{hers} withdrawn" in found(two, "bobbin teal")
+    passed("callers who take turns keep their own names and can't touch each other's notes")
+    # The name alone isn't enough: a new credential of an old name is somebody else.
+    old = number(it.tool(two, "moult_remember", dict(kind="fact", text="The spool is violet."))[1])
+    confirm(moult, "remote", "revoke", "turner-1")
+    two = add(moult, "turner-1")
+    assert it.tool(two, "moult_update", dict(id=old, action="withdraw")) == (True, f"an earlier session wrote #{old}")
+    new = number(it.tool(two, "moult_remember", dict(kind="fact", text="The spool is indigo."))[1])
+    assert "ochre" not in found(one, "spool indigo") and it.tool(two, "moult_update", dict(id=new, action="withdraw"))[0] is False
+    passed("a new credential of an old name can't withdraw what the old one wrote")
+    # What others write, replace and destroy between two requests counts at once.
+    local = number(run(moult, "remember", "--kind", "fact", "The heddle is of walnut."))
+    assert "walnut" in found(one, "heddle walnut")
+    confirm(moult, "purge", str(local))
+    assert "walnut" not in found(one, "heddle walnut") and "walnut" not in it.tool(two, "moult_get", dict(ids=[local]))[1]
+    confirm(moult, "rule", "Never oil the heddle.")
+    assert "Never oil the heddle." in it.tool(two, "moult_context", dict(task="heddle"))[1]
+    passed("what others write or purge between two requests counts at the next one")
+    confirm(moult, "restore", str(copy))
+    assert "ochre" not in found(one, "reel ochre")
+    wrong, text = it.tool(two, "moult_remember", dict(kind="fact", text="The treadle squeaks."))
+    assert wrong is False and "treadle" in run(moult, "get", str(number(text))) and "treadle" in found(one, "treadle squeaks"), text
+    passed("a backup that is put in the store's place counts at the next request")
+
+
+def held_up(it, keys):
+    """Another program keeps the store to itself. Nobody waits behind the others, and the hooks bring the rules."""
+    folder, took = Path(os.environ["MOULT_DIR"]), []
+
+    def ask(key, note):
+        begin = time.monotonic()
+        wrong, text = it.tool(key, "moult_remember", dict(kind="log", text=note))
+        took.append((time.monotonic() - begin, wrong, text))
+    it.tool(keys[0], "moult_search", dict(query="kettle"))
+    with (folder / "store.gate").open("r+") as gate, (folder / "store.lock").open("r+") as lock:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        many = [threading.Thread(target=ask, args=(keys[n % 2], f"The shuttle went by {n} times.")) for n in range(6)]
+        for one in many:
+            one.start()
+        time.sleep(1)
+        begin = time.monotonic()
+        status, text = it.ask("/hook/claude/start", b"", keys[0])
+        assert status == 200 and "Oil the kettle" in text and time.monotonic() - begin < 4, (status, text[:200])
+        for one in many:
+            one.join()
+    assert len(took) == 6 and max(took)[0] < 14 and all(wrong for _, wrong, _ in took), took
+    assert it.tool(keys[0], "moult_remember", dict(kind="log", text="The shuttle rests."))[0] is False
+    passed("while another program has the store, each caller hears so in its own time and the hooks bring the rules")
+
+
 def limits(it, key):
     said = [it.tool(key, "moult_remember", dict(kind="log", text=f"Shuttle {n}."))for n in range(62)]
     assert [wrong for wrong, _ in said].count(True) >= 2 and "60 writes" in said[-1][1], said[-1]
@@ -476,6 +553,9 @@ def main(moult):
             hooks(moult, it, mill, room)
             many(moult, it, others)
             replaced_meanwhile(it, mill, kept / "moult-credentials")
+            turners = add(moult, "turner-0"), add(moult, "turner-1")
+            held_up(it, turners)
+            in_turn(moult, it, *turners, room)
             fresh = add(moult, "last-agent")
             cut_off(moult, it, fresh)
             limits(it, add(moult, "busy-agent"))

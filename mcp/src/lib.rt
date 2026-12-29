@@ -19,7 +19,7 @@ use moult_store::projects::{Everywhere, History};
 use moult_store::runs::{Lease, earlier, earlier_shown, mark_name};
 use moult_store::{Act, Ask, Error, Notes, Reader, UNPLACED, busy, changed_notice, last_look, mark_answer, labelled, mark_look, now, reach_all, scopes_of};
 
-pub const VERSION: &str = "0.4.1";
+pub const VERSION: &str = "0.4.2";
 
 const REMEMBER: &str = r#"{"type":"object","properties":{"kind":{"type":"string","enum":["rule","permission","promise","question","correction","decision","fact","pointer","status","log","summary"]},"text":{"type":"string"},"gist":{"type":"string"},"quote":{"type":"string"},"outside":{"type":"string"},"source":{"type":"string"},"said":{"type":"string"},"key":{"type":"string"},"replaces":{"type":"array","items":{"type":"integer"}},"disputes":{"type":"array","items":{"type":"integer"}},"covers":{"type":"array","items":{"type":"integer"}},"to":{"type":"string"},"until":{"type":"integer"},"denied":{"type":"boolean"},"open":{"type":"boolean"},"scope":{"type":"string","enum":["shared","project","session"]},"also":{"type":"array","items":{"type":"string"}},"more":{"type":"array","items":{"type":"object"},"maxItems":19}},"required":["kind","text"],"additionalProperties":false}"#;
 
@@ -112,12 +112,27 @@ impl Moult {
         }
     }
 
+    /// Keeps the store for the next call. After an error that isn't plainly a refusal
+    /// it may have missed what others wrote, so then the next call reads it anew.
+    fn back(&mut self, notes: Notes, why: Option<&Error>) {
+        let sound = match why {
+            None => true,
+            Some(Error::Denied(_)) | Some(Error::Refused(_)) | Some(Error::Busy) | Some(Error::RetryDenied(_, _)) => true,
+            Some(Error::EarlierRun(_)) | Some(Error::NoSuchNote(_)) | Some(Error::NotToUse(_)) | Some(Error::NotYoursToUse(_)) => true,
+            Some(_) => false,
+        };
+        if sound {
+            self.notes = Some(notes);
+        }
+    }
+
     /// The store as it is now. Whoever calls this gives it back if all is well.
     #[unconfined]
     fn current(&mut self) -> Result<Notes, String> {
         let mut opened = match self.notes.take() {
             Some(mut notes) => match notes.refresh() {
-                Ok(()) => Ok(notes),
+                // Over HTTP it may have been another credential's until now.
+                Ok(()) => Ok(notes.in_run(self.run())),
                 Err(Error::Busy) => Err(busy(self.dir.as_str())),
                 // Such as a store put back from a backup. Read what is there now.
                 Err(_) => Notes::open(self.dir.as_str()).map(|notes| notes.in_run(self.run())).map_err(|why| why.message()),
@@ -307,8 +322,7 @@ impl Moult {
         let saved = match notes.remember_retry(draft, time) {
             Ok(saved) => saved,
             Err(why) => {
-                // Refused, so nothing about the store has changed.
-                self.notes = Some(notes);
+                self.back(notes, Some(&why));
                 return Err(if why == Error::Busy { busy(self.dir.as_str()) } else { why.message() });
             }
         };
@@ -361,7 +375,7 @@ impl Moult {
             if let Ok(saved) = &answer {
                 notes.gave(self.marks().as_str(), &[saved.id]);
             }
-            self.notes = Some(notes);
+            self.back(notes, answer.as_ref().err());
             let saved = answer.map_err(|why| why.message())?;
             return Ok(format!("#{} is used up; #{} says so", id, saved.id));
         }
@@ -377,7 +391,7 @@ impl Moult {
         let mut notes = self.current()?;
         let time = now();
         let answer = notes.change(act, Trust::Agent, author.as_str(), id, time);
-        self.notes = Some(notes);
+        self.back(notes, answer.as_ref().err());
         answer.map_err(|why| why.message())?;
         let mut out = String::from(done);
         out.push_str(decimal(id).as_str());
@@ -390,7 +404,7 @@ impl Moult {
         let time = now();
         let mut notes = self.current()?;
         let answer = forget_own(&mut notes, author.as_str(), arguments, time);
-        self.notes = Some(notes);
+        self.back(notes, answer.as_ref().err());
         answer.map_err(|why| why.message())
     }
 
@@ -894,13 +908,18 @@ pub struct Exchange<'a> {
     pub body: &'a [u8],
 }
 
-/// One request over HTTP. Nothing of it is kept for the next one.
+/// One request over HTTP. Only the open store is kept for the next one, in `kept`:
+/// that one catches up first, and gives it its own name and run. After an error
+/// nothing is left there, and the store is read anew.
 #[unconfined]
-pub fn answer_http(dir: &str, author: String, project: Option<String>, grant: Grant, run: u64, asked: &Exchange<'_>) -> Option<HttpResponse> {
+pub fn answer_http(dir: &str, author: String, project: Option<String>, grant: Grant, run: u64, asked: &Exchange<'_>, kept: &mut Option<Notes>) -> Option<HttpResponse> {
     let server = server()?;
     let mut moult = Moult::new(dir, Some(author), project);
     moult.remote = Some(grant);
     moult.remote_run = run;
-    Some(handle_http(&server, &mut Session::stateless(), &mut moult, &CallContext::empty(),
-                     asked.method, asked.content_type, asked.accept, asked.version, asked.body))
+    moult.notes = kept.take();
+    let made = handle_http(&server, &mut Session::stateless(), &mut moult, &CallContext::empty(),
+                     asked.method, asked.content_type, asked.accept, asked.version, asked.body);
+    *kept = moult.notes.take();
+    Some(made)
 }
