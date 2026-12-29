@@ -1,0 +1,82 @@
+name: MCP Registry
+
+# Lists the latest release at registry.modelcontextprotocol.io. Nobody logs in: GitHub
+# tells the Registry that this is a workflow of papaonlegs. Only the second job has that
+# right, `id-token: write`. It has no other, sees no source and runs nothing of ours.
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: mcp-registry
+  cancel-in-progress: false
+
+jobs:
+  entry:
+    name: Check the public files and write the entry
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      server: ${{ steps.entry.outputs.server }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Write the entry
+        id: entry
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          code=0
+          bash tools/ci/mcp-entry.sh "$RUNNER_TEMP/server.json" "$TAG" || code=$?
+          # 3: listed already, so there is nothing to publish.
+          [[ $code == 3 ]] && exit 0
+          [[ $code == 0 ]] || exit "$code"
+          printf 'server=%s\n' "$(jq -c . "$RUNNER_TEMP/server.json")" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish the entry
+    needs: entry
+    if: needs.entry.outputs.server != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - name: Get mcp-publisher, a fixed version by its checksum
+        env:
+          VERSION: v1.8.28
+          SHA256: 8ba42ca239ce11eea875c006dd258e7992ee0bbac2ebc8adcb3a5aeeb9493943
+        run: |
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/$VERSION/mcp-publisher_linux_amd64.tar.gz" -o publisher.tar.gz
+          printf '%s  publisher.tar.gz\n' "$SHA256" | sha256sum --check
+          tar -xzf publisher.tar.gz mcp-publisher
+      - name: Publish
+        env:
+          SERVER: ${{ needs.entry.outputs.server }}
+        run: |
+          printf '%s\n' "$SERVER" > server.json
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish server.json
+      - name: Look whether the Registry has it
+        env:
+          SERVER: ${{ needs.entry.outputs.server }}
+        run: |
+          name=$(jq -r .name <<< "$SERVER"); version=$(jq -r .version <<< "$SERVER")
+          for _ in 1 2 3 4 5 6; do
+            curl -fsS "https://registry.modelcontextprotocol.io/v0/servers?search=$name&version=$version" -o there.json || true
+            if jq -e --argjson ours "$SERVER" 'any(.servers[]?.server; .name == $ours.name
+                and .version == $ours.version
+                and .packages[0].fileSha256 == $ours.packages[0].fileSha256)' there.json; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "the MCP Registry doesn't show $name $version yet" >&2
+          exit 1
