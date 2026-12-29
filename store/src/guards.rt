@@ -21,7 +21,8 @@ use rattle_journal::{scratch_name, write_atomically};
 use rattle_store::State;
 
 use crate::host::real_folder;
-use crate::hooks::{apply_history, history_of, scopes_of, words_for};
+use crate::hooks::{UNPLACED, apply_history, history_of, reach_all, scopes_of, words_for};
+use crate::projects::Everywhere;
 use crate::{Error, View, body_of, rules_now};
 
 const LIST: &str = "list";
@@ -501,7 +502,7 @@ fn without_store(dir: &str, session: &str, project: &str, input: &str, home: &st
     let mut others: Vec<u64> = Vec::new();
     let mut beside = String::new();
     for one in all.iter() {
-        if !scopes.contains(&one.scope) || is_past(one.until, now) {
+        if !is_for(one, session, scopes.as_slice()) || is_past(one.until, now) {
             continue;
         }
         let fits = match &call {
@@ -535,7 +536,7 @@ fn without_store(dir: &str, session: &str, project: &str, input: &str, home: &st
 fn gone(all: &[Listed], rules: &crate::Rules, session: &str, project: &str, input: &str, home: &str, now: u64) -> String {
     let mut out = String::new();
     let scopes = scopes_of(session, project);
-    let lost: Vec<&Listed> = all.iter().filter(|one| scopes.contains(&one.scope) && !is_past(one.until, now) && !rules.notes.iter().any(|note| note.head.id == one.id)).collect();
+    let lost: Vec<&Listed> = all.iter().filter(|one| is_for(one, session, scopes.as_slice()) && !is_past(one.until, now) && !rules.notes.iter().any(|note| note.head.id == one.id)).collect();
     if lost.is_empty() {
         return out;
     }
@@ -567,7 +568,7 @@ fn strict_listed(dir: &str, session: &str, project: &str, now: u64) -> Vec<Liste
     if let List::Whole(all) = list(dir) {
         let scopes = scopes_of(session, project);
         for one in all {
-            if one.guard.strict && scopes.contains(&one.scope) && !is_past(one.until, now) {
+            if one.guard.strict && is_for(&one, session, scopes.as_slice()) && !is_past(one.until, now) {
                 out.push(one);
             }
         }
@@ -685,6 +686,12 @@ pub fn look(dir: &str, session: &str, project: &str, input: &str, home: &str, fo
     Looked { text, mark }
 }
 
+/// Whether a guard of the list is for this session. One that isn't told its project
+/// has those of every project.
+fn is_for(one: &Listed, session: &str, scopes: &[String]) -> bool {
+    scopes.contains(&one.scope) || session == UNPLACED && one.scope.starts_with("project:")
+}
+
 /// The guards that hold for a session.
 #[unconfined]
 pub(crate) fn guards_in(dir: &str, rules: &crate::Rules, session: &str, project: &str, now: u64) -> Vec<Standing> {
@@ -693,6 +700,15 @@ pub(crate) fn guards_in(dir: &str, rules: &crate::Rules, session: &str, project:
     apply_history(&history, &mut notes);
     let mut scopes = scopes_of(session, project);
     history.add_scopes(&mut scopes);
+    if session == UNPLACED {
+        // It isn't known which project's guards are meant, so those of all stop.
+        match Everywhere::read(dir) {
+            Ok(everywhere) => {
+                let _ = reach_all(&mut notes, &mut scopes, rules.notes.clone(), &everywhere);
+            }
+            Err(_) => return standing(rules.notes.as_slice(), &[], now),
+        }
+    }
     standing(notes.as_slice(), scopes.as_slice(), now)
 }
 

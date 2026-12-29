@@ -192,13 +192,64 @@ def projects(place, dam):
         text = (dam / "WHOSE.md").read_text()
         check(code == 0 and DAM in text and ALL in text and MILL not in text, f"a file gets the notes of the project it is in: {'the whole path' if isinstance(name, Path) else name}", (said, text))
     check(place.file("WHOSE.md", "--check", at=dam)[0] == 0, "and from there it is up to date")
-    # What the user names goes before the folder.
-    code, said = place.file("WHOSE.md", "--write", MOULT_PROJECT="dam")
-    text = (mill / "WHOSE.md").read_text()
-    check(code == 0 and DAM in text and MILL not in text, "with MOULT_PROJECT it gets that project's", (said, text))
-    code, said = place.file("WHOSE.md", "--write", "--project", "mill", MOULT_PROJECT="dam")
-    text = (mill / "WHOSE.md").read_text()
-    check(code == 0 and MILL in text and DAM not in text, "and --project goes before both", (said, text))
+    # A variable is set for a program, and says nothing of the file.
+    for more in ({"MOULT_PROJECT": "mill"}, {"CLAUDE_PROJECT_DIR": str(mill)}):
+        name = next(iter(more))
+        (dam / "WHOSE.md").write_text("Whose?\n")
+        said = place.file("../dam/WHOSE.md", **more)[1]
+        check(DAM in said and MILL not in said, f"with {name} it still shows the file's own project", said)
+        code, said = place.file("../dam/WHOSE.md", "--write", **more)
+        text = (dam / "WHOSE.md").read_text()
+        check(code == 0 and DAM in text and MILL not in text, "and writes its notes", (said, text))
+        check(place.file("../dam/WHOSE.md", "--check", **more)[0] == 0, "and finds them up to date")
+        said = place.file("../dam/WHOSE.md", "--read", **more)[1]
+        check(DAM in said and MILL not in said, "and reads the file beside its rules", said)
+    code, said = place.file("../dam/WHOSE.md", "--write", "--project", "mill")
+    text = (dam / "WHOSE.md").read_text()
+    check(code == 0 and MILL in text and DAM not in text, "only --project goes before the folder", (said, text))
+
+
+def kin(base):
+    """Two projects that the user joined, and two that were taken for one at first."""
+    mill, dam = base / "mill", base / "dam"
+    place = Place(base, base / "kin", mill)
+    assert place.run("init")[0] == 0
+    place.must("rule", MILL, "--scope", "project:mill")
+    place.must("rule", DAM, "--scope", "project:dam")
+    for id in (1, 2):
+        place.must("agents-md", "--mark", id)
+    file = dam / "KIN.md"
+    place.file(file, "--write")
+    check(DAM in file.read_text() and MILL not in file.read_text(), "before two projects are joined each has its own")
+    place.must("project", "join", "mill", "dam")
+    code, said = place.file(file, "--write")
+    text = file.read_text()
+    check(code == 0 and DAM in text and MILL in text and "for other projects" not in said, "after it the file has the marked ones of both", (said, text))
+    said = place.file(file, "--read")[1]
+    check(DAM in said and MILL in said, "and --read has the rules of both", said)
+
+    one, two = base / "one/silo", base / "two/silo"
+    for number, at in enumerate((one, two)):
+        subprocess.run(["git", "init", "-q", at], check=True)
+        subprocess.run(["git", "-C", at, "remote", "add", "origin", f"https://example.invalid/group/silo{number}"], check=True)
+    place = Place(base, base / "split", one)
+    assert place.run("init")[0] == 0
+    place.run("hook", "start", "--as", "qwen")
+    place.must("rule", "Keep the hatch shut.", "--scope", "project:silo")
+    place.must("agents-md", "--mark", 1)
+    said = place.run("hook", "start", "--as", "qwen", at=two)[1]
+    assert "silo-2" in said, said
+    old = place.marked()["Keep the hatch shut."]
+    place.must("rule", "Keep the hatch open.", "--scope", "project:silo", "--replaces", old)
+    place.must("agents-md", "--mark", old + 1)
+    for at in (one, two):
+        (at / "AGENTS.md").write_text("Silo.\n")
+        code, said = place.file("AGENTS.md", "--write", at=at)
+        text = (at / "AGENTS.md").read_text()
+        mine, other = ("open", "shut") if at == one else ("shut", "open")
+        check(code == 0 and f"hatch {mine}" in text and f"hatch {other}" not in text, f"after a split each file has what holds in its project: {at.parent.name}", (said, text))
+        said = place.file("AGENTS.md", "--read", at=at)[1]
+        check(f"hatch {mine}" in said and f"hatch {other}" not in said, "and --read too", said)
 
 
 def texts(place):
@@ -339,6 +390,7 @@ def main():
         assert set(place.marked()) == {MILL, DAM, ALL}, place.marked()
         files(place)
         projects(place, dam)
+        kin(base)
         held(place)
         marks(place, base)
         broken(place, base)

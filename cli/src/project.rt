@@ -226,7 +226,7 @@ pub fn choose(dir: &str, auto: bool, wait: Duration) -> Result<Choice, Stop> {
 pub fn of_folder(dir: &str, folder: &str, wait: Duration) -> Result<Choice, Stop> {
     let registry = Registry::read(dir).map_err(failed)?;
     let Some(place) = canonical(folder).and_then(place_of) else {
-        return Err(Stop::Failed(String::from("that folder can't be found")));
+        return Err(Stop::Failed(format!("there is no folder {}", moult_core::show::safe(folder, false))));
     };
     placed(dir, &registry, place, wait)
 }

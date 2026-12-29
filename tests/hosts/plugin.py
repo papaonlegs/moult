@@ -93,6 +93,8 @@ def main():
         for at in (None, "mill", base / "gone"):
             lost = hook("SessionStart", at)["additional_context"]
             assert "flash the sluice" in lost and "Keep the log." in lost, (at, lost)
+            # Nor is a guard off: which project's it is can't be known, so it stops.
+            assert step("sluice flash", at)["decision"] == "deny" and step("ls", at) is None, at
         listed = subprocess.run([MOULT, "projects"], env=env, cwd=base, capture_output=True, text=True).stdout
         assert "common" not in listed, listed
         groups += 1
@@ -119,6 +121,20 @@ def main():
         # A project named by the user goes before the folder.
         named = env | {"MOULT_SESSION": "agent-mill", "MOULT_PROJECT": "mill"}
         assert step("sluice flash", dam, named)["decision"] == "deny"
+        groups += 1
+
+        # The name of a session names no project, and `cwd` goes before another variable.
+        for more in ({"MOULT_SESSION": "agent-7"}, {"CLAUDE_PROJECT_DIR": str(dam)}):
+            assert step("sluice flash", mill, env | more)["decision"] == "deny", more
+            assert "flash the sluice" in hook("SessionStart", mill, env=env | more)["additional_context"], more
+        for more in ({"MOULT_SESSION": "agent-7"}, {"CLAUDE_PROJECT_DIR": str(mill)}):
+            assert step("sluice flash", dam, env | more) is None, more
+        ask = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "moult_remember", "arguments": {"kind": "fact", "scope": "project", "text": "The hoist is blue."}}})
+        done = subprocess.run([SERVER["command"], *SERVER["args"]], cwd=ROOT, env=env | {"MOULT_SESSION": "agent-7"}, input="\n".join([*lines[:2], ask]) + "\n",
+                              capture_output=True, text=True, timeout=30)
+        assert "Remembered as" not in done.stdout, done
+        listed = subprocess.run([MOULT, "projects"], env=env, cwd=base, capture_output=True, text=True).stdout
+        assert "common" not in listed, listed
         groups += 1
 
         # No store and no folder of Moult's: nothing breaks the format.

@@ -55,7 +55,7 @@ impl Notes {
         }
         let mut out: Vec<Note> = Vec::new();
         for head in self.view.heads.iter() {
-            if may_have_mark(head) && wanted(head, self.view.names.name(head.scope).unwrap_or("")) {
+            if may_have_mark(head) && wanted(head, self.view.names.text(head.scope)) {
                 out.push(self.view.note(self.store.state(), head)?);
             }
         }

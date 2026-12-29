@@ -26,11 +26,13 @@ moult agents-md --unmark 8                      # the rule stays, but not for th
   in the file as what it is: with a line that begins with `#`, a code block, a comment, an HTML
   tag at the front of a line, or a character that can't be seen. Moult names the note
   then and writes nothing, not the others either.
+- Links, images and `@path` inside a line stay as you wrote them. Some programs load a
+  file that is named by `@path`.
 
 A session can dispute a marked rule, but that doesn't take it out: your rule holds until
 you end it. If you replace the rule or cut a word out of it, the new text isn't marked.
 If you put a backup or an export in the store's place, its marks come with it, and
-Moult lists them.
+Moult lists them before you type the code.
 
 If a marked rule ends, it leaves the file with the next `--write`.
 `--check` in your project's checks tells you when that is due. It needs your store, so it
@@ -50,7 +52,8 @@ there twice, Moult writes nothing and says so. What you write inside the block y
 gone with the next `--write`. If nothing is marked any more, the block goes.
 
 `moult agents-md FILE` takes another file, and gives it the notes of the project that the
-file is in. Links aren't followed, and a file over 1 MB, one of another user or one with
+file is in, wherever you are and whatever `MOULT_PROJECT` says; only `--project NAME`
+goes before the folder. If you joined two projects, it gets those of both. Links aren't followed, and a file over 1 MB, one of another user or one with
 a second name (a hard link) isn't written. If the store is damaged, or notes are missing
 from it, nothing is written either: what is missing may have ended a mark.
 

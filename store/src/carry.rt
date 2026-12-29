@@ -132,14 +132,14 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
     if high.is_some() { None } else { Some(out) }
 }
 
-fn joined(dir: &str, name: &str) -> String {
+pub(crate) fn joined(dir: &str, name: &str) -> String {
     let mut out = String::from(dir);
     out.push_str("/");
     out.push_str(name);
     out
 }
 
-fn page_name(number: usize) -> String {
+pub(crate) fn page_name(number: usize) -> String {
     let mut out = String::from("notes-");
     out.push_str(format!("{:06}", number).as_str());
     out.push_str(".md");

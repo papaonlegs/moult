@@ -472,7 +472,7 @@ check "--check fails before it is written" bash -c "cd '$dir/work/mill' && ! '$m
 check "--write says what changed" says_in mill "written" "$moult" agents-md --write
 check "the file has this project's and everyone's" bash -c "grep -q 'Never oil' '$file' && grep -q 'Speak softly' '$file'"
 check "and neither the other project's nor an unmarked one" bash -c "! grep -q 'dam opens\|not marked' '$file'"
-check "what stood there is as it was" cmp -s -n "$(stat -c %s "$dir/file-before" 2>/dev/null || stat -f %z "$dir/file-before")" "$file" "$dir/file-before"
+check "what stood there is as it was" bash -c "head -c \$(wc -c <'$dir/file-before') '$file' | cmp -s - '$dir/file-before'"
 check "the rights stay" test "$(stat -c %a "$file" 2>/dev/null || stat -f %Lp "$file")" = 640
 check "--check passes then" inside mill "$moult" agents-md --check
 cp "$file" "$dir/file-first"; inside mill "$moult" agents-md --write >/dev/null
@@ -489,7 +489,7 @@ inside mill "$moult" agents-md --write >/dev/null
 check "and --write takes the text out" bash -c "! grep -q 'Never oil' '$file' && grep -q 'Speak softly' '$file'"
 "$moult" backup "$dir/files-copy" >/dev/null
 (export MOULT_DIR=$dir/files-new; "$moult" init >/dev/null; at_terminal right "$moult" restore "$dir/files-copy")
-check "a restore says what is marked in it" bash -c "grep -q 'Marked in it for AGENTS.md' '$dir/out' && grep -q 'Speak softly' '$dir/out'"
+check "a restore says what is marked in it, before the code" bash -c "grep -B99 'to agree' '$dir/out' | grep -q 'Marked in it for AGENTS.md' && grep -q 'Speak softly' '$dir/out'"
 at_terminal right "$moult" agents-md --unmark 7
 inside mill "$moult" agents-md --write >/dev/null
 check "with no mark left the block goes, and the file is as it was" cmp -s "$file" "$dir/file-before"

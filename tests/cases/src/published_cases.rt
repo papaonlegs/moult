@@ -40,7 +40,7 @@ fn ids(all: &[Published]) -> Vec<u64> {
 
 #[unconfined]
 fn out_of(notes: &Notes, time: u64) -> Result<Vec<u64>, Error> {
-    Ok(ids(notes.published_at(here().as_slice(), time)?.as_slice()))
+    Ok(ids(notes.published_at("mill", time)?.as_slice()))
 }
 
 fn is_marked(note: &Option<Note>) -> bool {
@@ -249,12 +249,10 @@ fn in_a_store(t: &mut Tally, base: &str) -> Result<(), Error> {
     short.body.until = TIME + 100;
     let short = notes.remember(short, TIME)?.id;
     t.check(out_of(&notes, TIME + 1)? == vec![shared, mill, short], "a file gets what is marked for everyone and for its project, in order of ids");
-    let mut wide = here();
-    wide.push(String::from("session:amber-otter"));
-    t.check(!ids(notes.published_at(wide.as_slice(), TIME + 1)?.as_slice()).contains(&own), "never one session's, also when its scope is named");
+    t.check(!out_of(&notes, TIME + 1)?.contains(&own), "never one session's");
     t.check(out_of(&notes, TIME + 100)? == vec![shared, mill], "nor one whose time is over");
-    t.check(ids(notes.published(here().as_slice())?.as_slice()) == vec![shared, mill] && now() > TIME + 100, "`published` takes the time from the clock");
-    t.check(notes.published_at(&[], TIME + 1)?.is_empty(), "and without a scope it gives nothing");
+    t.check(ids(notes.published("mill")?.as_slice()) == vec![shared, mill] && now() > TIME + 100, "`published` takes the time from the clock");
+    t.check(ids(notes.published_at("", TIME + 1)?.as_slice()) == vec![shared], "and a file in no project gets only what is for every one");
     t.check(ids(notes.marked(TIME + 1)?.as_slice()) == vec![shared, farm, mill, short], "the list for the user has every project's");
 
     // A dispute neither ends the mark nor makes one.
@@ -318,7 +316,7 @@ fn damaged(t: &mut Tally, base: &str) -> Result<(), Error> {
     let notes = Notes::open_anyway(dir)?;
     let looks_good = notes.get(id)?.is_some_and(|note| Published::of(&note).is_some());
     t.check(looks_good && notes.is_damaged(), "control: in a damaged store a withdrawn note may look as if it held");
-    t.check(notes.published_at(here().as_slice(), TIME + 3) == Err(Error::Damage) && notes.marked(TIME + 3) == Err(Error::Damage), "so nothing comes out of a damaged store");
+    t.check(notes.published_at("mill", TIME + 3) == Err(Error::Damage) && notes.marked(TIME + 3) == Err(Error::Damage), "so nothing comes out of a damaged store");
     Ok(())
 }
 

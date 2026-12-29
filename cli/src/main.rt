@@ -32,7 +32,7 @@ use moult_core::{Body, Draft, cwd_of, form_of, only_stops, EXCHANGE, FORGETTING_
 use moult_store::projects::{Choice, History, Registry};
 use moult_store::runs::mark_name;
 use moult_store::{
-    Act, Ask, Brought, Error, Notes, Told, UNPLACED, all_seen, busy, has_guards, look_soon, now, read_rules, reset_given, session_compact, session_prompt, session_start, start_size, was_told_in,
+    Act, Ask, Brought, Error, Notes, Told, UNPLACED, all_seen, busy, has_guards, look_soon, marked_in, now, read_rules, reset_given, session_compact, session_prompt, session_start, start_size, was_told_in,
 };
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, session_name, under, usual_store};
@@ -1481,6 +1481,16 @@ fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
     let mut question = String::from(from);
     question.push_str("\ninto ");
     question.push_str(dir.as_str());
+    // The marks come with it, and this code is the only yes to them.
+    match marked_in(from, now()) {
+        Ok(marked) => {
+            if !marked.is_empty() {
+                question.push_str("\n\nMarked in it for AGENTS.md, so moult agents-md --write puts them into a file:\n");
+                question.push_str(mark::lines(marked.as_slice()).trim_end());
+            }
+        }
+        Err(_) => question.push_str("\n\nWhich notes in it are marked for AGENTS.md can't be read."),
+    }
     match ask("Every note, rule and permission of the store is replaced by what is in:", question.as_str()) {
         Consent::Given => {}
         Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
@@ -1496,12 +1506,6 @@ fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
     };
     let mut out = notes.summary().map_err(failed)?.line();
     out.push_str("\n");
-    // The marks came with it, and no code was typed for each of them.
-    let marked = notes.marked(now()).map_err(failed)?;
-    if !marked.is_empty() {
-        out.push_str("Marked in it for AGENTS.md, so moult agents-md --write puts them into a file:\n");
-        out.push_str(mark::lines(marked.as_slice()).as_str());
-    }
     // What was put back may itself be a copy of a store that was cut.
     if let Some(line) = cut_line(dir.as_str()) {
         out.push_str(line.as_str());

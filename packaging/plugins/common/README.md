@@ -24,6 +24,9 @@ To have both under one name, set `MOULT_SESSION` and `MOULT_PROJECT` in the
 environment of your program, such as `agent-mill` and `mill`. Whether a program hands
 them on is up to the program, and they hold for every project in which it is used so.
 
+If a program doesn't tell a hook where the agent works, the session is given the rules
+of all your projects, and the guards of all of them act.
+
 ## What gets lost
 
 The format knows less than our own plugins use:
