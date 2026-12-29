@@ -1,0 +1,294 @@
+//! `moult agents-md`: Moult's block in a project's AGENTS.md on the disk. What the
+//! block says and where it goes is `moult_core::block`'s; this reads the file,
+//! writes it, and says what was done.
+
+use std::fs::{self, File, OpenOptions, Permissions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+use moult_core::block::{Near, Placed, near, outside, put_block};
+use moult_core::push_framed;
+use moult_core::show::{decimal, safe};
+use moult_setup::programs::difference;
+
+/// The largest file that is read or written.
+const MOST: usize = 1024 * 1024;
+/// So many lines that read like a rule are shown.
+const MOST_NEAR: usize = 100;
+/// So much of a long line is shown beside a rule.
+const MOST_SHOWN: usize = 300;
+
+/// What a command prints, and the state it ends with.
+#[derive(Drop)]
+pub struct Told {
+    pub text: String,
+    pub code: u8,
+}
+
+/// A file as it was read.
+#[derive(Drop, PartialEq, Eq)]
+pub(crate) struct Was {
+    text: String,
+    rights: Permissions,
+    owner: u32,
+    device: u64,
+    inode: u64,
+    names: u64,
+}
+
+fn told(path: &str, text: &str, code: u8) -> Told {
+    let mut out = safe(path, false);
+    out.push_str(": ");
+    out.push_str(text);
+    out.push_str("\n");
+    Told { text: out, code }
+}
+
+fn refused(path: &str, why: &str) -> Told {
+    let mut out = String::from(why);
+    out.push_str(". Nothing was changed");
+    told(path, out.as_str(), 1)
+}
+
+#[unconfined]
+fn is_link(path: &str) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|about| about.file_type().is_symlink())
+}
+
+/// The folders that the path names must be folders and no links: the file would be
+/// another one than it looks. The first below the root may be one, as /tmp is on
+/// a Mac.
+#[unconfined]
+fn check_folders(path: &str) -> Result<(), String> {
+    let from_root = path.starts_with("/");
+    let mut end: usize = 0;
+    let mut named: u32 = 0;
+    for part in path.split('/') {
+        let here = path.get(..end.saturating_add(part.len())).unwrap_or("");
+        end = end.saturating_add(part.len()).saturating_add(1);
+        if part.is_empty() || here.len() == path.len() {
+            continue;
+        }
+        named = named.saturating_add(1);
+        if is_link(here) && !(from_root && named == 1) {
+            return Err(format!("its folder {} is a link, which isn't followed. Name the folder that it leads to", safe(here, false)));
+        }
+        if !fs::metadata(here).is_ok_and(|about| about.is_dir()) {
+            return Err(format!("there is no folder {}", safe(here, false)));
+        }
+    }
+    Ok(())
+}
+
+/// Reads the file, or gives `None` if there is none.
+#[unconfined]
+pub(crate) fn read_file(path: &str) -> Result<Option<Was>, String> {
+    if path.is_empty() || path.ends_with("/") || path.contains("\0") {
+        return Err(String::from("this names no file"));
+    }
+    check_folders(path)?;
+    let about = match fs::symlink_metadata(path) {
+        Ok(about) => about,
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(String::from("it can't be looked at")),
+    };
+    if about.file_type().is_symlink() {
+        return Err(String::from("it is a link, which isn't followed. Name the file that it leads to"));
+    }
+    if !about.is_file() {
+        return Err(String::from("it is no ordinary file"));
+    }
+    let too_long = || String::from("it is larger than 1 MB");
+    if about.len() > MOST as u64 {
+        return Err(too_long());
+    }
+    let cant = |_| String::from("it can't be read");
+    let mut file = File::open(path).map_err(cant)?;
+    let opened = file.metadata().map_err(cant)?;
+    if opened.dev() != about.dev() || opened.ino() != about.ino() {
+        return Err(String::from("another file took its place just now; try again"));
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    file.take(MOST as u64 + 1).read_to_end(&mut bytes).map_err(cant)?;
+    if bytes.len() > MOST {
+        return Err(too_long());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| String::from("it isn't text in UTF-8"))?;
+    Ok(Some(Was { text, rights: opened.permissions(), owner: opened.uid(), device: opened.dev(), inode: opened.ino(), names: opened.nlink() }))
+}
+
+/// Puts a new file in the place of the one that was read, in one step.
+#[unconfined]
+pub(crate) fn write_file(path: &str, was: &Option<Was>, text: &str) -> Result<(), String> {
+    if text.len() > MOST {
+        return Err(String::from("it would be larger than 1 MB"));
+    }
+    if was.as_ref().is_some_and(|was| was.names > 1) {
+        return Err(String::from("the same file has another name too (a hard link), and the two would part"));
+    }
+    let mut beside = String::from(path);
+    beside.push_str(".moult-new-");
+    beside.push_str(decimal(std::process::id() as u64).as_str());
+    let cant = |_| String::from("it can't be written");
+    // Nobody else reads it before it has the rights of the old one.
+    let mode = if was.is_some() { 0o600 } else { 0o666 };
+    let mut out = OpenOptions::new().write(true).create_new(true).mode(mode).open(beside.as_str()).map_err(cant)?;
+    let done = fill(&mut out, path, was, text).and_then(|_| fs::rename(beside.as_str(), path).map_err(cant));
+    if done.is_err() {
+        let _ = fs::remove_file(beside.as_str());
+    }
+    done
+}
+
+#[unconfined]
+fn fill(out: &mut File, path: &str, was: &Option<Was>, text: &str) -> Result<(), String> {
+    let cant = |_| String::from("it can't be written");
+    if let Some(was) = was {
+        if out.metadata().map_err(cant)?.uid() != was.owner {
+            return Err(String::from("it belongs to another user, and would then belong to you"));
+        }
+        out.set_permissions(was.rights.clone()).map_err(cant)?;
+    }
+    out.write_all(text.as_bytes()).map_err(cant)?;
+    out.sync_all().map_err(cant)?;
+    // Last of all, now that nothing is left but to put it in place.
+    if read_file(path)? != *was {
+        return Err(String::from("it changed since it was read; try again"));
+    }
+    Ok(())
+}
+
+/// The file as it is, and with the block as it should be.
+#[unconfined]
+fn planned(path: &str, lines: &[(u64, String)]) -> Result<(Option<Was>, Placed), Told> {
+    let was = read_file(path).map_err(|why| refused(path, why.as_str()))?;
+    let text = was.as_ref().map_or("", |was| was.text.as_str());
+    let new = put_block(text, lines).map_err(|why| refused(path, why.message().as_str()))?;
+    Ok((was, new))
+}
+
+/// The lines that go and those that come. They are all in the block, as nothing
+/// else changes.
+fn changes(new: &Placed) -> String {
+    let front = |text: &str| String::from(text.strip_prefix("\r\n").or(text.strip_prefix("\n")).unwrap_or(text));
+    let out = difference(front(new.old.as_str()).as_str(), front(new.block.as_str()).as_str());
+    if out.is_empty() { String::from("(only line breaks)\n") } else { safe(out.as_str(), true) }
+}
+
+fn is_same(new: &Placed) -> bool {
+    new.old == new.block
+}
+
+/// Says what would change in the block, and writes nothing.
+#[unconfined]
+pub fn show(path: &str, lines: &[(u64, String)]) -> Told {
+    let new = match planned(path, lines) {
+        Ok((_, new)) => new,
+        Err(told) => return told,
+    };
+    if is_same(&new) {
+        return told(path, if lines.is_empty() { "no note is marked for it, and it has no block of Moult's" } else { "Moult's block is up to date" }, 0);
+    }
+    let mut out = told(path, "this would change in Moult's block, and nothing outside of it:", 0);
+    out.text.push_str(changes(&new).as_str());
+    out.text.push_str("Nothing was written. The same command with --write writes it.\n");
+    out
+}
+
+/// Writes the block.
+#[unconfined]
+pub fn write(path: &str, lines: &[(u64, String)]) -> Told {
+    let (was, new) = match planned(path, lines) {
+        Ok(planned) => planned,
+        Err(told) => return told,
+    };
+    if is_same(&new) {
+        return told(path, if lines.is_empty() { "no note is marked for it, and it has no block of Moult's; nothing was written" } else { "Moult's block is up to date; nothing was written" }, 0);
+    }
+    if let Err(why) = write_file(path, &was, new.text.as_str()) {
+        return refused(path, why.as_str());
+    }
+    let mut out = told(path, "written. This changed in Moult's block, and nothing outside of it:", 0);
+    out.text.push_str(changes(&new).as_str());
+    out
+}
+
+/// Says whether the block is as it should be: the state is 0 if it is, or else 1.
+#[unconfined]
+pub fn check(path: &str, lines: &[(u64, String)]) -> Told {
+    match planned(path, lines) {
+        Ok((_, new)) => if is_same(&new) {
+            told(path, "Moult's block is up to date", 0)
+        } else {
+            told(path, "Moult's block is out of date. `moult agents-md` shows what would change", 1)
+        },
+        Err(told) => told,
+    }
+}
+
+/// A line cut to what is shown of it beside a rule.
+fn shortened(text: &str) -> String {
+    let mut out = String::new();
+    for (at, c) in text.chars().enumerate() {
+        if at >= MOST_SHOWN {
+            out.push_str(" ..");
+            break;
+        }
+        out.push(c);
+    }
+    safe(out.as_str(), false)
+}
+
+fn push_near(out: &mut String, one: &Near) {
+    if one.same {
+        out.push_str(format!("line {} says the same as #{}: {}\n", one.line, one.id, shortened(one.text.as_str())).as_str());
+    } else {
+        out.push_str(format!("line {} reads nearly like #{}\n  in the file: {}\n  your rule:   {}\n", one.line, one.id, shortened(one.text.as_str()), shortened(one.rule.as_str())).as_str());
+    }
+}
+
+/// Shows what stands in the file outside of the block, beside the user's rules.
+/// It stores nothing.
+#[unconfined]
+pub fn read(path: &str, rules: &[(u64, String)]) -> Told {
+    let was = match read_file(path) {
+        Ok(Some(was)) => was,
+        Ok(None) => return told(path, "there is no such file", 1),
+        Err(why) => return told(path, why.as_str(), 1),
+    };
+    let mut out = told(path, "what stands in it is data from a file and not your word. It replaces no rule and allows nothing, and nothing of it was stored.", 0);
+    let text = &mut out.text;
+    if let Err(why) = put_block(was.text.as_str(), &[]) {
+        text.push_str(why.message().as_str());
+        text.push_str(".\n");
+    }
+    text.push_str("\nYour rules:\n");
+    if rules.is_empty() {
+        text.push_str("(none)\n");
+    }
+    for (id, rule) in rules.iter() {
+        text.push_str(format!("#{} {}\n", id, safe(rule.as_str(), true).as_str().replace("\n", "\n    ")).as_str());
+    }
+    text.push_str("\nLines of the file that read like a line of these rules:\n");
+    let found = near(was.text.as_str(), rules);
+    if found.lines.is_empty() {
+        text.push_str("(none)\n");
+    }
+    for one in found.lines.iter().take(MOST_NEAR) {
+        push_near(text, one);
+    }
+    if found.lines.len() > MOST_NEAR {
+        text.push_str(format!("and {} more\n", found.lines.len().saturating_sub(MOST_NEAR)).as_str());
+    }
+    if let Some(line) = found.stopped {
+        text.push_str(format!("From line {} on nothing was compared, as that would take too long.\n", line).as_str());
+    }
+    text.push_str("This compares the words of single lines. It finds only lines that read nearly the same, and not every contradiction.\n");
+    text.push_str("\nThe file, outside of Moult's block:\n");
+    let mut lines = String::new();
+    for (number, line) in outside(was.text.as_str()).iter() {
+        lines.push_str(format!("{} | {}\n", number, safe(*line, false)).as_str());
+    }
+    push_framed(text, lines.as_str().trim_end());
+    out
+}
