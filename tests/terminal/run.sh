@@ -374,7 +374,8 @@ check "a password in a guard is refused" bash -c "! '$moult' guard 4 --command '
 check "a fact can't have a guard" says "only a rule of your own" "$moult" guard 3 --tool Edit
 mkdir -p "$dir/water/deep"
 ln -s "$dir/water" "$dir/way"
-export MOULT_DIR=$dir/guarded-links
+# One project, wherever the program is started.
+export MOULT_DIR=$dir/guarded-links MOULT_PROJECT=mill
 "$moult" init >/dev/null
 at_terminal right "$moult" rule "'Ask me before the water.'"
 at_terminal right "$moult" guard 1 --path "$dir/water"
@@ -384,6 +385,14 @@ check "and behind a link to the folder" decides claude ask "$(write "$dir/way/ne
 check "but not beside it" bash -c "! printf '%s' '$(write "$dir/other.txt")' | '$moult' hook tool --as claude | grep -q permissionDecision"
 at_terminal right "$moult" guard 2 --path "$dir/way/deep"
 check "a guard on a link holds for what it leads to" decides claude ask "$(write "$dir/water/deep/a.txt")"
+here=$PWD
+cd "$dir" && export MOULT_DIR=guarded-links
+check "a store named from where the program is works too" decides claude ask "$(write "$dir/water/deep/b.txt")"
+check "and leaves no mark of a look that didn't end" bash -c "! ls '$dir/guarded-links.guards' | grep -q '^look-'"
+mkdir "$dir/gone" && cd "$dir/gone" && rmdir "$dir/gone" && export MOULT_DIR=$dir/guarded-links
+check "nor does it matter that the program's own folder is gone" decides claude ask "$(write "$dir/water/deep/b.txt")"
+cd "$here"
+unset MOULT_PROJECT
 export MOULT_DIR=$dir/guarded
 mv "$dir/guarded" "$dir/guarded-away"
 check "with the store away the session is told" bash -c "printf '%s' '$flash' | '$moult' hook tool --as claude | grep -q \"CAN'T BE READ\""

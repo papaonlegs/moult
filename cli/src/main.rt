@@ -95,6 +95,21 @@ fn folder(args: &Args) -> Result<String, Stop> {
     }
 }
 
+/// This path from the root. As it is, if nobody knows where the program is.
+#[unconfined]
+fn absolute(path: &str) -> String {
+    if path.starts_with('/') {
+        return String::from(path);
+    }
+    match std::env::current_dir() {
+        Ok(at) => match at.to_str() {
+            Some(at) => format!("{}/{}", at, path),
+            None => String::from(path),
+        },
+        Err(_) => String::from(path),
+    }
+}
+
 /// The server fixes its write scope when it starts. The hook resolves the same
 /// identity without keeping the store open.
 #[unconfined]
@@ -1262,7 +1277,9 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
         Some("prompt") => session_prompt(dir, session, project, run, talk, now()),
         Some("tool") => {
             let home = variable("HOME").unwrap_or(String::new());
-            let looked = look_soon(dir, session, project, input.as_str(), home.as_str(), form_of(program), now());
+            // The look may leave the program in another folder.
+            let dir = absolute(dir);
+            let looked = look_soon(dir.as_str(), session, project, input.as_str(), home.as_str(), form_of(program), now());
             say(looked.text.as_str());
             looked.is_given();
             return Ok(());
