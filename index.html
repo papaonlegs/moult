@@ -103,10 +103,10 @@ moult setup claude --undo     # takes it out again</code></pre></div>
       <tbody>
         <tr><td>Claude Code 2.1.358</td><td><code>claude</code></td><td>In a session</td></tr>
         <tr><td>Codex CLI 0.179.0</td><td><code>codex</code></td><td>In a session</td></tr>
-        <tr><td>Hermes Agent 1.0.7</td><td><code>hermes</code></td><td>Connects to the server. Its own test of hooks takes the text.</td></tr>
-        <tr><td>OpenCode 1.19.6</td><td><code>opencode</code></td><td>Connects to the server</td></tr>
+        <tr><td>Hermes Agent 1.0.7</td><td><code>hermes</code></td><td>In a session, with a build of 28 December 2026</td></tr>
+        <tr><td>OpenCode 1.19.6</td><td><code>opencode</code></td><td>In a session: the tools and the line in <code>AGENTS.md</code>. It has no start hook.</td></tr>
         <tr><td>Cursor's CLI 2026.12.23</td><td><code>cursor</code></td><td>Reads the entries and calls the server ready. Hook not tried.</td></tr>
-        <tr><td>GitHub Copilot CLI 1.0.129</td><td><code>copilot</code></td><td>Reads the entries. Hook not tried.</td></tr>
+        <tr><td>GitHub Copilot CLI 1.0.129</td><td><code>copilot</code></td><td>In a session: the tools with their entry, the start hook with the plugin</td></tr>
         <tr><td>Antigravity CLI 1.6.4</td><td><code>antigravity</code></td><td>Reads the entries. Hook not tried.</td></tr>
         <tr><td>Gemini CLI 0.74.1</td><td><code>gemini</code></td><td>Reads the entries, but the server stayed off in a folder it didn't trust. Hooks not tried.</td></tr>
       </tbody>
@@ -114,6 +114,28 @@ moult setup claude --undo     # takes it out again</code></pre></div>
     <p>Copilot in VS Code, Cursor's editor and Claude Desktop are covered from their documentation only. For any other program that takes MCP servers, <code>moult setup any</code> prints the entry to put in.</p>
     <p>OpenCode has to be told to ask for the rules. Put this in its <code>AGENTS.md</code>:</p>
     <div class="code" data-copy><pre tabindex="0"><code>Before a task and after a compaction, call moult_context with what you are about to do.</code></pre></div>
+  </section>
+
+  <section id="tested">
+    <h2>Tested with</h2>
+    <h3 id="tested-programs">Programs</h3>
+    <ul class="names" aria-labelledby="tested-programs">
+      <li>Claude Code</li>
+      <li>Codex</li>
+      <li>GitHub Copilot</li>
+      <li>OpenCode</li>
+      <li>Hermes Agent</li>
+    </ul>
+    <h3 id="tested-models">Models</h3>
+    <ul class="names" aria-labelledby="tested-models">
+      <li>Claude Sonnet 5.6</li>
+      <li>GPT-6.2 Sol</li>
+      <li>DeepSeek V4.1 Flash</li>
+      <li>Hy4.1 Flash</li>
+      <li>MiMo V2.6 Flash</li>
+      <li>MAI-Code-2-Flash</li>
+    </ul>
+    <p class="muted">Tested by us in a short session each, every model in one program only. The names belong to their owners, who haven't endorsed Moult.</p>
   </section>
 
   <section id="together">
