@@ -2531,6 +2531,33 @@ impl Notes {
         self.found(&self.view.filled(Finder::once(ask.query.as_str()), self.store.state())?, ask)
     }
 
+    /// The current records that fit all of `ask` but its words, the oldest first:
+    /// at most `ask.limit`, and only those with an id above `after`. A promise or
+    /// a question that is closed isn't current.
+    #[unconfined]
+    pub fn listed(&self, ask: &Ask, after: u64) -> Result<Vec<Note>, Error> {
+        let mut ids: Vec<u64> = Vec::new();
+        for head in self.view.heads.iter() {
+            let scope = self.view.names.text(head.scope);
+            if head.id > after && ask.history.allows(scope, head.id) && is_current(&ask.history.head(scope, head))
+                && (ask.scopes.is_empty() || ask.scopes.iter().any(|one| one.as_str() == scope))
+                && (ask.kinds.is_empty() || ask.kinds.contains(&head.kind))
+                && (ask.author.is_empty() || self.view.names.text(head.author) == ask.author.as_str()) {
+                ids.push(head.id);
+            }
+        }
+        ids.sort();
+        ids.truncate(ask.limit);
+        let mut out: Vec<Note> = Vec::new();
+        for id in ids.iter() {
+            if let Some(mut note) = self.get(*id)? {
+                ask.history.show(&mut note);
+                out.push(note);
+            }
+        }
+        Ok(out)
+    }
+
     /// What stands under a key now, and under every key below it, in the order
     /// of the keys: the current records in these scopes, or in all of them if
     /// none is named.

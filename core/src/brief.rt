@@ -328,6 +328,21 @@ fn push_shown(out: &mut String, pieces: &[Piece], shown: &[Item]) {
     }
 }
 
+/// What `context` leaves out of the briefing for want of room, by id, the oldest
+/// first. It chooses as `context` does.
+pub fn left_out(notes: &[Note], hits: &[Note], me: &str, scopes: &[String], since: u64, now: u64, budget: usize) -> Vec<u64> {
+    let items = items_of(pieces(notes, hits, me, scopes, since, now).as_slice());
+    let cap = if budget < CONTEXT_LEAST { CONTEXT_LEAST } else { budget };
+    let kept = headings_size(items.as_slice()).saturating_add(CONTEXT_LEAST);
+    let chosen = choose(items.as_slice(), cap.saturating_sub(kept));
+    let mut out: Vec<u64> = Vec::new();
+    for item in chosen.left.as_slice() {
+        out.push(item.id);
+    }
+    out.sort();
+    out
+}
+
 /// The briefing for a task, as the tool `moult_context` returns it.
 ///
 /// `notes` are the records to brief from and `hits` the best hits for the
