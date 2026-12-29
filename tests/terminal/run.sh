@@ -411,4 +411,43 @@ export MOULT_DIR=$dir/guarded
 mv "$dir/guarded" "$dir/guarded-away"
 check "with the store away the session is told" bash -c "printf '%s' '$flash' | '$moult' hook tool --as claude | grep -q \"CAN'T BE READ\""
 mv "$dir/guarded-away" "$dir/guarded"
+
+# The mark for AGENTS.md: only the user at a terminal sets or ends it.
+export MOULT_DIR=$dir/marks
+"$moult" init >/dev/null
+at_terminal right "$moult" rule "'Oil the copper winch.'"
+listed() { "$moult" agents-md --marked | grep -q "^#$1 "; }
+nolist() { "$moult" agents-md --marked | grep -q "^No note"; }
+"$moult" agents-md --mark 1 </dev/null >/dev/null 2>&1
+check "a shell can't mark a rule for AGENTS.md" nolist
+at_terminal wrong "$moult" agents-md --mark 1
+check "a wrong code can't either" nolist
+at_terminal right "$moult" agents-md --mark 1
+check "the user can" listed 2
+check "the user sees the text before the code" grep -q "Oil the copper winch" "$dir/out"
+check "and that a shared note goes into every project's file" grep -q "EVERY project" "$dir/out"
+check "moult get shows the mark" has 2 "AGENTS.md: marked"
+"$moult" agents-md --unmark 2 </dev/null >/dev/null 2>&1
+check "a shell can't end the mark" listed 2
+"$moult" remember --kind fact --disputes 2 "Nobody oils it." >/dev/null
+check "nor does a dispute" listed 2
+at_terminal right "$moult" guard 2 --command "'winch turn'"
+check "a guard set on it keeps the mark" listed 4
+check "and the user saw the mark beside the question" grep -q "AGENTS.md: marked" "$dir/out"
+at_terminal right "$moult" agents-md --unmark 4
+check "the user can end the mark" nolist
+check "the rule and its guard stay" has 5 'guard: asks before the command "winch turn"'
+at_terminal right "$moult" agents-md --mark 5
+at_terminal right "$moult" purge 6 --text copper
+check "a purge of one word says what Moult can't reach" grep -q "git history" "$dir/out"
+check "and ends the mark" nolist
+"$moult" remember --kind fact "The loft is dry." >/dev/null
+check "a session's note can't be marked" bash -c "'$moult' agents-md --mark 7 2>&1 </dev/null | grep -q 'only a rule or a decision of your own'"
+"$moult" remember --kind decision --key gate "The gate is green." >/dev/null
+at_terminal right "$moult" confirm 8
+check "a confirmed decision isn't marked by that" nolist
+at_terminal right "$moult" agents-md --mark 9
+check "but the user can mark it, and it keeps its key" bash -c "'$moult' agents-md --marked | grep -q '^#10 decision' && '$moult' get 10 | grep -q 'key: gate'"
+at_terminal right "$moult" purge 10
+check "a purge of the whole note says it too" grep -q "git history" "$dir/out"
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi
