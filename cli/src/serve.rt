@@ -503,6 +503,9 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
     let reach = if outside { "everyone who can reach it" }
         else if place(local.ip()) == Place::Here { "this host only" } else { "this host and the tailnet" };
     let hosts = hosts_served(local.ip(), extra.as_slice());
+    if ends && variable("INVOCATION_ID").is_none() {
+        complain("--end-after-purge: this doesn't look like a service of systemd. After a purge or a restore the server ends, and stays down unless something starts it again");
+    }
     say(format!("Moult listens on {}, for {}, {} credential{}.\n", local, reach, count, if count == 1 { "" } else { "s" }).as_str());
     let last = mark(store.as_str());
     let busy = Arc::new(AtomicU64::new(0));
@@ -510,9 +513,6 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
     // Those that keep running say so to a purge, which can't clear their memory for certain.
     let _held = if ends { None } else { credentials::hold_serving(store.as_str()) };
     if ends {
-        if variable("INVOCATION_ID").is_none() {
-            complain("--end-after-purge: this doesn't look like a service of systemd. After a purge or a restore the server ends, and stays down unless something starts it again");
-        }
         let (stopper, says) = (server.stopper(), ended.clone());
         let known = Known::read(store.as_str()).map_err(|why| Stop::Failed(format!("a purge can't be told from other writing, because the store couldn't be read whole: {}", why.message())))?;
         std::thread::Builder::new().spawn(move || {
