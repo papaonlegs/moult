@@ -335,8 +335,9 @@ pub fn rules_now(dir: &str) -> Result<Rules, Error> {
         // A restore moves the file out before it moves the new one in, and holds
         // the lock until that is done.
         Err(Error::NoStore) if fs::metadata(joined(dir, "store.lock").as_str()).is_ok() => {
-            drop(carry::hold(dir, hook_waits()));
-            rules_at_once(dir)
+            // Not had in that time: say so now, before a hook from afar gives up.
+            let held = carry::hold(dir, hook_waits()).is_ok();
+            if held { rules_at_once(dir) } else { Err(Error::NoStore) }
         }
         other => other,
     }
