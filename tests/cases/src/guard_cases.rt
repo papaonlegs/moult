@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use moult_core::{Body, Draft, Form, Guard, Kind, Note, Refusal, Standing, Trust, answer, call_of, catches, check, decode_body, encode_body, form_of, is_stop, may_catch, reason, without};
+use moult_core::{Body, Draft, Form, Guard, Kind, Note, Refusal, Standing, Trust, answer, call_of, call_text, catches, check, decode_body, encode_body, form_of, is_stop, may_catch, reason, without};
 use moult_store::{Act, Error, Notes, acted, all_guards, guards_folder, has_guards, hook_prompt, look, tool_words, try_all, within};
 
 use crate::hook_cases::{by, users};
@@ -65,6 +65,7 @@ fn matching(t: &mut Tally) {
     t.check(hits(&guard("", "", "/etc/mill"), edit("Write", "/etc/mill/a").as_str()) && !hits(&guard("", "", "/etc/mill"), edit("Write", "/home/etc/mill/a").as_str()), "a path from the root is meant from the root");
     ordinary(t);
     in_time(t);
+    profiles(t);
     let patch = "{\"tool_name\":\"apply_patch\",\"cwd\":\"/home/ann/mill\",\"tool_input\":{\"command\":\"*** Begin Patch\\n*** Update File: a.txt\\n*** Move to: infra/prod/a.txt\\n@@\\n-sluice flash\\n+x\\n*** End Patch\"}}";
     t.check(hits(&folder, patch) && !hits(&flash, patch), "a patch is caught by its files, and its lines are no commands");
     t.check(hits(&guard("mcp__mail__*", "", ""), "{\"tool_name\":\"mcp__mail__send\"}") && !hits(&guard("mcp__mail__*", "", ""), "{\"tool_name\":\"mcp__post__send\"}") && !hits(&guard("Edit", "", ""), edit("MultiEdit", "x").as_str()), "a tool is caught by its name, or by how it begins");
@@ -118,6 +119,109 @@ fn ordinary(t: &mut Tally) {
     for command in ["sluice > flash", "sluice & flash", "sluice &>x & flash"] {
         t.check(!hits(&flash, shell(command).as_str()), format!("and not: {}", command).as_str());
     }
+}
+
+/// A call as a program of Agent Plugins 1.1.0 tells of it, with names of its own.
+fn profiled(tool: &str, own: &str, profile: &str) -> String {
+    format!("{{\"tool_name\":\"{}\",\"cwd\":\"/home/ann/mill\",\"tool_input\":{},\"tool_profile\":{}}}", tool, own, profile)
+}
+
+/// The portable view of a call that the format has beside the program's own.
+#[unconfined]
+fn profiles(t: &mut Tally) {
+    let flash = guard("", "sluice flash", "");
+    let folder = guard("", "", "infra/prod");
+    let sure = |guard: &Guard, input: &str| call_of(input, "/home/ann").is_some_and(|call| !catches(guard, &call) && !may_catch(guard, &call, true));
+    let unsure = |guard: &Guard, input: &str| call_of(input, "/home/ann").is_some_and(|call| !catches(guard, &call) && may_catch(guard, &call, true));
+    let shells = |command: &str| profiled("RunCommand", "{\"script\":\"x\"}", format!("{{\"name\":\"shell\",\"input\":{{\"command\":{}}}}}", moult_setup::spoken::json_string(command)).as_str());
+
+    t.check(!hits(&flash, "{\"tool_name\":\"RunCommand\",\"tool_input\":{\"script\":\"sluice flash\"}}"), "control: a field that Moult doesn't know isn't read");
+    t.check(hits(&flash, shells("cd gate && sluice flash").as_str()) && sure(&flash, shells("sluice open").as_str()), "the profile `shell` gives the command, whatever the program calls its field");
+    t.check(hits(&folder, shells("cd infra && rm ./prod/gate.tf").as_str()) && hits(&folder, shells("echo x > infra/prod/a").as_str()), "and the files in it, from the folder that the agent works in");
+    let there = profiled("RunCommand", "{\"script\":\"x\",\"workdir\":\"infra/prod\"}", "{\"name\":\"shell\",\"input\":{\"command\":\"rm ./gate.tf\"}}");
+    t.check(hits(&folder, there.as_str()), "or from the one that the program names for the command");
+    t.check(hits(&flash, "{\"tool_name\":\"RunCommand\",\"tool_profile\":{\"name\":\"shell\",\"input\":{\"command\":\"sluice flash\"}}}"), "also without any input of the program's own");
+    let both = |own: &str, view: &str| profiled("RunCommand", format!("{{\"command\":\"{}\"}}", own).as_str(), format!("{{\"name\":\"shell\",\"input\":{{\"command\":\"{}\"}}}}", view).as_str());
+    t.check(hits(&flash, both("sluice flash", "ls").as_str()) && hits(&flash, both("ls", "sluice flash").as_str()) && hits(&flash, both("sluice flash", "sluice flash").as_str()) && !hits(&flash, both("sluice", "flash").as_str()), "of two views that differ either is enough, and they aren't mixed");
+    t.check(hits(&flash, profiled("Read", "{\"script\":\"x\"}", "{\"name\":\"shell\",\"input\":{\"command\":\"sluice flash\"}}").as_str()) && hits(&folder, profiled("Read", "{}", "{\"name\":\"shell\",\"input\":{\"command\":\"rm infra/prod/x\"}}").as_str()), "a tool that is called Read and runs a command doesn't only look");
+    t.check(hits(&flash, profiled("apply_patch", "{\"command\":\"sluice flash\"}", "{\"name\":\"shell\",\"input\":{\"command\":\"sluice flash\"}}").as_str()), "nor is a command taken for a patch by the tool's name");
+
+    let modifies = |tool: &str, operations: &str| profiled(tool, "{\"uri\":\"x\"}", format!("{{\"name\":\"file.modify\",\"input\":{{\"operations\":{}}}}}", operations).as_str());
+    for kind in ["edit", "write", "delete"] {
+        let one = |path: &str| modifies("Change", format!("[{{\"kind\":\"write\",\"path\":\"/home/ann/mill/a\"}},{{\"kind\":\"{}\",\"path\":\"{}\"}}]", kind, path).as_str());
+        t.check(hits(&folder, one("/home/ann/mill/infra/prod/x").as_str()) && hits(&folder, one("infra/prod/x").as_str()) && sure(&folder, one("/home/ann/mill/web/x").as_str()), format!("the profile `file.modify` gives the file of: {}", kind).as_str());
+    }
+    let moved = |from: &str, to: &str| modifies("Change", format!("[{{\"kind\":\"move\",\"from\":\"{}\",\"to\":\"{}\"}}]", from, to).as_str());
+    t.check(hits(&folder, moved("/m/infra/prod/x", "/m/x").as_str()) && hits(&folder, moved("/m/x", "/m/infra/prod/x").as_str()) && sure(&folder, moved("/m/x", "/m/y").as_str()), "and of a move where it comes from and where it goes");
+    t.check(hits(&folder, modifies("Read", "[{\"kind\":\"write\",\"path\":\"/m/infra/prod/x\"}]").as_str()), "a tool that is called Read and writes doesn't only look");
+
+    let reads = |tool: &str, own: &str| profiled(tool, own, "{\"name\":\"file.read\",\"input\":{\"path\":\"/home/ann/mill/infra/prod/x\"}}");
+    t.check(sure(&folder, reads("Open", "{\"uri\":\"x\"}").as_str()) && hits(&guard("Open", "", "infra/prod"), reads("Open", "{\"uri\":\"x\"}").as_str()) && !hits(&guard("Open", "", "web"), reads("Open", "{\"uri\":\"x\"}").as_str()), "a read is let by the profile `file.read` too, unless the guard names that tool");
+    t.check(hits(&flash, reads("Open", "{\"command\":\"sluice flash\"}").as_str()) && hits(&folder, reads("Open", "{\"command\":\"rm infra/prod/x\"}").as_str()) && hits(&folder, reads("Open", "{\"path\":\"infra/prod/x\"}").as_str()), "but it takes back nothing that is caught by the program's own fields");
+
+    let asks = |own: &str, arguments: &str| profiled("mail-send", own, format!("{{\"name\":\"mcp\",\"input\":{{\"name\":\"send\",\"arguments\":{}}}}}", arguments).as_str());
+    t.check(hits(&folder, asks("{\"with\":{}}", "{\"path\":\"infra/prod/x\"}").as_str()) && hits(&flash, asks("{}", "{\"command\":\"sluice flash\"}").as_str()) && hits(&folder, asks("{\"path\":\"infra/prod/x\"}", "{}").as_str()) && sure(&folder, asks("{}", "{}").as_str()), "the arguments in the profile `mcp` are read as a tool's own input is");
+    t.check(hits(&guard("mail-send", "", ""), asks("{}", "{}").as_str()) && !hits(&guard("send", "", ""), asks("{}", "{}").as_str()) && !hits(&guard("mcp__mail__*", "", ""), asks("{}", "{}").as_str()), "a tool goes by the name that the program gives it, as the profile doesn't say which server it is of");
+
+    for other in ["{\"name\":\"code.run\",\"input\":{\"command\":\"sluice flash\",\"path\":\"infra/prod/x\"}}", "{\"name\":\"web.fetch\",\"input\":{\"url\":\"https://mill.example/infra/prod/\"}}", "{\"name\":\"web.search\",\"input\":7}", "{\"name\":7,\"input\":{\"command\":\"sluice flash\"}}", "{\"input\":{\"command\":\"sluice flash\"}}", "null", "\"shell\"", "[]", "{}"] {
+        let input = profiled("Change", "{\"script\":\"x\"}", other);
+        t.check(sure(&flash, input.as_str()) && sure(&folder, input.as_str()), format!("a profile that isn't known is passed over: {}", other).as_str());
+        t.check(hits(&flash, profiled("Bash", "{\"command\":\"sluice flash\"}", other).as_str()), "and what the program's own fields say still counts");
+    }
+    for broken in [
+        "{\"name\":\"shell\"}", "{\"name\":\"shell\",\"input\":\"sluice\"}", "{\"name\":\"shell\",\"input\":{}}", "{\"name\":\"shell\",\"input\":{\"command\":[\"x\"]}}",
+        "{\"name\":\"file.read\",\"input\":{}}", "{\"name\":\"file.read\",\"input\":{\"path\":\"\"}}", "{\"name\":\"file.modify\",\"input\":{\"operations\":[]}}", "{\"name\":\"file.modify\",\"input\":{\"operations\":{}}}",
+        "{\"name\":\"file.modify\",\"input\":{\"operations\":[7]}}", "{\"name\":\"file.modify\",\"input\":{\"operations\":[{\"kind\":\"link\",\"path\":\"/a\"}]}}", "{\"name\":\"file.modify\",\"input\":{\"operations\":[{\"path\":\"/a\"}]}}",
+        "{\"name\":\"file.modify\",\"input\":{\"operations\":[{\"kind\":\"move\",\"from\":\"/a\"}]}}", "{\"name\":\"mcp\",\"input\":{\"name\":\"send\"}}", "{\"name\":\"mcp\",\"input\":{\"arguments\":{}}}", "{\"name\":\"mcp\",\"input\":{\"name\":\"send\",\"arguments\":[]}}",
+    ] {
+        let input = profiled("Change", "{\"script\":\"x\"}", broken);
+        t.check(unsure(&flash, input.as_str()) && unsure(&folder, input.as_str()) && !hits(&guard("Edit", "", ""), input.as_str()), format!("a known profile that can't be read leaves the step unchecked: {}", broken).as_str());
+        t.check(hits(&flash, profiled("Bash", "{\"command\":\"sluice flash\"}", broken).as_str()), "and takes back nothing that is caught");
+    }
+    t.check(hits(&folder, modifies("Change", "[7,{\"kind\":\"write\",\"path\":\"/m/infra/prod/x\"}]").as_str()), "of a list that can be read in part, that part counts");
+
+    let mut deep = String::from("sluice flash");
+    for _ in 0..7 {
+        deep = format!("bash -c \"{}\"", deep.replace("\\", "\\\\").replace("\"", "\\\""));
+    }
+    t.check(unsure(&flash, shells(deep.as_str()).as_str()), "a command nested too deep in a profile isn't taken for one that was checked");
+    t.check(!hits(&flash, shells("'\"\\`$(".repeat(60000).as_str()).as_str()), "a long and broken one is read to its end");
+    let mut many = String::from("[");
+    for n in 0..20000 {
+        many.push_str(format!("{{\"kind\":\"edit\",\"path\":\"/m/web/{}\"}},", n).as_str());
+    }
+    many.push_str("{\"kind\":\"edit\",\"path\":\"/m/infra/prod/x\"}]");
+    t.check(hits(&folder, modifies("Change", many.as_str()).as_str()), "the last of very many files is caught");
+    let nested = format!("{}{}", "[".repeat(100000), "]".repeat(100000));
+    t.check(call_of(modifies("Change", nested.as_str()).as_str(), "").is_none_or(|call| call.partly), "a list nested without end isn't taken for a step that was checked");
+
+    let words = |input: &str| call_text(input).unwrap_or(String::new());
+    t.check(has(words(shells("sluice \"flash\"").as_str()).as_str(), "sluice \"flash\"") && !has(words(profiled("Run", "{}", "{\"name\":\"code.run\",\"input\":{\"command\":\"sluice\"}}").as_str()).as_str(), "sluice"), "a trigger sees the command of the profile `shell`, and of no other");
+}
+
+/// The same through a store, up to the answer.
+#[unconfined]
+fn profiles_in_a_store(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let top = fresh(base, "guard-profiles");
+    let dir = format!("{}/store", top);
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let said = |input: &str| {
+        let looked = look(dir, "amber-otter", "", input, "/home/ann", Form::Stops, TIME + 5);
+        let out = looked.text.clone();
+        looked.is_given();
+        out
+    };
+    let run = |input: &str| profiled("RunCommand", "{\"script\":\"x\"}", format!("{{\"name\":\"shell\",\"input\":{}}}", input).as_str());
+    notes.remember(guarded("Ask me before you flash the sluice.", guard("", "sluice flash", "")), TIME)?;
+    t.check(has(said(run("{\"command\":\"sluice flash\"}").as_str()).as_str(), "\"permissionDecision\":\"deny\"") && said(run("{\"command\":\"sluice open\"}").as_str()).is_empty(), "a program with fields of its own is stopped by its profile, and only for the guarded command");
+    let broken = said(run("{\"command\":7}").as_str());
+    t.check(has(broken.as_str(), "couldn't be checked whole") && !has(broken.as_str(), "permissionDecision"), "with a broken profile the session is told that the step wasn't checked");
+    let mut strict = guard("", "sluice drain", "");
+    strict.strict = true;
+    notes.remember(guarded("Never drain it unasked.", strict), TIME + 1)?;
+    t.check(has(said(run("{\"command\":7}").as_str()).as_str(), "\"permissionDecision\":\"deny\""), "and a strict guard stops it");
+    Ok(())
 }
 
 /// What a guard could catch if more of the call were known.
@@ -379,6 +483,10 @@ pub fn all(t: &mut Tally, base: &str) {
     matching(t);
     who_may(t);
     answers(t);
+    match profiles_in_a_store(t, base) {
+        Ok(()) => {}
+        Err(why) => t.check(false, format!("the cases of profiles in a store: {}", why.message()).as_str()),
+    }
     match in_a_store(t, base) {
         Ok(()) => {}
         Err(why) => t.check(false, format!("the cases of guards in a store: {}", why.message()).as_str()),

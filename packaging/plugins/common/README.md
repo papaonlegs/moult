@@ -39,8 +39,13 @@ The format knows less than our own plugins use:
   given again after one, unless the program starts a new session then.
 - **Nothing if Moult isn't installed.** The hooks fail then, and whether you hear of
   it is up to the program.
-- **A guard reads the program's own names** for a tool and its input. Where a
-  program names a command or a path in a way that Moult doesn't know, the guard
-  doesn't see it.
+- **A guard sees what the program tells.** It reads the format's `tool_profile`
+  (`shell`, `file.read`, `file.modify` and `mcp`) and the fields that Moult knows
+  of the program's own input. Where a program sends no profile and names a
+  command or a path in another way, the guard doesn't see it.
+- **A guard on a server's tools may not fit.** The format gives the name of an MCP
+  tool but not its server, and a program calls the tool what it likes. A guard with
+  `--tool "mcp__mail__*"` acts only if your program names its tools so. To guard
+  one, use the name that your program shows for it.
 
 A guard helps against mistakes and is no lock: [guards](../../../docs/guards.md).
