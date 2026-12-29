@@ -56,8 +56,8 @@ leaves your notes. What each program can do, and which of them we tried:
 - **Models:** Claude Sonnet 5.6, GPT-6.2 Sol, DeepSeek V4.1 Flash, Hy4.1 Flash,
   MiMo V2.6 Flash, MAI-Code-2-Flash
 
-Tested by us in a short session each. The names and the badge belong to their owners,
-who haven't endorsed Moult.
+Tested by us in a short session each, every model in one program only. The names and
+the badge belong to their owners, who haven't endorsed Moult.
 
 <a href="https://opencode.ai">
   <picture>
