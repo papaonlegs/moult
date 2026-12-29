@@ -996,7 +996,7 @@ fn add(server: &mut Server, made: Result<Tool, RegisterError>, reads: bool, dest
 
 /// How many bytes the descriptions of the tools and the word about the server
 /// add to a session. A test holds it against what the server sends.
-pub const TOOLS_SIZE: usize = 3998;
+pub const TOOLS_SIZE: usize = 3999;
 
 /// The server and its six tools. `None` only if a schema above is wrong, which
 /// the tests would show.
