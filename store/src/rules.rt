@@ -331,6 +331,19 @@ fn rules_in(records: &Vec<Vec<u8>>, damaged: bool) -> Result<Rules, Error> {
 /// either, the file is all there is, and `behind` says so.
 #[unconfined]
 pub fn rules_now(dir: &str) -> Result<Rules, Error> {
+    match rules_at_once(dir) {
+        // A restore moves the file out before it moves the new one in, and holds
+        // the lock until that is done.
+        Err(Error::NoStore) if fs::metadata(joined(dir, "store.lock").as_str()).is_ok() => {
+            drop(carry::hold(dir, hook_waits()));
+            rules_at_once(dir)
+        }
+        other => other,
+    }
+}
+
+#[unconfined]
+fn rules_at_once(dir: &str) -> Result<Rules, Error> {
     // Looked at before the file is read, so that a file that is changed in
     // between is a newer one.
     if fs::metadata(joined(dir, DAMAGED).as_str()).is_ok() || is_of_now(dir) {
