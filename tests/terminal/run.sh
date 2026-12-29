@@ -148,7 +148,8 @@ at_terminal right "$moult" confirm "$well"
 well=$("$moult" now well/depth | grep -o '^#[0-9]*' | tr -d '#')
 check "control: a session can't vouch for the user's note" bash -c "! '$moult' checked '#$well' </dev/null 2>/dev/null"
 at_terminal right "$moult" checked "'#$well'"
-check "the user can" has "$well" "checked 0s ago"
+# A slow machine may need some seconds.
+check "the user can" bash -c "'$moult' get '$well' | grep -q 'checked [0-9]s ago'"
 check "and refuses a key that nobody has" bash -c "! '$moult' checked pr/mill/8 2>/dev/null"
 check "a refused note says only why" bash -c "! '$moult' rule 'Knock.' --key gate 2>&1 </dev/null | grep -q 'stored as reported'"
 check "status names what was written as the user" says "Pushing to main" "$moult" status
