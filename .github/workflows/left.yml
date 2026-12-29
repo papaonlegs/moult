@@ -1,0 +1,28 @@
+# Only on this branch: how often a purged text stays in the memory of `moult serve`, and where.
+name: What a purge leaves
+on:
+  push:
+    branches: [purge-measure]
+permissions:
+  contents: read
+jobs:
+  left:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: The public program of 0.4.4
+        run: |
+          curl -fsSL -o m.tar.gz https://github.com/papaonlegs/moult/releases/download/v0.4.4/moult-0.4.4-linux-x86_64.tar.gz
+          echo "f78451df08454f4c46ad78f52d527934345224b02434559b99db595d45809de3  m.tar.gz" | sha256sum -c
+          mkdir bin && tar -xzf m.tar.gz -C bin
+      - name: Again and again
+        run: |
+          nproc; grep -m1 'model name' /proc/cpuinfo; uname -r
+          tools/ci/left.sh "$(find "$PWD/bin" -name moult -type f)" 2 600
