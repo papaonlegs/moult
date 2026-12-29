@@ -8,13 +8,14 @@
 //! mark for each look that is under way. A mark that stays is of a look that
 //! didn't come to its end, and the next one says so.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use coilson::{Json, read, write};
 use moult_core::show::decimal;
-use moult_core::{Call, Form, Guard, Kind, Named, Standing, answer, call_of, catches, is_current, is_past, is_stop, reason, standing};
+use moult_core::{Call, Form, Guard, Kind, Named, Note, Standing, answer, call_of, catches, is_current, is_past, is_stop, reason, standing};
 use rattle_journal::{scratch_name, write_atomically};
 use rattle_store::State;
 
@@ -22,6 +23,8 @@ use crate::hooks::{apply_history, history_of, scopes_of, words_for};
 use crate::{Error, View, body_of, rules_now};
 
 const LIST: &str = "list";
+/// The last line of the list. Without it the list isn't whole.
+const END: &str = "end";
 const LOG: &str = "log";
 const MARK: &str = "look-";
 /// A look takes at most a few seconds, so an older mark is of one that ended early.
@@ -29,9 +32,13 @@ const LOOK_SECONDS: u64 = 10;
 /// So many lines the log keeps.
 const LOGGED: usize = 1000;
 /// Of so many paths in a call it is looked up which file they lead to.
-const LOOKED_UP: usize = 200;
+const FOLLOWED: usize = 200;
+/// So many bare words of a command are tried as names of files.
+const WORDS: usize = 5_000;
 
 const NOT_READ: &str = "MOULT: the user has guards on some steps, and what this step does couldn't be read, so it wasn't checked against them.\n";
+const NOT_WHOLE: &str = "MOULT: the user has guards on some steps, and this one was too long or too deeply nested to be checked whole against them. Tell the user, and take smaller steps.\n";
+const UNSURE: &str = "MOULT: the user has or had guards on some steps, and the list of them can't be read, so this step may be guarded without anybody being asked. Tell the user. The next note that Moult stores writes the list anew.\n";
 const NO_LIST: &str = "MOULT: the user has guards on some steps, but neither the store nor the list beside it can be read, so this step wasn't checked against them. Tell the user.\n";
 
 /// The folder beside the store.
@@ -48,10 +55,14 @@ fn inside(dir: &str, name: &str) -> String {
     out
 }
 
-/// Whether the store had a guard when it was last written to.
+/// Whether the store may have a guard: the list has one, or can't be read.
 #[unconfined]
 pub fn has_guards(dir: &str) -> bool {
-    fs::metadata(inside(dir, LIST).as_str()).is_ok()
+    match list(dir) {
+        List::Never => false,
+        List::Broken => true,
+        List::Whole(all) => !all.is_empty(),
+    }
 }
 
 /// A guard as the list has it.
@@ -95,24 +106,94 @@ fn listed(line: &str) -> Option<Listed> {
     })
 }
 
-/// Writes the list anew, or takes it away if there is no guard. Whoever calls
-/// this holds the store's lock. The caller's note is stored already: if the list
-/// can't be written, an old one would be worse than none.
+/// What stands beside the store.
+#[derive(Drop)]
+enum List {
+    /// There never was a guard.
+    Never,
+    /// There was one, and it can't be told what holds.
+    Broken,
+    Whole(Vec<Listed>),
+}
+
+#[unconfined]
+fn list(dir: &str) -> List {
+    let text = match fs::read_to_string(inside(dir, LIST).as_str()) {
+        Ok(text) => text,
+        Err(why) => {
+            let never = why.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(folder(dir).as_str()).is_err();
+            return if never { List::Never } else { List::Broken };
+        }
+    };
+    let mut all: Vec<Listed> = Vec::new();
+    let mut ended = false;
+    for line in text.lines() {
+        if ended {
+            return List::Broken;
+        }
+        if line == END {
+            ended = true;
+        } else {
+            match listed(line) {
+                Some(one) => all.push(one),
+                None => return List::Broken,
+            }
+        }
+    }
+    if ended { List::Whole(all) } else { List::Broken }
+}
+
+/// Gives the rules their guards back. An older Moult that writes to the store, such as
+/// one that a session started before an upgrade, writes the file of the rules without
+/// them. A guard that is changed or ended gives its rule a new number, so what the list
+/// says of a number holds as long as that rule does.
+#[unconfined]
+pub(crate) fn add_listed(dir: &str, notes: &mut Vec<Note>) {
+    if let List::Whole(all) = list(dir) {
+        for note in notes.iter_mut() {
+            let id = note.head.id;
+            if let Some(body) = note.body.as_mut() {
+                if body.guard.is_none() {
+                    if let Some(one) = all.iter().find(|one| one.id == id) {
+                        body.guard = Some(one.guard.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Writes the list anew; without a guard, and if there never was one, nothing. Whoever
+/// calls this holds the store's lock. The caller's note is stored already: if the list
+/// can't be written, an old one would be worse than none, and its absence is told.
 #[unconfined]
 pub(crate) fn publish(dir: &str, state: &State, view: &View) {
     let path = inside(dir, LIST);
-    let Ok(text) = list_of(state, view) else {
+    let folder = folder(dir);
+    let Ok(mut text) = list_of(state, view) else {
         let _ = fs::remove_file(path.as_str());
         return;
     };
-    if text.is_empty() {
-        let _ = fs::remove_file(path.as_str());
+    // A guard with a number that this store hasn't given yet: its log was cut short, or
+    // an older copy was put back. It stays in the list, so that a step it was for isn't
+    // taken without a word.
+    let last = view.heads.last().map(|head| head.id).unwrap_or(0);
+    if let List::Whole(all) = list(dir) {
+        for one in all.iter().filter(|one| one.id > last) {
+            if let Some(line) = listed_line(one) {
+                text.push_str(line.as_str());
+                text.push_str("\n");
+            }
+        }
+    }
+    if text.is_empty() && fs::symlink_metadata(folder.as_str()).is_err() {
         return;
     }
+    text.push_str(END);
+    text.push_str("\n");
     if fs::read_to_string(path.as_str()).is_ok_and(|there| there == text) {
         return;
     }
-    let folder = folder(dir);
     let _ = fs::create_dir(folder.as_str());
     if write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), folder.as_str(), text.as_bytes()).is_err() {
         let _ = fs::remove_file(path.as_str());
@@ -163,34 +244,54 @@ fn real(path: &str) -> Option<String> {
     None
 }
 
+/// A call as it was looked at.
+#[derive(Drop)]
+struct Seen {
+    call: Call,
+    /// All its paths were looked up.
+    paths: bool,
+}
+
 /// The call with the files that its paths lead to beside them, and of the bare
 /// words of its commands those that are files.
 #[unconfined]
-fn looked_up(mut call: Call) -> Call {
+fn looked_up(mut call: Call) -> Seen {
     let mut paths: Vec<Named> = Vec::new();
-    let mut count: usize = 0;
+    let mut known: BTreeSet<String> = BTreeSet::new();
+    let mut missing: BTreeSet<String> = BTreeSet::new();
+    let mut words: usize = 0;
+    let mut followed: usize = 0;
+    let mut whole = true;
     for named in call.paths.iter() {
-        if named.sure {
-            paths.push(named.clone());
-        }
-        count = count.saturating_add(1);
-        if count > LOOKED_UP {
+        if known.contains(&named.path) || !named.sure && missing.contains(&named.path) {
             continue;
         }
         if !named.sure {
-            if fs::symlink_metadata(named.path.as_str()).is_err() {
+            if words >= WORDS {
+                whole = false;
                 continue;
             }
-            paths.push(Named { path: named.path.clone(), sure: true });
+            words = words.saturating_add(1);
+            if fs::symlink_metadata(named.path.as_str()).is_err() {
+                let _ = missing.insert(named.path.clone());
+                continue;
+            }
         }
+        let _ = known.insert(named.path.clone());
+        paths.push(Named::new(named.path.clone(), true));
+        if followed >= FOLLOWED {
+            whole = false;
+            continue;
+        }
+        followed = followed.saturating_add(1);
         if let Some(path) = real(named.path.as_str()) {
             if path != named.path {
-                paths.push(Named { path, sure: true });
+                paths.push(Named::new(path, true));
             }
         }
     }
     call.paths = paths;
-    call
+    Seen { call, paths: whole }
 }
 
 /// Whether a guard catches the call, by its path as it was given or by the file
@@ -216,14 +317,24 @@ fn is_caught(guard: &Guard, call: &Call) -> bool {
 /// Which of these guards catch what a program tells its hook.
 #[unconfined]
 pub fn caught(guards: &[Standing], input: &str) -> Option<Vec<Standing>> {
-    let call = looked_up(call_of(input)?);
+    Some(caught_in(guards, &looked_up(call_of(input)?).call))
+}
+
+#[unconfined]
+fn caught_in(guards: &[Standing], call: &Call) -> Vec<Standing> {
     let mut out: Vec<Standing> = Vec::new();
     for one in guards {
-        if is_caught(one.guard(), &call) {
+        if is_caught(one.guard(), call) {
             out.push(one.clone());
         }
     }
-    Some(out)
+    out
+}
+
+/// Whether this guard may have missed the call, because not all of it was looked
+/// at. One of a tool alone never does.
+fn may_miss(guard: &Guard, seen: &Seen) -> bool {
+    seen.call.partly && !(guard.command.is_empty() && guard.path.is_empty()) || !seen.paths && !guard.path.is_empty()
 }
 
 /// The answer to a program, and the mark that is taken away once it is given.
@@ -315,25 +426,22 @@ pub fn acted(dir: &str) -> Vec<Acted> {
 /// was asked.
 #[unconfined]
 fn without_store(dir: &str, session: &str, project: &str, input: &str, now: u64) -> (Option<(bool, String)>, String) {
-    let text = match fs::read_to_string(inside(dir, LIST).as_str()) {
-        Ok(text) => text,
-        Err(why) => return (None, String::from(if why.kind() == io::ErrorKind::NotFound { "" } else { NO_LIST })),
+    let all = match list(dir) {
+        List::Never => return (None, String::new()),
+        List::Broken => return (None, String::from(NO_LIST)),
+        List::Whole(all) => all,
     };
     let scopes = scopes_of(session, project);
     let call = call_of(input).map(looked_up);
     let mut strict: Vec<u64> = Vec::new();
     let mut others: Vec<u64> = Vec::new();
     let mut beside = String::new();
-    for line in text.lines() {
-        let Some(one) = listed(line) else {
-            beside = String::from(NO_LIST);
-            continue;
-        };
+    for one in all.iter() {
         if !scopes.contains(&one.scope) || is_past(one.until, now) {
             continue;
         }
         let fits = match &call {
-            Some(call) => is_caught(&one.guard, call),
+            Some(seen) => is_caught(&one.guard, &seen.call) || may_miss(&one.guard, seen),
             // It isn't known what the step does.
             None => true,
         };
@@ -355,6 +463,28 @@ fn without_store(dir: &str, session: &str, project: &str, input: &str, now: u64)
         beside.push_str(". Tell the user before you go on.\n");
     }
     (None, beside)
+}
+
+/// What is said of guards whose rule isn't there, if this step would be caught. Moult
+/// writes the list when it ends a rule, so an older one did it, or the store lost it.
+#[unconfined]
+fn gone(all: &[Listed], rules: &crate::Rules, session: &str, project: &str, input: &str, now: u64) -> String {
+    let mut out = String::new();
+    let scopes = scopes_of(session, project);
+    let lost: Vec<&Listed> = all.iter().filter(|one| scopes.contains(&one.scope) && !is_past(one.until, now) && !rules.notes.iter().any(|note| note.head.id == one.id)).collect();
+    if lost.is_empty() {
+        return out;
+    }
+    let Some(seen) = call_of(input).map(looked_up) else {
+        return out;
+    };
+    let ids: Vec<u64> = lost.iter().filter(|one| is_caught(&one.guard, &seen.call)).map(|one| one.id).collect();
+    if !ids.is_empty() {
+        out.push_str("MOULT: THE USER HAD A GUARD ON THIS STEP, and its rule isn't there any more, so nobody was asked. An older Moult ended the rule, the store lost it, or an older copy of the store was put back. The rule was ");
+        push_numbers(&mut out, ids.as_slice());
+        out.push_str(". Tell the user before you go on.\n");
+    }
+    out
 }
 
 fn push_numbers(out: &mut String, ids: &[u64]) {
@@ -383,23 +513,55 @@ pub fn look(dir: &str, session: &str, project: &str, input: &str, form: Form, no
     match rules_now(dir) {
         Ok(rules) => {
             let guards = guards_in(dir, &rules, session, project, now);
+            // With a guard in the file of the rules, a Moult wrote it that knows them all.
+            match list(dir) {
+                List::Never => {}
+                List::Broken => {
+                    if !rules.notes.iter().any(|note| note.body.as_ref().is_some_and(|body| body.guard.is_some())) {
+                        beside.push_str(UNSURE);
+                    }
+                }
+                List::Whole(all) => beside.push_str(gone(all.as_slice(), &rules, session, project, input, now).as_str()),
+            }
             if !guards.is_empty() {
-                match caught(guards.as_slice(), input) {
-                    Some(caught) if !caught.is_empty() => {
-                        let stops = is_stop(caught.as_slice(), form);
-                        let ids: Vec<u64> = caught.iter().map(|one| one.id()).collect();
-                        log(dir, ids.as_slice(), if stops { "stopped" } else { "asked" }, now);
-                        decision = Some((stops, reason(caught.as_slice(), form)));
+                let call = call_of(input).map(looked_up);
+                let found = match &call {
+                    Some(seen) => caught_in(guards.as_slice(), &seen.call),
+                    None => Vec::new(),
+                };
+                let mut strict: Vec<u64> = Vec::new();
+                let mut unsure: Vec<u64> = Vec::new();
+                for one in guards.iter() {
+                    let missed = match &call {
+                        Some(seen) => may_miss(one.guard(), seen),
+                        None => true,
+                    };
+                    if missed && !found.iter().any(|other| other.id() == one.id()) {
+                        if one.guard().strict { strict.push(one.id()) } else { unsure.push(one.id()) }
                     }
-                    Some(_) => {}
-                    None => {
-                        let strict: Vec<Standing> = guards.iter().filter(|one| one.guard().strict).map(|one| one.clone()).collect();
-                        if strict.is_empty() {
-                            beside.push_str(NOT_READ);
-                        } else {
-                            decision = Some((true, reason(strict.as_slice(), Form::Stops)));
+                }
+                if !unsure.is_empty() {
+                    beside.push_str(if call.is_some() { NOT_WHOLE } else { NOT_READ });
+                }
+                if !found.is_empty() {
+                    let stops = is_stop(found.as_slice(), form);
+                    let ids: Vec<u64> = found.iter().map(|one| one.id()).collect();
+                    log(dir, ids.as_slice(), if stops || !strict.is_empty() { "stopped" } else { "asked" }, now);
+                    decision = Some((stops, reason(found.as_slice(), form)));
+                }
+                if !strict.is_empty() {
+                    log(dir, strict.as_slice(), "stopped", now);
+                    let mut why = match decision {
+                        Some((_, mut why)) => {
+                            why.push_str("\n");
+                            why
                         }
-                    }
+                        None => String::new(),
+                    };
+                    why.push_str("Moult: this step hasn't run. Moult can't read all of what it does, and for this case the user chose that it is stopped. The rule is ");
+                    push_numbers(&mut why, strict.as_slice());
+                    why.push_str(". Tell the user. A step in smaller parts can be checked.");
+                    decision = Some((true, why));
                 }
             }
             beside.push_str(words_for(dir, rules, session, project, input, false, now).as_str());

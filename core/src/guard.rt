@@ -6,6 +6,8 @@
 //! have to change that rule. What it catches is plain matching: a tool's name,
 //! the words of a command in their order, a file or folder.
 
+use std::collections::BTreeSet;
+
 use coilson::{Json, read, write};
 
 use crate::brief::in_reach;
@@ -147,6 +149,16 @@ pub struct Named {
     /// It is a path for certain. A bare word of a command may be anything, so
     /// it counts only if there is such a file.
     pub sure: bool,
+    /// The path as it is compared: in small letters, with a stroke at its end.
+    low: String,
+}
+
+impl Named {
+    /// A path that is whole already.
+    pub fn new(path: String, sure: bool) -> Named {
+        let low = compared(path.as_str());
+        Named { path, sure, low }
+    }
 }
 
 /// What a program is about to do, as far as a guard looks at it.
@@ -156,6 +168,8 @@ pub struct Call {
     /// The plain commands in it, each as its words.
     pub commands: Vec<Vec<String>>,
     pub paths: Vec<Named>,
+    /// Some of it was nested too deep, or named too much, to be looked at whole.
+    pub partly: bool,
 }
 
 /// A command's text taken apart: its plain commands, and what stood in quotes and
@@ -273,6 +287,8 @@ fn whole(folder: &str, path: &str) -> String {
 /// they may name. `cd` is followed.
 fn add_commands(call: &mut Call, text: &str, folder: &str) {
     let mut here = String::from(folder);
+    // A long text names the same word again and again.
+    let mut known: BTreeSet<String> = BTreeSet::new();
     let mut left: Vec<String> = vec![String::from(text)];
     for _ in 0..DEEP {
         let mut inside: Vec<String> = Vec::new();
@@ -285,14 +301,18 @@ fn add_commands(call: &mut Call, text: &str, folder: &str) {
                         Some((_, path)) => path,
                         None => word.as_str(),
                     };
-                    if !first && !word.is_empty() && !word.starts_with("-") {
-                        call.paths.push(Named { path: whole(here.as_str(), word), sure: word.contains('/') });
+                    if !first && !word.is_empty() && !word.starts_with("-") && !known.contains(word) {
+                        let _ = known.insert(String::from(word));
+                        call.paths.push(Named::new(whole(here.as_str(), word), word.contains('/')));
                     }
                     first = false;
                 }
                 if words.len() == 2 && words.first().is_some_and(|word| word.as_str() == "cd") {
                     match words.get(1) {
-                        Some(to) => here = whole(here.as_str(), to.as_str()),
+                        Some(to) => {
+                            here = whole(here.as_str(), to.as_str());
+                            known = BTreeSet::new();
+                        }
                         None => {}
                     }
                 }
@@ -304,6 +324,9 @@ fn add_commands(call: &mut Call, text: &str, folder: &str) {
         }
         left = inside;
     }
+    if !left.is_empty() {
+        call.partly = true;
+    }
 }
 
 /// The files that a patch of Codex names.
@@ -311,7 +334,7 @@ fn add_patch(call: &mut Call, patch: &str, folder: &str) {
     for line in patch.split('\n') {
         for front in ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: "] {
             match line.strip_prefix(front) {
-                Some(path) => call.paths.push(Named { path: whole(folder, path.trim()), sure: true }),
+                Some(path) => call.paths.push(Named::new(whole(folder, path.trim()), true)),
                 None => {}
             }
         }
@@ -345,7 +368,7 @@ pub fn call_of(input: &str) -> Option<Call> {
         _ => String::new(),
     };
     let folder = folder.as_str();
-    let mut call = Call { tool, commands: Vec::new(), paths: Vec::new() };
+    let mut call = Call { tool, commands: Vec::new(), paths: Vec::new(), partly: false };
     let Some(given) = json.get("tool_input") else {
         return Some(call);
     };
@@ -377,7 +400,7 @@ pub fn call_of(input: &str) -> Option<Call> {
         add_texts(&mut files, given.get(name));
     }
     for file in files.iter() {
-        call.paths.push(Named { path: whole(folder, file.as_str()), sure: true });
+        call.paths.push(Named::new(whole(folder, file.as_str()), true));
     }
     Some(call)
 }
@@ -397,19 +420,25 @@ fn word_fits(wanted: &str, word: &str, first: bool) -> bool {
     if word == wanted {
         return true;
     }
-    if first && !wanted.contains('/') {
-        return word.rsplit('/').next() == Some(wanted);
+    if first {
+        if !word.ends_with(wanted) {
+            return false;
+        }
+        return !wanted.contains('/') && word.rsplit('/').next() == Some(wanted);
+    }
+    if !wanted.starts_with("-") {
+        return false;
     }
     match word.strip_prefix(wanted) {
-        Some(rest) => wanted.starts_with("-") && rest.starts_with("="),
+        Some(rest) => rest.starts_with("="),
         None => false,
     }
 }
 
 /// Whether the wanted words stand in one plain command, in their order. Others
 /// may stand between them.
-fn command_fits(wanted: &str, words: &Vec<String>) -> bool {
-    let mut left = wanted.split_whitespace();
+fn command_fits(wanted: &[&str], words: &Vec<String>) -> bool {
+    let mut left = wanted.iter();
     let mut next = left.next();
     let mut first = true;
     for word in words.iter() {
@@ -426,46 +455,22 @@ fn command_fits(wanted: &str, words: &Vec<String>) -> bool {
     next.is_none()
 }
 
-/// Whether these parts begin with those, in capitals or not, because on many a
-/// disk both are the same file.
-fn begins(parts: &[String], wanted: &Vec<String>) -> bool {
-    let mut left = parts.iter();
-    for want in wanted.iter() {
-        match left.next() {
-            Some(part) => {
-                if part.to_lowercase() != want.to_lowercase() {
-                    return false;
-                }
-            }
-            None => return false,
-        }
+/// A path as it is compared: its parts in small letters, because on many a disk
+/// a name in capitals is the same file, with a stroke before each and at the end.
+fn compared(path: &str) -> String {
+    let mut out = String::new();
+    for part in parts(path).iter() {
+        out.push_str("/");
+        out.push_str(part.to_lowercase().as_str());
     }
-    true
+    out.push_str("/");
+    out
 }
 
 /// Whether a path is the wanted file or folder, or lies below it. One that
 /// begins with a stroke is meant from the root, any other wherever it stands.
-fn path_fits(wanted: &str, path: &str) -> bool {
-    let wanted = wanted.trim();
-    let want = parts(wanted);
-    let have = parts(path);
-    if want.is_empty() {
-        return false;
-    }
-    if wanted.starts_with("/") {
-        return begins(have.as_slice(), &want);
-    }
-    for at in 0..have.len() {
-        match have.get(at..) {
-            Some(rest) => {
-                if begins(rest, &want) {
-                    return true;
-                }
-            }
-            None => {}
-        }
-    }
-    false
+fn path_fits(wanted: &str, from_root: bool, low: &str) -> bool {
+    if from_root { low.starts_with(wanted) } else { low.contains(wanted) }
 }
 
 /// The tools that only look. A guard of a path lets them, unless it names them.
@@ -481,14 +486,19 @@ pub fn catches(guard: &Guard, call: &Call) -> bool {
     if !guard.tool.is_empty() && !tool_fits(guard.tool.trim(), call.tool.as_str()) {
         return false;
     }
-    if !guard.command.is_empty() && !call.commands.iter().any(|words| command_fits(guard.command.as_str(), words)) {
-        return false;
+    if !guard.command.is_empty() {
+        let wanted: Vec<&str> = guard.command.split_whitespace().collect();
+        if !call.commands.iter().any(|words| command_fits(wanted.as_slice(), words)) {
+            return false;
+        }
     }
     if !guard.path.is_empty() {
         if guard.tool.is_empty() && only_looks(call.tool.as_str()) {
             return false;
         }
-        return call.paths.iter().any(|named| named.sure && path_fits(guard.path.as_str(), named.path.as_str()));
+        let wanted = compared(guard.path.trim());
+        let from_root = guard.path.trim().starts_with("/");
+        return wanted.as_str() != "/" && call.paths.iter().any(|named| named.sure && path_fits(wanted.as_str(), from_root, named.low.as_str()));
     }
     true
 }

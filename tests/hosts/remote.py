@@ -118,6 +118,28 @@ def rules_over_ssh(moult, ssh, credential):
     hook()
 
 
+def guards_over_ssh(moult, ssh, credential):
+    """A guard stops a step on another machine too, and a key can't end or make one."""
+    confirm(moult, "rule", "Ask me before you flash the sluice.")
+    number = re.search(r"#(\d+)", run(moult, "search", "sluice")).group(1)
+    confirm(moult, "guard", number, "--command", "sluice flash")
+
+    def step(program, command):
+        call = dict(tool_name="Bash", cwd="/home/ann/mill", tool_input=dict(command=command))
+        done = subprocess.run([moult, "remote-gate", str(ssh), credential], text=True, capture_output=True, timeout=15,
+                              input=json.dumps(call), env=dict(os.environ, SSH_ORIGINAL_COMMAND=f"hook {program} tool"))
+        assert done.returncode == 0, done
+        return json.loads(done.stdout)["hookSpecificOutput"].get("permissionDecision") if done.stdout.strip() else None
+    assert step("claude", "cd gate && sluice flash") == "ask"
+    assert step("codex", "sluice flash") == "deny"
+    assert step("claude", "ls") is None
+    for command in ("guard", "guard 1 --off", "hook claude tool --as claude"):
+        done = subprocess.run([moult, "remote-gate", str(ssh), credential], text=True, capture_output=True, timeout=15,
+                              stdin=subprocess.DEVNULL, env=dict(os.environ, SSH_ORIGINAL_COMMAND=command))
+        assert done.returncode, done
+    assert step("claude", "sluice flash") == "ask"
+
+
 def main(moult):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
@@ -174,6 +196,7 @@ def main(moult):
             session.tool("moult_remember", kind="log", text="The clock is right again.")
             assert "used" in run(moult, "remote", "list")
             rules_over_ssh(moult, ssh, credential)
+            guards_over_ssh(moult, ssh, credential)
             # Left by a program that was stopped while it wrote; one is the user's.
             (ssh / "moult-credentials.moult-new").write_bytes(b"moult cred")
             (ssh / "authorized_keys.moult-new").write_bytes(b"half")

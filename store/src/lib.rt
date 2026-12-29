@@ -65,7 +65,9 @@ pub fn read_rules(dir: &str) -> Result<Rules, Error> {
 
 #[unconfined]
 pub fn rules_now(dir: &str) -> Result<Rules, Error> {
-    Ok(without_settings(rules::rules_now(dir)?))
+    let mut rules = without_settings(rules::rules_now(dir)?);
+    guards::add_listed(dir, &mut rules.notes);
+    Ok(rules)
 }
 
 const ABOUT: usize = 0; // name INT key, value INT; at -id: when that record was last checked

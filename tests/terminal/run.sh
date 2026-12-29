@@ -364,7 +364,7 @@ check "the user can make it a stop" decides claude deny
 at_terminal right "$moult" guard 4 --off
 check "the user can end it, and the rule stays" bash -c "'$moult' list --kind rule | grep -q 'Ask me before a flash'"
 check "then the step goes on" unguarded
-check "and nothing about it lies beside the store" test ! -e "$dir/guarded.guards/list"
+check "and the list beside the store says that there is none" test "$(cat "$dir/guarded.guards/list")" = end
 at_terminal right "$moult" restore "$dir/guarded-export"
 check "an export that the user puts back has the guard" decides claude deny
 at_terminal right "$moult" guard 4 --off

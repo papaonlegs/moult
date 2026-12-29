@@ -350,6 +350,31 @@ class Cases(unittest.TestCase):
         self.assertIn("#1 replaced by #2", self.hook("b"))
         self.assertEqual(self.hook("b"), "")
 
+    def flashes(self, *more):
+        said = self.hook("b", "tool", *more, tool_name="Bash", cwd="/", tool_input={"command": "sluice flash"})
+        return json.loads(said)["hookSpecificOutput"].get("permissionDecision") if said else None
+
+    @unittest.skipUnless(os.environ.get("MOULT_OLD"), "no verified release binary")
+    def test_old_writer_leaves_guards(self):
+        """A session that began before an upgrade still writes with the older program."""
+        self.asked("a", "rule", "Ask me before you flash the sluice.")
+        self.asked("a", "guard", "1", "--command", "sluice flash")
+        self.assertEqual(self.flashes("claude"), "ask")
+        self.put("a", "The green balloon.", program=os.environ["MOULT_OLD"])
+        self.assertEqual(self.flashes("claude"), "ask")
+        self.assertEqual(self.flashes("codex"), "deny")
+        self.assertIn("sluice flash", self.run_moult("a", "guard"))
+        # A list that isn't whole is no proof that there is no guard.
+        listed = Path(str(self.store) + ".guards") / "list"
+        for text in ("", listed.read_text().split("\n")[0] + "\n"):
+            listed.write_text(text)
+            said = self.hook("b", "tool", "claude", tool_name="Bash", cwd="/", tool_input={"command": "sluice flash"})
+            self.assertIn("can't be read", said)
+        listed.unlink()
+        self.assertIn("can't be read", self.hook("b", "tool", "claude", tool_name="Bash", cwd="/", tool_input={"command": "ls"}))
+        self.put("a", "The grey balloon.")
+        self.assertEqual(self.flashes("claude"), "ask")
+
     def test_damage(self):
         self.put("a", "A toy trail.", "--key", "trail")
         self.run_moult("b", "get", "1")

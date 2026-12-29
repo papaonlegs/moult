@@ -59,4 +59,4 @@ CHECK
 
 # What the released program changes, a session of this one is told.
 chmod +x "$work/released"
-MOULT_OLD=$work/released python3 "$root/tests/given/run.py" "$candidate" Cases.test_old_writer
+MOULT_OLD=$work/released python3 "$root/tests/given/run.py" "$candidate" Cases.test_old_writer Cases.test_old_writer_leaves_guards

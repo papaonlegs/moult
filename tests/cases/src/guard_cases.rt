@@ -4,7 +4,7 @@
 use std::fs;
 
 use moult_core::{Body, Draft, Form, Guard, Kind, Note, Refusal, Standing, Trust, answer, call_of, catches, check, decode_body, encode_body, form_of, is_stop, reason, without};
-use moult_store::{Act, Error, Notes, acted, all_guards, guards_folder, hook_prompt, look, tool_words, try_all};
+use moult_store::{Act, Error, Notes, acted, all_guards, guards_folder, has_guards, hook_prompt, look, tool_words, try_all};
 
 use crate::hook_cases::{by, users};
 use crate::{TIME, Tally, fresh, has, note};
@@ -240,12 +240,32 @@ fn in_a_store(t: &mut Tally, base: &str) -> Result<(), Error> {
     let left = fs::read_dir(guards_folder(dir).as_str()).map(|all| all.filter(|entry| entry.as_ref().is_ok_and(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with("look-")))).count());
     t.check(left.is_ok_and(|count| count == 0), "a check that ended leaves no mark");
 
+    // More than a hook looks at in its time.
+    let folder = notes.remember(guarded("Ask before a change of the weir.", guard("", "", "weir")), TIME + 45)?.id;
+    let many: Vec<String> = (0..300).map(|n| format!("gate/{}", n)).collect();
+    let long = look(dir, "amber-otter", "", shell(format!("ls {}", many.join(" ")).as_str()).as_str(), Form::Asks, TIME + 46);
+    t.check(has(long.text.as_str(), "too long") && !has(long.text.as_str(), "permissionDecision"), "a step with more paths than are followed goes on, and the session is told");
+    long.is_given();
+    let long = look(dir, "amber-otter", "", shell(format!("ls {} weir/a", many.join(" ")).as_str()).as_str(), Form::Asks, TIME + 46);
+    t.check(has(long.text.as_str(), "\"ask\""), "a guarded path behind them is still caught");
+    long.is_given();
+    notes.change(Act::Withdraw, Trust::User, "user", folder, TIME + 47)?;
     // The store away.
     let mut strict = guard("", "sluice drain", "");
     strict.strict = true;
     let strict = notes.remember(guarded("Ask before the copper drain.", strict), TIME + 50)?.id;
     let list = fs::read_to_string(format!("{}/list", guards_folder(dir)).as_str()).unwrap_or(String::new());
     t.check(has(list.as_str(), "sluice drain") && !has(list.as_str(), "copper"), "the list beside the store has the patterns and not the rules' words");
+    let long = look(dir, "amber-otter", "", shell(format!("ls {}", many.join(" ")).as_str()).as_str(), Form::Asks, TIME + 51);
+    t.check(has(long.text.as_str(), "too long") && !has(long.text.as_str(), "permissionDecision"), "many paths don't make a strict guard of a command stop a step");
+    long.is_given();
+    let mut deep = String::from("sluice drain");
+    for _ in 0..7 {
+        deep = format!("bash -c \"{}\"", deep.replace("\\", "\\\\").replace("\"", "\\\""));
+    }
+    let hidden = look(dir, "amber-otter", "", shell(deep.as_str()).as_str(), Form::Asks, TIME + 51);
+    t.check(has(hidden.text.as_str(), "\"deny\"") && has(hidden.text.as_str(), format!("#{}", strict).as_str()) && has(hidden.text.as_str(), "too long"), "what is nested too deep is stopped by a strict guard, and the session is told of the others");
+    hidden.is_given();
     drop(notes);
     let away = format!("{}/away", top);
     fs::rename(dir, away.as_str()).map_err(|why| Error::Io(why.kind()))?;
@@ -263,6 +283,9 @@ fn in_a_store(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(has(blind.text.as_str(), "neither the store nor the list"), "with the list broken too, that is said");
     blind.is_given();
     fs::rename(away.as_str(), dir).map_err(|why| Error::Io(why.kind()))?;
+    let still = look(dir, "amber-otter", "", flash, Form::Asks, TIME + 62);
+    t.check(has(still.text.as_str(), "\"ask\"") && !has(still.text.as_str(), "MOULT:"), "with the store there, a broken list changes nothing");
+    still.is_given();
 
     // The end of the rule is the end of its guard.
     let mut notes = Notes::open(dir)?;
@@ -274,7 +297,11 @@ fn in_a_store(t: &mut Tally, base: &str) -> Result<(), Error> {
     for one in all_guards(dir, TIME + 72)?.iter() {
         notes.change(Act::Withdraw, Trust::User, "user", one.id(), TIME + 72)?;
     }
-    t.check(fs::metadata(format!("{}/list", guards_folder(dir)).as_str()).is_err(), "and with the last one the list goes");
+    t.check(!has_guards(dir), "and with the last one the list says that there is none");
+    let _ = fs::remove_file(format!("{}/list", guards_folder(dir)).as_str());
+    let lost = look(dir, "amber-otter", "", flash, Form::Asks, TIME + 73);
+    t.check(has(lost.text.as_str(), "the list of them can't be read") && !has(lost.text.as_str(), "permissionDecision"), "a list that is gone is told of, because an older Moult may have written the rules without their guards");
+    lost.is_given();
     let _ = note(Kind::Fact, "x");
     Ok(())
 }

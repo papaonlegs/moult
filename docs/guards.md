@@ -60,9 +60,10 @@ stopped. For that a folder lies beside the store, `store.guards`, from the first
 guard on. It has the patterns and numbers of the guards, not your rules' words, and
 the times at which they acted, not the commands.
 
-If a check was cut off half way, the next one tells the session. A hook that never
-started leaves no trace, so nobody can tell of that. `moult doctor` tries each guard
-with a made-up call.
+If a check was cut off half way, the next one tells the session. A step with more than 200
+different paths, or with quotes in quotes more than four deep, may not be checked
+whole; that is told too. A hook that never started leaves no trace, so nobody can tell
+of that. `moult doctor` tries each guard with a made-up call.
 
 ## Who can change one
 
@@ -71,5 +72,7 @@ make, widen, loosen or end one, an import can't bring one, and a session's doubt
 the rule changes nothing. If you end the rule, or its time is over, the guard ends.
 A purge of a word that stands in the guard ends the guard too, and the rule stays.
 
-Moult 0.4.6 and older read the same store and only remind of such a rule. If you replace
-the rule with one of them, the guard is gone.
+Moult 0.4.6 and older read the same store and only remind of such a rule. If one of them
+writes to it, such as one that a session started before you upgraded, the guards still
+hold for the hooks of the new one. If you replace the rule with an old one, the guard is
+gone. A purge by an old one doesn't look for the word in guards.
