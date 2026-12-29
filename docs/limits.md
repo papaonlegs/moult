@@ -45,8 +45,13 @@ What Moult doesn't do, and what is known to be wrong with it.
   call, and the first after every five minutes, reads all of it:
   about 0.1 seconds at 1,000 made-up notes and 0.4 at 5,000 (3.6 MB of text), on a
   small server with two processors. The others took 1 to 2 milliseconds for a
-  search and 10 to 16 for a new note. At 5,000 notes the server took 37 MB at most.
-  Tool calls take turns. The hooks read the store anew each time.
+  search and 10 to 16 for a new note. The server then took 37 MB at most at 5,000 notes.
+  A call that finds the store in use waits a quarter of a second at most, and then
+  reads it for itself. So calls that come at once while the store is still being
+  read, at the start, after five minutes or while another program holds it, each
+  read all of it: eight searches on a server just started took 2.4 seconds together
+  and 171 MB at 5,000 notes, 0.13 seconds and 16 MB at 1,000. The hooks read the
+  store anew each time.
 - Hermes doesn't say in which project a session works. Moult gives it your rules and
   refusals of every project, each with the project's name, and the agent has to tell which are
   meant. What you allow in one project only isn't shown there, and notes kept for one
@@ -80,8 +85,8 @@ What Moult doesn't do, and what is known to be wrong with it.
 - Each command and each session's server reads the whole store at its start;
   hooks don't, unless their file is behind it. A server makes an index at its first search and keeps it in
   memory. With 4 MB of text that is 47 MB and about a second on a small server;
-  after that a search takes a few milliseconds. `moult serve` makes one for each
-  request that searches: eight at once took 300 MB with 4 MB of text. `moult search` makes one for its
+  after that a search takes a few milliseconds. `moult serve` keeps it with the store; callers that
+  each read the store for themselves need the memory each time. `moult search` makes one for its
   one query.
 - An import is refused if the file has something new and its size and the stored
   texts of all notes outside the archive, replaced ones too, come to more than
