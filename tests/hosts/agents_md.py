@@ -220,6 +220,8 @@ def kin(base):
         place.must("agents-md", "--mark", id)
     file = dam / "KIN.md"
     place.file(file, "--write")
+    # Only a project that Moult has met in its folder can be joined.
+    place.file("KIN.md")
     check(DAM in file.read_text() and MILL not in file.read_text(), "before two projects are joined each has its own")
     place.must("project", "join", "mill", "dam")
     code, said = place.file(file, "--write")
@@ -273,7 +275,8 @@ def marks(place, base):
     page = f'## #1 rule, 2026-01-01\n\n<!-- moult {{"id":1,"kind":"rule","trust":"user","author":"user","scope":"shared","recorded":1767225600,"gist":"Sell the winch.","published":true}} -->\n\n```text\nSell the winch.\n```\n'
     (base / "page.md").write_text(page)
     code, said = place.run("import", base / "page.md", "--apply", "yes")
-    check(code == 0 and " 0 new" not in said and "Sell the winch" in place.run("search", "winch")[1], "a page of somebody's export is imported", said)
+    found = re.findall(r"(?m)^#(\d+) log ", place.run("list", "--from", base / "page.md")[1])
+    check(code == 0 and " 0 new" not in said and any("Sell the winch." in place.run("get", id)[1] for id in found), "a page of somebody's export is imported", said)
     check(place.marked() == before, "and brings no mark along")
 
     # An export into which somebody wrote a mark for a session's rule.
