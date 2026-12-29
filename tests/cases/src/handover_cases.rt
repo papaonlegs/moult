@@ -119,10 +119,29 @@ fn corrected_summary(t: &mut Tally, base: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// A doubt that was written anew again and again: only the last one still stands.
+#[unconfined]
+fn old_doubts(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "old-doubts");
+    let mut notes = Notes::create(dir.as_str())?;
+    let said = Draft { channel: Trust::User, ..Draft::new(Kind::Rule, "user", 1000, Body::new("Close the sluice at dusk.")) };
+    let said = notes.remember(said, 1000)?.id;
+    let mut last: u64 = 0;
+    for n in 0..70 {
+        let mut doubt = Draft::new(Kind::Fact, "brisk-otter", 1001, Body::new(format!("Doubt {} about the sluice.", n).as_str()));
+        doubt.key = String::from("mill/sluice");
+        doubt.body.disputes = vec![said];
+        last = notes.remember(doubt, 1001)?.id;
+    }
+    let shown = notes.get(said)?.map(|note| note.disputed_by).unwrap_or(Vec::new());
+    t.check(shown.as_slice() == [last].as_slice(), format!("the doubt that stands is shown after 69 that don't: {:?}", shown).as_str());
+    Ok(())
+}
+
 #[unconfined]
 pub fn all(t: &mut Tally, base: &str) {
     println!("\nfrom one agent to the next");
-    for case in [out_of_date, claims_too_much, corrected_summary].iter() {
+    for case in [out_of_date, claims_too_much, corrected_summary, old_doubts].iter() {
         match case(t, base) {
             Ok(()) => {}
             Err(why) => t.check(false, format!("no error: {:?}", why).as_str()),
