@@ -166,6 +166,9 @@ changed, or another process brought it meanwhile, the import is refused and can 
 run again. `moult export` writes everything as Markdown that `moult restore` reads
 back.
 
+**For agents without Moult** you can mark rules and decisions that `moult agents-md`
+writes into a project's [AGENTS.md](agents-md.md).
+
 **From and for another program.** `moult import FILE.json` also takes a file in the
 format `artificial-persona.memory.v1`, and first only shows what would come in and
 what wouldn't, how many are new, and how many from before are no longer in the file;

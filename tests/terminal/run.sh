@@ -467,6 +467,7 @@ check "with nothing marked nothing is written" says_in mill "no note is marked" 
 for id in 1 2 3; do at_terminal right "$moult" agents-md --mark $id; done
 check "it shows what would change" says_in mill "Never oil the winch" "$moult" agents-md
 check "and writes nothing by that" cmp -s "$file" "$dir/file-before"
+check "and which project the file is of" says_in mill "one of project:mill," "$moult" agents-md
 check "--check fails before it is written" bash -c "cd '$dir/work/mill' && ! '$moult' agents-md --check >/dev/null 2>&1"
 check "--write says what changed" says_in mill "written" "$moult" agents-md --write
 check "the file has this project's and everyone's" bash -c "grep -q 'Never oil' '$file' && grep -q 'Speak softly' '$file'"
