@@ -47,6 +47,7 @@ given python3 tests/given/run.py
 feedback bash tests/feedback/run.sh
 install bash tests/install/run.sh
 gate bash tools/gate.sh
+gate-itself bash tests/gate/run.sh
 SUITES
 for suite in "${suites[@]}"; do
     read -r name command <<< "$suite"
