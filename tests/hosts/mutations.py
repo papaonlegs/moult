@@ -24,6 +24,8 @@ REMOTE = ["python3", "tests/hosts/remote.py"]
 HTTP = ["python3", "tests/hosts/http.py"]
 GIVEN = ["python3", "tests/given/run.py"]
 SWAPPED = ["python3", "tests/hosts/swapped.py"]
+AGENTS_MD = ["python3", "tests/hosts/agents_md.py"]
+PLUGIN = ["python3", "tests/hosts/plugin.py"]
 SETUP = ["bash", "tests/setup/run.sh"]
 TERMINAL = ["bash", "tests/terminal/run.sh"]
 BINARY = "bazel-bin/cli/moult"
@@ -151,6 +153,29 @@ MUTATIONS = [
     ("setup takes another store's server for this one", "setup/src/programs.rt",
      "call_of(found).is_some_and(|there| Some(there) == call_of(own.server(\"claude\", \"\").as_str()))",
      "call_of(found).is_some()", SETUP),
+    ("an agent's note may have the mark", "core/src/published.rt",
+     "    if !draft.channel.is_user() {\n        return false;\n    }\n", "", AGENTS_MD),
+    ("a file gets another project's notes", "core/src/published.rt",
+     "&& in_reach(note, scopes) &&", "&& (in_reach(note, scopes) || !scopes.is_empty()) &&", AGENTS_MD),
+    ("a confirmed note keeps the mark", "store/src/lib.rt",
+     "        // The mark for AGENTS.md is set by a question of its own.\n        body.published = false;\n", "", AGENTS_MD),
+    ("an imported page brings a mark", "core/src/bring.rt",
+     "    body.source = source_of(file, piece);\n", "    body.source = source_of(file, piece);\n    body.published = piece.text.contains(\"\\\"published\\\":true\");\n", AGENTS_MD),
+    ("a block without an end reaches to the end of the file", "core/src/block.rt",
+     "[(Mark::Begin, line, _, _)] => Err(Broken::NoEnd(*line)),",
+     "[(Mark::Begin, line, start, _)] => Ok(Cut { from: *start, to: file.len(), lines: Some((*line, *line)), leads: false, ends: true, open: None }),", AGENTS_MD),
+    ("a link in the place of AGENTS.md is followed", "cli/src/block.rt",
+     "let about = match fs::symlink_metadata(path) {", "let about = match fs::metadata(path) {", AGENTS_MD),
+    ("AGENTS.md isn't read again before it is replaced", "cli/src/block.rt",
+     "if read_file(path)? != *was {", "if false {", AGENTS_MD),
+    ("AGENTS.md gets the notes of the folder where the user is", "cli/src/agents.rt",
+     "if std::env::set_current_dir(above).is_err() {", "if std::env::set_current_dir(\".\").is_err() {", AGENTS_MD),
+    ("in a plain shell AGENTS.md has no project", "cli/src/agents.rt",
+     "None => project::choose(dir.as_str(), true, project::for_a_command()),", "None => project::choose(dir.as_str(), false, project::for_a_command()),", AGENTS_MD),
+    ("the common package's hook doesn't say that a guard stops", "cli/src/main.rt",
+     "say(only_stops(looked.text.as_str()).as_str());", "say(only_stops(\"\").as_str());", PLUGIN),
+    ("a store that was cut writes AGENTS.md all the same", "cli/src/agents.rt",
+     "if let Some(line) = cut_line(folder(args)?.as_str()) {", "if let Some(line) = cut_line(folder(args)?.as_str()).filter(|_| false) {", AGENTS_MD),
 ]
 
 
