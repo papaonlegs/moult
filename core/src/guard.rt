@@ -738,6 +738,10 @@ pub fn reason(caught: &[Standing], form: Form) -> String {
     out
 }
 
+/// The agent reads what stands beside the answer only after the step, and doesn't see that
+/// somebody was asked. Without this it takes the step for a broken rule.
+const ASKED: &str = "Moult had this program ask the user before this step. If the step ran, it ran after that question. The answer is for this step alone.\n";
+
 /// The answer of a hook before a tool call: with a reason not to run it, a text
 /// beside it, or both. With neither it is empty, and the call goes on.
 pub fn answer(decision: Option<(bool, &str)>, beside: &str) -> String {
@@ -754,8 +758,12 @@ pub fn answer(decision: Option<(bool, &str)>, beside: &str) -> String {
         }
         None => {}
     }
+    let mut beside = String::from(beside);
+    if let Some((false, _)) = decision {
+        beside.push_str(ASKED);
+    }
     if !beside.is_empty() {
-        inside.push((String::from("additionalContext"), text(beside)));
+        inside.push((String::from("additionalContext"), Json::String(beside)));
     }
     let mut out: Vec<(String, Json)> = Vec::new();
     out.push((String::from("hookSpecificOutput"), Json::Object(inside)));

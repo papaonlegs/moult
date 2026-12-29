@@ -198,6 +198,8 @@ fn answers(t: &mut Tally) {
     t.check(has(why.as_str(), "#7: Ask before a flash.") && has(why.as_str(), "Ask the user") && has(why.as_str(), "hasn't run"), "the session reads the user's words, and that it has to ask");
     let said = answer(Some((true, why.as_str())), "beside");
     t.check(has(said.as_str(), "\"permissionDecision\":\"deny\"") && has(said.as_str(), "\"additionalContext\":\"beside\"") && !has(said.as_str(), "\"allow\""), "the answer stops, and has the reminder too");
+    let asked = answer(Some((false, why.as_str())), "beside ");
+    t.check(has(asked.as_str(), "\"permissionDecision\":\"ask\"") && has(asked.as_str(), "\"additionalContext\":\"beside Moult had this program ask"), "after a yes the session reads that the user was asked first");
     t.check(answer(None, "").is_empty() && !has(answer(None, "x").as_str(), "permissionDecision"), "a reminder alone decides nothing");
 }
 
