@@ -2,6 +2,7 @@
 set -euo pipefail
 
 candidate=$(realpath "${1:?usage: upgrade.sh CANDIDATE}")
+root=$(cd "$(dirname "$0")/../.." && pwd)
 test -x "$candidate"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -55,3 +56,7 @@ find_note 'cedar kettle' 'The copper kettle is in the cedar cellar.'
 find_note 'silver spoon' 'The silver spoon is under the blue bowl.'
 "$program" setup codex --undo --yes
 CHECK
+
+# What the released program changes, a session of this one is told.
+chmod +x "$work/released"
+MOULT_OLD=$work/released python3 "$root/tests/given/run.py" "$candidate" Cases.test_old_writer
