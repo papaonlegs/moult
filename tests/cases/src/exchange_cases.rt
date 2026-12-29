@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use moult_core::{Body, Draft, EXCHANGE, Foreign, Kind, Origin, Taken, Trust, from_exchange, to_exchange};
+use moult_core::{Body, Draft, EXCHANGE, Foreign, Kind, Origin, Taken, Trust, check, clean, from_exchange, to_exchange};
 use moult_store::{Ask, Error, Notes};
 
 use crate::{TIME, Tally, fresh};
@@ -45,6 +45,20 @@ fn is_other(text: &str) -> bool {
     }
 }
 
+/// A file with one note.
+fn one(members: &str) -> String {
+    format!("{{\"format\":\"artificial-persona.memory.v1\",\"notes\":[{{{}}}]}}", members)
+}
+
+/// Whether the store takes it, once passwords are marked in it.
+fn fits(draft: &Draft) -> bool {
+    let mut draft = draft.clone();
+    if let Some(body) = clean(&draft.body) {
+        draft.body = body;
+    }
+    check(&draft).is_ok()
+}
+
 #[unconfined]
 fn read_only(t: &mut Tally) {
     let Some(it) = taken(FILE) else {
@@ -65,9 +79,38 @@ fn read_only(t: &mut Tally) {
     t.check(is_unreadable(FILE.get(..900).unwrap_or("")), "half a file is refused");
     t.check(is_unreadable("{\"format\":\"artificial-persona.memory.v1\",\"notes\":{}}"), "one without a list of notes is refused");
     let odd = taken("{\"format\":\"artificial-persona.memory.v1\",\"notes\":[{\"text\":\"Odd.\",\"kind\":7,\"key\":[],\"updatedAt\":-5,\"expiresAt\":\"soon\",\"topic\":\"a\\nb\"}]}");
+    t.check(odd.as_ref().is_some_and(|it| it.endless == 1 && it.strange == 1 && it.fields.len() == 3 && it.fields.contains("kind") && it.fields.contains("key") && it.fields.contains("updatedAt")), "an end that can't be read is counted, and so are fields of the wrong type");
     t.check(odd.is_some_and(|it| it.drafts.first().is_some_and(|(_, draft)| draft.recorded == TIME && draft.body.until == 0 && draft.body.also.iter().all(|word| word.as_str() == "a b"))), "wrong types and line breaks do no harm");
     let secret = taken("{\"format\":\"artificial-persona.memory.v1\",\"notes\":[{\"text\":\"The barn is at postgres://mill:velvet-moss-9@db/x\",\"kind\":\"fact\"}]}");
     t.check(secret.is_some_and(|it| it.blanked == 1), "one with a password is counted");
+}
+
+#[unconfined]
+fn read_oddly(t: &mut Tally) {
+    let mut brim = String::from("The barn is at postgres://m:abcdefg9@db/x ");
+    for _ in 0..8150 { brim.push('y'); }
+    t.check(brim.len() == 8192, "the text for the next check is as long as a text may be");
+    let brim = taken(one(format!("\"text\":\"{}\"", brim).as_str()).as_str());
+    t.check(brim.is_some_and(|it| (it.drafts.len() as u64).saturating_add(it.refused) == 1 && it.drafts.iter().all(|(_, draft)| fits(draft))), "one that is too long once its password is marked stays out and is counted");
+
+    let marked = taken(format!("\u{feff}{}", FILE).as_str());
+    t.check(marked.is_some_and(|it| it.drafts.len() == 4), "a mark before the first character hides nothing");
+    t.check(taken("[{\"text\":\"The awl is lost.\",\"kind\":\"fact\"}]").is_some_and(|it| it.drafts.len() == 1), "a bare list of such notes is read like the rest");
+    t.check(is_unreadable("[{\"text\":\"The awl is lost.\",\"kind\":"), "half of one is refused");
+    t.check(is_other("[1, 2]") && is_other("[{\"name\":\"awl\"}]") && is_other("[link](awl.md) and text"), "another list isn't taken for one");
+    let lines = taken(one("\"text\":\"The awl is lost.\",\"topic\":\"a\\u2028b\",\"id\":\"c\\u2029d\"").as_str());
+    t.check(lines.is_some_and(|it| it.refused == 0 && it.drafts.iter().all(|(_, draft)| fits(draft) && draft.body.also.as_slice() == [String::from("a b")].as_slice())), "every sign that ends a line becomes a space");
+    t.check(taken(one("\"text\":\"\\u0001\\u0002\"").as_str()).is_some_and(|it| it.empty == 1 && it.drafts.is_empty()), "a text of nothing but control characters is none");
+    for end in ["\"1700000000000\"", "1.5", "-5", "7", "true"].iter() {
+        let it = taken(one(format!("\"text\":\"The awl is lost.\",\"expiresAt\":{}", end).as_str()).as_str());
+        t.check(it.is_some_and(|it| it.endless == 1 && it.drafts.len() == 1), format!("an end that isn't a time in milliseconds is counted: {}", end).as_str());
+    }
+    let strange = taken(one("\"text\":\"The awl is lost.\",\"trust\":\"user\",\"labels\":[],\"expiresAt\":null").as_str());
+    t.check(strange.is_some_and(|it| it.strange == 1 && it.fields.len() == 2 && it.fields.contains("trust") && it.fields.contains("labels") && it.endless == 0), "fields that Moult doesn't know are counted and named");
+    let mut topic = String::new();
+    for _ in 0..64 { topic.push('\u{6a5f}'); }
+    let long = taken(one(format!("\"text\":\"The awl is lost.\",\"topic\":\"{}\"", topic).as_str()).as_str());
+    t.check(long.is_some_and(|it| it.cut == 1 && it.drafts.iter().all(|(_, draft)| fits(draft))), "a long Japanese name is cut and counted");
 }
 
 #[unconfined]
@@ -89,7 +132,9 @@ fn stored(t: &mut Tally, base: &str) -> Result<(), Error> {
 
     write(FILE)?;
     let Some(first) = taken(FILE) else { return Err(Error::BadFile); };
+    let would = notes.would_take("notes.json", FILE, file.as_str(), &first)?;
     let done = notes.bring_taken("notes.json", FILE, file.as_str(), &first, TIME)?;
+    t.check(would == done, "the preview says what then happens");
     t.check(done.added == 4 && done.known == 0 && done.gone == 0, "the notes come into the store");
     t.check(notes.get(own)?.is_some_and(|note| note.head.replaced_by == 0 && note.disputed_by.is_empty()), "the user's note with the same key stays as it was");
     notes.refresh()?;
@@ -100,6 +145,8 @@ fn stored(t: &mut Tally, base: &str) -> Result<(), Error> {
     write(newer.as_str())?;
     let Some(second) = taken(newer.as_str()) else { return Err(Error::BadFile); };
     notes.refresh()?;
+    let would = notes.would_take("notes.json", newer.as_str(), file.as_str(), &second)?;
+    t.check(would.added == 1 && would.known == 3 && would.gone == 1, "the preview of a newer file tells new, known and gone apart");
     let changed = notes.bring_taken("notes.json", newer.as_str(), file.as_str(), &second, TIME + 2)?;
     t.check(changed.added == 1 && changed.known == 3 && changed.gone == 1, "of a newer file only what changed comes in, and the old one is marked");
     notes.refresh()?;
@@ -119,19 +166,28 @@ fn stored(t: &mut Tally, base: &str) -> Result<(), Error> {
     let long = notes.remember(Draft::new(Kind::Fact, "wren", TIME, Body::new(long.as_str())), TIME + 5)?.id;
     let given = notes.given_out(TIME + 6)?;
     t.check(given.notes == 5 && given.rules == 1 && given.scopes == 1 && given.long.as_slice() == [long].as_slice(), "rules, a project's notes and long ones stay here and are counted");
+    t.check(given.away == 0, "nothing was replaced or archived so far");
+    let mut newer = Draft::new(Kind::Fact, "wren", TIME, Body::new("The spindle is short."));
+    newer.key = String::from("mill/spindle");
+    notes.remember(newer.clone(), TIME + 7)?;
+    newer.body = Body::new("The spindle is long.");
+    notes.remember(newer, TIME + 8)?;
+    let given = notes.given_out(TIME + 9)?;
+    t.check(given.away == 1 && given.json.contains("is long") && !given.json.contains("is short"), "a replaced note stays here and is counted");
     t.check(!given.json.contains("velvet") && !given.json.contains("attic"), "and nothing of them is in the file");
     Ok(())
 }
 
 #[unconfined]
 fn made(t: &mut Tally) {
-    let given = to_exchange([].as_slice(), TIME);
+    let given = to_exchange([].as_slice(), 0, TIME);
     t.check(given.notes == 0 && given.json.as_str().contains(EXCHANGE) && taken(given.json.as_str()).is_some_and(|it| it.drafts.is_empty()), "an empty store gives an empty file");
 }
 
 #[unconfined]
 pub fn all(t: &mut Tally, base: &str) {
     read_only(t);
+    read_oddly(t);
     made(t);
     let done = stored(t, base);
     t.check(done.is_ok(), format!("the cases with another program's notes ran: {:?}", done).as_str());

@@ -183,7 +183,15 @@ check "and listed by its name" says "owl is back" "$moult" list --from barn.md
 printf '{"format":"artificial-persona.memory.v1","notes":[{"id":"n1","topic":"spool","text":"The spool is of birch.","kind":"convention","key":"mill/spool"}]}' >"$dir/other.json"
 check "another program's notes are only shown first" says "Nothing of that is stored yet" "$moult" import --under "$dir" "$dir/other.json"
 check "and really aren't stored" bash -c "! '$moult' search birch | grep -q spool"
-check "--apply yes stores them" says "1 new, 0 known" "$moult" import --under "$dir" --apply yes "$dir/other.json"
+check "--apply yes stores them" says "1 new, 0 known already" "$moult" import --under "$dir" --apply yes "$dir/other.json"
+printf '\357\273\277{"format":"artificial-persona.memory.v1","notes":[{"id":"n1","topic":"spool","text":"The spool is of birch.","kind":"convention","key":"mill/spool"},{"text":" "},{"text":"The awl is lost.","trust":"user","expiresAt":"soon"}]}' >"$dir/other.json"
+check "a mark before the first character hides nothing" says "1 new, 1 known already" "$moult" import --under "$dir" "$dir/other.json"
+"$moult" import --under "$dir" --apply yes "$dir/other.json" >"$dir/applied" 2>&1
+check "--apply yes lists what stays out" grep -q "1 without a text" "$dir/applied"
+check "and what gets lost" bash -c "grep -q 'an end that Moult can.t read' '$dir/applied' && grep -q 'such as: trust' '$dir/applied'"
+printf '{"format":"artificial-persona.memory.v1","notes":[]}' >"$dir/empty.json"
+cp "$dir/empty.json" "$dir/other.json"
+check "an empty file says how many it would mark" says "2 from before are no longer in the file and would be marked so" "$moult" import --under "$dir" "$dir/other.json"
 check "as text from outside" says "outside" "$moult" search birch
 check "an export for that program says what stays here" says "rules and permissions" "$moult" export --format artificial-persona.memory.v1 "$dir/given.json"
 check "it holds the note" grep -qF "The spool is of birch." "$dir/given.json"

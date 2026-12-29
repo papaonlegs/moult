@@ -7,7 +7,7 @@ use coilson::{Json, Number, read, write};
 
 use crate::draft::{Draft, Note};
 use crate::head::{Origin, Trust, is_here};
-use crate::record::{Body, Kind, MAX_LINE_BYTES, MAX_NAME_BYTES, MAX_TEXT_BYTES};
+use crate::record::{Body, Kind, MAX_LINE_BYTES, MAX_NAME_BYTES, MAX_TEXT_BYTES, check_body, is_blank, is_control};
 use crate::secret::clean;
 
 pub const EXCHANGE: &str = "artificial-persona.memory.v1";
@@ -29,7 +29,7 @@ pub enum Foreign {
 }
 
 /// What became of the notes of a file. Every one is in `drafts` or counted in one
-/// of `expired`, `empty`, `long` and `twice`.
+/// of `expired`, `empty`, `long`, `twice` and `refused`.
 #[derive(Drop)]
 pub struct Taken {
     pub drafts: Vec<(Vec<u8>, Draft)>,
@@ -43,12 +43,25 @@ pub struct Taken {
     pub empty: u64,
     pub long: u64,
     pub twice: u64,
+    /// The store wouldn't take them for another reason.
+    pub refused: u64,
     /// They come in, but this of them has no place here.
     pub keys: u64,
     pub pinned: u64,
     /// Something that looked like a password or a key is taken out of them.
     pub blanked: u64,
+    /// With an end that can't be read. They come in without one.
+    pub endless: u64,
+    /// With a name, a key or a source that is too long here and is cut.
+    pub cut: u64,
+    /// With fields that Moult doesn't know or can't read, and the names of some of them.
+    pub strange: u64,
+    pub fields: BTreeSet<String>,
 }
+
+/// As many names of strange fields are kept, each cut to so many bytes.
+const MOST_FIELDS: usize = 12;
+const FIELD_BYTES: usize = 40;
 
 fn more(count: &mut u64) {
     *count = count.saturating_add(1);
@@ -69,11 +82,59 @@ fn time_at(json: &Json, name: &str) -> u64 {
     }
 }
 
+/// When a note ends, 0 for never, or `None` if the file says something that isn't a
+/// time in milliseconds.
+fn end_of(json: &Json) -> Option<u64> {
+    match json.get("expiresAt") {
+        None | Some(Json::Null) => Some(0),
+        Some(Json::Number(value)) => value.as_u64().map(|value| value / 1000).filter(|&value| value > 0),
+        Some(_) => None,
+    }
+}
+
+/// Whether Moult has no use for a field, or can't read what is in it. The time at
+/// which a note ends is counted by itself.
+fn is_strange(name: &str, value: &Json) -> bool {
+    match (name, value) {
+        ("id" | "topic" | "text" | "kind" | "key" | "source" | "pinned" | "createdAt" | "updatedAt" | "expiresAt", Json::Null) => false,
+        ("id" | "topic" | "text" | "kind" | "key" | "source", Json::String(_)) => false,
+        ("pinned", Json::Bool(_)) => false,
+        ("createdAt" | "updatedAt", Json::Number(value)) => value.as_u64().is_none(),
+        ("expiresAt", _) => false,
+        _ => true,
+    }
+}
+
+/// Counts a note with strange fields, and keeps their names.
+fn note_strange(out: &mut Taken, json: &Json) {
+    let Json::Object(members) = json else { return; };
+    let mut any = false;
+    for (name, value) in members.iter() {
+        if is_strange(name.as_str(), value) {
+            any = true;
+            if out.fields.len() < MOST_FIELDS {
+                out.fields.insert(line_of(name.as_str(), FIELD_BYTES));
+            }
+        }
+    }
+    if any {
+        more(&mut out.strange);
+    }
+}
+
+/// Whether a list that names no format is one of such notes. That program takes it too.
+fn is_bare_list(notes: &[Json]) -> bool {
+    notes.iter().any(|note| match note.get("text") {
+        Some(Json::String(_)) => true,
+        _ => false,
+    })
+}
+
 /// One line without control characters, cut to so many bytes.
 fn line_of(text: &str, bytes: usize) -> String {
     let mut out = String::new();
     for c in text.chars() {
-        let c = if c.is_control() { ' ' } else { c };
+        let c = if is_control(c) { ' ' } else { c };
         if out.len().saturating_add(c.len_utf8()) > bytes {
             break;
         }
@@ -138,32 +199,47 @@ fn source_of(file: &str, json: &Json) -> String {
             out.push_str(value);
         }
     }
-    line_of(out.as_str(), MAX_LINE_BYTES)
+    out
 }
 
 /// Reads a file. `changed` is when it was last changed, for notes without a time.
 pub fn from_exchange(file: &str, text: &str, author: &str, changed: u64, now: u64) -> Foreign {
+    // Some programs put a mark before the first character.
+    let text = text.trim_start_matches(|c: char| c == '\u{feff}' || c.is_whitespace());
+    let list = text.strip_prefix("[").is_some_and(|rest| rest.trim_start().starts_with("{"));
     // Markdown isn't read as JSON at all.
-    if !text.trim_start().starts_with("{") {
+    if !text.starts_with("{") && !list {
         return Foreign::Other;
     }
     let Some(json) = read(text.as_bytes()) else {
-        return if text.contains(FAMILY) { Foreign::Unreadable } else { Foreign::Other };
+        return if text.contains(FAMILY) || list && text.contains("\"text\"") { Foreign::Unreadable } else { Foreign::Other };
     };
-    let format = text_at(&json, "format");
-    if format != EXCHANGE {
-        return if format.starts_with(FAMILY) { Foreign::Unreadable } else { Foreign::Other };
-    }
-    let Some(Json::Array(notes)) = json.get("notes") else {
-        return Foreign::Unreadable;
+    let notes = match &json {
+        Json::Array(notes) => {
+            if !is_bare_list(notes.as_slice()) {
+                return Foreign::Other;
+            }
+            notes
+        }
+        _ => {
+            let format = text_at(&json, "format");
+            if format != EXCHANGE {
+                return if format.starts_with(FAMILY) { Foreign::Unreadable } else { Foreign::Other };
+            }
+            let Some(Json::Array(notes)) = json.get("notes") else {
+                return Foreign::Unreadable;
+            };
+            notes
+        }
     };
     let mut out = Taken {
-        drafts: Vec::new(), decisions: 0, statuses: 0, facts: 0, renamed: 0, expired: 0, empty: 0, long: 0, twice: 0, keys: 0, pinned: 0, blanked: 0,
+        drafts: Vec::new(), decisions: 0, statuses: 0, facts: 0, renamed: 0, expired: 0, empty: 0, long: 0, twice: 0, refused: 0, keys: 0, pinned: 0, blanked: 0,
+        endless: 0, cut: 0, strange: 0, fields: BTreeSet::new(),
     };
     let mut seen: BTreeSet<Vec<u8>> = BTreeSet::new();
     for note in notes.iter() {
         let words = text_at(note, "text").trim();
-        if words.is_empty() {
+        if is_blank(words) {
             more(&mut out.empty);
             continue;
         }
@@ -171,7 +247,8 @@ pub fn from_exchange(file: &str, text: &str, author: &str, changed: u64, now: u6
             more(&mut out.long);
             continue;
         }
-        let until = time_at(note, "expiresAt");
+        let end = end_of(note);
+        let until = end.unwrap_or(0);
         if until > 0 && until <= now {
             more(&mut out.expired);
             continue;
@@ -186,6 +263,35 @@ pub fn from_exchange(file: &str, text: &str, author: &str, changed: u64, now: u6
             "handoff" => Kind::Status,
             _ => Kind::Fact,
         };
+        let mut body = Body::new(words);
+        let source = source_of(file, note);
+        body.source = line_of(source.as_str(), MAX_LINE_BYTES);
+        body.until = until;
+        let mut cut = line_of(source.as_str(), source.len()) != body.source;
+        for name in ["topic", "key"].iter() {
+            let whole = text_at(note, name);
+            let word = line_of(whole, MAX_NAME_BYTES);
+            cut = cut || line_of(whole, whole.len()) != word;
+            if !word.is_empty() && !body.also.contains(&word) {
+                body.also.push(word);
+            }
+        }
+        // The store takes all of them or none, so what it would refuse stays out here.
+        let cleaned = clean(&body);
+        if check_body(cleaned.as_ref().unwrap_or(&body), kind).is_err() {
+            more(&mut out.refused);
+            continue;
+        }
+        if cleaned.is_some() {
+            more(&mut out.blanked);
+        }
+        if cut {
+            more(&mut out.cut);
+        }
+        if end.is_none() {
+            more(&mut out.endless);
+        }
+        note_strange(&mut out, note);
         match kind {
             Kind::Decision => more(&mut out.decisions),
             Kind::Status => more(&mut out.statuses),
@@ -196,23 +302,11 @@ pub fn from_exchange(file: &str, text: &str, author: &str, changed: u64, now: u6
                 }
             }
         }
-        let mut body = Body::new(words);
-        body.source = source_of(file, note);
-        body.until = until;
-        for name in ["topic", "key"].iter() {
-            let word = line_of(text_at(note, name), MAX_NAME_BYTES);
-            if !word.is_empty() && !body.also.contains(&word) {
-                body.also.push(word);
-            }
-        }
         if !text_at(note, "key").is_empty() {
             more(&mut out.keys);
         }
         if let Some(Json::Bool(true)) = note.get("pinned") {
             more(&mut out.pinned);
-        }
-        if clean(&body).is_some() {
-            more(&mut out.blanked);
         }
         let time = time_at(note, "updatedAt");
         let time = if time == 0 { time_at(note, "createdAt") } else { time };
@@ -236,6 +330,8 @@ pub struct Given {
     pub disputed: u64,
     pub expired: u64,
     pub over: u64,
+    /// Replaced or in the archive.
+    pub away: u64,
     /// Too long for that format. They aren't cut.
     pub long: Vec<u64>,
     /// They go without their key, which that format wouldn't take.
@@ -243,6 +339,8 @@ pub struct Given {
     pub quotes: u64,
     pub outside: u64,
     pub users: u64,
+    /// With a name or an author that is too long over there and is cut.
+    pub cut: u64,
 }
 
 fn units(text: &str) -> u64 {
@@ -263,7 +361,7 @@ fn cut(text: &str, most: u64) -> String {
             break;
         }
         left = left.saturating_sub(size);
-        out.push(if c.is_control() { ' ' } else { c });
+        out.push(if is_control(c) { ' ' } else { c });
     }
     out
 }
@@ -296,10 +394,11 @@ fn member(list: &mut Vec<(String, Json)>, name: &str, value: Json) {
     list.push((String::from(name), value));
 }
 
-/// Writes the notes that hold and that this format has a place for.
-pub fn to_exchange(notes: &[Note], now: u64) -> Given {
+/// Writes the notes that hold and that this format has a place for. `away` says how
+/// many others there are, replaced or archived, that aren't among `notes`.
+pub fn to_exchange(notes: &[Note], away: u64, now: u64) -> Given {
     let mut out = Given {
-        json: String::new(), notes: 0, rules: 0, kinds: 0, scopes: 0, disputed: 0, expired: 0, over: 0, long: Vec::new(), keys: 0, quotes: 0, outside: 0, users: 0,
+        json: String::new(), notes: 0, rules: 0, kinds: 0, scopes: 0, disputed: 0, expired: 0, over: 0, away, long: Vec::new(), keys: 0, quotes: 0, outside: 0, users: 0, cut: 0,
     };
     let mut list: Vec<Json> = Vec::new();
     for note in notes.iter() {
@@ -358,6 +457,9 @@ pub fn to_exchange(notes: &[Note], now: u64) -> Given {
             more(&mut out.users);
         }
         let topic = if note.key.is_empty() { body.gist.as_str() } else { note.key.as_str() };
+        if units(topic) > MOST_TOPIC || units(note.author.as_str()) > MOST_TOPIC {
+            more(&mut out.cut);
+        }
         let time = number(note.head.recorded.saturating_mul(1000));
         let mut one: Vec<(String, Json)> = Vec::new();
         member(&mut one, "id", string(format!("moult-{}", note.head.id).as_str()));
