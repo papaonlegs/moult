@@ -57,11 +57,14 @@ it out again, names what you have to take back yourself, and leaves your notes. 
 ## Tested with
 
 - **Programs:** Claude Code, Codex, GitHub Copilot, OpenCode, Hermes Agent
-- **Models:** Claude Sonnet 5.6, GPT-6.2 Sol, DeepSeek V4.1 Flash, Hy4.1 Flash,
-  MiMo V2.6 Flash, MAI-Code-2-Flash
+- **Models:** Claude Haiku 5.5, Claude Sonnet 5.6, Claude Opus 5.6, GPT-6 Luna,
+  GPT-6.2 Sol, MAI-Code-2-Flash, Qwen4-35B-A3B (4-bit), DeepSeek V4.1 Flash,
+  Hy4.1 Flash, Muse Ember 1.1, MiMo V2.6 Flash
 
-Tested by us in a short session each, every model in one program only. The names and
-the badge belong to their owners, who haven't endorsed Moult.
+Tested by us in two short sessions each, every model in one program only. DeepSeek V4.1
+Flash, Hy4.1 Flash, Muse Ember 1.1 and MiMo V2.6 Flash are the free ones that OpenCode
+offered under these names on 29 December 2026. The names and the badge belong to their
+owners, who haven't endorsed Moult.
 
 <a href="https://opencode.ai">
   <picture>
