@@ -117,6 +117,25 @@ class Cases(unittest.TestCase):
         self.run_moult("a", "withdraw", "2")
         self.assertIn("#2 withdrawn.", self.hook("b"))
 
+    def test_open_promises_of_one_session(self):
+        for session, gate in (("a", "oak"), ("a", "elm"), ("a", "ash"), ("b", "fir")):
+            self.run_moult(session, "remember", "--kind", "promise", f"I will oil the {gate} gate.")
+        self.run_moult("a", "close", "2")
+        self.run_moult("a", "withdraw", "3")
+        self.run_moult("a", "remember", "--kind", "question", "Who has the grease?")
+        self.put("a", "The grease is amber.")
+        owes = self.run_moult("c", "list", "--open", "--author", "a")
+        self.assertLess(owes.index("oak"), owes.index("grease?"))
+        for other in ("elm", "ash", "fir", "amber"):
+            self.assertNotIn(other, owes)
+        self.assertIn("fir", self.run_moult("c", "list", "--open"))
+        self.assertNotIn("grease", self.run_moult("c", "list", "--open", "--kind", "promise"))
+        first = self.run_moult("c", "list", "--open", "--limit", "1")
+        self.assertIn("oak", first)
+        self.assertNotIn("fir", first)
+        for wrong in (("--kind", "fact"), ("--archived", "yes"), ("--from", "x")):
+            self.assertEqual(self.run_moult("c", "list", "--open", *wrong, check=False), "")
+
     def test_handoff(self):
         self.put("a", "The gate is cobalt.")
         self.assertIn("cobalt", self.mcp("b", "search", query="cobalt"))
@@ -249,7 +268,7 @@ class Cases(unittest.TestCase):
         self.assertEqual(self.hook("b"), "")
 
     def test_start_and_reset(self):
-        self.run_moult("a", "remember", "--kind", "promise", "--open", "yes",
+        self.run_moult("a", "remember", "--kind", "promise", "--open",
                        "File the made-up receipts.")
         self.assertIn("receipts", self.hook("a", "start", source="startup"))
         self.put("c", "The promise has a new owner.", "--replaces", "1")
@@ -263,14 +282,14 @@ class Cases(unittest.TestCase):
             self.assertEqual(NOTICE in self.hook("b"), retained, source)
 
     def test_own(self):
-        first = self.put("a", "First plan.", "--open", "yes")
+        first = self.put("a", "First plan.", "--open")
         second = self.put("a", "Second plan.", "--replaces", str(first))
         self.assertNotIn(NOTICE, self.hook("a"))
         self.put("a", "Second plan is disputed.", "--disputes", str(second))
         self.assertNotIn(NOTICE, self.hook("a"))
         self.run_moult("a", "withdraw", str(second))
         self.assertNotIn(NOTICE, self.hook("a"))
-        first = self.put("a", "Knots.", "--open", "yes")
+        first = self.put("a", "Knots.", "--open")
         self.put("b", "Knots are unfastened.", "--replaces", str(first))
         self.assertIn(f"#{first} replaced by", self.hook("a"))
 

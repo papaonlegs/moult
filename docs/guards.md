@@ -2,8 +2,9 @@
 
 **A guard helps against mistakes and is no lock.** An agent with a shell can write
 a script or take another program. And if the hook crashes, is too slow for the
-program or isn't trusted there, the program runs the step and tells nobody. Don't
-rely on a guard for anything that must not happen.
+program or isn't trusted there, the program runs the step and tells nobody. Codex
+can't ask you: there the step is stopped. Don't rely on a guard for anything that must
+not happen.
 
 Nothing is guarded until you say so, rule by rule, at a terminal:
 
@@ -85,7 +86,7 @@ make, widen, loosen or end one, an import can't bring one, and a session's doubt
 the rule changes nothing. If you end the rule, or its time is over, the guard ends.
 A purge of a word that stands in the guard ends the guard too, and the rule stays.
 
-Moult 0.4.7 and older read the same store and only remind of such a rule. If one of them
+Moult 0.4.8 and older read the same store and only remind of such a rule. If one of them
 writes to it, such as one that a session started before you upgraded, the guards still
 hold for the hooks of the new one. If you replace the rule with an old one, the guard is
 gone. A purge by an old one doesn't look for the word in guards.
