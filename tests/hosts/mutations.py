@@ -146,6 +146,8 @@ MUTATIONS = [
      "if is_regular(&info, owner, private) && after.uid() == owner {", SWAPPED),
     ("a log that somebody cut passes for whole", "store/src/rules.rt",
      "was != is || is != still || left >= length", "was != is || is != still || left < length", TERMINAL),
+    ("a backup of a cut store passes for whole", "store/src/lib.rt",
+     "        rules::pass_cut(self.dir.as_str(), dir)?;\n", "", TERMINAL),
     ("setup takes another store's server for this one", "setup/src/programs.rt",
      "call_of(found).is_some_and(|there| Some(there) == call_of(own.server(\"claude\", \"\").as_str()))",
      "call_of(found).is_some()", SETUP),
@@ -163,7 +165,10 @@ def fails(test):
         result = subprocess.run([*test, BINARY], capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return "it didn't end within ten minutes"
-    return (result.stdout + result.stderr)[-3000:] or "it failed without a word" if result.returncode else ""
+    # Which checks failed, where a suite says so, comes last.
+    lines = (result.stdout + result.stderr).splitlines()
+    lines += [line for line in lines if line.startswith("FAIL ")][:5]
+    return "\n".join(lines)[-3000:] or "it failed without a word" if result.returncode else ""
 
 
 def misfits():
@@ -214,8 +219,10 @@ def main():
                 continue
             said = fails(test)
             if said:
-                last = said.strip().splitlines()[-1][:200]
-                print(f"{number}: CAUGHT by {test[-1]} ({label}): {last}", flush=True)
+                lines = said.strip().splitlines()
+                named = [line for line in lines if line.startswith("FAIL ")]
+                why = "; ".join(dict.fromkeys(named)) or lines[-1]
+                print(f"{number}: CAUGHT by {test[-1]} ({label}): {why[:400]}", flush=True)
             else:
                 print(f"{number}: SURVIVED ({label})", flush=True)
                 failed.append(number)
