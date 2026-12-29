@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [0.4.6]
+        version: [0.4.6, 0.4.7]
         how: [long 110, long 111]
     runs-on: ubuntu-24.04
     timeout-minutes: 55

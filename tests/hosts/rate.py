@@ -108,6 +108,7 @@ def forgotten(moult, it, one, two, room):
     s.run(moult, "backup", str(copy))
     state["servers"] += 1
     for turn in range(most if mode == "long" else 1):
+        print(f"turn {turn} at {time.strftime('%H:%M:%S')}, server {it.process.pid}", flush=True)
         for way in WAYS:
             step(way, turn, moult, it, one, two, copy)
     raise Done
