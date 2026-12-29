@@ -4,6 +4,9 @@ What Moult doesn't do, and what is known to be wrong with it.
 
 - A guard is no lock. If its hook crashes or is too slow, Claude Code runs the step
   and tells nobody. [More on guards](guards.md)
+- What `moult agents-md` wrote into a file stays there until its next `--write`, and in
+  the history of git for good. A purge reaches neither. Its `--read` compares words, so
+  it misses most contradictions. [More on AGENTS.md](agents-md.md)
 - A start hook gives a session its own words back. If a web page talked it into
   noting a promise, it reads that promise again after a compaction. The heading
   says that you have not confirmed it, which helps and doesn't bind. A note that

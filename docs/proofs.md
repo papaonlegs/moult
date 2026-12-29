@@ -45,6 +45,14 @@ are in [`core/specs/Lib.antt`](../core/specs/Lib.antt).
   an older Moult left the guards out of the file that the hook reads, they come from the
   list beside the store; that this list says what the store says is tested, not proved.
 
+- Only a rule or a decision that you write yourself, here and not in a file that was
+  brought in, can be marked for AGENTS.md, and what is given out for that file is the
+  text of a record with that mark and your trust that is current.
+- The block in AGENTS.md changes nothing outside of itself: the new file is the old
+  one's bytes before a place, the block, and the old one's bytes from a later place on.
+  That the two places are those of Moult's own lines is tested, not proved, and so is
+  that each project's file gets only its own notes.
+
 These are statements about values inside the program. That a request which is
 allowed is also carried out, that an open record gives way only to a note of its
 own scope, and that the printed text says what these values say is tested.
