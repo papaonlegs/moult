@@ -182,15 +182,17 @@ fn cut_short(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(cut(dir) == seen, "it stays written down when the log has grown past its old length");
     drop(Notes::put_back(copy, dir, TIME + 60)?);
     t.check(cut(dir).is_none(), "until a backup is in its place");
-    // A new snapshot begins the log anew, and that is Moult's own doing.
+    // A purge makes a new snapshot and empties the log, and that is Moult's own doing.
     let mut own = Notes::open(dir)?;
-    for n in 0..400u64 {
-        own.remember(note(Kind::Log, format!("Turn {} of the wheel. {}", n, "Oil and water. ".repeat(60)).as_str()), TIME + 60)?;
+    let mut last = 0;
+    for n in 0..9u64 {
+        last = own.remember(note(Kind::Fact, format!("Wheel {} turns in oil.", n).as_str()), TIME + 60)?.id;
     }
-    let shrunk = fs::metadata(log.as_str()).map_err(io)?.len();
-    own.refresh()?;
+    let before = fs::metadata(log.as_str()).map_err(io)?.len();
+    own.purge(Trust::User, "user", last, TIME + 60)?;
+    let after = fs::metadata(log.as_str()).map_err(io)?.len();
     drop(Notes::open(dir)?);
-    t.check(shrunk < 400 * 900 && cut(dir).is_none(), "a log that Moult itself began anew isn't called cut");
+    t.check(after < before && cut(dir).is_none(), "a log that Moult itself began anew isn't called cut");
     Ok(())
 }
 
