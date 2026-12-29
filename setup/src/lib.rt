@@ -8,8 +8,10 @@
 #![total]
 
 pub mod calls;
+pub mod http;
 pub mod jsonc;
 pub mod programs;
+pub mod remote;
 pub mod spoken;
 pub mod toml;
 pub mod who;

@@ -488,7 +488,7 @@ impl Model {
         self.next = id.saturating_add(1);
         self.ever = self.ever.max(id);
         self.tick(now);
-        Ok(Saved { id, replaced, blanked })
+        Ok(Saved { id, replaced, blanked, previous: None })
     }
 
     /// Several notes, all of them or none.

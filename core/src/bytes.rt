@@ -6,6 +6,7 @@
 //! version may add parts; nothing writes a body twice, so none gets lost.
 
 use crate::decide::kind_code;
+use crate::forget::Stays;
 use crate::head::{Head, Origin, Place, Trust};
 use crate::record::{Body, KINDS, Kind, MAX_ALSO, MAX_LINKS};
 
@@ -29,6 +30,10 @@ const DISPUTES: u8 = 10;
 const COVERS: u8 = 11;
 /// Since 0.3.0. An older Moult skips it.
 const SAID: u8 = 12;
+/// Since 0.4.0. Older readers skip these.
+const FORGETTING: u8 = 13;
+const RUN: u8 = 14;
+const RETRY: u8 = 15;
 
 fn kind_from(code: u8) -> Option<Kind> {
     for &kind in KINDS.iter() {
@@ -218,6 +223,19 @@ pub fn encode_body(body: &Body) -> Vec<u8> {
     if body.said != 0 {
         push_number(&mut out, SAID, body.said);
     }
+    if let Some(stays) = body.forgetting {
+        let mut content: Vec<u8> = Vec::new();
+        for period in [stays.logs, stays.statuses, stays.lore, stays.closed] {
+            push_u64(&mut content, period);
+        }
+        push_part(&mut out, FORGETTING, content.as_slice());
+    }
+    if body.run != 0 {
+        push_number(&mut out, RUN, body.run);
+    }
+    if body.retry.len() == 32 {
+        push_part(&mut out, RETRY, body.retry.as_slice());
+    }
     out
 }
 
@@ -237,6 +255,19 @@ fn take_link(links: &mut Vec<u64>, content: &[u8]) -> Option<()> {
     }
     links.push(number_in(content)?);
     Some(())
+}
+
+fn stays_in(content: &[u8]) -> Option<Stays> {
+    if content.len() != 32 {
+        return None;
+    }
+    let mut from = Reader { rest: content };
+    Some(Stays {
+        logs: from.number(8)?,
+        statuses: from.number(8)?,
+        lore: from.number(8)?,
+        closed: from.number(8)?,
+    })
 }
 
 /// Puts one part where it belongs. `None` if its content is wrong.
@@ -260,6 +291,12 @@ fn take_part(body: &mut Body, tag: u8, content: &[u8]) -> Option<()> {
         10 => take_link(&mut body.disputes, content)?,
         11 => take_link(&mut body.covers, content)?,
         12 => body.said = number_in(content)?,
+        13 => body.forgetting = Some(stays_in(content)?),
+        14 => body.run = number_in(content)?,
+        15 => {
+            if content.len() != 32 { return None; }
+            body.retry = content.to_vec();
+        }
         _ => {}
     }
     Some(())

@@ -29,20 +29,58 @@ What Moult doesn't do, and what is known to be wrong with it.
   keeps the line where it first stood as its source. `moult doctor --into` finds
   nothing if the very first write of a store is the damaged one, and of a damaged
   month of the archive it saves only what stands before the damage.
-- A program that was set up with `moult setup` gives a session the name of the
-  program and the project, like `claude-mill`. Two sessions of one program in one
-  project then count as one author, and share one status. So do two projects whose
-  folders have the same name, such as `app`, and their notes for the project are
-  mixed. Give one of them a name of its own, with `MOULT_SESSION` for a session and
-  `MOULT_PROJECT` for a project.
-- One machine, one Unix account, a local disk with working file locks.
+- A hook and server without a verified shared identity use one name for the
+  program and project. These sessions share an author and status.
+- An identified session can continue an earlier run's work under the same name.
+  Withdrawal, purge, import sign-off and use of a permission belong to the run
+  that wrote the note.
+- A program running as your Unix user can set `MOULT_PROJECT`. Use a confirmed
+  folder choice to keep a project selection for that folder.
+- The store belongs to one Unix account on a local disk with working file
+  locks. Remote credentials can read the whole store. Whoever has an agent's
+  host has its SSH key or its credential for HTTP. [SSH](remote.md), [HTTP](http.md)
+- `moult serve` has no encryption of its own. It doesn't run on a Mac yet, nor do
+  the hooks over HTTP there; both say so. It reads the store anew for each
+  request, so a large store makes each call slower than in a session of its own.
+  On a small server with two processors and made-up notes, a search or a new note
+  took about a tenth of a second at 1,000 notes and about half a second at 5,000
+  (3.6 MB of text). In a local session a search took 2 milliseconds at most. Four
+  searches at once took 1.5 seconds and 102 MB at 5,000 notes.
+- Hermes doesn't say in which project a session works. Moult gives it your rules and
+  refusals of every project, each with the project's name, and the agent has to tell which are
+  meant. What you allow in one project only isn't shown there, and notes kept for one
+  project may not be found. `moult setup hermes --project NAME` ends all that for a
+  Hermes with one project. All its conversations count as one reader of notes: that a
+  note has changed, or that a session questions a rule of yours, is told to the one that
+  asks next and not to each. What one of them changes itself isn't news to the others
+  either. A new or changed rule reaches each.
+  [More](harnesses.md#what-each-one-can-do)
+- On a Mac Moult can't tell which running Claude Code it belongs to. After `/clear`
+  the session still counts as the one from before: it isn't told that an earlier
+  conversation wrote a note, and can withdraw or purge it, sign off its import and
+  use up a permission that it reported. A `moult` command that the agent runs in its
+  shell signs as `terminal`, not with the session's name. The tools
+  sign with the right name.
+- Over HTTP nothing proves to an agent that the server is yours: whoever answers
+  at its address gets the credential and can tell the agent anything, though not
+  allow or change a command.
+- `moult project use` holds for conversations that begin after it. One that is open
+  or that you resume keeps its project.
 - Search is by words. It doesn't know that "car" and "vehicle" are alike. Whoever
   stores a note can give other words to find it by (`--also`, the tool's `also`); a
   search can't, so try it again with another word.
+- In a large store, a question that shares only names with its note finds it less
+  often. With made-up notes, the right one was among the first ten for 87 of 120
+  such questions at 5,000 notes, and for 114 at 300. Asked in the note's words, or
+  with some of them, it was there for 116 or more of 120 at every size up to 5,000.
+  Many logs that repeat the words of a question make it worse: with those, a
+  question in other words mostly failed from 1,000 notes on. Other ways to rank
+  were tried and didn't clearly help.
 - Each command and each session's server reads the whole store at its start;
   hooks don't, unless their file is behind it. A server makes an index at its first search and keeps it in
   memory. With 4 MB of text that is 47 MB and about a second on a small server;
-  after that a search takes a few milliseconds. `moult search` makes one for its
+  after that a search takes a few milliseconds. `moult serve` makes one for each
+  request that searches: eight at once took 300 MB with 4 MB of text. `moult search` makes one for its
   one query.
 - An import is refused if the file has something new and its size and the stored
   texts of all notes outside the archive, replaced ones too, come to more than

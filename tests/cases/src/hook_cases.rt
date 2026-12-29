@@ -94,7 +94,7 @@ fn hooks(t: &mut Tally, base: &str) -> Result<(), Error> {
     deny.body.replaces.push(grant);
     let deny = notes.remember(deny, TIME + 13)?.id;
     let told = hook_prompt(dir, "amber-otter", "", TIME + 14);
-    t.check(has(told.as_str(), "[denied]: Keep the gate shut.") && has(told.as_str(), "no longer holds: #2\n"), "taking a permission back comes with the number of what is over");
+    t.check(has(told.as_str(), "[denied]: Keep the gate shut.") && has(told.as_str(), "The user has ended these themselves; they no longer hold: #2 replaced by #6."), "taking a permission back comes with the number of what is over");
     t.check(hook_prompt(dir, "", "", TIME).is_empty(), "a session without a name isn't told at every prompt");
     let mut there = users(Kind::Rule, "Mill rule.");
     there.scope = String::from("project:mill");

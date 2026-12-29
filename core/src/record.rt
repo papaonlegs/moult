@@ -1,5 +1,7 @@
 //! What a record says, and the limits it has to meet.
 
+use crate::forget::Stays;
+
 /// What a note is for. The names are the ones agents and people type.
 #[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -78,6 +80,10 @@ pub const SAID_UNKNOWN: u64 = 1;
 pub struct Body {
     /// One line for lists of results.
     pub gist: String,
+    /// The run that wrote the note, or zero for a legacy writer.
+    pub run: u64,
+    /// Mark of an MCP write's original arguments.
+    pub retry: Vec<u8>,
     pub text: String,
     /// Where it comes from: a file and its lines, a page, a command. May be empty.
     pub source: String,
@@ -98,6 +104,8 @@ pub struct Body {
     pub disputes: Vec<u64>,
     /// The records that a summary condenses.
     pub covers: Vec<u64>,
+    /// Periods stored by the forgetting command.
+    pub forgetting: Option<Stays>,
 }
 
 impl Body {
@@ -105,6 +113,8 @@ impl Body {
     pub fn new(text: &str) -> Body {
         Body {
             gist: gist_of(text),
+            run: 0,
+            retry: Vec::new(),
             text: String::from(text),
             source: String::new(),
             quote: String::new(),
@@ -116,6 +126,7 @@ impl Body {
             replaces: Vec::new(),
             disputes: Vec::new(),
             covers: Vec::new(),
+            forgetting: None,
         }
     }
 }
@@ -164,6 +175,7 @@ pub fn without(body: &Body, secret: &str) -> Option<Body> {
         let line = gist_of(out.text.as_str());
         out.gist = if line.is_empty() { String::from(REMOVED_SHORT) } else { line };
     }
+    out.retry.clear();
     Some(out)
 }
 

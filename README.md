@@ -4,9 +4,15 @@
 
 Notes that your AI agents share. Claude Code, Codex, Copilot and others write
 down rules, decisions, promises and where their work stands, and the next session
-finds them: one program, one folder on your machine, no server and no account.
+finds them: one program, one folder on your machine, no account, and a server
+only if agents on other machines are to share the notes over HTTP.
 Written in [Rattle](https://github.com/anthropics/rattle), with proofs of who may
 change a note and of what may be forgotten.
+
+Moult keeps its store as a binary log in one folder. Leave the store files
+untouched and use `moult search` to find notes. `moult export` writes Markdown
+for reading or searching with `grep`, and `moult import` reads Markdown into
+the store as source logs.
 
 > **Status: experimental.** Our own trial, two days with two sessions, found it
 > safe to keep on beside ordinary files, but **didn't show that it saves work**.
@@ -53,19 +59,27 @@ moult search "cedar kettle"
 moult remember --kind status --key pr/mill/7 "Tests pass. Next: a review."
 moult now                               # where each piece of work stands
 moult status                            # what you said last, and which sessions were told
+moult project                           # which projects have names
+moult project use mill                  # choose the project for this folder at a terminal
+moult remote list                       # which agents may come from other machines
 ```
 
 `moult help` lists the rest. Your agents have the same as six tools. Most programs
 also give them your rules at the start, by a hook; with OpenCode and some others
 the agent has to ask ([which](docs/harnesses.md#what-each-one-can-do)).
 
+`moult feedback [feature|bug] TEXT...` prints a GitHub issue draft containing your
+text, Moult version and system, plus a link to send it yourself on GitHub.
+[Report security problems privately](https://github.com/papaonlegs/moult/security/advisories/new)
+instead of filing a public issue.
+
 ## What it doesn't do
 
 - It doesn't understand. Search goes by words: "car" doesn't find "vehicle".
 - It doesn't make a model obey. A session reads your rules; nothing forces it to
   keep them.
-- It doesn't leave this machine. There is no sync, and it is made for one person's
-  account.
+- The store lives under one Unix account on one machine. Agents on other
+  machines can use it over SSH or, inside a tailnet, over HTTP.
 - It isn't a place for secrets. It knows some shapes of passwords and leaves those
   out; others pass.
 - It doesn't replace your files, nor save time or tokens that we could show. Each
@@ -77,6 +91,7 @@ All of them, and the faults that we know of: [docs/limits.md](docs/limits.md).
 
 - [How it works](docs/notes.md): notes, what is true now, age, trust, forgetting
 - [Your program](docs/harnesses.md): what `moult setup` writes, and by hand
+- [Moult over SSH](docs/remote.md), and [over HTTP](docs/http.md)
 - [What is proved, tested and assumed](docs/proofs.md)
 - [Backups](docs/backups.md)
 - [Building it yourself](docs/building.md)

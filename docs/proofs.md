@@ -17,9 +17,18 @@ are in [`core/specs/Lib.antt`](../core/specs/Lib.antt).
 - A replaced record is never among the current ones, and archiving, restoring or
   purging never makes one current again.
 - What may be forgotten never includes a protected record, and forgetting leaves
-  the lists of obligations and of current knowledge as they were. By this rule a
+  the lists of obligations and of current knowledge as they were. The planner,
+  plan execution and individual archive check are proved for any `Stays` values.
+  A plan changes only the location of an eligible record whose id it names.
+  The CLI accepts 1 to 3650 days or `never`, and Moult 0.3.1 uses its fixed
+  periods when reading the same store. By the core rule a
   summary may cover every earlier log of its author in its scope; that it has to
   name the log is asked besides, and tested.
+- `moult serve` lets a request go on only if it comes from where it may, passes the
+  check of its `Host` and `Origin`, and a valid credential was found for it; and
+  what gets in is that credential. How the three are found out is tested. Reading
+  the request and that check are proved in `exo_http_rt`; its connections,
+  threads and time limits aren't.
 - What an import makes is a session's unsigned log, whatever the file says.
 - A text that is printed in a frame doesn't hold the fence around it.
 - What each line of a list is made of comes from the record at its place, and it
@@ -34,6 +43,11 @@ are in [`core/specs/Lib.antt`](../core/specs/Lib.antt).
 These are statements about values inside the program. That a request which is
 allowed is also carried out, that an open record gives way only to a note of its
 own scope, and that the printed text says what these values say is tested.
+
+The proofs say that no session can end or replace what you said. They say nothing of
+the words in which a session hears of another's doubt: that those never tell it to
+leave your rule is tested, for the hooks, `moult_context`, `moult_get` and
+`moult_search`.
 
 **Tested, not proved:** that no id is given twice, on which "whose id was asked
 for" rests; that the files hold what these functions decided; that a
@@ -50,6 +64,13 @@ files, or type the code at a terminal that it made itself. The code stops a
 session that was talked into something. It doesn't stop a program built for it.
 Nor does anything make a model treat a note as data; the frame only helps.
 
+**Between two machines**, over a tailnet, we tried SSH and `moult serve` with a store
+on a Linux server and agents on a Linux machine and on a Mac: lines killed, Moult
+killed, and the whole server reset without warning (from Linux only), each while
+agents were writing. Every note that had been confirmed was there, and none twice
+after it was sent again. Forged names, a credential taken away in use, a network cut
+off and two agents on one key were tried too. No model took part.
+
 ## The program for Macs
 
 It is experimental. Rattle itself makes no programs for Macs, so ours comes from an
@@ -63,7 +84,10 @@ but it says less:
   makers and not proved. On x86-64 the compiler's own step to machine code is
   verified, says the port's README.
 - **What we tested on a Mac** is every quick test of Moult, and writers killed at
-  random moments. The full disk was only tried on Linux.
+  random moments. The full disk was only tried on Linux. The install line and
+  Homebrew were tried with 0.3.1 on a Mac with Apple silicon and macOS 15: install,
+  selftest, a note, a search, and `setup` for Codex and back. An upgrade with
+  `brew` on a Mac wasn't tried.
 - **The port's library has gaps.** Three that Moult ran into: it can't say whether
   there is a terminal, where the program is, or where a link leads. Moult finds the
   first two out in another way, and `setup` leaves settings alone that are a link.

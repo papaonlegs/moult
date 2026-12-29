@@ -3,3 +3,4 @@ MODULE.bazel.lock
 user.bazelrc
 .rattle-split/
 out/
+__pycache__/

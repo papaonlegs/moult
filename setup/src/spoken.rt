@@ -42,6 +42,27 @@ pub fn spoken(program: &str, which: &str, text: &str) -> String {
     out
 }
 
+/// The text of a server elsewhere, in a form in which this program can only show
+/// it to its model. Claude Code and Codex obey a text that is JSON: it could allow
+/// a command or put another in its place. So the text is never passed on as it
+/// came, whoever may have answered.
+pub fn from_afar(program: &str, event: &str, text: &str) -> String {
+    if text.trim().is_empty() {
+        return String::new();
+    }
+    let name = match event {
+        "tool" => "PreToolUse",
+        "start" => "SessionStart",
+        "prompt" => "UserPromptSubmit",
+        _ => "",
+    };
+    if event == "tool" || !name.is_empty() && ["claude", "codex"].contains(&program) {
+        return format!("{{\"hookSpecificOutput\":{{\"hookEventName\":\"{}\",\"additionalContext\":{}}}}}\n", name, json_string(text).as_str());
+    }
+    // A text that begins with words isn't read as JSON.
+    spoken(program, event, format!("From Moult's server:\n{}", text).as_str())
+}
+
 /// Whether the prompt that a hook is told of is the first of its session. Only
 /// Hermes says so, and its start hook can't pass anything on, so the first
 /// prompt gets what the start would have.

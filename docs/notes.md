@@ -3,6 +3,12 @@
 What a note is, what counts as true now, who may change what, and what is ever
 forgotten. What it can't do is in [limits.md](limits.md).
 
+The store is a binary log in one folder. Leave its files untouched and use
+`moult search` to find notes. `moult export FOLDER` writes Markdown pages that
+you can read or search with `grep`. `moult import FILE.md` brings Markdown in
+as source logs. To bring back a complete export with its note metadata, use
+`moult restore FOLDER`.
+
 **By hand.** `moult help` lists every command, `moult help COMMAND` explains one.
 `--dir FOLDER` names the store for one command; else it is the folder in
 `MOULT_DIR`, or `~/.local/share/moult/store`. `moult rule`, `allow` and `deny` ask
@@ -10,6 +16,9 @@ you to type a code at a terminal. Without a terminal they store the text as what
 session says that you said, not as yours, and say so. A search gives ten notes;
 `--limit` (up to 1,000), `--kind`, `--author` and `--archived` change what it looks
 at. If no note has every word of it, it says how many the best one has.
+
+`moult feedback [feature|bug] TEXT...` prints a draft with your text, Moult
+version and system, and a GitHub link where you can send it yourself.
 
 **A note** has a kind (rule, permission, promise, question, correction,
 decision, fact, pointer, status, log or summary), a text of at most 8 KB, a gist
@@ -42,6 +51,13 @@ key, and another gets a refusal.
 `moult remember --kind correction --replaces 12 "The kettle is in the shed."` Of
 another's note a session can only say that it is wrong (`--disputes 12`). What you
 said yourself you end with `moult retire 12`.
+
+**A dispute never weakens what you said.** Your rule, permission, refusal or
+correction is then marked `[holds; questioned by #14, which is for the user to
+decide]`, and the other sessions are told that it still holds and that you should
+hear of the question. It ends when you change it, or when the time you gave it is
+over. Look at the note with `moult get 14`; if it is wrong, `moult retire 14` takes
+it and the mark away.
 
 **Each session keeps its own status** under `session/` and its name, in the scope
 `shared`. The start hook gives it back, also after a compaction, and asks for a
@@ -87,6 +103,25 @@ files in the store's folder that still hold it. `moult purge ID` takes the whole
 text, `moult purge ID --text -` a piece of it, read from the input, so that it isn't
 in your shell's history. Backups, exports and the programs' own records of a
 conversation are yours to clean.
+
+Run `moult forgetting` to see the periods, or `moult forget` to see them with
+the notes that may go. The defaults are 7 days for logs, 2 days after a status is
+replaced, 30 days after a decision, fact or pointer is replaced, and 14 days
+after a promise or question is closed. At a terminal, try
+
+```sh
+moult forgetting --logs 14 --statuses 2 --lore 60 --closed 14
+```
+
+Each value can be 1 to 3650 days or `never`. Omitted options keep their current
+values. A summary that names a log still lets it go early, even with
+`--logs never`. `moult forgetting --usual` resets all four periods. Both changes
+ask you to type a confirmation code at the terminal.
+
+The settings are a shared rule of yours under `moult/forgetting`, visible via
+`moult list` and `moult get`. Hooks skip it when showing or counting rules.
+Moult 0.3.1 skips the settings part when opening the store and uses its own
+fixed periods again.
 
 **A permission for one action** ends when the action is done: `moult used ID`, or
 `moult_update` with `used`. Only the session that wrote it down can do that, and

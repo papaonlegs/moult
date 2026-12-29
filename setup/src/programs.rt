@@ -4,6 +4,8 @@
 
 use crate::calls::{behind, call, commands, is_same, speaks};
 use crate::jsonc;
+use crate::http::Far;
+use crate::remote::{Remote, local_failure, ssh_args};
 use crate::toml::{self, quoted};
 use crate::who::under;
 use crate::yaml;
@@ -77,6 +79,8 @@ pub fn title(name: &str) -> &'static str {
 pub struct Call {
     pub program: String,
     pub store: Option<String>,
+    /// For a program that doesn't say in which project it works.
+    pub project: Option<String>,
 }
 
 /// A word as a shell takes it.
@@ -91,30 +95,64 @@ fn shell(word: &str) -> String {
     out
 }
 
-impl Call {
+#[derive(Drop)]
+struct Invocation<'a> {
+    program: &'a str,
+    store: Option<&'a str>,
+    project: Option<&'a str>,
+    remote: Option<&'a Remote>,
+    far: Option<&'a Far>,
+}
+
+impl<'a> Invocation<'a> {
     fn words(&self, first: &[&str], name: &str) -> Vec<String> {
+        if let Some(remote) = self.remote {
+            return match first {
+                ["hook", event] => ssh_args(remote, &["hook", name, event]),
+                _ => ssh_args(remote, &["mcp"]),
+            };
+        }
         let mut out: Vec<String> = Vec::new();
         for word in first {
             out.push(String::from(*word));
         }
         out.push(String::from("--as"));
         out.push(String::from(name));
-        match &self.store {
+        if let Some(project) = self.project {
+            out.push(String::from("--project"));
+            out.push(String::from(project));
+        }
+        match self.store {
             Some(store) => {
                 out.push(String::from("--dir"));
-                out.push(store.clone());
+                out.push(String::from(store));
             }
             None => {}
+        }
+        if let Some(far) = self.far {
+            out.push(String::from("--remote"));
+            out.push(format!("http://{}", far.server));
+            if let Some(project) = &far.project {
+                out.push(String::from("--project"));
+                out.push(project.clone());
+            }
         }
         out
     }
 
     /// The command of a hook, for a shell.
     fn hook(&self, which: &str, name: &str) -> String {
-        let mut out = shell(self.program.as_str());
+        let mut out = shell(self.program);
         for word in self.words(&["hook", which], name).iter() {
             out.push_str(" ");
             out.push_str(shell(word.as_str()).as_str());
+        }
+        if self.remote.is_some() {
+            let fallback = local_failure(name, which);
+            let line = format!("if moult_context=$({}); then if [ -n \"$moult_context\" ]; then printf '%s\\n' \"$moult_context\"; fi; else printf '%s\\n' {}; fi",
+                               out, shell(fallback.trim_end_matches('\n')));
+            // Hermes starts the first word itself, without a shell.
+            return if name == "hermes" { format!("sh -c {}", shell(line.as_str())) } else { line };
         }
         out
     }
@@ -124,7 +162,7 @@ impl Call {
     fn list(&self, name: &str, with_program: bool) -> String {
         let mut out = String::from("[");
         if with_program {
-            out.push_str(quoted(self.program.as_str()).as_str());
+            out.push_str(quoted(self.program).as_str());
             out.push_str(", ");
         }
         for (at, word) in self.words(&["mcp"], name).iter().enumerate() {
@@ -139,8 +177,19 @@ impl Call {
 
     /// The tool server as most programs take it.
     fn server(&self, name: &str, more: &str) -> String {
+        if let Some(far) = self.far {
+            // Each program has its own word for the address and for a variable.
+            let (kind, address, key) = match name {
+                "copilot" => ("\"type\": \"http\",\n  \"tools\": [\"*\"],\n  ", "url", "${MOULT_KEY}"),
+                "gemini" => ("", "httpUrl", "${MOULT_KEY}"),
+                "antigravity" => ("", "serverUrl", "${MOULT_KEY}"),
+                "opencode" => ("\"type\": \"remote\",\n  \"oauth\": false,\n  ", "url", "{env:MOULT_KEY}"),
+                _ => ("", "url", "${env:MOULT_KEY}"),
+            };
+            return format!("{{\n  {}\"{}\": {},\n  \"headers\": {}\n}}", kind, address, quoted(far.tools().as_str()), far.headers(key));
+        }
         let mut out = String::from("{\n  \"command\": ");
-        out.push_str(quoted(self.program.as_str()).as_str());
+        out.push_str(quoted(self.program).as_str());
         out.push_str(",\n  \"args\": ");
         out.push_str(self.list(name, false).as_str());
         out.push_str(more);
@@ -162,7 +211,7 @@ impl Call {
         let mut item = String::from("{\"hooks\": [{\"type\": \"command\", \"command\": ");
         item.push_str(quoted(self.hook(which, name).as_str()).as_str());
         item.push_str("}]}");
-        Entry::Item { path: vec!["hooks", event], item, word: Call::mark(which, name) }
+        Entry::Item { path: vec!["hooks", event], item, word: Invocation::mark(which, name) }
     }
 
     /// A hook as Copilot and Cursor take it.
@@ -172,7 +221,7 @@ impl Call {
         item.push_str("\"command\": ");
         item.push_str(quoted(self.hook(which, name).as_str()).as_str());
         item.push_str("}");
-        Entry::Item { path: vec!["hooks", event], item, word: Call::mark(which, name) }
+        Entry::Item { path: vec!["hooks", event], item, word: Invocation::mark(which, name) }
     }
 }
 
@@ -185,6 +234,22 @@ fn folder(own: &Option<String>, home: &str, usual: &str) -> String {
 
 /// What has to be done for a program, or `None` if Moult doesn't know it.
 pub fn plan(name: &str, homes: &Homes, call: &Call) -> Option<Plan> {
+    plan_for(name, homes, &Invocation { program: call.program.as_str(), store: call.store.as_deref(), project: call.project.as_deref(), remote: None, far: None })
+}
+
+pub fn remote_plan(name: &str, homes: &Homes, remote: &Remote) -> Option<Plan> {
+    plan_for(name, homes, &Invocation { program: "ssh", store: None, project: None, remote: Some(remote), far: None })
+}
+
+/// The same over HTTP. The tools take the credential from MOULT_KEY, so it
+/// stands in no settings file; the hooks read it from its own file.
+pub fn http_plan(name: &str, homes: &Homes, far: &Far) -> Option<Plan> {
+    let mut plan = plan_for(name, homes, &Invocation { program: "moult", store: None, project: None, remote: None, far: Some(far) })?;
+    plan.by_hand.push(String::from("install Moult on this host for the hooks, put the credential into ~/.config/moult/key with mode 0600, and start the program with MOULT_KEY=\"$(cat ~/.config/moult/key)\""));
+    Some(plan)
+}
+
+fn plan_for(name: &str, homes: &Homes, call: &Invocation<'_>) -> Option<Plan> {
     let home = homes.home.as_str();
     let mut files: Vec<Want> = Vec::new();
     let mut by_hand: Vec<String> = Vec::new();
@@ -204,8 +269,12 @@ pub fn plan(name: &str, homes: &Homes, call: &Call) -> Option<Plan> {
             });
             // Claude Code writes ~/.claude.json itself all the time, so that file
             // is left to it.
+            if let Some(far) = call.far {
+                by_hand.push(far.claude());
+                return finish(name, place, files, by_hand);
+            }
             let mut add = String::from("claude mcp add --scope user --transport stdio moult -- ");
-            add.push_str(shell(call.program.as_str()).as_str());
+            add.push_str(shell(call.program).as_str());
             for word in call.words(&["mcp"], name).iter() {
                 add.push_str(" ");
                 add.push_str(shell(word.as_str()).as_str());
@@ -216,9 +285,15 @@ pub fn plan(name: &str, homes: &Homes, call: &Call) -> Option<Plan> {
         "codex" => {
             let place = folder(&homes.codex, home, ".codex");
             let mut block = String::from("[mcp_servers.moult]\ncommand = ");
-            block.push_str(quoted(call.program.as_str()).as_str());
+            block.push_str(quoted(call.program).as_str());
             block.push_str("\nargs = ");
             block.push_str(call.list(name, false).as_str());
+            if let Some(far) = call.far {
+                block = format!("[mcp_servers.moult]\nurl = {}\nbearer_token_env_var = \"MOULT_KEY\"", quoted(far.tools().as_str()));
+                if let Some(project) = &far.project {
+                    block.push_str(format!("\nhttp_headers = {{ \"Moult-Project\" = {} }}", quoted(project.as_str())).as_str());
+                }
+            }
             files.push(Want { file: under(place.as_str(), "config.toml"), entries: vec![Entry::Toml(block)] });
             files.push(Want {
                 file: under(place.as_str(), "hooks.json"),
@@ -260,9 +335,15 @@ pub fn plan(name: &str, homes: &Homes, call: &Call) -> Option<Plan> {
         "hermes" => {
             let place = folder(&homes.hermes, home, ".hermes");
             let mut server = String::from("moult:\n  command: ");
-            server.push_str(quoted(call.program.as_str()).as_str());
+            server.push_str(quoted(call.program).as_str());
             server.push_str("\n  args: ");
             server.push_str(call.list(name, false).as_str());
+            if let Some(far) = call.far {
+                server = format!("moult:\n  url: {}\n  headers:\n    Authorization: \"Bearer ${{MOULT_KEY}}\"", quoted(far.tools().as_str()));
+                if let Some(project) = &far.project {
+                    server.push_str(format!("\n    Moult-Project: {}", quoted(project.as_str())).as_str());
+                }
+            }
             let mut hook = String::from("pre_llm_call:\n  - command: ");
             hook.push_str(quoted(call.hook("prompt", name).as_str()).as_str());
             files.push(Want {
@@ -277,18 +358,26 @@ pub fn plan(name: &str, homes: &Homes, call: &Call) -> Option<Plan> {
             let mut value = String::from("{\n  \"type\": \"local\",\n  \"command\": ");
             value.push_str(call.list(name, true).as_str());
             value.push_str("\n}");
+            if call.far.is_some() {
+                value = call.server(name, "");
+            }
             files.push(Want { file: under(place.as_str(), "opencode.json"), entries: vec![Entry::Json { path: vec!["mcp", "servers", "moult"], value }] });
             by_hand.push(String::from("OpenCode runs no commands as hooks, so say in its AGENTS.md: call moult_context with your task before you start"));
             place
         }
         _ => return None,
     };
+    finish(name, place, files, by_hand)
+}
+
+fn finish(name: &str, folder: String, files: Vec<Want>, by_hand: Vec<String>) -> Option<Plan> {
     let name = PROGRAMS.iter().find(|known| known.0 == name)?.0;
-    Some(Plan { name, folder: place, files, by_hand })
+    Some(Plan { name, folder, files, by_hand })
 }
 
 /// The entry for any other program that takes the usual shape.
 pub fn any(call: &Call) -> String {
+    let call = Invocation { program: call.program.as_str(), store: call.store.as_deref(), project: call.project.as_deref(), remote: None, far: None };
     let mut out = String::from("{\n  \"mcpServers\": {\n    \"moult\": ");
     out.push_str(call.server("agent", "").replace("\n", "\n    ").as_str());
     out.push_str("\n  }\n}");
@@ -516,6 +605,22 @@ pub fn started(text: &str, want: &Want) -> Vec<String> {
         }
     }
     out
+}
+
+/// The project that setup's own entries in this text name, if they do.
+pub fn project_in(text: &str, want: &Want) -> Option<String> {
+    for entry in want.entries.iter() {
+        let Entry::Yaml { top, name, block } = entry else { continue; };
+        let Some(own) = yaml::entry(text, top, name) else { continue; };
+        if !is_moults_block(own.as_str(), block.as_str()) {
+            continue;
+        }
+        let words = call(own.as_str())?;
+        if let Some(at) = words.iter().position(|word| word.as_str() == "--project") {
+            return words.get(at.saturating_add(1)).cloned();
+        }
+    }
+    None
 }
 
 /// Whether an entry named after Moult is still in the text: one that the user

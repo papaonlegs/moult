@@ -1,0 +1,250 @@
+//! `moult serve`: the tools and the hooks over HTTP, for agents on other hosts.
+//! Off until somebody starts it, and only for those who show a credential.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use exo_http_rt::policy::{AllowedHost, bearer, hosts_served, refused_host_or_origin};
+use exo_http_rt::{Admission, Config, Handler, Head, Limits, NoStream, Notice, Request, Response, Server};
+use moult_core::entry::{Place, enter, place};
+use moult_mcp::Exchange;
+use moult_setup::remote::{event, program, word};
+use moult_store::credentials::{self, Credential, Grant};
+use moult_store::host::real_folder;
+use moult_store::projects::Registry;
+use moult_store::{Notes, now};
+
+use crate::args::Args;
+use crate::far::MOST;
+use crate::remote::{Caller, hook_words};
+use crate::terminal::{Consent, ask};
+use crate::{Stop, complain, failed, folder, on_a_mac, say, usage};
+
+const PORT: u16 = 7717;
+
+/// What a request wants, once its credential is known.
+#[derive(Drop)]
+enum Route {
+    Tools,
+    Hook { program: String, event: String },
+}
+
+#[derive(Drop)]
+struct Ticket {
+    who: Credential,
+    route: Route,
+}
+
+#[derive(Drop)]
+struct Door {
+    store: String,
+    own: IpAddr,
+    /// Whether callers from everywhere may try.
+    outside: bool,
+    hosts: Vec<AllowedHost>,
+}
+
+#[total]
+fn route(path: &str) -> Option<Route> {
+    if path == "/mcp" {
+        return Some(Route::Tools);
+    }
+    let (name, when) = path.strip_prefix("/hook/")?.split_once('/')?;
+    if program(name) && event(when) {
+        Some(Route::Hook { program: String::from(name), event: String::from(when) })
+    } else {
+        None
+    }
+}
+
+fn plain(status: u16, text: &str) -> Response<NoStream> {
+    Response::text(status, text).header("cache-control", "no-store")
+}
+
+impl Door {
+    #[unconfined]
+    fn answer(&self, ticket: Ticket, request: &Request) -> Result<Response<NoStream>, String> {
+        let grant = Grant { folder: credentials::http_folder(self.store.as_str()), id: ticket.who.id.clone() };
+        let store = self.store.as_str();
+        let run = ticket.who.run();
+        let wanted = if ticket.who.project.is_empty() {
+            match request.head.header("moult-project") {
+                Some(name) if word(name) && !name.starts_with('-') => Some(name),
+                Some(_) => return Ok(plain(400, "Moult-Project has to be a simple name\n")),
+                None => None,
+            }
+        } else {
+            Some(ticket.who.project.as_str())
+        };
+        let project = match wanted {
+            Some(name) => match ticket.route {
+                // The rules are given whatever is wrong with the list of projects.
+                Route::Hook { .. } => Registry::for_hook(store, name).scope,
+                Route::Tools => Registry::read(store).map_err(|why| why.message())?.named(name).scope,
+            },
+            None => None,
+        };
+        match ticket.route {
+            Route::Tools => {
+                let asked = Exchange {
+                    method: request.head.method.as_str(),
+                    content_type: request.head.header("content-type"),
+                    accept: request.head.header("accept"),
+                    version: request.head.header("mcp-protocol-version"),
+                    body: request.body.as_slice(),
+                };
+                let made = moult_mcp::answer_http(store, ticket.who.author.clone(), project, grant, run, &asked).ok_or(String::from("no tools"))?;
+                let mut out: Response<NoStream> = Response::new(made.status).header("cache-control", "no-store");
+                if let Some(kind) = made.content_type {
+                    out = out.header("content-type", kind);
+                }
+                if let Some(allow) = made.allow {
+                    out = out.header("allow", allow);
+                }
+                Ok(out.body(made.body))
+            }
+            Route::Hook { program, event } => {
+                if request.head.method.as_str() != "POST" {
+                    return Ok(plain(405, "").header("allow", "POST"));
+                }
+                // Time of the last use, and whether it was revoked since.
+                if let Err(why) = grant.admit(now(), 0) {
+                    return if why.as_str() == credentials::REVOKED { Ok(plain(401, "")) } else { Err(why) };
+                }
+                let input = match String::from_utf8(request.body.clone()) {
+                    Ok(input) => input,
+                    Err(_) => return Ok(plain(400, "")),
+                };
+                let who = Caller { store, name: ticket.who.author.as_str(), project: project.as_deref().unwrap_or(""), run };
+                let text = hook_words(&who, program.as_str(), event.as_str(), input.as_str()).unwrap_or(String::new());
+                Ok(plain(200, text.as_str()))
+            }
+        }
+    }
+}
+
+impl Handler for Door {
+    type Ticket = Ticket;
+    type Stream = NoStream;
+
+    #[unconfined]
+    fn admit(&self, head: &Head, peer: SocketAddr) -> Admission<Ticket, NoStream> {
+        let near = self.outside || place(peer.ip()) != Place::Outside || peer.ip() == self.own;
+        let clean = refused_host_or_origin(head, self.hosts.as_slice()).is_none();
+        let mut known: Option<Credential> = None;
+        if near && clean {
+            if let Some(shown) = bearer(head) {
+                match credentials::holder(self.store.as_str(), shown) {
+                    Ok(found) => known = found,
+                    Err(why) => {
+                        complain(why.as_str());
+                        return Admission::Reject(plain(503, ""));
+                    }
+                }
+            }
+        }
+        match enter(near, clean, known) {
+            Some(who) => match route(head.path()) {
+                Some(route) => Admission::Accept { ticket: Ticket { who, route }, max_body: MOST },
+                None => Admission::Reject(plain(404, "")),
+            },
+            None if near && clean => Admission::Reject(plain(401, "").header("www-authenticate", "Bearer")),
+            None => Admission::Reject(plain(403, "")),
+        }
+    }
+
+    #[unconfined]
+    fn handle(&self, ticket: Ticket, request: Request, _peer: SocketAddr) -> Response<NoStream> {
+        match self.answer(ticket, &request) {
+            Ok(out) => out,
+            Err(why) => {
+                complain(why.as_str());
+                plain(503, "")
+            }
+        }
+    }
+
+    #[unconfined]
+    fn notice(&self, notice: Notice) {
+        match notice {
+            Notice::AcceptFailed => complain("a connection could not be taken"),
+            Notice::Refusing(_) => complain("too many connections; more are turned away"),
+            Notice::SpawnFailed => complain("no thread could be started for a connection"),
+        }
+    }
+}
+
+fn listen_at(text: &str) -> Option<SocketAddr> {
+    if let Ok(whole) = text.parse::<SocketAddr>() {
+        return Some(whole);
+    }
+    text.parse::<IpAddr>().ok().map(|ip| SocketAddr::new(ip, PORT))
+}
+
+/// Sixteen KiB and five seconds for a head, eight connections for one address.
+#[total]
+fn limits() -> Config {
+    let mut config = Config::contract(true);
+    let mut head = Limits::standard();
+    head.max_head_bytes = 16 * 1024;
+    config.limits = head;
+    config.head_timeout = Duration::from_secs(5);
+    config.body_timeout = Some(Duration::from_secs(10));
+    config.write_timeout = Some(Duration::from_secs(10));
+    config.max_connections = 64;
+    config.max_per_source = Some(8);
+    config
+}
+
+#[unconfined]
+pub fn command(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir", "--listen", "--listen-outside", "--allowed-host"]).map_err(Stop::Usage)?;
+    if !args.rest.is_empty() || args.option("--listen").is_some() && args.option("--listen-outside").is_some() {
+        return Err(usage("serve [--listen ADDRESS | --listen-outside ADDRESS] [--allowed-host NAME,NAME]"));
+    }
+    if on_a_mac() {
+        return Err(Stop::Failed(String::from("`moult serve` doesn't work on a Mac yet. Let agents on other hosts come over SSH: `moult help remote`")));
+    }
+    let outside = args.option("--listen-outside").is_some();
+    let at = match args.option("--listen-outside").or(args.option("--listen")) {
+        Some(text) => listen_at(text).ok_or(usage("give one address of this host, like 100.64.0.7 or 100.64.0.7:7717"))?,
+        None => SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), PORT),
+    };
+    let all = match at.ip() {
+        IpAddr::V6(six) => six.is_unspecified() || six.to_ipv4_mapped().is_some_and(|four| four.is_unspecified()),
+        IpAddr::V4(four) => four.is_unspecified(),
+    };
+    if all {
+        return Err(usage("Moult doesn't listen on all addresses at once; give the one that the agents use"));
+    }
+    if !outside && place(at.ip()) == Place::Outside {
+        return Err(usage("that address isn't this host's own loopback or a tailnet's. If you mean it, say --listen-outside: then credentials and notes cross the network unencrypted"));
+    }
+    let mut extra: Vec<AllowedHost> = Vec::new();
+    for name in args.option("--allowed-host").unwrap_or("").split(',') {
+        if !name.is_empty() {
+            extra.push(AllowedHost::parse(name).ok_or(usage("--allowed-host takes names like moult.example or moult.example:7717, with commas between"))?);
+        }
+    }
+    let store = folder(&args)?;
+    Notes::open(store.as_str()).map_err(failed)?;
+    let store = real_folder(store.as_str()).map_err(|_| usage("the store path could not be read"))?;
+    let count = credentials::valid_http(store.as_str()).map_err(Stop::Failed)?.len();
+    if count == 0 {
+        return Err(Stop::Failed(String::from("there is no credential yet, so nobody could log in. Make one for each agent: moult remote add NAME --http")));
+    }
+    if outside && ask("Whoever can reach this address may try to log in, and credentials and notes cross the network unencrypted. SSH is safer.",
+                      format!("{}", at).as_str()) != Consent::Given {
+        return Err(usage("--listen-outside has to be confirmed at a terminal with the code"));
+    }
+    moult_store::runs::tidy(store.as_str(), now());
+    let server = Server::bind(at).map_err(|why| Stop::Failed(format!("can't listen on {}: {}", at, why)))?;
+    let local = server.local_addr();
+    let reach = if outside { "everyone who can reach it" }
+        else if place(local.ip()) == Place::Here { "this host only" } else { "this host and the tailnet" };
+    let hosts = hosts_served(local.ip(), extra.as_slice());
+    say(format!("Moult listens on {}, for {}, {} credential{}.\n", local, reach, count, if count == 1 { "" } else { "s" }).as_str());
+    server.serve(limits(), Arc::new(Door { store, own: at.ip(), outside, hosts }));
+    Ok(())
+}

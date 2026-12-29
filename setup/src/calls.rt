@@ -159,12 +159,16 @@ fn file(path: &str) -> &str {
     }
 }
 
-/// The words after the program, without the store that may be named at the end.
+/// The words after the program, without the project and the store that may be
+/// named at the end.
 fn asked(words: &[String]) -> &[String] {
-    let end = match words.len().checked_sub(2) {
-        Some(at) if at > 0 && words.get(at).is_some_and(|word| word.as_str() == "--dir") => at,
-        _ => words.len(),
-    };
+    let mut end = words.len();
+    for option in ["--dir", "--project"] {
+        end = match end.checked_sub(2) {
+            Some(at) if at > 0 && words.get(at).is_some_and(|word| word.as_str() == option) => at,
+            _ => end,
+        };
+    }
     words.get(1..end).unwrap_or(&[])
 }
 

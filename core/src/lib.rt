@@ -15,6 +15,8 @@ pub mod bytes;
 pub mod clock;
 pub mod decide;
 pub mod draft;
+pub mod entry;
+pub mod feedback;
 pub mod forget;
 pub mod frame;
 pub mod head;
@@ -23,6 +25,7 @@ pub mod moves;
 pub mod names;
 pub mod page;
 pub mod record;
+pub mod run;
 pub mod secret;
 pub mod seek;
 pub mod show;
@@ -34,7 +37,7 @@ pub use bytes::{decode_body, decode_head, encode_body, encode_head};
 pub use clock::Clock;
 pub use decide::{Answer, Why, decide, find, may_change};
 pub use draft::{Draft, Note, channel_of, check, head_of};
-pub use forget::{CLOSED_STAYS, LOG_STAYS, LORE_STAYS, STATUS_STAYS, covers, forget, goes_early, may_leave, old, plan, protected};
+pub use forget::{CLOSED_STAYS, FORGETTING_KEY, LOG_STAYS, LORE_STAYS, NEVER, STATUS_STAYS, Stays, covers, forget, goes_early, may_leave, old, plan, protected};
 pub use frame::{FENCE, push_framed};
 pub use head::{
     Head, Name, Origin, Place, Trust, Writer, closes, current, is_current, is_here, is_knowledge, is_lore, is_obligation,

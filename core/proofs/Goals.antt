@@ -8,7 +8,7 @@ from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
 from Rattle.moult_core.crate.proofs.Budget use in-left
 from Rattle.moult_core.crate.proofs.Leaving use
     covered-end, covered-here, covered-past, leaves-unseen, left-spared, left-unseen, plan-free,
-    spared-same, spared-then
+    left-same, left-then
 from Rattle.moult_core.crate.proofs.Lists use
     each-push, each-weaken, in-last, keep-each, keep-end, keep-step, matched-push, matched-same, matched-step,
     matched-weaken, pick-end, pick-step, view-end, view-step
@@ -18,7 +18,7 @@ from Rattle.moult_core.crate.proofs.Moves use
 from Rattle.moult_core.crate.proofs.Who use find-end, find-here, find-in, find-past
 from Rattle.moult_core.crate.proofs.Views use current-stands
 from Rattle.moult_core.specs use
-    Allowed, Each, In, KeyHolder, Kept, KeptButOrigin, Lasting, Matched, One, Signable, Spared, Stands, Those,
+    Allowed, Each, In, KeyHolder, Kept, KeptButOrigin, Lasting, Left, Matched, One, Signable, Spared, Stands, Those,
     Unprotected, current, holds, is_current, is_knowledge, is_obligation, knowledge, leaves, made, moved,
     obligations, plan, retired, shut, signed
 from Rattle.moult_core.types use Archived, Here, Purged, head-Head as Head
@@ -293,8 +293,8 @@ forget-covered-returns known =
 
 pub forget-plan-loop-head-preserved : needs.forget-plan-loop-head-preserved-goal {𝓁}
 forget-plan-loop-head-preserved known =
-    pick-step (leaves known.args.heads.now known.args.now) (λ (head : Head). head.id)
-      known.loop-head.out known.if-may_leave.out (plan known.args.heads.now known.args.now)
+    pick-step (leaves known.args.stays known.args.heads.now known.args.now) (λ (head : Head). head.id)
+      known.loop-head.out known.if-may_leave.out (plan known.args.stays known.args.heads.now known.args.now)
       known.loop-head.head-iterator known.borrow-next.new known.in-Some.field-0.now
       known.may_leave.result (rw known.in-Some.is at known.next.ensures.value.lower)
       known.may_leave.ensures.value
@@ -306,50 +306,55 @@ forget-plan-loop-head-preserved known =
 
 pub forget-plan-prove : needs.forget-plan-prove-goal {𝓁}
 forget-plan-prove known =
-    pick-end (leaves known.args.heads.now known.args.now) (λ (head : Head). head.id)
-      known.loop-head.out (plan known.args.heads.now known.args.now) known.loop-head.head-iterator
+    pick-end (leaves known.args.stays known.args.heads.now known.args.now) (λ (head : Head). head.id)
+      known.loop-head.out (plan known.args.stays known.args.heads.now known.args.now) known.loop-head.head-iterator
       (rw known.in-None.is at known.next.ensures.value.lower).0 known.loop-head.invariant
 
 pub forget-plan-returns-clause-free : needs.forget-plan-returns-clause-free-goal {𝓁}
 forget-plan-returns-clause-free known =
     subst (λ list. Each (Unprotected known.args.heads.now) list) (sym known.prove)
-      (plan-free known.args.heads.now known.args.now)
+      (plan-free known.args.stays known.args.heads.now known.args.now)
 
 -- ---- Row 5: carrying out a plan leaves both views as they were
 
 pub forget-forget-loop-head-init : needs.forget-forget-loop-head-init-goal {𝓁}
 forget-forget-loop-head-init known =
     rw (known.new-out.ensures.value, known.into_iter.ensures.value)
-      (refl, refl, matched-same Spared spared-same known.args.heads.now)
+      (refl, refl, matched-same (Left known.args.stays known.args.heads.now known.args.ids.now known.args.now)
+        (left-same known.args.stays known.args.heads.now known.args.ids.now known.args.now) known.args.heads.now)
 
 pub forget-forget-loop-head-preserved : needs.forget-forget-loop-head-preserved-goal {𝓁}
 forget-forget-loop-head-preserved known =
     let step = rw known.in-Some.is at known.next.ensures.value.lower in
     let heads = known.args.heads.now in
+    let stays = known.args.stays in
+    let ids = known.args.ids.now in
+    let now = known.args.now in
+    let left = Left stays heads ids now in
     let before = known.in-Some.field-0.now in
     let after = known.after_plan.result in
     (subst (λ list. obligations list ++ obligations known.borrow-next.new ≡ obligations heads)
        (sym known.push.ensures.value)
        (view-step is_obligation known.loop-head.out known.loop-head.head-iterator known.borrow-next.new
          (obligations heads) before after step
-         (left-unseen is_obligation heads known.args.now before after
-           (λ head leave. (leaves-unseen heads known.args.now head leave).0) refl
+         (left-unseen is_obligation stays heads ids now before after
+           (λ head leave. (leaves-unseen stays heads now head leave).0) refl
            known.after_plan.ensures.value)
          known.loop-head.invariant.0),
      subst (λ list. knowledge list ++ knowledge known.borrow-next.new ≡ knowledge heads)
        (sym known.push.ensures.value)
        (view-step is_knowledge known.loop-head.out known.loop-head.head-iterator known.borrow-next.new
          (knowledge heads) before after step
-         (left-unseen is_knowledge heads known.args.now before after
-           (λ head leave. (leaves-unseen heads known.args.now head leave).1) refl
+         (left-unseen is_knowledge stays heads ids now before after
+           (λ head leave. (leaves-unseen stays heads now head leave).1) refl
            known.after_plan.ensures.value)
          known.loop-head.invariant.1),
-     subst (λ list. Matched Spared heads (list ++ known.borrow-next.new))
+     subst (λ list. Matched left heads (list ++ known.borrow-next.new))
        (sym known.push.ensures.value)
-       (matched-step Spared spared-then heads known.loop-head.out known.borrow-next.new before after
-         (subst (λ list. Matched Spared heads (known.loop-head.out ++ list)) step
+       (matched-step left (left-then stays heads ids now) heads known.loop-head.out known.borrow-next.new before after
+         (subst (λ list. Matched left heads (known.loop-head.out ++ list)) step
            known.loop-head.invariant.2)
-         (left-spared heads known.args.now before after known.after_plan.ensures.value)))
+         known.after_plan.ensures.value))
 
 pub forget-forget-returns-clause-held : needs.forget-forget-returns-clause-held-goal {𝓁}
 forget-forget-returns-clause-held known =
@@ -495,8 +500,23 @@ moves-sign-returns-clause-signed known =
     (subst (λ list. Each (Signable known.args.writer known.args.heads.now) list) all known.loop-id.invariant.2,
      known.with_change.ensures.only)
 
+pub forget-forget-returns-clause-only : needs.forget-forget-returns-clause-only-goal {𝓁}
+forget-forget-returns-clause-only known =
+    let heads = known.args.heads.now in
+    let left = Left known.args.stays heads known.args.ids.now known.args.now in
+    subst (λ list. Matched left heads list) (append-nil known.loop-head.out)
+      (subst (λ list. Matched left heads (known.loop-head.out ++ list))
+        (rw known.in-None.is at known.next.ensures.value.lower).0 known.loop-head.invariant.2)
+
 pub forget-forget-returns-clause-spared : needs.forget-forget-returns-clause-spared-goal {𝓁}
 forget-forget-returns-clause-spared known =
-    subst (λ list. Matched Spared known.args.heads.now list) (append-nil known.loop-head.out)
-      (subst (λ list. Matched Spared known.args.heads.now (known.loop-head.out ++ list))
-        (rw known.in-None.is at known.next.ensures.value.lower).0 known.loop-head.invariant.2)
+    let heads = known.args.heads.now in
+    let stays = known.args.stays in
+    let now = known.args.now in
+    let ids = known.args.ids.now in
+    let left = Left stays heads ids now in
+    let only =
+      subst (λ list. Matched left heads list) (append-nil known.loop-head.out)
+        (subst (λ list. Matched left heads (known.loop-head.out ++ list))
+          (rw known.in-None.is at known.next.ensures.value.lower).0 known.loop-head.invariant.2) in
+    matched-weaken left Spared (left-spared stays heads ids now) heads known.loop-head.out only

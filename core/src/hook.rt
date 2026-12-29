@@ -83,7 +83,7 @@ impl Label {
             Label::YourImports => "Imports of yours that wait for a signature:",
             Label::AndMore => " and more, ",
             Label::InAll => " in all",
-            Label::NoLonger => "Of what the user had said, this no longer holds:",
+            Label::NoLonger => "These records have left this session's current rules:",
             Label::Changed => "That changed since this session was last told. The rest still holds.\n",
             Label::Applies => "These apply to the call that is about to run.\n",
             Label::Call => "To read more: `moult get ID` prints a note, `moult search WORDS` finds others. If you have the tool moult_context, call it with your task.\n",
@@ -633,6 +633,17 @@ pub fn users_ids(notes: &[Note], scopes: &[String]) -> Vec<u64> {
         }
     }
     out
+}
+
+/// Whether the harness says this starts a fresh conversation.
+pub fn fresh_session(input: &str) -> bool {
+    let Some(json) = read(input.as_bytes()) else {
+        return false;
+    };
+    match json.get("source") {
+        Some(Json::String(source)) => source.as_str() == "startup" || source.as_str() == "clear" || source.as_str() == "new",
+        _ => false,
+    }
 }
 
 /// The name and the arguments of the call that Claude Code tells a hook about.

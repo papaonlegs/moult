@@ -1,0 +1,59 @@
+//! Who gets in over HTTP. This is decided from the head of a request, before
+//! any of its body is read.
+
+use std::net::IpAddr;
+
+/// The one decision before a request goes on: it comes from somewhere it may
+/// come from, it names this server and carries no web page's mark, and a
+/// credential that is valid now was shown. What gets in is that credential and
+/// nothing else, so whose request it is can't come from the client.
+pub fn enter<T: Drop>(near: bool, clean: bool, known: Option<T>) -> Option<T>
+    ensures { near ≡ false → result ≡ None }
+    ensures { clean ≡ false → result ≡ None }
+    ensures { known ≡ None → result ≡ None }
+    ensures { near ≡ true → clean ≡ true → result ≡ known }
+{
+    if near && clean { known } else { None }
+}
+
+/// Whose a caller's address is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Drop)]
+pub enum Place {
+    /// This host's own loopback.
+    Here,
+    /// The addresses that a tailnet gives out. Some internet providers use the
+    /// IPv4 ones as well.
+    Tailnet,
+    Outside,
+}
+
+pub fn place(address: IpAddr) -> Place {
+    match address {
+        IpAddr::V4(four) => {
+            place_of_four(four.octets())
+        }
+        IpAddr::V6(six) => {
+            if let Some(four) = six.to_ipv4_mapped() {
+                return place_of_four(four.octets());
+            }
+            let parts = six.segments();
+            if parts == [0, 0, 0, 0, 0, 0, 0, 1] {
+                Place::Here
+            } else if parts[0] == 0xfd7a && parts[1] == 0x115c && parts[2] == 0xa1e0 {
+                Place::Tailnet
+            } else {
+                Place::Outside
+            }
+        }
+    }
+}
+
+fn place_of_four(bytes: [u8; 4]) -> Place {
+    if bytes[0] == 127 {
+        Place::Here
+    } else if bytes[0] == 100 && bytes[1] >= 64 && bytes[1] < 128 {
+        Place::Tailnet
+    } else {
+        Place::Outside
+    }
+}

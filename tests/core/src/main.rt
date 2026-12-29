@@ -10,7 +10,7 @@ mod slow;
 
 use moult_core::{
     Answer, CLOSED_STAYS, Head, KINDS, Kind, LOG_STAYS, LORE_STAYS, Origin, Place, STATUS_STAYS, Trust, Why, Writer,
-    accept, archive, close, current, decide, forget, knowledge, may_change, may_leave, obligations, plan, purge, sign, Clock,
+    NEVER, Stays, accept, archive, close, current, decide, forget, knowledge, may_change, may_leave, obligations, plan, purge, sign, Clock,
     restore, withdraw,
 };
 
@@ -465,14 +465,14 @@ fn moving(t: &mut Tally) {
     lost.replaced_by = 9;
     let heads = vec![head(1, Kind::Fact), stale, head(3, Kind::Rule), lost];
     let hs = heads.as_slice();
-    t.check(failed(&archive(amber, hs, 1, NOW), Why::StillNeeded(1)), "a current fact can't be put away by its author");
-    t.check(failed(&archive(amber, hs, 3, NOW), Why::StillNeeded(3)), "nor a rule");
-    t.check(failed(&archive(amber, hs, 7, NOW), Why::NoSuchId(7)), "nor an id that isn't there");
-    t.check(failed(&archive(amber, hs, 4, NOW), Why::NotHere(4)), "nor what is purged");
-    let put = after(archive(birch, hs, 2, NOW), &heads);
+    t.check(failed(&archive(Stays::usual(), amber, hs, 1, NOW), Why::StillNeeded(1)), "a current fact can't be put away by its author");
+    t.check(failed(&archive(Stays::usual(), amber, hs, 3, NOW), Why::StillNeeded(3)), "nor a rule");
+    t.check(failed(&archive(Stays::usual(), amber, hs, 7, NOW), Why::NoSuchId(7)), "nor an id that isn't there");
+    t.check(failed(&archive(Stays::usual(), amber, hs, 4, NOW), Why::NotHere(4)), "nor what is purged");
+    let put = after(archive(Stays::usual(), birch, hs, 2, NOW), &heads);
     t.check(get(&put, 2).place == Place::Archived && get(&put, 2).replaced_by == 9, "anyone may put away what may leave, and it stays replaced");
-    t.check(failed(&archive(amber, put.as_slice(), 2, NOW), Why::NotHere(2)), "it can't be put away twice");
-    let by_user = after(archive(user(), put.as_slice(), 3, NOW), &put);
+    t.check(failed(&archive(Stays::usual(), amber, put.as_slice(), 2, NOW), Why::NotHere(2)), "it can't be put away twice");
+    let by_user = after(archive(Stays::usual(), user(), put.as_slice(), 3, NOW), &put);
     t.check(get(&by_user, 3).place == Place::Archived && obligations(by_user.as_slice()).is_empty(), "the user may put a rule away");
 
     let all = by_user.as_slice();
@@ -491,7 +491,7 @@ fn moving(t: &mut Tally) {
     let purged = after(purge(amber, all, 2), &by_user);
     t.check(get(&purged, 2).place == Place::Purged && get(&purged, 2).replaced_by == 9, "an author purges its record, which stays replaced");
     t.check(failed(&restore(amber, purged.as_slice(), 2), Why::NotArchived(2)), "and then nothing brings it back");
-    t.check(failed(&archive(user(), purged.as_slice(), 2, NOW), Why::NotHere(2)) && failed(&purge(user(), purged.as_slice(), 2), Why::Gone(2)), "nor moves it again");
+    t.check(failed(&archive(Stays::usual(), user(), purged.as_slice(), 2, NOW), Why::NotHere(2)) && failed(&purge(user(), purged.as_slice(), 2), Why::Gone(2)), "nor moves it again");
     let rule_gone = after(purge(user(), all, 3), &by_user);
     t.check(get(&rule_gone, 3).place == Place::Purged, "the user may purge the rule");
     let mut shared = head(6, Kind::Fact);
@@ -510,9 +510,9 @@ fn moving(t: &mut Tally) {
     t.check(failed(&sign(birch, ps, &[5]), Why::NotYours(5)), "nor an import by another session");
     t.check(failed(&sign(outside(AMBER), ps, &[5]), Why::NotYours(5)), "or for somebody else's text");
     t.check(failed(&sign(amber, ps, &[9]), Why::NoSuchId(9)), "or one that isn't there");
-    t.check(plan(ps, NOW.saturating_mul(2)) == vec![1], "an import stays until it is signed off");
+    t.check(plan(Stays::usual(), ps, NOW.saturating_mul(2)) == vec![1], "an import stays until it is signed off");
     let signed = after(sign(amber, ps, &[5]), &papers);
-    t.check(plan(signed.as_slice(), NOW.saturating_mul(2)) == vec![1, 5], "and then goes as its kind does");
+    t.check(plan(Stays::usual(), signed.as_slice(), NOW.saturating_mul(2)) == vec![1, 5], "and then goes as its kind does");
     t.check(sign(user(), ps, &[5]).is_ok(), "the user may sign it off too");
 
     let clock = Clock { last: NOW, jumped: 0 };
@@ -541,21 +541,21 @@ fn moving(t: &mut Tally) {
 fn edge(one: &Head, then: u64, limit: u64) -> bool {
     let heads = vec![*one];
     let at = then.saturating_add(limit);
-    !may_leave(one, heads.as_slice(), at.saturating_sub(1))
-        && may_leave(one, heads.as_slice(), at)
-        && may_leave(one, heads.as_slice(), at.saturating_add(1))
-        && may_leave(one, heads.as_slice(), u64::MAX)
-        && !may_leave(one, heads.as_slice(), then)
-        && !may_leave(one, heads.as_slice(), 0)
+    !may_leave(Stays::usual(), one, heads.as_slice(), at.saturating_sub(1))
+        && may_leave(Stays::usual(), one, heads.as_slice(), at)
+        && may_leave(Stays::usual(), one, heads.as_slice(), at.saturating_add(1))
+        && may_leave(Stays::usual(), one, heads.as_slice(), u64::MAX)
+        && !may_leave(Stays::usual(), one, heads.as_slice(), then)
+        && !may_leave(Stays::usual(), one, heads.as_slice(), 0)
 }
 
 /// At no time, however far ahead.
 fn never(one: &Head) -> bool {
     let heads = vec![*one];
-    !may_leave(one, heads.as_slice(), 0)
-        && !may_leave(one, heads.as_slice(), NOW)
-        && !may_leave(one, heads.as_slice(), u64::MAX)
-        && plan(heads.as_slice(), u64::MAX).is_empty()
+    !may_leave(Stays::usual(), one, heads.as_slice(), 0)
+        && !may_leave(Stays::usual(), one, heads.as_slice(), NOW)
+        && !may_leave(Stays::usual(), one, heads.as_slice(), u64::MAX)
+        && plan(Stays::usual(), heads.as_slice(), u64::MAX).is_empty()
 }
 
 #[unconfined]
@@ -564,6 +564,14 @@ fn the_table(t: &mut Tally) {
     t.check(LOG_STAYS == 604800 && STATUS_STAYS == 172800 && LORE_STAYS == 2592000 && CLOSED_STAYS == 1209600, "the limits are 7, 2, 30 and 14 days");
     let log = head(1, Kind::Log);
     t.check(edge(&log, THEN, LOG_STAYS), "a log: 7 days after it was recorded, to the second");
+    let mut first = log;
+    first.recorded = 0;
+    let mut stays = Stays::usual();
+    stays.logs = NEVER;
+    t.check(!may_leave(stays, &first, &[first], u64::MAX), "never lasts even from time zero to the end of the clock");
+    stays.logs = 0;
+    t.check(may_leave(stays, &first, &[first], 0), "a zero period is immediate for core callers");
+
     let mut signed = log;
     signed.origin = Origin::Imported { signed: true };
     t.check(edge(&signed, THEN, LOG_STAYS), "a signed import: as its kind says");
@@ -601,7 +609,7 @@ fn the_table(t: &mut Tally) {
     let mut summary = head(1, Kind::Summary);
     t.check(never(&summary), "a current summary: never");
     summary.replaced_by = 9;
-    t.check(may_leave(&summary, vec![summary].as_slice(), 0), "a replaced summary: at once");
+    t.check(may_leave(Stays::usual(), &summary, vec![summary].as_slice(), 0), "a replaced summary: at once");
     every = true;
     for &kind in [Kind::Rule, Kind::Permission, Kind::Correction].iter() {
         let mut held = head(1, kind);
@@ -632,23 +640,23 @@ fn the_table(t: &mut Tally) {
     println!("\nclocks");
     let mut ahead = head(1, Kind::Log);
     ahead.recorded = NOW.saturating_add(1);
-    t.check(!may_leave(&ahead, vec![ahead].as_slice(), NOW), "a log recorded one second in the future is not old");
+    t.check(!may_leave(Stays::usual(), &ahead, vec![ahead].as_slice(), NOW), "a log recorded one second in the future is not old");
     ahead.recorded = u64::MAX;
-    t.check(!may_leave(&ahead, vec![ahead].as_slice(), NOW) && !may_leave(&ahead, vec![ahead].as_slice(), u64::MAX), "nor one recorded at the end of time");
+    t.check(!may_leave(Stays::usual(), &ahead, vec![ahead].as_slice(), NOW) && !may_leave(Stays::usual(), &ahead, vec![ahead].as_slice(), u64::MAX), "nor one recorded at the end of time");
     ahead.recorded = u64::MAX.saturating_sub(5);
-    t.check(!may_leave(&ahead, vec![ahead].as_slice(), u64::MAX), "a time near the end doesn't wrap into an old one");
+    t.check(!may_leave(Stays::usual(), &ahead, vec![ahead].as_slice(), u64::MAX), "a time near the end doesn't wrap into an old one");
     ahead.recorded = 0;
-    t.check(may_leave(&ahead, vec![ahead].as_slice(), u64::MAX) && may_leave(&ahead, vec![ahead].as_slice(), LOG_STAYS) && !may_leave(&ahead, vec![ahead].as_slice(), LOG_STAYS.saturating_sub(1)), "a log recorded at 0 is old from 7 days on");
+    t.check(may_leave(Stays::usual(), &ahead, vec![ahead].as_slice(), u64::MAX) && may_leave(Stays::usual(), &ahead, vec![ahead].as_slice(), LOG_STAYS) && !may_leave(Stays::usual(), &ahead, vec![ahead].as_slice(), LOG_STAYS.saturating_sub(1)), "a log recorded at 0 is old from 7 days on");
     let mut fact = head(1, Kind::Fact);
     fact.replaced_by = 9;
     fact.replaced_at = NOW.saturating_add(1);
-    t.check(!may_leave(&fact, vec![fact].as_slice(), NOW), "a fact replaced in the future has not been replaced for long");
+    t.check(!may_leave(Stays::usual(), &fact, vec![fact].as_slice(), NOW), "a fact replaced in the future has not been replaced for long");
     let mut promise = head(1, Kind::Promise);
     promise.closed_at = u64::MAX;
-    t.check(!may_leave(&promise, vec![promise].as_slice(), NOW), "nor a promise closed in the future closed for long");
+    t.check(!may_leave(Stays::usual(), &promise, vec![promise].as_slice(), NOW), "nor a promise closed in the future closed for long");
     let mut before = head(1, Kind::Log);
     before.recorded = NOW;
-    t.check(!may_leave(&before, vec![before].as_slice(), NOW.saturating_sub(100)), "a clock that went back makes nothing old");
+    t.check(!may_leave(Stays::usual(), &before, vec![before].as_slice(), NOW.saturating_sub(100)), "a clock that went back makes nothing old");
 }
 
 #[unconfined]
@@ -658,45 +666,45 @@ fn summaries(t: &mut Tally) {
     let mut summary = head(2, Kind::Summary);
     summary.recorded = THEN.saturating_add(10);
     let now = THEN.saturating_add(20);
-    t.check(!may_leave(&log, vec![log].as_slice(), now), "control: a young log stays");
-    t.check(may_leave(&log, vec![log, summary].as_slice(), now) && plan(vec![log, summary].as_slice(), now) == vec![1], "a log that its author's current summary covers may leave");
+    t.check(!may_leave(Stays::usual(), &log, vec![log].as_slice(), now), "control: a young log stays");
+    t.check(may_leave(Stays::usual(), &log, vec![log, summary].as_slice(), now) && plan(Stays::usual(), vec![log, summary].as_slice(), now) == vec![1], "a log that its author's current summary covers may leave");
     let mut other = summary;
     other.author = BIRCH;
-    t.check(!may_leave(&log, vec![log, other].as_slice(), now), "another session's summary covers nothing of it");
+    t.check(!may_leave(Stays::usual(), &log, vec![log, other].as_slice(), now), "another session's summary covers nothing of it");
     other = summary;
     other.scope = DOCKS;
-    t.check(!may_leave(&log, vec![log, other].as_slice(), now), "nor a summary in another scope");
+    t.check(!may_leave(Stays::usual(), &log, vec![log, other].as_slice(), now), "nor a summary in another scope");
     other = summary;
     other.replaced_by = 9;
-    t.check(!may_leave(&log, vec![log, other].as_slice(), now), "nor one that was replaced");
+    t.check(!may_leave(Stays::usual(), &log, vec![log, other].as_slice(), now), "nor one that was replaced");
     other = summary;
     other.replaced_by = 2;
-    t.check(!may_leave(&log, vec![log, other].as_slice(), now), "nor one that was withdrawn");
+    t.check(!may_leave(Stays::usual(), &log, vec![log, other].as_slice(), now), "nor one that was withdrawn");
     other = summary;
     other.place = Place::Archived;
-    t.check(!may_leave(&log, vec![log, other].as_slice(), now), "nor one in the archive");
+    t.check(!may_leave(Stays::usual(), &log, vec![log, other].as_slice(), now), "nor one in the archive");
     let mut later = log;
     later.id = 3;
-    t.check(!may_leave(&later, vec![summary, later].as_slice(), now), "a log stored after the summary is not covered");
+    t.check(!may_leave(Stays::usual(), &later, vec![summary, later].as_slice(), now), "a log stored after the summary is not covered");
     later = log;
     later.recorded = THEN.saturating_add(11);
-    t.check(!may_leave(&later, vec![later, summary].as_slice(), now), "nor one with a later time");
-    t.check(!may_leave(&log, vec![log, summary].as_slice(), THEN.saturating_add(9)), "a summary from the future covers nothing");
+    t.check(!may_leave(Stays::usual(), &later, vec![later, summary].as_slice(), now), "nor one with a later time");
+    t.check(!may_leave(Stays::usual(), &log, vec![log, summary].as_slice(), THEN.saturating_add(9)), "a summary from the future covers nothing");
     other = summary;
     other.recorded = u64::MAX;
-    t.check(!may_leave(&log, vec![log, other].as_slice(), now), "nor one from the end of time");
+    t.check(!may_leave(Stays::usual(), &log, vec![log, other].as_slice(), now), "nor one from the end of time");
     other = summary;
     other.kind = Kind::Fact;
-    t.check(!may_leave(&log, vec![log, other].as_slice(), now), "a fact is no summary");
+    t.check(!may_leave(Stays::usual(), &log, vec![log, other].as_slice(), now), "a fact is no summary");
     let mut said = log;
     said.trust = Trust::Reported;
     said.spoken = true;
-    t.check(!may_leave(&said, vec![said, summary].as_slice(), now), "the user's own words stay, covered or not");
+    t.check(!may_leave(Stays::usual(), &said, vec![said, summary].as_slice(), now), "the user's own words stay, covered or not");
     let mut theirs = by(4, Kind::Log, BIRCH);
     theirs.recorded = THEN;
     let mut forged = by(5, Kind::Summary, AMBER);
     forged.recorded = THEN.saturating_add(10);
-    t.check(!may_leave(&theirs, vec![theirs, forged].as_slice(), now), "one session's summary doesn't let another's log go");
+    t.check(!may_leave(Stays::usual(), &theirs, vec![theirs, forged].as_slice(), now), "one session's summary doesn't let another's log go");
     t.check(refused(&decide(agent(AMBER), &by(5, Kind::Summary, BIRCH), &[], &[], vec![theirs].as_slice()), Why::NotYourName), "and it can't write a summary under the other's name");
 }
 
@@ -718,9 +726,9 @@ fn carrying_out(t: &mut Tally) {
     said.spoken = true;
     let heads = vec![old_log, young_log, head(3, Kind::Rule), stale, head(5, Kind::Status), head(6, Kind::Promise), done, said];
     let hs = heads.as_slice();
-    let ids = plan(hs, NOW);
+    let ids = plan(Stays::usual(), hs, NOW);
     t.check(ids == vec![1, 4, 7], "the plan names the old log, the stale status and the promise closed long ago");
-    let next = forget(hs, ids.as_slice(), NOW);
+    let next = forget(Stays::usual(), hs, ids.as_slice(), NOW);
     let mut right = next.len() == heads.len();
     for one in heads.iter() {
         let now_is = get(&next, one.id);
@@ -733,11 +741,11 @@ fn carrying_out(t: &mut Tally) {
     t.check(right, "carrying it out puts exactly those in the archive and changes nothing else");
     t.check(obligations(next.as_slice()) == obligations(hs) && knowledge(next.as_slice()) == knowledge(hs), "both views are as they were");
     t.check(ids_of(&obligations(hs)) == vec![3, 6, 8] && ids_of(&knowledge(hs)) == vec![5], "control: and they are not empty");
-    t.check(plan(next.as_slice(), NOW).is_empty(), "a second plan has nothing left to name");
+    t.check(plan(Stays::usual(), next.as_slice(), NOW).is_empty(), "a second plan has nothing left to name");
     let every = vec![1, 2, 3, 4, 5, 6, 7, 8, 99];
-    t.check(forget(hs, every.as_slice(), NOW) == next, "a plan that names every head moves only those that may leave");
-    t.check(forget(hs, ids.as_slice(), NOW.saturating_sub(1)) != next && forget(hs, ids.as_slice(), 0) == heads, "a plan carried out at an earlier time moves only what might leave then");
-    t.check(forget(hs, &[], NOW) == heads, "an empty plan changes nothing");
+    t.check(forget(Stays::usual(), hs, every.as_slice(), NOW) == next, "a plan that names every head moves only those that may leave");
+    t.check(forget(Stays::usual(), hs, ids.as_slice(), NOW.saturating_sub(1)) != next && forget(Stays::usual(), hs, ids.as_slice(), 0) == heads, "a plan carried out at an earlier time moves only what might leave then");
+    t.check(forget(Stays::usual(), hs, &[], NOW) == heads, "an empty plan changes nothing");
 
     println!("\nthe views");
     let mut closed = head(3, Kind::Question);
@@ -962,7 +970,7 @@ fn against_the_slow_version(t: &mut Tally) {
             id = id.saturating_add(1);
         }
         let hs = heads.as_slice();
-        let ids = plan(hs, NOW);
+        let ids = plan(Stays::usual(), hs, NOW);
         let want = slow::going(hs, NOW);
         if ids != want && plans {
             println!("     round {}: the plan and the slow version differ", round);
@@ -973,11 +981,11 @@ fn against_the_slow_version(t: &mut Tally) {
             if one.kind == Kind::Log && one.recorded > NOW.saturating_sub(LOG_STAYS) && slow::holds_id(ids.as_slice(), one.id) {
                 covered = covered.saturating_add(1);
             }
-            plans = plans && may_leave(one, hs, NOW) == slow::may_go(one, hs, NOW);
+            plans = plans && may_leave(Stays::usual(), one, hs, NOW) == slow::may_go(one, hs, NOW);
         }
         let asked = any_ids(&mut dice, 5);
-        let next = forget(hs, ids.as_slice(), NOW);
-        let part = forget(hs, asked.as_slice(), NOW);
+        let next = forget(Stays::usual(), hs, ids.as_slice(), NOW);
+        let part = forget(Stays::usual(), hs, asked.as_slice(), NOW);
         views = views
             && next == slow::gone(hs, ids.as_slice(), NOW)
             && part == slow::gone(hs, asked.as_slice(), NOW)

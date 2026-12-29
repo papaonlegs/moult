@@ -20,6 +20,38 @@ project, like `claude-mill`: the project is the nearest folder above it with a
 `.git`. `MOULT_SESSION` and `MOULT_PROJECT` in the program's environment say
 otherwise, if you want two sessions in one project told apart.
 
+## On another machine
+
+`moult setup PROGRAM --remote HOST` prints the SSH MCP entry and the hooks that
+the program supports. Copy those settings to the agent's machine. A hook reports
+when Moult cannot be reached. OpenCode uses the MCP tools for context. [SSH setup](remote.md)
+With `--remote http://HOST:PORT` they are the settings for `moult serve`.
+[HTTP setup](http.md)
+
+## Project and session names
+
+Two repositories with the same folder name get separate project names. A linked
+Git worktree uses its repository's project. Earlier notes and rules are still
+readable from the second project, with their IDs marked.
+
+Run `moult project` to list names. Use `moult project use mill` to choose the
+project from a terminal, or `moult project use --auto` to resume automatic
+selection. `moult project rename OLD NEW` changes the displayed name.
+`moult project join FROM INTO` brings the two projects together. The terminal
+asks for a code for each change. A rule from before two projects were told apart
+holds in both. Replaced in the one that has the name, it stays as it was in the
+other; withdrawn, it ends in both. Once it was replaced in the one, only `moult purge`
+ends it in the other too. A choice holds for conversations that begin after
+it: one that is open, or that you resume, keeps the project it has.
+
+When Claude Code supplies a shared conversation ID, the first running session
+uses a name like `claude-mill`, and the next gets a number. A resumed conversation
+can reclaim a free name. `MOULT_SESSION` supplies a name explicitly.
+When the hook and server have no verified shared identity, the program and
+project share one name. `moult status` describes that fallback. Commands from a
+verified Claude shell use the project's existing scope. Use
+`moult remember --scope project` to write a project note there.
+
 ## What each one can do
 
 Every program gets the six tools. The rest depends on what its hooks can pass on
@@ -33,8 +65,28 @@ to the model:
 | Gemini CLI | yes, not after a compaction | yes | no | no |
 | Antigravity | yes | no | no | no |
 | Cursor | yes, new conversations only | no | no | no |
-| Hermes Agent | yes, with the first prompt | yes | no | no |
+| Hermes Agent | with the first prompt, those of every project | yes, also of every project | no | no |
 | OpenCode | no | no | no | no |
+
+**Hermes doesn't say in which project a session works**, neither to a hook nor for
+certain to the tools. So Moult gives it your rules of every project and says which
+one each is for, or which ones if several projects share it. What you forbid in one
+project comes in the same way. Rules for everywhere come first; if there isn't room for
+all, it says how many are missing. What you allow in one project only isn't shown, and
+notes kept for one project may not be found. That is so on the machine with the store.
+From another machine a Hermes without a project gets only the rules for everywhere, and
+is told so; name its project there with `--project` too.
+
+If a Hermes is for one project, say so and none of that is needed:
+
+```
+moult setup hermes --project mill
+```
+
+It holds for all sessions of that Hermes, also if you run `moult setup hermes` again
+without it; `--undo` takes it out. For another project take another profile of
+Hermes: `HERMES_HOME=~/.hermes/profiles/barn moult setup hermes --project barn`.
+`moult project use NAME` isn't enough there, because it goes by the folder.
 
 Where it says no, the session has to ask by itself. Put this in the instructions
 that the program always reads (`AGENTS.md`, or the program's own):
@@ -52,7 +104,7 @@ Before a task and after a compaction, call moult_context with what you are about
 | Hermes Agent | 1.0.7 | connects to the server; its own test of hooks takes the text |
 | OpenCode | 1.19.6 | connects to the server |
 | Cursor's CLI | 2026.12.23 | it reads them, and calls the server ready; the hook not tried |
-| GitHub Copilot CLI | 1.0.129 | it reads them; the hook not tried |
+| GitHub Copilot CLI | 1.0.129 | in a session: the tools with their entry, the start hook with the plugin |
 | Antigravity CLI | 1.6.4 | it reads them; the hook not tried |
 | Gemini CLI | 0.74.1 | it reads them, but the server stayed off, because the folder wasn't trusted; the hooks not tried |
 | Copilot in VS Code, Cursor's editor, Claude Desktop | | by their documentation only |
@@ -62,6 +114,29 @@ stored notes, with the very entries that `moult setup` writes. "It reads them" m
 that the program itself lists the entry, or connects to it, without a model. The
 rest follows the program's documentation as of 27 December 2026 and was run by
 nobody here. If one of those doesn't work for you, please say so in an issue.
+
+**Two programs on one store.** Claude Code and Copilot's terminal worked on one made-up
+store, once, in turns and with three prompts to one and two to the other. Copilot went
+on from what Claude Code had left it. It gave the new port after Claude Code had
+corrected it. When it was told another time than Claude Code had noted, it couldn't
+replace that note and disputed it; Claude Code then named both and asked the user
+which one holds. Neither would do what the user's rule forbids without a yes. In that
+run Copilot had no start hook, because the test had put it into the project's
+`.github/hooks`, and found the rule by a search. One run shows that it
+can work, not how often. Other pairs weren't tried.
+
+Over HTTP, with the settings that `moult setup PROGRAM --remote http://HOST:PORT`
+prints and without a model: Claude Code 2.1.358, Gemini CLI 0.74.1, OpenCode 1.19.6
+and Hermes Agent (a build of 24 September 2026) connected with their credential and
+project. Codex CLI and Copilot's terminal ask for a login first, so whether they
+connect wasn't seen. Cursor and Antigravity weren't tried over HTTP.
+
+**The hooks for another machine,** over SSH and over HTTP, were started by the programs
+themselves, with a stand-in for the model that saw your rule arrive: Claude Code
+2.1.358, Codex CLI 0.180.0, Gemini CLI 0.74.1 and Copilot CLI 1.0.129; Hermes over SSH
+only. `ssh` was a stand-in too. Cursor and Antigravity want a login first, so there we
+only know from Cursor's program and from Antigravity's documentation that they give
+the line to a shell, as it needs.
 
 ## What is written, by program
 
@@ -78,7 +153,12 @@ trust it: type `/hooks`. That `codex mcp list` shows `Unsupported` under Auth is
 right for a program on your own machine.
 
 **GitHub Copilot.** `mcpServers.moult` in `~/.copilot/mcp-config.json`, and
-`~/.copilot/hooks/moult.json`. The terminal and VS Code share them.
+`~/.copilot/hooks/moult.json`. The terminal and VS Code share them. The terminal runs
+that hook in every folder, also in one that you haven't told it to trust (tried with
+1.0.129), and so it does the plugin's. If you put the hook into a project's
+`.github/hooks` yourself, it is skipped until you trust the folder: say yes when
+Copilot asks, or add the folder to `trustedFolders` in `~/.copilot/config.json`.
+Without it the session isn't given your rules.
 
 **Gemini CLI.** `mcpServers.moult` and two hooks in `~/.gemini/settings.json`. It starts
 no servers in a folder that you haven't told it to trust.
@@ -88,10 +168,17 @@ no servers in a folder that you haven't told it to trust.
 
 **Cursor.** `mcpServers.moult` in `~/.cursor/mcp.json`, and one hook in
 `~/.cursor/hooks.json`. Cursor also runs Claude Code's hooks by default. If you set
-up both, turn that off in its settings, or both speak.
+up both, turn that off in its settings, or both speak. Users report in Cursor's forum that
+the text of a hook at the start doesn't reach the agent in some versions; we haven't
+checked it. Ask Cursor for your rules once, and use the line for `AGENTS.md` if it
+doesn't know them.
 
 **Hermes Agent.** `mcp_servers.moult` and one hook in `~/.hermes/config.yaml`. It
-asks once whether the hook may run, in `hermes chat`.
+asks once whether the hook may run, in `hermes chat`. Hermes runs its hooks from a
+program that serves all conversations, and doesn't tell them in which folder one
+works. Its tool servers often run in the home folder. So Moult gives the rules of
+every project there, as said [above](#what-each-one-can-do), and the tools keep notes
+for a project only if they run in its repository.
 
 **OpenCode.** `mcp.servers.moult` in `~/.config/opencode/opencode.json`. It runs no
 commands as hooks, so use the line for `AGENTS.md` above.
@@ -113,7 +200,9 @@ too.
 
 Claude Code, Codex and Copilot's terminal can also take Moult as a plugin from this
 repository. The program has to be on your PATH. The folders are in
-`packaging/plugins/`, each with its two lines. Use a plugin or `moult setup`, not
+`packaging/plugins/`, each with its two lines. Those for Claude Code and Copilot were
+tried in one short session each, loaded from the folder: the start hook reached the
+model, and the tools worked. Codex's wasn't tried. Use a plugin or `moult setup`, not
 both, or both speak. If there never was a store in the usual place, the server makes
 one, and its first answer says so.
 
@@ -149,3 +238,25 @@ itself.
 
 The last hook is only of use if one of your rules has a `--trigger`. A session's
 name says who wrote a note: two that share it count as one author.
+
+## Standing rules and tool calls
+
+A rule saved by the user with `--trigger trello` is shown after compaction
+when it fits. With a crowded briefing, Moult gives triggered rules priority
+and lists numbers for rules that did not fit. The trigger is matched against
+the tool name and arguments, including a shell command, so either
+`mcp__trello__create_card` or a Bash command containing `api.trello.com` can
+bring the rule back in full.
+
+**Claude Code.** `SessionStart` runs after compaction and accepts the briefing
+as text. `PreToolUse` supplies matching rules as `additionalContext` beside
+the result of the tool. Moult leaves the call free to run. Commands executed
+outside Claude Code and actions without a tool call bypass this hook.
+[Claude Code hook reference](https://code.claude.com/docs/en/hooks)
+
+**Codex CLI.** A trusted `SessionStart` hook for the root session runs after
+compaction. A trusted `PreToolUse` hook supplies matching rules as
+`additionalContext` for shell calls and MCP calls made by the model. Moult
+leaves the call free to run. Direct calls from an MCP App, hosted tools,
+and input sent to an existing shell through `write_stdin` bypass this hook.
+[Codex hook reference](https://developers.openai.com/codex/hooks)

@@ -6,11 +6,11 @@ from std.List use List, ◌++◌
 from Rattle.moult_core.crate.given {𝓁} use
     decide-decide-given, decide-find-given, forget-covered-given, forget-forget-given,
     forget-plan-given, head-current-given, brief-add_class-given, brief-fill-given, frame-longest-given, frame-push_fence-given, hook-add_ids-given, hook-add_own-given, hook-said_parts-given, show-lines-given, moves-with_change-given, head-knowledge-given,
-    head-obligations-given, decide-has-given, moves-sign-given
+    head-obligations-given, decide-has-given, moves-sign-given, feedback-percent_encode-given
 from Prim.Native.Nat use ℕ
 from Rattle.moult_core.specs use
-    Allowed, Each, Lasting, Matched, Spared, covered, current, find, fits, knowledge, leaves, misses, obligations,
-    of_class, pick, plan, copies, runs, tick, In, LineOf, Paired, UsersOwn, words_of, KeyHolder, Signable, Those, holds, made
+    Allowed, Each, Lasting, Left, Matched, covered, current, find, fits, knowledge, leaves, misses, obligations,
+    of_class, pick, plan, copies, runs, tick, In, LineOf, Paired, UsersOwn, words_of, KeyHolder, Signable, Those, holds, made, UrlDecodes
 from Rattle.moult_core.types use draft-Note as Note, head-Head as Head
 from std.Logic use ◌⊎◌
 from std.Bool use true
@@ -77,18 +77,18 @@ abbrev pub forget-plan : forget-plan-given
 forget-plan = record {
   loop-head = λ now.
       now.out
-      ++ pick (leaves now.args.heads.now now.args.now) (λ (head : Head). head.id) now.head-iterator
-      ≡ plan now.args.heads.now now.args.now;
+      ++ pick (leaves now.args.stays now.args.heads.now now.args.now) (λ (head : Head). head.id) now.head-iterator
+      ≡ plan now.args.stays now.args.heads.now now.args.now;
 }
 
 -- Each view of the heads that are done, and then of those that are left, is that view of them all.
--- And no protected head has changed.
+-- Each changed head was named and may leave, and only its place has changed.
 abbrev pub forget-forget : forget-forget-given
 forget-forget = record {
   loop-head = λ now.
       (obligations now.out ++ obligations now.head-iterator ≡ obligations now.args.heads.now)
       × (knowledge now.out ++ knowledge now.head-iterator ≡ knowledge now.args.heads.now)
-      × Matched Spared now.args.heads.now (now.out ++ now.head-iterator);
+      × Matched (Left now.args.stays now.args.heads.now now.args.ids.now now.args.now) now.args.heads.now (now.out ++ now.head-iterator);
 }
 
 -- The heads that are done and those that are left are still the same records as at the start.
@@ -171,4 +171,13 @@ show-lines = record {
       (done : List Note)
       × (done ++ at.note-iterator ≡ at.notes.now)
       × Paired (λ note line. LineOf note at.now line) done at.out;
+}
+
+-- The emitted prefix decodes to the bytes consumed so far.
+abbrev pub feedback-percent_encode : feedback-percent_encode-given
+feedback-percent_encode = record {
+  loop-byte = λ now.
+      (done : List ℕ)
+      × (done ++ now.byte-iterator ≡ now.bytes.now)
+      × UrlDecodes now.out done;
 }

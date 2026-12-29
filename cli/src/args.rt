@@ -8,7 +8,7 @@ pub struct Args {
 }
 
 /// Options that are yes or no.
-const SWITCHES: [&str; 3] = ["--apply", "--archived", "--open"];
+const SWITCHES: [&str; 7] = ["--apply", "--archived", "--auto", "--everywhere", "--http", "--open", "--usual"];
 
 #[total]
 fn about(what: &str, which: &str) -> String {

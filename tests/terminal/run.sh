@@ -108,7 +108,8 @@ check "and nothing found is said too" says "no note matches" "$moult" search zep
 check "the name alone gives the first steps" bash -c "'$moult' | grep -q 'moult help lists all commands'"
 check "help names every command that there is" bash -c "for c in \$('$moult' completions bash | sed -n 's/.*-le 1 \]; then words=\"\(.*\)\"/\1/p'); do '$moult' help \$c | grep -q \"^moult\" || exit 1; done"
 check "and every option in it is one that the command takes" bash -c "export MOULT_DIR='$dir/none'; '$moult' completions bash | sed -n 's/^ *\([a-z]*\)) words=\"\(.*\)\" ;;/\1 \2/p' | while read -r c rest; do case \$c in setup|completions|selftest) continue ;; esac; for o in \$rest; do case \$o in --help) ;; --*) '$moult' \$c \$o 2>&1 </dev/null | grep -q 'no such option' && exit 1 ;; esac; done; done; true"
-check "bash takes its completions" bash -c "eval \"\$('$moult' completions bash)\"; COMP_WORDS=(moult rem); COMP_CWORD=1; _moult; [ \"\${COMPREPLY[*]}\" = remember ]"
+check "bash takes its completions" bash -c "eval \"\$('$moult' completions bash)\"; COMP_WORDS=(moult reme); COMP_CWORD=1; _moult; [ \"\${COMPREPLY[*]}\" = remember ]"
+check "bash offers both remember and remote" bash -c "eval \"\$('$moult' completions bash)\"; COMP_WORDS=(moult rem); COMP_CWORD=1; _moult; [ \"\${COMPREPLY[*]}\" = 'remote remember' ]"
 check "a command that isn't there gets a hint" says "moult remember --kind KIND --replaces ID TEXT" "$moult" update 1 "New."
 check "or the nearest" says "did you mean search?" "$moult" serach
 check "--version gives one" bash -c "'$moult' --version | grep -Eq '^moult [0-9]+[.][0-9]+[.][0-9]+$'"
@@ -254,4 +255,50 @@ for action in retire archive unarchive purge rule allow deny; do
     check "$action refuses if another process changed the text above the code" changed_at_prompt "$action"
 done
 check "purging part of a note refuses if another process changed its text" changed_at_prompt purge --text '"by the door"'
+export MOULT_DIR=$dir/periods
+"$moult" init >/dev/null
+check "defaults are shown" says "logs: 7 days" "$moult" forgetting
+check "a dry run shows the same defaults" says "logs: 7 days" "$moult" forget
+periods_unchanged() { says "logs: 7 days" "$moult" forgetting; }
+"$moult" forgetting --logs never --statuses 3 --lore 60 --closed 1 </dev/null >/dev/null 2>&1
+check "a shell cannot set periods" periods_unchanged
+at_terminal wrong "$moult" forgetting --logs never --statuses 3 --lore 60 --closed 1
+check "a wrong code cannot set periods" periods_unchanged
+at_terminal right "$moult" forgetting --logs never --statuses 3 --lore 60 --closed 1
+check "the user can keep logs indefinitely" says "logs: never" "$moult" forgetting
+check "statuses have their own period" says "statuses: 3 days" "$moult" forget
+check "lore has its own period" says "lore: 60 days" "$moult" forget
+check "closed notes have their own period" says "closed: 1 day" "$moult" forget
+check "get shows the settings note" has 1 "logs: never"
+check "list shows the settings note" says "#1 rule user" "$moult" list --kind rule
+check "a start hook skips the settings note" bash -c "! '$moult' hook start | grep -Fq 'logs: never'"
+check "a setting below one day is refused" says "1 to 3650" "$moult" forgetting --logs 0
+check "a setting above 3650 days is refused" says "1 to 3650" "$moult" forgetting --lore 3651
+"$moult" remember --kind log "Stacked boxes." >/dev/null
+"$moult" remember --kind log "Moved crates." >/dev/null
+"$moult" remember --kind summary --covers 3 "Sorted the crates." >/dev/null
+"$moult" forget --apply >/dev/null
+check "never keeps the unnamed log" hasnt 2 "[archived]"
+check "a named log still goes early with never" has 3 "[archived]"
+at_terminal right "$moult" forgetting --usual
+check "reset restores the defaults" periods_unchanged
+check "reset replaces the prior note" has 1 "[replaced by #5]"
+at_terminal right "$moult" forgetting --logs 3650
+check "3650 days is accepted" says "logs: 3650 days" "$moult" forgetting
+"$moult" export "$dir/forgetting-export" >/dev/null
+at_terminal right "$moult" forgetting --usual
+at_terminal right "$moult" restore "$dir/forgetting-export"
+check "restore preserves the settings" says "logs: 3650 days" "$moult" forgetting
+check "only one settings note is current" bash -c "test \"\$('$moult' list --kind rule | grep -c '^#')\" = 1"
+
+export MOULT_DIR=$dir/periods-race
+"$moult" init >/dev/null
+settings_race() {
+    MEANWHILE="'$moult' remember --kind fact --key moult/forgetting 'The shed is open.' >/dev/null" \
+        at_terminal right "$moult" forgetting --logs never
+}
+refuses_settings_race() {
+    ! settings_race && periods_unchanged && has 1 "The shed is open." && none 2
+}
+check "a new key holder while the user is asked prevents the update" refuses_settings_race
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi

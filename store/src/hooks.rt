@@ -6,13 +6,18 @@ use std::fs;
 
 use moult_core::show::{decimal, is_expired, is_spent};
 use moult_core::{
-    HOOK_BUDGET, HOOK_CAP, Label, Line, Note, call_text, encode_body, fires, full, hook, is_ahead, is_name, last_look as latest_look, line, news,
-    open_items, safe, shown_at_start, shown_in_news, tool_answer, users_ids,
+    HOOK_BUDGET, HOOK_CAP, Kind, Label, Line, Note, Part, call_text, encode_body, fires, full, hook, is_ahead, is_name, last_look as latest_look, line, news,
+    open_items, hook_parts, print, safe, shown_at_start, shown_in_news, tool_answer, users_ids,
 };
 use rattle_journal::crc32c;
 
-use crate::rules::{OWN, Rules, Seen, mark_seen, mark_warned, rules_now, seen, was_warned};
+use crate::rules_now;
+use crate::rules::{OWN, Rules, Seen, mark_seen_for, mark_warned, seen, was_warned};
+use crate::given::{changes_for, mark_given, notice};
 use crate::Error;
+use crate::given::{Reader, questions};
+use crate::projects::{Everywhere, History, names};
+use crate::runs::{earlier, earlier_shown, mark_name, stray};
 
 /// A session's own status is given whole up to so many bytes, and else its line.
 const STATUS_ROOM: usize = 2000;
@@ -36,10 +41,115 @@ pub fn scopes_of(session: &str, project: &str) -> Vec<String> {
     out
 }
 
+/// Which project a note is for, for a session that isn't told its own.
+pub type Labels = Vec<(u64, String)>;
+
+/// For a session that isn't told its project: what the user forbids or corrects in
+/// any project comes into its reach, and the labels say for which one it is. What
+/// the user permits in one project stays out, as it could be taken to hold in another.
+pub fn reach_all(notes: &mut Vec<Note>, scopes: &mut Vec<String>, candidates: Vec<Note>, everywhere: &Everywhere) -> Labels {
+    let mut found: Vec<String> = Vec::new();
+    let mut labels: Labels = Vec::new();
+    notes.retain(|note| !note.scope.starts_with("project:") || scopes.contains(&note.scope));
+    for note in candidates {
+        if !note.scope.starts_with("project:") || !note.head.trust.is_user() {
+            continue;
+        }
+        let forbids = note.head.kind == Kind::Permission && note.body.as_ref().is_some_and(|body| body.denies);
+        let is_own = notes.iter().any(|known| known.head.id == note.head.id);
+        if !is_own && note.head.kind != Kind::Rule && note.head.kind != Kind::Correction && !forbids {
+            continue;
+        }
+        let Some((there, names)) = everywhere.holds(&note) else { continue; };
+        labels.push((note.head.id, whose(names.as_slice())));
+        if !scopes.contains(&there.scope) && !found.contains(&there.scope) {
+            found.push(there.scope.clone());
+        }
+        if !is_own {
+            notes.push(there);
+        }
+    }
+    // Where there isn't room for all, what holds everywhere has it first.
+    notes.sort_by_key(|note| (note.scope.starts_with("project:"), u64::MAX - note.head.id));
+    scopes.append(&mut found);
+    labels
+}
+
+fn whose(names: &[String]) -> String {
+    let mut out = String::from(if names.len() == 1 { "is only for the project " } else { "is only for the projects " });
+    for (i, name) in names.iter().enumerate() {
+        if i > 0 {
+            out.push_str(if i.saturating_add(1) == names.len() { " and " } else { ", " });
+        }
+        out.push_str(safe(name.as_str(), false).as_str());
+    }
+    out
+}
+
+/// The labels of the notes that are printed.
+pub fn labelled(labels: &Labels, printed: &str) -> String {
+    let mut out = String::new();
+    for (id, words) in labels.iter() {
+        let id = format!("#{}", id);
+        if names(printed, id.as_str()) {
+            out.push_str(format!("{} {}.\n", id, words).as_str());
+        }
+    }
+    out
+}
+
+/// The user's words with their labels, so that one which holds in fewer projects
+/// than before is told again.
+fn said_with(notes: &[Note], scopes: &[String], labels: &Labels) -> Vec<(u64, u32)> {
+    let mut all = said_now(notes, scopes);
+    for record in all.iter_mut() {
+        if let Some((_, words)) = labels.iter().find(|(id, _)| *id == record.0) {
+            record.1 = record.1 ^ crc32c(words.as_bytes());
+        }
+    }
+    all
+}
+
+#[unconfined]
+fn everywhere_of(dir: &str) -> (Everywhere, &'static str) {
+    match Everywhere::read(dir) {
+        Ok(everywhere) => (everywhere, ""),
+        Err(_) => (Everywhere::empty(), NO_PROJECTS),
+    }
+}
+
+/// Which of the user's words hold for this session now.
+#[unconfined]
+pub(crate) fn holding(dir: &str, who: &Reader<'_>) -> Vec<u64> {
+    let Ok(mut rules) = rules_now(dir) else { return Vec::new(); };
+    let (history, _) = history_of(dir, who.project);
+    let mut scopes = scopes_of(who.session, who.project);
+    history.add_scopes(&mut scopes);
+    let candidates = rules.notes.clone();
+    apply_history(&history, &mut rules.notes);
+    if who.unplaced {
+        let (everywhere, _) = everywhere_of(dir);
+        reach_all(&mut rules.notes, &mut scopes, candidates, &everywhere);
+    }
+    users_ids(rules.notes.as_slice(), scopes.as_slice())
+}
+
+/// The same where there may be no room for it: then a line that says so.
+fn add_labels(out: &mut String, labels: &Labels, printed: &str) {
+    let text = labelled(labels, printed);
+    if out.len().saturating_add(text.len()) <= HOOK_CAP {
+        out.push_str(text.as_str());
+    } else {
+        add(out, "Some of these are only for one project: moult_get says which.\n");
+    }
+}
+
 const NOTHING_THERE: &str =
     "MOULT: NO STORE. The user's rules can't be shown, which doesn't mean that there are none. Tell the user that this session's Moult store is missing.\n";
 const NOT_READ: &str =
     "MOULT: THE RULES FILE CAN'T BE READ. The user's rules can't be shown, which doesn't mean that there are none. `moult doctor` writes it anew if the store is whole. Tell the user.\n";
+const NO_PROJECTS: &str =
+    "MOULT: ITS LIST OF PROJECTS CAN'T BE READ, so rules from before this project was told apart from another may be missing here. `moult doctor` says more. Tell the user.\n";
 const DAMAGED: &str =
     "MOULT: THE STORE IS DAMAGED. These rules are from before that. Permissions are left out, because a later note may have taken one back. Tell the user to run `moult doctor`.\n";
 
@@ -78,7 +188,7 @@ fn said_now(notes: &[Note], scopes: &[String]) -> Vec<(u64, u32)> {
 /// Writes down what a session was given: the words of those that are `shown` now
 /// or were told `before`, and only the ids of the others.
 #[unconfined]
-fn mark(dir: &str, session: &str, project: &str, now: u64, all: Vec<(u64, u32)>, shown: &[u64], before: &[(u64, u32)]) {
+fn mark(dir: &str, session: &str, marks: &str, project: &str, now: u64, all: Vec<(u64, u32)>, shown: &[u64], before: &[(u64, u32)]) {
     if session.is_empty() {
         return;
     }
@@ -88,7 +198,7 @@ fn mark(dir: &str, session: &str, project: &str, now: u64, all: Vec<(u64, u32)>,
         if shown.contains(&record.0) || before.contains(&record) { told.push(record) } else { named.push(record) }
     }
     // Without the mark it is told the same again, which does no harm.
-    let _ = mark_seen(dir, &Seen { session: String::from(session), project: String::from(project), at: now, told, named });
+    let _ = mark_seen_for(dir, marks, &Seen { session: String::from(session), project: String::from(project), at: now, told, named });
 }
 
 /// Whether a session was told what the user says now.
@@ -101,7 +211,32 @@ pub enum Told {
 }
 
 pub fn was_told(rules: &Rules, seen: &Seen) -> Told {
-    let all = said_now(rules.notes.as_slice(), scopes_of(seen.session.as_str(), seen.project.as_str()).as_slice());
+    told_for(said_now(rules.notes.as_slice(), scopes_of(seen.session.as_str(), seen.project.as_str()).as_slice()), seen)
+}
+
+#[unconfined]
+pub fn was_told_in(dir: &str, rules: &Rules, seen: &Seen) -> Told {
+    let Ok(history) = History::read(dir, seen.project.as_str()) else { return Told::No; };
+    let mut notes = rules.notes.clone();
+    apply_history(&history, &mut notes);
+    let mut scopes = scopes_of(seen.session.as_str(), seen.project.as_str());
+    history.add_scopes(&mut scopes);
+    let mut labels: Labels = Vec::new();
+    if seen.session.as_str() == UNPLACED {
+        let Ok(everywhere) = Everywhere::read(dir) else { return Told::No; };
+        labels = reach_all(&mut notes, &mut scopes, rules.notes.clone(), &everywhere);
+    }
+    told_for(said_with(notes.as_slice(), scopes.as_slice(), &labels), seen)
+}
+
+fn apply_history(history: &History, notes: &mut Vec<Note>) {
+    notes.retain(|note| history.allows(note.scope.as_str(), note.head.id));
+    for note in notes.iter_mut() {
+        history.show(note);
+    }
+}
+
+fn told_for(all: Vec<(u64, u32)>, seen: &Seen) -> Told {
     let mut only_named: Vec<u64> = Vec::new();
     for record in all.iter() {
         if seen.told.contains(record) {
@@ -123,28 +258,115 @@ pub fn was_told(rules: &Rules, seen: &Seen) -> Told {
 /// ids of the rest.
 #[unconfined]
 pub fn hook_start(dir: &str, session: &str, project: &str, now: u64) -> String {
-    let rules = match rules_now(dir) {
+    session_start(dir, session, project, 0, "", now)
+}
+
+/// What this project may read of an earlier one. Without the list of projects
+/// it is told what is its own and what is for everybody, with a warning.
+#[unconfined]
+fn history_of(dir: &str, project: &str) -> (History, &'static str) {
+    match History::read(dir, project) {
+        Ok(history) => (history, ""),
+        Err(_) => (History::empty(), NO_PROJECTS),
+    }
+}
+
+/// Adds what is good to know, as long as there is room beside the rules.
+fn add(out: &mut String, text: &str) {
+    if out.len().saturating_add(text.len()) <= HOOK_CAP {
+        out.push_str(text);
+    }
+}
+
+/// Under what it is kept which of the user's rules a conversation was told. All
+/// conversations of a remote agent have the one run of its credential: with one
+/// mark for all, a new rule would be told to the first of them only.
+fn told_name(session: &str, run: u64, talk: &str) -> String {
+    if talk.is_empty() {
+        return mark_name(session, run);
+    }
+    mark_name(session, stray(format!("{}\n{}", run, talk).as_str()))
+}
+
+/// `talk` is the conversation, if the run doesn't say which it is.
+#[unconfined]
+pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &str, now: u64) -> String {
+    let marks = mark_name(session, run);
+    let told = told_name(session, run, talk);
+    let mut rules = match rules_now(dir) {
         Ok(rules) => rules,
         Err(why) => return trouble(dir, &why),
     };
-    let scopes = scopes_of(session, project);
+    let (history, warning) = history_of(dir, project);
+    let mut scopes = scopes_of(session, project);
+    history.add_scopes(&mut scopes);
+    let candidates = if session == UNPLACED { rules.notes.clone() } else { Vec::new() };
+    apply_history(&history, &mut rules.notes);
     let mut out = String::from(if rules.damaged { DAMAGED } else if rules.behind { BEHIND } else { "" });
+    out.push_str(warning);
+    let mut labels: Labels = Vec::new();
+    if session == UNPLACED {
+        let (everywhere, warning) = everywhere_of(dir);
+        labels = reach_all(&mut rules.notes, &mut scopes, candidates, &everywhere);
+        out.push_str(warning);
+    }
     let mut open = rules.notes.clone();
     open.retain(|note| !is_spent(note, now));
-    out.push_str(hook(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET).as_str());
+    // Under a crowded briefing, put rules with a trigger first so they can
+    // still be recalled both at compaction and at the call they apply to.
+    let triggered = |note: &Note| note.head.trust.is_user() && note.body.as_ref().is_some_and(|body| !body.trigger.is_empty());
+    open.sort_by(|a, b| triggered(b).cmp(&triggered(a)));
+    if session == UNPLACED {
+        open.sort_by_key(|note| note.scope.starts_with("project:"));
+    }
+    let parts = hook_parts(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET);
+    let briefing = print(parts.as_slice());
+    let mut given: Vec<u64> = Vec::new();
+    if out.len().saturating_add(briefing.len()) <= HOOK_CAP {
+        out.push_str(briefing.as_str());
+        for part in parts.iter() {
+            match part {
+                Part::Said(words) => given.push(words.id()),
+                Part::Mine(words) => given.push(words.id()),
+                _ => {}
+            }
+        }
+    } else {
+        let fallback = hook(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET);
+        // Even if it's too long together with a warning: never no rules.
+        out.push_str(fallback.as_str());
+    }
+    if session == UNPLACED {
+        add_labels(&mut out, &labels, briefing.as_str());
+    }
+    add(&mut out, history.label(open.as_slice(), briefing.as_str()).as_str());
+    add(&mut out, earlier_shown(open.as_slice(), briefing.as_str(), session, run, now).as_str());
+    if !rules.damaged {
+        mark_given(dir, marks.as_str(), given.as_slice());
+        let asked = questions(dir, marks.as_str(), given.as_slice(), HOOK_CAP.saturating_sub(out.len()));
+        out.push_str(asked.as_str());
+    }
     if !session.is_empty() {
-        mark_warned(dir, session, rules.damaged);
+        mark_warned(dir, told.as_str(), rules.damaged);
     }
     if !rules.damaged {
         let shown = shown_at_start(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET);
-        mark(dir, session, project, now, said_now(rules.notes.as_slice(), scopes.as_slice()), shown.as_slice(), &[]);
-        let status = status_part(&rules, session, now);
+        mark(dir, session, told.as_str(), project, now, said_with(rules.notes.as_slice(), scopes.as_slice(), &labels), shown.as_slice(), &[]);
+        let status = status_part(&rules, session, run, now);
         if out.len().saturating_add(status.len()) <= HOOK_CAP {
             out.push_str(status.as_str());
+            if let Some(note) = own_state(&rules, session) {
+                mark_given(dir, marks.as_str(), &[note.head.id]);
+            }
         }
     }
     out
 }
+
+/// The name for a session of Hermes: its hooks run in the folder of a program that
+/// serves all conversations, and aren't told where a conversation works. Its tools
+/// sign with another name, so no status is asked for under this one.
+pub const UNPLACED: &str = "hermes, project unknown";
 
 /// The status that a session wrote of itself.
 fn own_state<'a>(rules: &'a Rules, session: &str) -> Option<&'a Note> {
@@ -161,7 +383,7 @@ fn own_state<'a>(rules: &'a Rules, session: &str) -> Option<&'a Note> {
 fn can_have_state(session: &str) -> bool {
     let mut key = String::from(OWN);
     key.push_str(session);
-    !session.is_empty() && session != "user" && is_name(key.as_str())
+    !session.is_empty() && session != "user" && session != UNPLACED && is_name(key.as_str())
 }
 
 /// How to write one.
@@ -173,7 +395,7 @@ fn push_how(out: &mut String, session: &str) {
 
 /// For the start of a session, which is also what follows a compaction: its own
 /// status, and a request for one if it has none or an old one.
-fn status_part(rules: &Rules, session: &str, now: u64) -> String {
+fn status_part(rules: &Rules, session: &str, run: u64, now: u64) -> String {
     let mut out = String::new();
     if !can_have_state(session) {
         return out;
@@ -188,7 +410,12 @@ fn status_part(rules: &Rules, session: &str, now: u64) -> String {
         out.push_str(".\n");
         return out;
     };
-    out.push_str("Your own status, as you wrote it:\n");
+    let previous = earlier(note, session, run, now);
+    if previous.is_empty() {
+        out.push_str("Your own status, as you wrote it:\n");
+    } else {
+        out.push_str(previous.as_str());
+    }
     let whole = full(note, now);
     if whole.len() <= STATUS_ROOM {
         out.push_str(whole.as_str());
@@ -208,22 +435,40 @@ fn status_part(rules: &Rules, session: &str, now: u64) -> String {
 /// Before a compaction, for the instructions of whoever writes the summary.
 #[unconfined]
 pub fn hook_compact(dir: &str, session: &str, project: &str, now: u64) -> String {
+    session_compact(dir, session, project, 0, now)
+}
+
+#[unconfined]
+pub fn session_compact(dir: &str, session: &str, project: &str, run: u64, now: u64) -> String {
     let mut rules = match rules_now(dir) {
         Ok(rules) => rules,
         Err(_) => return String::new(),
     };
+    let (history, warning) = history_of(dir, project);
+    let mut scopes = scopes_of(session, project);
+    history.add_scopes(&mut scopes);
+    apply_history(&history, &mut rules.notes);
     rules.notes.retain(|note| !is_spent(note, now));
     let mut out = String::from("Keep these ids of notes in the store Moult in the summary, exactly as they are:\n");
-    out.push_str(open_items(rules.notes.as_slice(), session, scopes_of(session, project).as_slice()).as_str());
+    let items = open_items(rules.notes.as_slice(), session, scopes.as_slice());
+    out.push_str(items.as_str());
+    out.push_str(warning);
+    add(&mut out, history.label(rules.notes.as_slice(), items.as_str()).as_str());
+    add(&mut out, earlier_shown(rules.notes.as_slice(), items.as_str(), session, run, now).as_str());
     if !can_have_state(session) || rules.damaged {
         return out;
     }
     // Whoever writes the summary can't write to the store, so the session does it after.
     match own_state(&rules, session) {
         Some(note) => {
-            out.push_str("Your own status: #");
-            out.push_str(decimal(note.head.id).as_str());
-            out.push_str("\n");
+            let previous = earlier(note, session, run, now);
+            if previous.is_empty() {
+                out.push_str("Your own status: #");
+                out.push_str(decimal(note.head.id).as_str());
+                out.push_str("\n");
+            } else {
+                out.push_str(previous.as_str());
+            }
         }
         None => {}
     }
@@ -243,7 +488,26 @@ fn lapsed(note: &Note, since: u64, now: u64) -> bool {
 /// since this session was last told, or its time has run out since.
 #[unconfined]
 pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String {
-    let Rules { notes, damaged, behind, .. } = match rules_now(dir) {
+    session_prompt(dir, session, project, 0, "", now)
+}
+
+#[unconfined]
+pub fn session_prompt(dir: &str, session: &str, project: &str, run: u64, talk: &str, now: u64) -> String {
+    let marks = mark_name(session, run);
+    let changes = changes_for(dir, marks.as_str());
+    let mut out = prompt_rules(dir, session, project, run, talk, now);
+    if let Some(changes) = changes {
+        let text = notice(dir, marks.as_str(), changes.as_slice(), HOOK_CAP.saturating_sub(out.len()), &Reader { session, project, unplaced: session == UNPLACED });
+        out.push_str(text.as_str());
+    }
+    out
+}
+
+#[unconfined]
+fn prompt_rules(dir: &str, session: &str, project: &str, run: u64, talk: &str, now: u64) -> String {
+    let marks = mark_name(session, run);
+    let told = told_name(session, run, talk);
+    let Rules { mut notes, damaged, behind, .. } = match rules_now(dir) {
         Ok(rules) => rules,
         Err(why) => return trouble(dir, &why),
     };
@@ -252,9 +516,9 @@ pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String 
     }
     // Permissions are hidden while the store is damaged, so a session that has
     // some in mind has to hear of it, and again when it is whole.
-    let warned = was_warned(dir, session);
+    let warned = was_warned(dir, told.as_str());
     if damaged != warned {
-        return hook_start(dir, session, project, now);
+        return session_start(dir, session, project, run, talk, now);
     }
     if damaged {
         return String::new();
@@ -262,11 +526,21 @@ pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String 
     if behind {
         return String::from(BEHIND);
     }
-    let Some(before) = seen(dir, session) else {
-        return hook_start(dir, session, project, now);
+    let Some(before) = seen(dir, told.as_str()) else {
+        return session_start(dir, session, project, run, talk, now);
     };
-    let scopes = scopes_of(session, project);
-    let all = said_now(notes.as_slice(), scopes.as_slice());
+    let (history, mut warning) = history_of(dir, project);
+    let mut scopes = scopes_of(session, project);
+    history.add_scopes(&mut scopes);
+    let candidates = if session == UNPLACED { notes.clone() } else { Vec::new() };
+    apply_history(&history, &mut notes);
+    let mut labels: Labels = Vec::new();
+    if session == UNPLACED {
+        let (everywhere, unread) = everywhere_of(dir);
+        warning = unread;
+        labels = reach_all(&mut notes, &mut scopes, candidates, &everywhere);
+    }
+    let all = said_with(notes.as_slice(), scopes.as_slice(), &labels);
     let mut gone: Vec<u64> = Vec::new();
     for &(id, _) in before.told.iter().chain(before.named.iter()) {
         if !all.iter().any(|record| record.0 == id) {
@@ -286,9 +560,50 @@ pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String 
     if fresh.is_empty() && gone.is_empty() {
         return String::new();
     }
-    let out = news(fresh.as_slice(), gone.as_slice(), scopes.as_slice(), now, HOOK_BUDGET, Label::Changed);
+    let mut ended = String::new();
+    if !gone.is_empty() {
+        if let Some(changes) = crate::rules::changes_now(dir) {
+            let mut explicit: Vec<u64> = Vec::new();
+            for change in changes.iter().rev() {
+                if !gone.contains(&change.id) || explicit.contains(&change.id) {
+                    continue;
+                }
+                if change.kind == "replaced" || change.kind == "withdrawn" || change.kind == "purged" {
+                    if explicit.is_empty() {
+                        ended.push_str("The user has ended these themselves; they no longer hold: ");
+                    } else {
+                        ended.push_str(", ");
+                    }
+                    ended.push_str(format!("#{} {}", change.id, change.kind).as_str());
+                    if change.kind == "replaced" {
+                        ended.push_str(format!(" by #{}", change.by).as_str());
+                    }
+                    explicit.push(change.id);
+                    if explicit.len() >= 12 {
+                        break;
+                    }
+                }
+            }
+            if !explicit.is_empty() {
+                ended.push_str(".\n");
+                gone.retain(|id| !explicit.contains(id));
+            }
+        }
+    }
+    let mut out = news(fresh.as_slice(), gone.as_slice(), scopes.as_slice(), now, HOOK_BUDGET, Label::Changed);
+    let label = history.label(fresh.as_slice(), out.as_str());
+    if session == UNPLACED {
+        let printed = out.clone();
+        add_labels(&mut out, &labels, printed.as_str());
+    }
+    add(&mut out, label.as_str());
+    add(&mut out, warning);
+    if out.len().saturating_add(ended.len()) <= HOOK_CAP {
+        out.push_str(ended.as_str());
+    }
     let shown = shown_in_news(fresh.as_slice(), gone.as_slice(), scopes.as_slice(), now, HOOK_BUDGET, Label::Changed);
-    mark(dir, session, project, now, all, shown.as_slice(), before.told.as_slice());
+    mark(dir, session, told.as_str(), project, now, all, shown.as_slice(), before.told.as_slice());
+    mark_given(dir, marks.as_str(), shown.as_slice());
     out
 }
 
@@ -297,24 +612,36 @@ pub fn hook_prompt(dir: &str, session: &str, project: &str, now: u64) -> String 
 /// It never blocks.
 #[unconfined]
 pub fn hook_tool(dir: &str, session: &str, project: &str, input: &str, now: u64) -> String {
-    let Ok(rules) = rules_now(dir) else {
+    let text = tool_words(dir, session, project, input, now);
+    if text.is_empty() { text } else { tool_answer(text.as_str()) }
+}
+
+/// The same as plain text, for a hook elsewhere that gives it its form itself.
+#[unconfined]
+pub fn tool_words(dir: &str, session: &str, project: &str, input: &str, now: u64) -> String {
+    let Ok(mut rules) = rules_now(dir) else {
         return String::new();
     };
     let Some(call) = call_text(input) else {
         return String::new();
     };
+    let (history, warning) = history_of(dir, project);
+    apply_history(&history, &mut rules.notes);
     let mut fits: Vec<Note> = Vec::new();
     for note in rules.notes.iter() {
         if fires(note, call.as_str()) && !is_expired(&note.body, now) {
             fits.push(note.clone());
         }
     }
-    let scopes = scopes_of(session, project);
+    let mut scopes = scopes_of(session, project);
+    history.add_scopes(&mut scopes);
     let text = news(fits.as_slice(), &[], scopes.as_slice(), now, HOOK_BUDGET, Label::Applies);
     if text.is_empty() {
         return text;
     }
     let mut out = String::from(if rules.behind { BEHIND } else { "" });
     out.push_str(text.as_str());
-    tool_answer(out.as_str())
+    add(&mut out, history.label(fits.as_slice(), text.as_str()).as_str());
+    add(&mut out, warning);
+    out
 }

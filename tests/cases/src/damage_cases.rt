@@ -2,9 +2,11 @@
 //! wait, and what a person can save.
 
 use std::fs;
+use std::time::Duration;
 
 use moult_core::{Kind, Trust, read_page};
 use moult_mcp::Moult;
+use moult_store::projects::Registry;
 use moult_store::{Error, Notes, Replayed};
 
 use crate::mcp_cases::Peer;
@@ -122,9 +124,39 @@ fn cases(t: &mut Tally, base: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// A waiting note that can't take the place of one from before two projects were
+/// told apart is put aside, and the one behind it is stored.
+#[unconfined]
+fn shared_past(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "damage-past");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let mut old = note(Kind::Fact, "The sluice is brass.");
+    old.author = String::from("quiet-heron");
+    old.scope = String::from("project:mill");
+    notes.remember(old, TIME)?;
+    for folder in ["one", "two"].iter() {
+        let _ = Registry::read(dir)?.resolve(dir, folder, "mill", Duration::from_secs(5))?;
+    }
+    let mut parting = note(Kind::Fact, "The sluice is tin.");
+    parting.author = String::from("quiet-heron");
+    parting.scope = String::from("project:mill-2");
+    parting.body.replaces.push(1);
+    Notes::queue(dir, &parting)?;
+    let mut behind = note(Kind::Fact, "The weir is dry.");
+    behind.author = String::from("quiet-heron");
+    Notes::queue(dir, &behind)?;
+    let mut notes = Notes::open(dir)?;
+    t.check(notes.replay(TIME + 60)? == Replayed { stored: 1, refused: 1, unreadable: 0, older: Vec::new() }, "a waiting note that would part a shared past is refused, and the one behind it stored");
+    t.check(notes.heads().len() == 2 && notes.get(1)?.is_some_and(|n| n.head.replaced_by == 0), "and the old one still holds");
+    Ok(())
+}
+
 #[unconfined]
 pub fn all(t: &mut Tally, base: &str) {
     println!("\ndamage");
+    let past = shared_past(t, base).is_ok();
+    t.check(past, "waiting notes of a shared past run through");
     match cases(t, base) {
         Ok(()) => {}
         Err(why) => t.check(false, why.message().as_str()),

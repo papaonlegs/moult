@@ -1,6 +1,7 @@
 //! A record on its way into the store, and a whole record on its way out.
 
 use crate::decide::find;
+use crate::forget::FORGETTING_KEY;
 use crate::head::{Head, Origin, Place, Trust};
 use crate::names::Names;
 use crate::secret::cleaned;
@@ -64,6 +65,14 @@ pub struct Note {
     pub checked: u64,
 }
 
+impl Note {
+    /// Whether this is a settings rule. The rule cache keeps the key number
+    /// even when it omits the key's spelling.
+    pub fn is_forgetting(&self) -> bool {
+        self.head.kind == Kind::Rule && self.head.key != 0 && self.body.as_ref().is_some_and(|body| body.forgetting.is_some())
+    }
+}
+
 fn takes_key(kind: Kind) -> bool {
     kind == Kind::Status || kind == Kind::Fact || kind == Kind::Pointer || kind == Kind::Decision
 }
@@ -83,7 +92,8 @@ pub fn check(draft: &Draft) -> Result<(), Refusal> {
     if !is_line(draft.key.as_str(), MAX_NAME_BYTES) {
         return Err(Refusal::BadKey);
     }
-    if !draft.key.is_empty() && !takes_key(draft.kind) {
+    let forgetting = draft.kind == Kind::Rule && draft.key.as_str() == FORGETTING_KEY && draft.body.forgetting.is_some();
+    if !draft.key.is_empty() && !takes_key(draft.kind) && !forgetting {
         return Err(Refusal::NoKeyHere);
     }
     if !is_line(draft.to.as_str(), MAX_NAME_BYTES) {

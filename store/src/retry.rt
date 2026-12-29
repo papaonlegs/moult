@@ -1,0 +1,98 @@
+//! Matching an MCP remember request against a recent stored note. The mark
+//! covers the requested fields, before the store adds an implicit replacement.
+
+use moult_core::{Draft, Head, Place, encode_body};
+use rattle_crypto::hmac_sha256;
+use rattle_store::{State, key1};
+
+use crate::{DISPUTES, Error, archived_body, body_of, carry, int, int_in, refusal};
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Previous {
+    Holds(u64),
+    Replaced(u64, u64),
+    Withdrawn(u64),
+    Disputed(u64),
+    Closed(u64),
+    Archived(u64),
+    Expired(u64),
+}
+
+impl Previous {
+    pub fn say(self) -> String {
+        match self {
+            Previous::Holds(id) => format!("#{} still holds. The retry kept that number.", id),
+            Previous::Replaced(id, by) => format!("The earlier #{} was replaced by #{}.", id, by),
+            Previous::Withdrawn(id) => format!("The earlier #{} was withdrawn.", id),
+            Previous::Disputed(id) => format!("The earlier #{} was disputed.", id),
+            Previous::Closed(id) => format!("The earlier #{} was closed.", id),
+            Previous::Archived(id) => format!("The earlier #{} was archived.", id),
+            Previous::Expired(id) => format!("The earlier #{} expired.", id),
+        }
+    }
+}
+
+fn part(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice((bytes.len() as u64).to_be_bytes().as_slice());
+    out.extend_from_slice(bytes);
+}
+
+pub(crate) fn mark(state: &State, draft: &Draft) -> Result<Vec<u8>, Error> {
+    let salt = carry::salt(state)?;
+    let mut bytes = vec![draft.channel.rank(), if draft.open { 1 } else { 0 }];
+    part(&mut bytes, draft.kind.name().as_bytes());
+    for field in [&draft.author, &draft.scope, &draft.key, &draft.to].iter() {
+        part(&mut bytes, field.as_bytes());
+    }
+    part(&mut bytes, encode_body(&draft.body).as_slice());
+    Ok(hmac_sha256(salt.as_slice(), bytes.as_slice()).to_vec())
+}
+
+fn within(recorded: u64, now: u64) -> bool {
+    recorded <= now && now.saturating_sub(recorded) < 10 * 60
+}
+
+#[unconfined]
+pub(crate) fn previous(dir: &str, state: &State, heads: &[Head], author: u64, mark: &[u8], now: u64) -> Result<Option<Previous>, Error> {
+    if author == 0 {
+        return Ok(None);
+    }
+    for head in heads.iter().rev() {
+        if head.author != author || !within(head.recorded, now) || head.place == Place::Purged {
+            continue;
+        }
+        let body = match body_of(state, head.id)? {
+            Some(body) => Some(body),
+            None if head.place == Place::Archived => archived_body(dir, state, head.id)?,
+            None => None,
+        };
+        let Some(body) = body else { continue; };
+        if body.retry.as_slice() != mark {
+            continue;
+        }
+        let id = head.id;
+        let answer = if head.replaced_by == id {
+            Previous::Withdrawn(id)
+        } else if head.replaced_by != 0 {
+            Previous::Replaced(id, head.replaced_by)
+        } else if head.closed_at != 0 {
+            Previous::Closed(id)
+        } else if head.place == Place::Archived {
+            Previous::Archived(id)
+        } else if moult_core::show::is_past(body.until, now) {
+            Previous::Expired(id)
+        } else if disputed(state, id)? {
+            Previous::Disputed(id)
+        } else {
+            Previous::Holds(id)
+        };
+        return Ok(Some(answer));
+    }
+    Ok(None)
+}
+
+fn disputed(state: &State, id: u64) -> Result<bool, Error> {
+    let Some(key) = int(id) else { return Ok(false); };
+    let rows = state.scan(DISPUTES, key1(&key).as_slice(), 1).map_err(refusal)?;
+    Ok(rows.first().is_some_and(|row| int_in(&row.fields, 0) == id))
+}

@@ -1,0 +1,184 @@
+//! The hooks of an agent whose Moult runs elsewhere, over HTTP. One request,
+//! one answer, five seconds in all. Whatever fails, the session is told that
+//! there may be rules it hasn't seen.
+
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use moult_setup::http::{Far, LONGEST, address, answer, request};
+use moult_setup::remote::{UNREACHABLE, event, program, said_here, word};
+use moult_setup::spoken::{from_afar, is_first, json_string};
+use moult_store::credentials::is_shown;
+
+use crate::args::Args;
+use crate::remote::has_input;
+use crate::terminal::is_typed;
+use crate::{on_a_mac, say, variable};
+
+const MISCALLED: &str = "Moult's hook on this host is set up wrongly, so you have not been given the user's rules. Tell the user: it takes hook EVENT --as PROGRAM --remote http://HOST:PORT.";
+const NO_KEY: &str = "Moult's hook found no credential on this host, so you have not been given the user's rules. Tell the user: ~/.config/moult/key has to hold it and be readable by this user alone.";
+const REFUSED: &str = "Moult refused this host's credential. Rules you were given still hold; there may be newer ones. Tell the user.";
+const TOO_LONG: &str = "This call is too long for Moult's server, so it wasn't looked up whether a rule of the user's belongs to it. Tell the user.";
+const NOT_ON_A_MAC: &str = "Moult's hooks over HTTP don't work on a Mac yet, so you have not been given the user's rules. Tell the user: over SSH they do.";
+
+/// As much as the server reads.
+pub const MOST: usize = 1024 * 1024;
+
+#[total]
+fn limit() -> Duration {
+    Duration::from_secs(5)
+}
+
+#[unconfined]
+fn key(args: &Args) -> Option<String> {
+    let path = match args.option("--key-file") {
+        Some(path) => String::from(path),
+        None => format!("{}/.config/moult/key", variable("HOME")?.trim_end_matches('/')),
+    };
+    // Looked at first, so that a pipe doesn't hold up the session.
+    let info = fs::metadata(path.as_str()).ok()?;
+    if !info.is_file() || info.permissions().mode() & 0o077 != 0 || info.len() > 4096 {
+        return None;
+    }
+    let mut text = String::new();
+    File::open(path.as_str()).ok()?.take(4096).read_to_string(&mut text).ok()?;
+    let text = text.trim();
+    if is_shown(text) { Some(String::from(text)) } else { None }
+}
+
+/// What is left of the five seconds; `None` when they are over.
+#[unconfined]
+fn left(start: Instant) -> Option<Duration> {
+    limit().checked_sub(start.elapsed()).filter(|left| !left.is_zero())
+}
+
+/// Where the thread puts what it found.
+type Found = Arc<Mutex<Option<Vec<SocketAddr>>>>;
+
+#[unconfined]
+fn look_up(name: String, found: Found) {
+    let mut out: Vec<SocketAddr> = Vec::new();
+    if let Ok(all) = name.as_str().to_socket_addrs() {
+        for at in all {
+            out.push(at);
+        }
+    }
+    *found.lock() = Some(out);
+}
+
+/// Looks a name up in a thread of its own, because nothing else can end the wait
+/// for a name server that doesn't answer. The thread ends with the program.
+#[unconfined]
+fn addresses(server: &str, start: Instant) -> Option<Vec<SocketAddr>> {
+    if let Ok(at) = server.parse::<SocketAddr>() {
+        return Some(vec![at]);
+    }
+    let name = String::from(server);
+    let found: Found = Arc::new(Mutex::new(None));
+    let seen = found.clone();
+    std::thread::Builder::new().spawn(move || {
+        look_up(name, found);
+    }).ok()?;
+    loop {
+        let done = seen.lock().take();
+        if done.is_some() {
+            return done;
+        }
+        left(start)?;
+        std::thread::try_sleep(Duration::from_millis(5)).ok()?;
+    }
+}
+
+#[unconfined]
+fn ask(server: &str, head: &str, body: &[u8]) -> Option<(u16, String)> {
+    let start = Instant::now();
+    let mut stream: Option<TcpStream> = None;
+    for at in addresses(server, start)? {
+        if let Ok(open) = TcpStream::connect_timeout(&at, left(start)?) {
+            stream = Some(open);
+            break;
+        }
+    }
+    let mut stream = stream?;
+    for part in head.as_bytes().chunks(16384).chain(body.chunks(16384)) {
+        // Set anew each time: whoever reads slowly has the same five seconds.
+        stream.set_write_timeout(Some(left(start)?)).ok()?;
+        if stream.write_all(part).is_err() {
+            // An answer may come before the whole body is taken, so this alone is no fault.
+            break;
+        }
+    }
+    let mut got: Vec<u8> = Vec::new();
+    let mut piece = [0; 16384];
+    loop {
+        if let Some(done) = answer(got.as_slice()) {
+            return Some(done);
+        }
+        stream.set_read_timeout(Some(left(start)?)).ok()?;
+        let n = match stream.read(&mut piece) {
+            Ok(n) => n,
+            Err(why) if why.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        if n == 0 || got.len().saturating_add(n) > LONGEST {
+            return None;
+        }
+        got.extend_from_slice(piece.get(..n)?);
+    }
+}
+
+/// Of what a hook is given at a start or a prompt only which conversation it is
+/// goes to the server. The user's prompt stands there too, and stays here.
+fn conversation(program: &str, given: &str) -> String {
+    let id = moult_mcp::hook_session(given).unwrap_or(String::new());
+    let first = if is_first(program, given) { ", \"is_first_turn\": true" } else { "" };
+    format!("{{\"session_id\": {}{}}}", json_string(id.as_str()), first)
+}
+
+#[unconfined]
+fn text(args: &Args, name: &str, when: &str) -> Result<String, &'static str> {
+    let server = args.option("--remote").and_then(address).ok_or(MISCALLED)?;
+    let project = args.option("--project");
+    if !program(name) || !event(when) || project.is_some_and(|project| !word(project) || project.starts_with('-')) {
+        return Err(MISCALLED);
+    }
+    if on_a_mac() {
+        return Err(NOT_ON_A_MAC);
+    }
+    let key = key(args).ok_or(NO_KEY)?;
+    let mut input: Vec<u8> = Vec::new();
+    if has_input(name, when) && !is_typed() {
+        if when == "tool" {
+            io::stdin().take(MOST as u64 + 1).read_to_end(&mut input).map_err(|_| UNREACHABLE)?;
+            if input.len() > MOST {
+                return Err(TOO_LONG);
+            }
+        } else {
+            let mut given = String::new();
+            let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut given);
+            input = conversation(name, given.as_str()).into_bytes();
+        }
+    }
+    let far = Far { server, project: project.map(String::from) };
+    let head = request(&far, name, when, key.as_str(), input.len());
+    match ask(far.server.as_str(), head.as_str(), input.as_slice()) {
+        Some((200, text)) => Ok(text),
+        Some((401, _)) | Some((403, _)) => Err(REFUSED),
+        Some((413, _)) => Err(TOO_LONG),
+        _ => Err(UNREACHABLE),
+    }
+}
+
+#[unconfined]
+pub fn hook(args: &Args) {
+    let name = args.option("--as").unwrap_or("");
+    let when = args.only().unwrap_or("");
+    match text(args, name, when) {
+        Ok(text) => say(from_afar(name, when, text.as_str()).as_str()),
+        Err(sentence) => say(said_here(name, when, sentence).as_str()),
+    }
+}

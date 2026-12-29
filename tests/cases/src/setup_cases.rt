@@ -68,8 +68,8 @@ fn programs(t: &mut Tally) {
     println!("\nsetting up other programs");
     let homes = Homes { home: String::from("/home/sam"), codex: None, copilot: None, hermes: None, config: None };
     let calls = [
-        Call { program: String::from("/usr/local/bin/moult"), store: None },
-        Call { program: String::from("/home/sam/my \"tools\"/it's/moult"), store: Some(String::from("/home/sam/the notes")) },
+        Call { program: String::from("/usr/local/bin/moult"), store: None, project: None },
+        Call { program: String::from("/home/sam/my \"tools\"/it's/moult"), store: Some(String::from("/home/sam/the notes")), project: None },
     ];
     for call in calls.iter() {
         for (name, _) in PROGRAMS.iter() {
@@ -102,7 +102,7 @@ fn programs(t: &mut Tally) {
             }
         }
     }
-    let plain = Call { program: String::from("/bin/moult"), store: None };
+    let plain = Call { program: String::from("/bin/moult"), store: None, project: None };
     t.check(plan("emacs", &homes, &plain).is_none(), "a program that it doesn't know is refused");
     t.check(read(any(&plain).as_str().as_bytes()).is_some(), "the entry for any other program is JSON");
     let Some(codex) = plan("codex", &homes, &plain) else {
@@ -170,6 +170,9 @@ fn names(t: &mut Tally) {
     t.check(project_name("/srv/a b\n\u{202e}c", "") == "a-b--c", "and none has anything that hides or breaks a line");
     t.check(session_name("claude", "mill") == "claude-mill", "a session is called after its program and project");
     t.check(session_name("claude", "x".repeat(500).as_str()).len() <= 128, "within what a name may be long");
+    t.check(lasting("/brew/Cellar/moult/1/share/../bin/moult") == lasting("/brew/Cellar/moult/1/bin/moult"), "a path from share still names a Homebrew version");
+    t.check(lasting("/brew/Cellar/moult/1/bin/./moult") == lasting("/brew/Cellar/moult/1/bin/moult"), "a dot can still name a Homebrew version");
+    t.check(lasting("/brew/Cellar/moult/1/../../bin/moult").is_none(), "a name can also leave the Cellar");
     t.check(above("/a/b") == Some("/a") && above("/a") == Some("/") && above("/").is_none(), "one folder up, and none above the top");
     t.check(usual_store(None, Some("/home/sam")) == Some(String::from("/home/sam/.local/share/moult/store")), "the usual store");
     t.check(usual_store(Some("/data"), Some("/home/sam")) == Some(String::from("/data/moult/store")), "in the folder for data, if that is set");
@@ -322,8 +325,8 @@ fn others_stay(t: &mut Tally, homes: &Homes, call: &Call) {
             ] {
                 t.check(applied(odd, &yaml).is_err() && taken_out(odd, &yaml).as_str() == odd, format!("left alone: {}", odd).as_str());
             }
-            let old = Call { program: String::from("/old place/moult"), store: Some(String::from("/old/store")) };
-            let brewed = Call { program: String::from("/home/linuxbrew/.linuxbrew/Cellar/moult/0.3.0/bin/moult"), store: None };
+            let old = Call { program: String::from("/old place/moult"), store: Some(String::from("/old/store")), project: None };
+            let brewed = Call { program: String::from("/home/linuxbrew/.linuxbrew/Cellar/moult/0.3.0/bin/moult"), store: None, project: None };
             for (name, _) in PROGRAMS.iter() {
                 match (plan(name, homes, &brewed), plan(name, homes, call)) {
                     (Some(before), Some(after)) => {

@@ -87,9 +87,20 @@ pub fn all(t: &mut Tally, base: &str) {
     };
     let tools = Moult::new(dir.as_str(), Some(String::from("quiet-heron")), None);
     let mut peer = Peer { server: made, session: Session::new(), tools };
-    t.check(has(peer.send(START).as_str(), r#""name":"moult""#), "initialize gives the server's name");
+    let hello = peer.send(START);
+    t.check(has(hello.as_str(), r#""name":"moult""#), "initialize gives the server's name");
+    let greeting = read(hello.as_bytes());
+    let instructions = match greeting.as_ref().and_then(|json| json.get("result")).and_then(|result| result.get("instructions")) {
+        Some(Json::String(text)) => text.len(),
+        _ => 0,
+    };
     t.check(peer.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_empty(), "a notification gets no reply");
     let list = peer.send(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#);
+    let listed = read(list.as_bytes());
+    // Count the tools key and array without the response's two closing braces.
+    let tool_bytes = list.as_str().find(r#""tools":"#).and_then(|at| list.as_str().get(at..)).map_or(0, |tools| tools.len().saturating_sub(2));
+    t.check(listed.is_some() && instructions > 0 && tool_bytes > 0 && instructions.saturating_add(tool_bytes) <= 4000,
+        format!("tools/list and server instructions use at most 4000 bytes ({} now)", instructions.saturating_add(tool_bytes)).as_str());
     let list = list.as_str();
     t.check(
         has(list, r#""name":"moult_remember""#) && has(list, r#""name":"moult_search""#) && has(list, r#""name":"moult_get""#) && has(list, r#""name":"moult_update""#) && has(list, r#""name":"moult_forget""#) && has(list, r#""name":"moult_context""#),

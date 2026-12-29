@@ -320,9 +320,16 @@ fn push_marks(out: &mut String, line: &Line) {
         out.push_str(" [denied]");
     }
     if !line.disputed_by.is_empty() {
-        out.push_str(" [disputed by");
-        push_ids(out, " #", line.disputed_by.as_slice());
-        out.push_str("]");
+        // What the user said holds until the user changes it, whatever a session writes about it.
+        if head.trust.is_user() {
+            out.push_str(if line.expired { " [questioned by" } else { " [holds; questioned by" });
+            push_ids(out, " #", line.disputed_by.as_slice());
+            out.push_str(", which is for the user to decide]");
+        } else {
+            out.push_str(" [disputed by");
+            push_ids(out, " #", line.disputed_by.as_slice());
+            out.push_str("]");
+        }
     }
 }
 
@@ -398,7 +405,8 @@ pub(crate) fn keyed_line(note: &Note, now: u64) -> String {
 }
 
 /// The date of a text as somebody writes it down: a day, a time in UTC, or the
-/// word unknown. A day that has begun somewhere but not yet in UTC is now.
+/// word unknown. Today is now, and so is a day that has begun somewhere but not yet in
+/// UTC.
 pub fn said_from(given: &str, now: u64) -> Option<u64> {
     if given == "unknown" {
         return Some(SAID_UNKNOWN);
@@ -413,7 +421,10 @@ pub fn said_from(given: &str, now: u64) -> Option<u64> {
         return None;
     }
     let seconds = seconds as u64;
-    Some(if day && seconds > now && seconds.saturating_sub(now) < 86400 { now } else { seconds })
+    // Of a day only the day is known. Today is taken as now: as its midnight, what
+    // was just said would look older than what it corrects.
+    let near = if seconds > now { seconds.saturating_sub(now) } else { now.saturating_sub(seconds) };
+    Some(if day && near < 86400 { now } else { seconds })
 }
 
 /// Seconds since 1970 as a UTC time.
@@ -452,6 +463,18 @@ pub fn full(note: &Note, now: u64) -> String {
     push_facts(&mut out, &line, now);
     out.push_str(" recorded=");
     out.push_str(time(head.recorded).as_str());
+    if head.trust.is_user() && head.replaced_by != 0 {
+        if head.replaced_by == head.id {
+            out.push_str(" withdrawn by the user");
+        } else {
+            out.push_str(" replaced by the user with #");
+            out.push_str(decimal(head.replaced_by).as_str());
+        }
+        if head.replaced_at != 0 {
+            out.push_str(" at ");
+            out.push_str(time(head.replaced_at).as_str());
+        }
+    }
     let said = text_date(&line);
     if said == SAID_UNKNOWN {
         out.push_str(" said=unknown");
@@ -477,11 +500,13 @@ pub fn full(note: &Note, now: u64) -> String {
             push_ids(&mut out, " disputes=#", body.disputes.as_slice());
             push_ids(&mut out, " covers=#", body.covers.as_slice());
             push_named(&mut inside, "source: ", body.source.as_str());
-            push_named(
-                &mut inside,
-                if head.kind == Kind::Rule && head.trust.is_user() { "the user: " } else { "the user, as quoted: " },
-                body.quote.as_str(),
-            );
+            let attribution = if head.kind == Kind::Rule && head.trust.is_user() { "the user: " } else { "the user, as quoted: " };
+            // An identical quote can label the whole body, with its line breaks.
+            if !body.quote.is_empty() && body.quote == body.text {
+                inside.push_str(attribution.trim_end());
+            } else {
+                push_named(&mut inside, attribution, body.quote.as_str());
+            }
             inside.push_str("\n");
             push_safe(&mut inside, body.text.as_str(), true);
         }

@@ -267,7 +267,7 @@ fn the_line(t: &mut Tally) {
     let mut marked = denied(note(17, Kind::Permission, Trust::User, "user", "No force pushes."));
     marked.head.origin = Origin::Imported { signed: false };
     marked.disputed_by = vec![20, 21];
-    t.check(first_line(line(&Line::of(&marked, NOW), NOW).as_str()) == "#17 permission user 379d [imported, not signed] [denied] [disputed by #20 #21]", "where it came from, a denial and disputes are marks");
+    t.check(first_line(line(&Line::of(&marked, NOW), NOW).as_str()) == "#17 permission user 379d [imported, not signed] [denied] [holds; questioned by #20 #21, which is for the user to decide]", "where it came from, a denial and disputes are marks");
     let mut copied = note(25, Kind::Rule, Trust::Agent, "amber", "Use tabs.");
     copied.body.as_mut().unwrap().said = NOW.saturating_sub(86400 * 400);
     t.check(first_line(line(&Line::of(&copied, NOW), NOW).as_str()) == "#25 rule agent 400d, stored 379d ago [not confirmed, no source]", "a text older than its record shows its own age first");
@@ -276,6 +276,7 @@ fn the_line(t: &mut Tally) {
     t.check(first_line(line(&Line::of(&brought, NOW), NOW).as_str()) == "#26 log agent of unknown age, stored 379d ago [history] [imported]", "of a text from a file nobody knows the age, unless it was given");
     t.check(said_from("2026-01-02", NOW) == said_from("2026-01-02T00:00:00Z", NOW) && said_from("unknown", NOW) == Some(SAID_UNKNOWN), "a date is a day, a time, or the word unknown");
     t.check(said_from("", NOW).is_none() && said_from("1970-01-01", NOW).is_none() && said_from("2026-02-30", NOW).is_none() && said_from("yesterday", NOW).is_none(), "and nothing else");
+    t.check(said_from("2027-01-15", NOW) == Some(NOW) && said_from("2027-01-14", NOW) == said_from("2027-01-14T00:00:00Z", NOW), "today is now, so that it doesn't look older than what it corrects, and yesterday is that day");
     for (kind, limit) in vec![(Kind::Status, 86400u64), (Kind::Fact, 2592000), (Kind::Pointer, 2592000)] {
         let mut one = at(note(24, kind, Trust::Agent, "birch", "x"), THEN);
         let late = THEN.saturating_add(limit);
@@ -316,6 +317,15 @@ fn the_line(t: &mut Tally) {
     body.replaces = vec![5];
     quoted.body = Some(body);
     t.check(full(&quoted, NOW) == "#24 rule reported 379d recorded=2026-01-01T00:00:00Z replaces=#5\n```\nauthor: amber\nscope: shared\nkey: pushing\nsource: chat, 3 May\nthe user, as quoted: don't push\\u{a}to main\n\nNever push to main.\n```\n", "a whole record with key, source and quote, exactly");
+    let words = "Never move the kettle.\nLeave the lid open.";
+    let mut same = note(25, Kind::Rule, Trust::User, "user", words);
+    let mut body = Body::new(words);
+    body.quote = String::from(words);
+    same.body = Some(body);
+    let whole = full(&same, NOW);
+    t.check(times(whole.as_str(), "Never move the kettle.") == 1
+        && has_text(whole.as_str(), "the user:\nNever move the kettle.\nLeave the lid open.\n")
+        && one_frame(whole.as_str()), "an exact duplicate quote is shown once, whole and attributed");
 }
 
 fn ids_of_lines(made: &Vec<Line>) -> Vec<u64> {
