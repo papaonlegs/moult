@@ -1,7 +1,7 @@
 #!/bin/sh
 
 install_moult() (
-    version='0.4.6'
+    version='0.4.7'
     linux_sha256='b3dc1e369a0019e01a32a79901736484ecd5aff4fed5a38cf0ba1c7f73122ca8'
     mac_sha256='9fdfd0e8188df9ab7e7faccc74ad402ea930af24a1922afe5425d06d480e523c'
 
