@@ -38,6 +38,115 @@ def syntax(files, errors):
         # Existing scripts use deliberate splitting and inline shell fixtures.
         if shellcheck and subprocess.run([shellcheck, "--severity=error", str(path)]).returncode:
             errors.append(f"{path}: ShellCheck error")
+    plugins(files, errors)
+
+
+SKILL = "packaging/plugins/{}/skills/moult/SKILL.md"
+AGENT_PLUGINS = "https://agent-plugins.org/schemas/1.1.0/{}.schema.json"
+
+
+def frontmatter(path, errors):
+    """The rules of agentskills.io/specification for name and description."""
+    lines = path.read_text(encoding="utf-8").split("\n")
+    if lines[0] != "---" or "---" not in lines[1:]:
+        errors.append(f"{path}: no frontmatter between two --- lines")
+        return
+    fields = {}
+    for line in lines[1:lines.index("---", 1)]:
+        # One plain line each, which needs no YAML reader.
+        key, colon, value = line.partition(": ")
+        if not colon or not re.fullmatch(r"[a-z-]+", key) or key in fields:
+            errors.append(f"{path}: not one `key: value` line: {line}")
+        elif ": " in value or " #" in value or value[:1] in set("\"'[]{}&*!|>%@`#,?:-"):
+            errors.append(f"{path}: {key} is not a plain YAML text")
+        fields[key] = value.strip()
+    name = fields.get("name", "")
+    if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name) or len(name) > 64 or name != path.parent.name:
+        errors.append(f"{path}: name must be the folder's name, in a-z, 0-9 and single hyphens, at most 64")
+    if not 0 < len(fields.get("description", "")) <= 1024:
+        errors.append(f"{path}: description must have 1 to 1024 characters")
+
+
+def document(path, schema, allowed, errors):
+    """A JSON file of the common package, with the identifier and fields it may have."""
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        errors.append(f"{path}: {error}")
+        return {}
+    if not isinstance(value, dict) or value.get("$schema") != AGENT_PLUGINS.format(schema):
+        errors.append(f"{path}: $schema must be {AGENT_PLUGINS.format(schema)}")
+        return {}
+    for key in sorted(set(value) - set(allowed) - {"$schema"}):
+        errors.append(f"{path}: unknown field {key}")
+    return value
+
+
+def launch(path, entry, allowed, errors):
+    """A process to start: one program, and its arguments apart."""
+    if not isinstance(entry, dict):
+        errors.append(f"{path}: an entry is not an object")
+        return
+    for key in sorted(set(entry) - set(allowed)):
+        errors.append(f"{path}: unknown field {key}")
+    command = entry.get("command")
+    if not isinstance(command, str) or not re.fullmatch(r"(\./)?[^\s/]+(?(1)(/[^\s/]+)*)", command):
+        errors.append(f"{path}: command must be a bare name or a path that begins with ./")
+    args = entry.get("args", [])
+    if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+        errors.append(f"{path}: args must be a list of texts")
+        return
+    for name in re.findall(r"\$\{PLUGIN_ROOT\}/([^\s\"]+)", " ".join(args)):
+        if not (Path(path).parent / name).is_file():
+            errors.append(f"{path}: no file {name} in the package")
+
+
+def plugins(files, errors):
+    copies = [Path(SKILL.format(name)) for name in ("common", "claude", "codex", "copilot")]
+    found = [path for path in files
+             if path.name == "SKILL.md" and path.parts[:2] == ("packaging", "plugins")]
+    for path in sorted(set(copies) - set(found)):
+        errors.append(f"{path}: missing")
+    for path in found:
+        frontmatter(path, errors)
+        if copies[0] in found and path.read_bytes() != copies[0].read_bytes():
+            errors.append(f"{path}: differs from {copies[0]}")
+
+    # The required and the known fields of Agent Plugins 1.1.0.
+    root = "packaging/plugins/common/"
+    path = root + "plugin.json"
+    manifest = document(path, "plugin", (
+        "name", "displayName", "version", "description", "author", "homepage", "repository",
+        "license", "privacyPolicyUrl", "termsOfServiceUrl", "keywords", "extensions"), errors)
+    name = manifest.get("name")
+    if manifest and (not isinstance(name, str) or len(name) > 64
+                     or not re.fullmatch(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?", name)
+                     or "--" in name or ".." in name):
+        errors.append(f"{path}: name is required: a-z, 0-9, hyphens and periods, at most 64")
+
+    path = root + "mcp.json"
+    servers = document(path, "mcp", ("mcpServers",), errors).get("mcpServers")
+    if not isinstance(servers, dict) or not servers:
+        errors.append(f"{path}: mcpServers is required")
+    else:
+        for server in servers.values():
+            launch(path, server, ("type", "command", "args", "env", "cwd", "extensions"), errors)
+            if not isinstance(server, dict) or server.get("type") != "stdio":
+                errors.append(f"{path}: type must be stdio")
+
+    path = root + "hooks.json"
+    events = document(path, "hooks", ("hooks",), errors).get("hooks")
+    if not isinstance(events, dict) or not events:
+        errors.append(f"{path}: hooks is required")
+        return
+    for event, handlers in events.items():
+        if event not in ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"):
+            errors.append(f"{path}: the format has no event {event}")
+        if not isinstance(handlers, list) or not handlers:
+            errors.append(f"{path}: {event} needs a list of handlers")
+            continue
+        for handler in handlers:
+            launch(path, handler, ("command", "args", "extensions"), errors)
 
 
 def markdown(path):
@@ -116,7 +225,7 @@ def version(_files, errors):
         ),
     }
     plugins = ["claude/.claude-plugin/plugin.json", "codex/.codex-plugin/plugin.json",
-               "copilot/plugin.json"]
+               "copilot/plugin.json", "common/plugin.json"]
     for plugin in plugins:
         path = "packaging/plugins/" + plugin
         declarations[path] = [json.loads(Path(path).read_text())["version"]]
