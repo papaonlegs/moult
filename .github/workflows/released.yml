@@ -6,6 +6,10 @@ on:
   release:
     types: [released]
   workflow_dispatch:
+    inputs:
+      release:
+        description: A release that main already installs but that isn't the latest yet, like v0.4.5
+        default: ''
 
 permissions:
   contents: read
@@ -35,4 +39,5 @@ jobs:
         env:
           METHOD: ${{ matrix.method }}
           TEST: ${{ matrix.test }}
+          RELEASE: ${{ inputs.release }}
         run: bash "tools/ci/$TEST.sh" "$METHOD"
