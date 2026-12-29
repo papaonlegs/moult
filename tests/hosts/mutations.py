@@ -175,7 +175,7 @@ MUTATIONS = [
     ("a file lacks the notes of a project that was joined to its own", "store/src/published.rt",
      '    history.add_scopes(&mut out);\n', '', AGENTS_MD),
     ("a rule from before a split leaves the other project's file", "store/src/published.rt",
-     'is_current(&history.head(scope, head))', 'is_current(head)', AGENTS_MD),
+     'is_current(&history.head(self.view.names.text(head.scope), head))', 'is_current(head)', AGENTS_MD),
     ("no project's guard acts for a hook that isn't told its folder", "store/src/guards.rt",
      '    if session == UNPLACED {\n', '    if session == UNPLACED && session.is_empty() {\n', PLUGIN),
     ("a session's name lets the common package take its own folder for the project", "cli/src/main.rt",
