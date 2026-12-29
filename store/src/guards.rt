@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use coilson::{Json, read, write};
 use moult_core::show::decimal;
-use moult_core::{Call, Form, Guard, Kind, Named, Note, Standing, answer, call_of, catches, is_current, is_past, is_stop, reason, standing};
+use moult_core::{Call, Form, Guard, Kind, Named, Note, Standing, answer, call_of, catches, is_current, is_past, is_stop, may_catch, reason, standing};
 use rattle_journal::{scratch_name, write_atomically};
 use rattle_store::State;
 
@@ -37,11 +37,13 @@ const FOLLOWED: usize = 200;
 /// So many bare words of a command are tried as names of files.
 const WORDS: usize = 5_000;
 
-/// So long the look at the files that a step names may take, and the whole look.
+/// So long the look at the list beside the store may take before the whole look, the look
+/// at the files that a step names, and the whole look.
+const LIST_MILLIS: u64 = 1_000;
 const PATHS_MILLIS: u64 = 2_000;
 const WHOLE_MILLIS: u64 = 8_000;
 
-const TOO_LATE: &str = "MOULT: the store or a disk didn't answer in time, so this step wasn't checked against the user's rules and guards. If the user has guards, nobody was asked. Tell the user.\n";
+const TOO_LATE: &str = "MOULT: the store or a disk didn't answer in time, so this step wasn't checked against the user's rules and guards. If the user has guards, nobody was asked, and strict ones didn't stop it either. Tell the user.\n";
 const NOT_READ: &str = "MOULT: the user has guards on some steps, and what this step does couldn't be read, so it wasn't checked against them.\n";
 const NOT_WHOLE: &str = "MOULT: the user has guards on some steps, and this one couldn't be checked whole against them: it is too long or too deeply nested, or a disk didn't answer in time. Tell the user, and take smaller steps.\n";
 const UNSURE: &str = "MOULT: the user has or had guards on some steps, and the list of them can't be read, so this step may be guarded without anybody being asked. Tell the user. The next note that Moult stores writes the list anew.\n";
@@ -329,7 +331,7 @@ fn looked_up_soon(mut call: Call) -> Seen {
 /// What `work` gives, or `None` if it isn't done in this time. It goes on then, and ends
 /// with the program at the latest.
 #[unconfined]
-fn within<T: Drop + Send + 'static, F: FnOnce() -> T + Unconditional + Drop + Send + 'static>(millis: u64, work: F) -> Option<T> {
+pub fn within<T: Drop + Send + 'static, F: FnOnce() -> T + Unconditional + Drop + Send + 'static>(millis: u64, work: F) -> Option<T> {
     let begun = Instant::now();
     let limit = Duration::from_millis(millis);
     let place: Arc<Mutex<Option<T>>> = Arc::new(Mutex::new(None));
@@ -395,7 +397,7 @@ fn caught_in(guards: &[Standing], call: &Call) -> Vec<Standing> {
 /// Whether this guard may have missed the call, because not all of it was looked
 /// at. One of a tool alone never does.
 fn may_miss(guard: &Guard, seen: &Seen) -> bool {
-    seen.call.partly && !(guard.command.is_empty() && guard.path.is_empty()) || !seen.paths && !guard.path.is_empty()
+    may_catch(guard, &seen.call, seen.paths)
 }
 
 /// The answer to a program, and the mark that is taken away once it is given.
@@ -557,13 +559,42 @@ fn push_numbers(out: &mut String, ids: &[u64]) {
     }
 }
 
+/// The strict guards of the list that hold for a session.
+#[unconfined]
+fn strict_listed(dir: &str, session: &str, project: &str, now: u64) -> Vec<Listed> {
+    let mut out: Vec<Listed> = Vec::new();
+    if let List::Whole(all) = list(dir) {
+        let scopes = scopes_of(session, project);
+        for one in all {
+            if one.guard.strict && scopes.contains(&one.scope) && !is_past(one.until, now) {
+                out.push(one);
+            }
+        }
+    }
+    out
+}
+
 /// `look` within `WHOLE_MILLIS`: a hook that a program gives up on lets the step run
-/// without a word.
+/// without a word. If the store doesn't answer in time, a strict guard stops the step,
+/// as far as the list beside the store did answer.
 #[unconfined]
 pub fn look_soon(dir: &str, session: &str, project: &str, input: &str, home: &str, form: Form, now: u64) -> Looked {
+    let (at, who, of) = (String::from(dir), String::from(session), String::from(project));
+    let strict = within(LIST_MILLIS, move || strict_listed(at.as_str(), who.as_str(), of.as_str(), now)).unwrap_or(Vec::new());
+    let call = if strict.is_empty() { None } else { call_of(input, home) };
     let (dir, session, project, input, home) = (String::from(dir), String::from(session), String::from(project), String::from(input), String::from(home));
     let looked = within(WHOLE_MILLIS, move || look(dir.as_str(), session.as_str(), project.as_str(), input.as_str(), home.as_str(), form, now));
-    looked.unwrap_or(Looked { text: answer(None, TOO_LATE), mark: None })
+    if let Some(looked) = looked {
+        return looked;
+    }
+    let ids: Vec<u64> = strict.iter().filter(|one| call.as_ref().is_none_or(|call| catches(&one.guard, call) || may_catch(&one.guard, call, false))).map(|one| one.id).collect();
+    if ids.is_empty() {
+        return Looked { text: answer(None, TOO_LATE), mark: None };
+    }
+    let mut why = String::from("Moult: this step hasn't run. The user guards it, or may guard it, and Moult's store or a disk didn't answer in time; for this case the user chose that the step is stopped. The rule is ");
+    push_numbers(&mut why, ids.as_slice());
+    why.push_str(". Tell the user, and don't try another way.");
+    Looked { text: answer(Some((true, why.as_str())), ""), mark: None }
 }
 
 /// Before a tool call, whose description is `input`: whether a guard of the

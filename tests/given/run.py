@@ -389,6 +389,19 @@ class Cases(unittest.TestCase):
         self.assertLess(time.monotonic() - began, 12)
         self.assertIn("didn't answer in time", said["hookSpecificOutput"]["additionalContext"])
 
+    def test_strict_guard_with_a_store_that_hangs(self):
+        """The list beside the store answers, the store doesn't: a pipe for the file of the rules."""
+        self.asked("a", "rule", "Never flash the sluice.")
+        self.asked("a", "guard", "1", "--command", "sluice flash", "--strict")
+        rules = next(path for path in (self.store / "rules", Path(str(self.store) + ".rules")) if path.exists())
+        rules.unlink()
+        os.mkfifo(rules)
+        said = json.loads(self.hook("b", "tool", "claude", tool_name="Bash", cwd="/", tool_input={"command": "sluice flash"}))["hookSpecificOutput"]
+        self.assertEqual(said["permissionDecision"], "deny")
+        self.assertIn("didn't answer in time", said["permissionDecisionReason"])
+        said = json.loads(self.hook("b", "tool", "claude", tool_name="Bash", cwd="/", tool_input={"command": "ls"}))["hookSpecificOutput"]
+        self.assertNotIn("permissionDecision", said)
+
     def test_guard_without_its_list(self):
         """The folder beside the store can't be made: the user hears it at once."""
         self.asked("a", "rule", "Ask me before you flash the sluice.")

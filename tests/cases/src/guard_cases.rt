@@ -3,8 +3,8 @@
 
 use std::fs;
 
-use moult_core::{Body, Draft, Form, Guard, Kind, Note, Refusal, Standing, Trust, answer, call_of, catches, check, decode_body, encode_body, form_of, is_stop, reason, without};
-use moult_store::{Act, Error, Notes, acted, all_guards, guards_folder, has_guards, hook_prompt, look, tool_words, try_all};
+use moult_core::{Body, Draft, Form, Guard, Kind, Note, Refusal, Standing, Trust, answer, call_of, catches, check, decode_body, encode_body, form_of, is_stop, may_catch, reason, without};
+use moult_store::{Act, Error, Notes, acted, all_guards, guards_folder, has_guards, hook_prompt, look, tool_words, try_all, within};
 
 use crate::hook_cases::{by, users};
 use crate::{TIME, Tally, fresh, has, note};
@@ -64,6 +64,7 @@ fn matching(t: &mut Tally) {
     t.check(!hits(&folder, shell("rm -rf infra/test").as_str()), "and not one that names another");
     t.check(hits(&guard("", "", "/etc/mill"), edit("Write", "/etc/mill/a").as_str()) && !hits(&guard("", "", "/etc/mill"), edit("Write", "/home/etc/mill/a").as_str()), "a path from the root is meant from the root");
     ordinary(t);
+    in_time(t);
     let patch = "{\"tool_name\":\"apply_patch\",\"cwd\":\"/home/ann/mill\",\"tool_input\":{\"command\":\"*** Begin Patch\\n*** Update File: a.txt\\n*** Move to: infra/prod/a.txt\\n@@\\n-sluice flash\\n+x\\n*** End Patch\"}}";
     t.check(hits(&folder, patch) && !hits(&flash, patch), "a patch is caught by its files, and its lines are no commands");
     t.check(hits(&guard("mcp__mail__*", "", ""), "{\"tool_name\":\"mcp__mail__send\"}") && !hits(&guard("mcp__mail__*", "", ""), "{\"tool_name\":\"mcp__post__send\"}") && !hits(&guard("Edit", "", ""), edit("MultiEdit", "x").as_str()), "a tool is caught by its name, or by how it begins");
@@ -92,7 +93,7 @@ fn ordinary(t: &mut Tally) {
         "infra/prod/gate.tf", "./infra/prod/gate.tf --now", "> infra/prod/gate.tf", "echo x &> infra/prod/gate.tf", "echo x &>> infra/prod/gate.tf", "echo x >| infra/prod/gate.tf", "make 2> infra/prod/gate.tf", "make >&infra/prod/gate.tf", "tee < x > infra/prod/gate.tf",
         "cd infra/prod && > gate.tf", "cd infra/prod && echo x &>./gate.tf", "cd infra/prod 2>/dev/null && rm ./gate.tf", "cd infra/prod >/dev/null 2>&1; rm ./gate.tf", "cd -- infra/prod && rm ./gate.tf", "cd -P infra/prod && rm ./gate.tf", "pushd infra/prod && rm ./gate.tf",
         "cd infra; cd prod; rm ./gate.tf", "cd web; cd - && rm infra/prod/gate.tf", "pushd web; popd; rm infra/prod/gate.tf", "(cd web && make) && rm infra/prod/gate.tf", "x=$(cd web; ls) && rm infra/prod/gate.tf", "(cd infra; (cd prod; rm ./gate.tf))",
-        "(cd infra/prod && bash -c 'rm ./gate.tf') && ls", "git -C infra/prod rm ./gate.tf", "git -C infra -C prod checkout ./gate.tf", "make -C infra/prod ./gate.tf", "(cd web); (cd infra/prod; rm ./gate.tf)",
+        "(cd infra/prod && bash -c 'rm ./gate.tf') && ls", "git -C infra/prod rm ./gate.tf", "git -C infra -C prod checkout ./gate.tf", "make -C infra/prod ./gate.tf", "git commit -C HEAD~1 infra/prod/gate.tf", "grep -C 3 make infra/prod/gate.tf", "(cd web); (cd infra/prod; rm ./gate.tf)",
     ] {
         t.check(hits(&gate, shell(command).as_str()), format!("a guard on a file catches: {}", command).as_str());
         t.check(hits(&folder, shell(command).as_str()), format!("and one on its folder: {}", command).as_str());
@@ -117,6 +118,20 @@ fn ordinary(t: &mut Tally) {
     for command in ["sluice > flash", "sluice & flash", "sluice &>x & flash"] {
         t.check(!hits(&flash, shell(command).as_str()), format!("and not: {}", command).as_str());
     }
+}
+
+/// What a guard could catch if more of the call were known.
+#[unconfined]
+fn in_time(t: &mut Tally) {
+    let could = |guard: &Guard, input: &str, paths: bool| call_of(input, "/home/ann").is_some_and(|call| may_catch(guard, &call, paths));
+    let (gate, flash) = (guard("", "", "/srv/gate"), guard("", "sluice flash", ""));
+    t.check(could(&gate, shell("rm x").as_str(), false) && !could(&gate, shell("rm x").as_str(), true), "a path that wasn't looked up may lead to a guarded file");
+    t.check(!could(&gate, shell("make").as_str(), false) && !could(&gate, edit("Read", "x").as_str(), false) && !could(&flash, shell("rm x").as_str(), false), "a step that names no file, only reads or is another command isn't caught for that");
+    t.check(!could(&guard("", "sluice flash", "/srv/gate"), shell("rm x").as_str(), false) && could(&guard("", "sluice flash", "/srv/gate"), shell("sluice flash x").as_str(), false), "with a command beside the path that one has to fit");
+    let begun = std::time::Instant::now();
+    let late = within(50, || { std::thread::sleep(std::time::Duration::from_millis(3000)); 1u64 });
+    t.check(late.is_none() && begun.elapsed().as_millis() < 2000, "what takes too long isn't waited for");
+    t.check(within(5000, || 7u64) == Some(7) && begun.elapsed().as_millis() < 2500, "and what is done is there at once");
 }
 
 fn body_with(guard: Guard) -> Body {

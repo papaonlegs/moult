@@ -388,14 +388,15 @@ fn add_word(call: &mut Call, known: &mut BTreeSet<String>, word: &str, first: bo
 }
 
 /// Adds what the words of one plain command may name. `-C` is followed for programs
-/// that take a folder with it.
+/// that take a folder with it. It may mean something else there, so the paths count
+/// from both folders then.
 fn add_words(call: &mut Call, known: &mut BTreeSet<String>, words: &[String], here: &str, home: &str) {
+    let mut first = true;
+    for word in words {
+        add_word(call, known, word.as_str(), first, here, home);
+        first = false;
+    }
     if !words.iter().any(|word| word.as_str() == "-C") || !words.iter().any(|word| ["git", "make", "tar"].contains(&word.as_str())) {
-        let mut first = true;
-        for word in words {
-            add_word(call, known, word.as_str(), first, here, home);
-            first = false;
-        }
         return;
     }
     let mut there = String::from(here);
@@ -669,6 +670,24 @@ pub fn catches(guard: &Guard, call: &Call) -> bool {
         return wanted.as_str() != "/" && call.paths.iter().any(|named| named.sure && path_fits(wanted.as_str(), from_root, named.low.as_str()));
     }
     true
+}
+
+/// Whether the guard could catch this call if all of it were known: some of it may not
+/// have been read, or (without `paths`) it wasn't looked up which files it leads to.
+pub fn may_catch(guard: &Guard, call: &Call, paths: bool) -> bool {
+    if !guard.is_fit() || !guard.tool.is_empty() && !tool_fits(guard.tool.trim(), call.tool.as_str()) {
+        return false;
+    }
+    if !guard.path.is_empty() && (guard.tool.is_empty() && only_looks(call.tool.as_str()) || !call.partly && call.paths.is_empty()) {
+        return false;
+    }
+    if !guard.command.is_empty() && !call.partly {
+        let wanted: Vec<&str> = guard.command.split_whitespace().collect();
+        if !call.commands.iter().any(|words| command_fits(wanted.as_slice(), words)) {
+            return false;
+        }
+    }
+    call.partly && !(guard.command.is_empty() && guard.path.is_empty()) || !paths && !guard.path.is_empty()
 }
 
 // ---- What the program is told

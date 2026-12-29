@@ -68,9 +68,9 @@ guard on. It has the patterns and numbers of the guards, not your rules' words, 
 the times at which they acted, not the commands. If you renamed the project, only guards
 under its present name are known then.
 
-The check ends by itself after eight seconds at the most, and the session is told that
-it wasn't done; for the files that a step names it takes two, and then `--strict` stops
-the step. If a check was cut off half way, the next one tells the session. A step with more than 200
+The check ends by itself after about ten seconds at the most, and the session is told that
+it wasn't done. `--strict` stops the step then too, by the list in that folder. **If the
+disk with that folder doesn't answer at all, the step runs, with `--strict` too.** If a check was cut off half way, the next one tells the session. A step with more than 200
 different paths, or with quotes in quotes more than four deep, may not be checked
 whole; that is told too. A hook that never started leaves no trace, so nobody can tell
 of that. `moult doctor` tries each guard with a made-up call.
