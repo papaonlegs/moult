@@ -188,6 +188,29 @@ fn much_is_open(t: &mut Tally, base: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// The list of what is open shows nothing from outside the session's scopes.
+#[unconfined]
+fn list_in_scope(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "list-scope");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let time = now();
+    for (scope, text) in [("shared", "Sweep the yard."), ("project:mill", "Grease the bearing."), ("project:harbour", "Paint the buoy."), ("session:brisk-otter", "Return the ladder.")] {
+        let mut one = Draft::new(Kind::Promise, "brisk-otter", time, Body::new(text));
+        one.scope = String::from(scope);
+        let _ = notes.remember(one, time)?;
+    }
+    let mut next = peer(dir, "amber-wren")?;
+    let near = next.call("moult_search", r#"{"query":"","kinds":["promise"]}"#);
+    let near = near.as_str();
+    t.check(has(near, "Sweep the yard") && has(near, "Grease the bearing"), "the list has what is shared and what is this project's");
+    t.check(!has(near, "Paint the buoy"), "but no promise of another project");
+    t.check(!has(near, "Return the ladder"), "and none that another session keeps for itself");
+    let all = next.call("moult_search", r#"{"query":"","kinds":["promise"],"everywhere":true}"#);
+    t.check(has(all.as_str(), "Paint the buoy") && has(all.as_str(), "Return the ladder"), "with everywhere it has both");
+    Ok(())
+}
+
 /// What the user wrote, what holds and what is from here comes before the many.
 #[unconfined]
 fn near_before_far(t: &mut Tally, base: &str) -> Result<(), Error> {
@@ -262,7 +285,7 @@ fn old_doubts(t: &mut Tally, base: &str) -> Result<(), Error> {
 #[unconfined]
 pub fn all(t: &mut Tally, base: &str) {
     println!("\nfrom one agent to the next");
-    for case in [out_of_date, claims_too_much, corrected_summary, busy_day, much_is_open, near_before_far, log_for_the_task, old_doubts].iter() {
+    for case in [out_of_date, claims_too_much, corrected_summary, busy_day, much_is_open, list_in_scope, near_before_far, log_for_the_task, old_doubts].iter() {
         match case(t, base) {
             Ok(()) => {}
             Err(why) => t.check(false, format!("no error: {:?}", why).as_str()),
