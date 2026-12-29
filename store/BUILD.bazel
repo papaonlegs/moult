@@ -6,6 +6,7 @@ rattle_library(
     name = "moult_store",
     deps = [
         "//core:moult_core",
+        "@coilson//coilson:coilson",
         "@rattle//library/std",
         "@rattle_crypto//:rattle_crypto",
         "@rattle_journal//:rattle_journal",

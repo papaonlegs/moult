@@ -500,6 +500,10 @@ pub fn full(note: &Note, now: u64) -> String {
             push_ids(&mut out, " disputes=#", body.disputes.as_slice());
             push_ids(&mut out, " covers=#", body.covers.as_slice());
             push_named(&mut inside, "source: ", body.source.as_str());
+            match &body.guard {
+                Some(guard) => push_named(&mut inside, "guard: ", guard.line().as_str()),
+                None => {}
+            }
             let attribution = if head.kind == Kind::Rule && head.trust.is_user() { "the user: " } else { "the user, as quoted: " };
             // An identical quote can label the whole body, with its line breaks.
             if !body.quote.is_empty() && body.quote == body.text {

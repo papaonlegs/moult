@@ -149,7 +149,8 @@ have not confirmed them. What other sessions wrote is only counted there, never
 quoted. At a prompt it is told what changed in your rules, a word cut out of one
 too, and usually nothing. A rule that has no room is named by its number, and
 `moult status` says then that the session wasn't given all of them. Before a tool
-call that fits a rule's trigger, it is given that rule, unless its time is over.
+call that fits a rule's trigger, it is given that rule, unless its time is over; a
+rule with a [guard](guards.md) can have you asked first or stop the step.
 The hooks read one small file. If a writer was stopped before it wrote that file
 anew, they notice, and read the store.
 

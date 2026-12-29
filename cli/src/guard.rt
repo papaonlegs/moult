@@ -1,0 +1,178 @@
+//! `moult guard`: which of the user's rules stop a step or have the user asked.
+
+use std::time::Instant;
+
+use moult_core::show::{decimal, safe};
+use moult_core::{Draft, Form, Guard, Kind, Standing, Trust, USER, age, clean, full, reason};
+use moult_setup::spoken::json_string;
+use moult_store::{acted, all_guards, caught, now, try_all};
+
+use crate::args::{Args, number};
+use crate::terminal::{Consent, ask};
+use crate::{Stop, failed, folder, is_yes, open, project, say, store_in, usage, who_is};
+
+const ABOUT: &str = "This helps against mistakes and is no lock: an agent with a shell can write a script or take another way. If the hook crashes or is stopped, the program lets the step run.\n";
+const ONLY_STOPS: &str = "Only Claude Code can ask you by itself. In Codex, and wherever Moult isn't told which program calls it, the step is stopped and the agent is told to ask you. Over HTTP this is only a reminder.\n";
+
+#[unconfined]
+pub fn guard(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir", "--command", "--tool", "--path", "--stop", "--strict", "--off", "--try"]).map_err(Stop::Usage)?;
+    let part = |name: &str| String::from(args.option(name).unwrap_or(""));
+    let named = ["--command", "--tool", "--path"].iter().any(|name| args.option(*name).is_some());
+    let chosen = named || ["--stop", "--strict"].iter().any(|name| args.option(*name).is_some());
+    if is_yes(&args, "--try")? {
+        if args.option("--command").is_some() || args.option("--stop").is_some() || args.option("--strict").is_some() || args.option("--off").is_some() || args.rest.len() > 1 {
+            return Err(usage("moult guard --try 'COMMAND', or --try --path FILE; --tool NAME names another tool"));
+        }
+        return tried(&args, args.only().unwrap_or(""), part("--path").as_str(), part("--tool").as_str());
+    }
+    let off = is_yes(&args, "--off")?;
+    let Some(id) = args.only().and_then(|text| number(text.strip_prefix("#").unwrap_or(text))) else {
+        if args.rest.is_empty() && !chosen && !off {
+            let text = listed(folder(&args)?.as_str())?;
+            say(if text.is_empty() { "No rule of yours has a guard. moult guard ID --command \"WORDS\" gives it one.\n" } else { text.as_str() });
+            return Ok(());
+        }
+        return Err(usage("moult guard ID with --command WORDS, --path FILE or --tool NAME; or moult guard ID --off"));
+    };
+    if off == named || off && chosen {
+        return Err(usage("give --command, --path or --tool, or --off alone"));
+    }
+    let notes = open(&args)?;
+    let Some(note) = notes.get(id).map_err(failed)? else {
+        return Err(failed(moult_store::Error::NoSuchNote(id)));
+    };
+    let stands = note.head.kind == Kind::Rule && note.head.trust.is_user() && moult_core::is_current(&note.head) && !note.is_forgetting();
+    let Some(mut body) = note.body.clone().filter(|_| stands) else {
+        return Err(Stop::Failed(String::from("only a rule of your own that holds can have a guard; moult rule makes one, and moult confirm makes one yours that a session took down")));
+    };
+    let guard = Guard { stops: is_yes(&args, "--stop")?, strict: is_yes(&args, "--strict")?, tool: part("--tool"), command: part("--command"), path: part("--path") };
+    if !off && !guard.is_fit() {
+        return Err(usage("each of --command, --tool and --path is one line that says something, and a path has no .."));
+    }
+    if off && body.guard.is_none() {
+        return Err(Stop::Failed(String::from("this rule has no guard")));
+    }
+    let mut shown = full(&note, now());
+    if !off {
+        shown.push_str("\nThe guard ");
+        shown.push_str(guard.line().as_str());
+        shown.push_str(".\n");
+        if !guard.stops {
+            shown.push_str(ONLY_STOPS);
+        }
+        shown.push_str(ABOUT);
+        shown.push_str("moult guard --try 'COMMAND' shows what it catches.");
+    }
+    body.guard = if off { None } else { Some(guard) };
+    body.replaces = vec![id];
+    body.disputes = Vec::new();
+    body.run = 0;
+    body.retry = Vec::new();
+    if clean(&body).is_some_and(|cleaned| cleaned.guard != body.guard) {
+        return Err(Stop::Failed(String::from("something in the guard looks like a password or a key, so nothing was stored")));
+    }
+    let question = if off { "This rule will still hold, but no step is stopped or asked about for it any more:" } else { "Moult will guard steps with this rule of yours, under a new number:" };
+    match ask(question, shown.as_str()) {
+        Consent::Given => {}
+        Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
+        Consent::NobodyThere => return Err(Stop::Failed(String::from("only the user at a terminal can set, change or end a guard"))),
+    }
+    let mut draft = Draft::new(Kind::Rule, USER, now(), body);
+    draft.channel = Trust::User;
+    draft.scope = note.scope.clone();
+    store_in(notes, draft, &[note])
+}
+
+/// The guards of the store with how often each acted, or nothing if there is none.
+#[unconfined]
+pub fn listed(dir: &str) -> Result<String, Stop> {
+    let time = now();
+    let acted = acted(dir);
+    let mut out = String::new();
+    for one in all_guards(dir, time).map_err(failed)?.iter() {
+        out.push_str("#");
+        out.push_str(decimal(one.id()).as_str());
+        out.push_str(" ");
+        out.push_str(one.guard().line().as_str());
+        for what in ["asked", "stopped", "unchecked"] {
+            let times: Vec<u64> = acted.iter().filter(|line| line.id == one.id() && line.what == what).map(|line| line.at).collect();
+            if let Some(last) = times.last() {
+                out.push_str(format!("; {} {}, last {} ago", what, decimal(times.len() as u64), age(time, *last)).as_str());
+            }
+        }
+        out.push_str("\n  ");
+        out.push_str(safe(one.text(), false).as_str());
+        out.push_str("\n");
+    }
+    let ended = acted.iter().filter(|line| line.what == "unfinished").count();
+    if ended > 0 {
+        out.push_str("A check didn't come to its end, so a step may have run unasked: ");
+        out.push_str(decimal(ended as u64).as_str());
+        out.push_str(" times\n");
+    }
+    Ok(out)
+}
+
+/// What `doctor` says of the guards, or nothing if there is none.
+#[unconfined]
+pub fn examined(dir: &str) -> Result<String, Stop> {
+    let all = all_guards(dir, now()).map_err(failed)?.len();
+    if all == 0 {
+        return Ok(String::new());
+    }
+    let begun = Instant::now();
+    let wrong = try_all(dir, now()).map_err(failed)?;
+    let took = u64::try_from(begun.elapsed().as_millis()).unwrap_or(0);
+    let mut out = String::new();
+    if wrong.is_empty() {
+        out.push_str(format!("Guards: {}. A made-up call for each was answered rightly, in {} ms together.\n", decimal(all as u64), decimal(took)).as_str());
+    } else {
+        out.push_str("GUARDS THAT DON'T ANSWER as they should, so their steps may run unasked: ");
+        for id in wrong.iter() {
+            out.push_str(format!("#{} ", decimal(*id)).as_str());
+        }
+        out.push_str("\n");
+    }
+    out.push_str("Whether a program calls the hook is seen with moult setup PROGRAM. A Moult older than 0.5.0 on this store only reminds of these rules.\n");
+    Ok(out)
+}
+
+#[unconfined]
+fn tried(args: &Args, command: &str, path: &str, tool: &str) -> Result<(), Stop> {
+    if command.is_empty() && path.is_empty() && tool.is_empty() {
+        return Err(usage("moult guard --try 'COMMAND', or --try --path FILE; --tool NAME names another tool"));
+    }
+    let dir = folder(args)?;
+    let time = now();
+    let tool = if !tool.is_empty() { tool } else if command.is_empty() { "Edit" } else { "Bash" };
+    let here = std::env::current_dir().ok().and_then(|path| path.to_str().map(|path| String::from(path))).unwrap_or(String::new());
+    let mut given = String::new();
+    if !command.is_empty() {
+        given.push_str(format!("\"command\": {}", json_string(command)).as_str());
+    }
+    if !path.is_empty() {
+        given.push_str(if given.is_empty() { "" } else { ", " });
+        given.push_str(format!("\"file_path\": {}", json_string(path)).as_str());
+    }
+    let input = format!("{{\"tool_name\": {}, \"cwd\": {}, \"tool_input\": {{{}}}}}", json_string(tool), json_string(here.as_str()), given);
+    let (_, choice) = who_is(args, dir.as_str(), project::for_a_hook())?;
+    let guards: Vec<Standing> = moult_store::guards_for(dir.as_str(), "", choice.scope.as_deref().unwrap_or(""), time).map_err(failed)?;
+    let all = all_guards(dir.as_str(), time).map_err(failed)?.len();
+    let caught = caught(guards.as_slice(), input.as_str()).unwrap_or(Vec::new());
+    let mut out = String::new();
+    if caught.is_empty() {
+        out.push_str("No guard catches this.");
+    } else {
+        out.push_str(if caught.iter().any(|one| one.guard().stops) { "This would be stopped, by:\n" } else { "You would be asked (in Codex it would be stopped), by:\n" });
+        for one in caught.iter() {
+            out.push_str(format!("#{} {}\n", decimal(one.id()), one.guard().line()).as_str());
+        }
+        out.push_str("The session would read:\n");
+        out.push_str(reason(caught.as_slice(), Form::Asks).as_str());
+    }
+    out.push_str(format!("\nLooked at {} of {} guards", decimal(guards.len() as u64), decimal(all as u64)).as_str());
+    out.push_str(if guards.len() < all { "; the others are for other projects.\n" } else { ".\n" });
+    say(out.as_str());
+    Ok(())
+}

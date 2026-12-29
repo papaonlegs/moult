@@ -12,6 +12,7 @@ mod codex_cases;
 mod core_cases;
 mod damage_cases;
 mod forget_cases;
+mod guard_cases;
 mod handover_cases;
 mod hook_cases;
 mod hostile_cases;
@@ -97,6 +98,7 @@ fn main() -> u8 {
     exchange_cases::all(&mut t, base.as_str());
     damage_cases::all(&mut t, base.as_str());
     hook_cases::all(&mut t, base.as_str());
+    guard_cases::all(&mut t, base.as_str());
     mcp_cases::all(&mut t, base.as_str());
     hostile_cases::all(&mut t, base.as_str());
     red_cases::all(&mut t, base.as_str());

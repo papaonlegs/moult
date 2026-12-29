@@ -248,7 +248,8 @@ commented out there goes too; the preview shows it.
 goes with the next `setup`, which shows it before. Set such variables for the program
 itself.
 
-The last hook is only of use if one of your rules has a `--trigger`. A session's
+The last hook is only of use if one of your rules has a `--trigger` or a
+[guard](guards.md). Without `--as claude` a guard stops the step instead of asking. A session's
 name says who wrote a note: two that share it count as one author.
 
 ## Standing rules and tool calls
@@ -262,13 +263,14 @@ bring the rule back in full.
 
 **Claude Code.** `SessionStart` runs after compaction and accepts the briefing
 as text. `PreToolUse` supplies matching rules as `additionalContext` beside
-the result of the tool. Moult leaves the call free to run. Commands executed
+the result of the tool. Moult leaves the call free to run, unless you gave the
+rule a [guard](guards.md). Commands executed
 outside Claude Code and actions without a tool call bypass this hook.
 [Claude Code hook reference](https://code.claude.com/docs/en/hooks)
 
 **Codex CLI.** A trusted `SessionStart` hook for the root session runs after
 compaction. A trusted `PreToolUse` hook supplies matching rules as
 `additionalContext` for shell calls and MCP calls made by the model. Moult
-leaves the call free to run. Direct calls from an MCP App, hosted tools,
+leaves the call free to run, unless you gave the rule a [guard](guards.md). Direct calls from an MCP App, hosted tools,
 and input sent to an existing shell through `write_stdin` bypass this hook.
 [Codex hook reference](https://developers.openai.com/codex/hooks)

@@ -3,6 +3,7 @@
 #![targets("x86_64-linux")]
 
 mod args;
+mod guard;
 mod far;
 mod feedback;
 mod help;
@@ -24,11 +25,11 @@ use args::{Args, number};
 use moult_mcp::{TOOLS_SIZE, VERSION};
 use moult_core::hook::fresh_session;
 use moult_core::show::{date, decimal, safe};
-use moult_core::{Body, Draft, EXCHANGE, FORGETTING_KEY, Foreign, Given, Kind, MOST_NOTES, Taken, Line, NEVER, Note, Stays, Trust, USER, age, board, from_exchange, full, line, no_state, poor_fit, said_from};
+use moult_core::{Body, Draft, form_of, EXCHANGE, FORGETTING_KEY, Foreign, Given, Kind, MOST_NOTES, Taken, Line, NEVER, Note, Stays, Trust, USER, age, board, from_exchange, full, line, no_state, poor_fit, said_from};
 use moult_store::projects::{Choice, History, Registry};
 use moult_store::runs::mark_name;
 use moult_store::{
-    Act, Ask, Brought, Error, Notes, Told, UNPLACED, all_seen, hook_tool, busy, now, read_rules, reset_given, session_compact, session_prompt, session_start, start_size, was_told_in,
+    Act, Ask, Brought, Error, Notes, Told, UNPLACED, all_seen, busy, has_guards, look, now, read_rules, reset_given, session_compact, session_prompt, session_start, start_size, was_told_in,
 };
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, session_name, under, usual_store};
@@ -1044,6 +1045,7 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
         if Registry::read(dir.as_str()).is_err() {
             out.push_str("THE LIST OF PROJECTS CAN'T BE READ. It is the file `projects` in the store's folder, and says which notes are of which project of the same name. Put back the one of the last backup. Without it Moult makes a new one, and two projects of one name may change places.\n");
         }
+        out.push_str(guard::examined(dir.as_str())?.as_str());
         match stuck {
             Some(why) => {
                 out.push_str("NOTES THAT WAIT in the folder `queue` could not all be stored: ");
@@ -1198,7 +1200,7 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     };
     // A plugin's first start: the server is about to make the store.
     // Or the user's notes are on another machine or were moved, so it says so once.
-    if !program.is_empty() && is_first_start(&args, dir.as_str()) {
+    if !program.is_empty() && is_first_start(&args, dir.as_str()) && !(which == "tool" && has_guards(dir.as_str())) {
         let mut begins = args.only() == Some("start");
         if program == "hermes" && args.only() == Some("prompt") {
             let mut input = String::new();
@@ -1258,7 +1260,12 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
         Some("prompt") if is_first(program, input.as_str()) => session_start(dir, session, project, run, talk, now()),
         Some("compact") => session_compact(dir, session, project, run, now()),
         Some("prompt") => session_prompt(dir, session, project, run, talk, now()),
-        Some("tool") => hook_tool(dir, session, project, input.as_str(), now()),
+        Some("tool") => {
+            let looked = look(dir, session, project, input.as_str(), form_of(program), now());
+            say(looked.text.as_str());
+            looked.is_given();
+            return Ok(());
+        }
         _ => {
             say(spoken(program, which, MISCALLED).as_str());
             return Ok(());
@@ -1330,6 +1337,11 @@ fn status(given: Vec<String>) -> Result<(), Stop> {
         out.push_str(age(time, seen.at).as_str());
         out.push_str(" ago\n");
         push_ids(&mut out, "  of these it was given only the number, for want of room:", &left);
+    }
+    let guards = guard::listed(dir.as_str())?;
+    if !guards.is_empty() {
+        out.push_str("\nGuards on rules of yours:\n");
+        out.push_str(guards.as_str());
     }
     let project = who_is(&args, dir.as_str(), project::for_a_hook()).map(|(_, choice)| choice.scope.unwrap_or(String::new())).unwrap_or(String::new());
     out.push_str("\nWhat Moult adds to a new session here: about ");
@@ -1804,6 +1816,7 @@ fn run() -> Result<(), Stop> {
         "used" => used(rest),
         "withdraw" => change(rest, Act::Withdraw),
         "rule" => decree(rest, Kind::Rule, false, "Moult will keep this as your rule, for every session:"),
+        "guard" => guard::guard(rest),
         "allow" => decree(rest, Kind::Permission, false, "Moult will keep this as something you allow:"),
         "deny" => decree(rest, Kind::Permission, true, "Moult will keep this as something you forbid:"),
         "confirm" => confirm(rest),

@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::time::Duration;
 
-use moult_core::{USER, age, tool_answer};
+use moult_core::{USER, age, form_of};
 use moult_setup::http::Far;
 use moult_setup::programs::{Homes, Plan, applied, remote_plan};
 use moult_setup::remote::{Action, Remote, author, host, request, word};
@@ -13,7 +13,7 @@ use moult_setup::spoken::{is_first, spoken};
 use moult_store::credentials::{self, Credential, Grant};
 use moult_store::host::real_folder;
 use moult_store::projects::Registry;
-use moult_store::{Notes, now, session_compact, session_prompt, session_start, tool_words};
+use moult_store::{Notes, look, now, session_compact, session_prompt, session_start, tool_words};
 
 use crate::args::Args;
 use crate::terminal::{Consent, ask};
@@ -261,10 +261,13 @@ pub struct Caller<'a> {
 /// the form comes from here.
 #[unconfined]
 pub fn hook_text(who: &Caller<'_>, program: &str, event: &str, input: &str) -> Option<String> {
-    let text = hook_words(who, program, event, input)?;
-    if event == "tool" && !text.is_empty() {
-        return Some(tool_answer(text.as_str()));
+    if event == "tool" {
+        let looked = look(who.store, who.name, who.project, input, form_of(program), now());
+        let text = looked.text.clone();
+        looked.is_given();
+        return Some(text);
     }
+    let text = hook_words(who, program, event, input)?;
     Some(spoken(program, event, text.as_str()))
 }
 

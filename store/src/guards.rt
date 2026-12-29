@@ -1,0 +1,485 @@
+//! What a hook does before a tool call about the guards of the user's rules: it
+//! stops the step, has the user asked, or says that it couldn't look.
+//!
+//! Beside the store lies a folder with its name and `.guards`, from the first
+//! guard on. In it are `list`, with the numbers and the patterns of the guards
+//! for the time when the store can't be read, never a rule's words; `log`, with
+//! the times and numbers of what was asked and stopped, never a command; and a
+//! mark for each look that is under way. A mark that stays is of a look that
+//! didn't come to its end, and the next one says so.
+
+use std::fs;
+use std::io;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use coilson::{Json, read, write};
+use moult_core::show::decimal;
+use moult_core::{Call, Form, Guard, Kind, Named, Standing, answer, call_of, catches, is_current, is_past, is_stop, reason, standing};
+use rattle_journal::{scratch_name, write_atomically};
+use rattle_store::State;
+
+use crate::hooks::{apply_history, history_of, scopes_of, words_for};
+use crate::{Error, View, body_of, rules_now};
+
+const LIST: &str = "list";
+const LOG: &str = "log";
+const MARK: &str = "look-";
+/// A look takes at most a few seconds, so an older mark is of one that ended early.
+const LOOK_SECONDS: u64 = 10;
+/// So many lines the log keeps.
+const LOGGED: usize = 1000;
+/// Of so many paths in a call it is looked up which file they lead to.
+const LOOKED_UP: usize = 200;
+
+const NOT_READ: &str = "MOULT: the user has guards on some steps, and what this step does couldn't be read, so it wasn't checked against them.\n";
+const NO_LIST: &str = "MOULT: the user has guards on some steps, but neither the store nor the list beside it can be read, so this step wasn't checked against them. Tell the user.\n";
+
+/// The folder beside the store.
+pub fn folder(dir: &str) -> String {
+    let mut out = String::from(dir.trim_end_matches('/'));
+    out.push_str(".guards");
+    out
+}
+
+fn inside(dir: &str, name: &str) -> String {
+    let mut out = folder(dir);
+    out.push_str("/");
+    out.push_str(name);
+    out
+}
+
+/// Whether the store had a guard when it was last written to.
+#[unconfined]
+pub fn has_guards(dir: &str) -> bool {
+    fs::metadata(inside(dir, LIST).as_str()).is_ok()
+}
+
+/// A guard as the list has it.
+#[derive(Drop)]
+struct Listed {
+    id: u64,
+    scope: String,
+    until: u64,
+    guard: Guard,
+}
+
+fn listed_line(one: &Listed) -> Option<String> {
+    let text = |value: &str| Json::String(String::from(value));
+    let mut out: Vec<(String, Json)> = Vec::new();
+    out.push((String::from("id"), text(decimal(one.id).as_str())));
+    out.push((String::from("scope"), text(one.scope.as_str())));
+    out.push((String::from("until"), text(decimal(one.until).as_str())));
+    out.push((String::from("stops"), Json::Bool(one.guard.stops)));
+    out.push((String::from("strict"), Json::Bool(one.guard.strict)));
+    out.push((String::from("tool"), text(one.guard.tool.as_str())));
+    out.push((String::from("command"), text(one.guard.command.as_str())));
+    out.push((String::from("path"), text(one.guard.path.as_str())));
+    String::from_utf8(write(&Json::Object(out))).ok()
+}
+
+fn listed(line: &str) -> Option<Listed> {
+    let json = read(line.as_bytes())?;
+    let text = |name: &str| match json.get(name) {
+        Some(Json::String(text)) => Some(text.clone()),
+        _ => None,
+    };
+    let flag = |name: &str| match json.get(name) {
+        Some(Json::Bool(flag)) => Some(*flag),
+        _ => None,
+    };
+    Some(Listed {
+        id: text("id")?.parse::<u64>().ok()?,
+        scope: text("scope")?,
+        until: text("until")?.parse::<u64>().ok()?,
+        guard: Guard { stops: flag("stops")?, strict: flag("strict")?, tool: text("tool")?, command: text("command")?, path: text("path")? },
+    })
+}
+
+/// Writes the list anew, or takes it away if there is no guard. Whoever calls
+/// this holds the store's lock. The caller's note is stored already: if the list
+/// can't be written, an old one would be worse than none.
+#[unconfined]
+pub(crate) fn publish(dir: &str, state: &State, view: &View) {
+    let path = inside(dir, LIST);
+    let Ok(text) = list_of(state, view) else {
+        let _ = fs::remove_file(path.as_str());
+        return;
+    };
+    if text.is_empty() {
+        let _ = fs::remove_file(path.as_str());
+        return;
+    }
+    if fs::read_to_string(path.as_str()).is_ok_and(|there| there == text) {
+        return;
+    }
+    let folder = folder(dir);
+    let _ = fs::create_dir(folder.as_str());
+    if write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), folder.as_str(), text.as_bytes()).is_err() {
+        let _ = fs::remove_file(path.as_str());
+    }
+}
+
+fn list_of(state: &State, view: &View) -> Result<String, Error> {
+    let mut out = String::new();
+    for head in view.heads.iter() {
+        if head.kind != Kind::Rule || !head.trust.is_user() || !is_current(head) {
+            continue;
+        }
+        let Some(body) = body_of(state, head.id)? else {
+            continue;
+        };
+        if let Some(guard) = &body.guard {
+            let one = Listed { id: head.id, scope: String::from(view.names.text(head.scope)), until: body.until, guard: guard.clone() };
+            if let Some(line) = listed_line(&one) {
+                out.push_str(line.as_str());
+                out.push_str("\n");
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Where a path really leads, links and `..` followed. Of one that isn't there
+/// yet, the folder above it is looked up.
+#[unconfined]
+fn real(path: &str) -> Option<String> {
+    let mut front = String::from(path);
+    let mut behind = String::new();
+    for _ in 0..64 {
+        if let Ok(found) = fs::canonicalize(front.as_str()) {
+            let mut out = String::from(found.to_str()?);
+            out.push_str(behind.as_str());
+            return Some(out);
+        }
+        let at = front.rfind('/')?;
+        let mut longer = String::from(front.get(at..)?);
+        longer.push_str(behind.as_str());
+        behind = longer;
+        front = String::from(front.get(..at)?);
+        if front.is_empty() {
+            return None;
+        }
+    }
+    None
+}
+
+/// The call with the files that its paths lead to beside them, and of the bare
+/// words of its commands those that are files.
+#[unconfined]
+fn looked_up(mut call: Call) -> Call {
+    let mut paths: Vec<Named> = Vec::new();
+    let mut count: usize = 0;
+    for named in call.paths.iter() {
+        if named.sure {
+            paths.push(named.clone());
+        }
+        count = count.saturating_add(1);
+        if count > LOOKED_UP {
+            continue;
+        }
+        if !named.sure {
+            if fs::symlink_metadata(named.path.as_str()).is_err() {
+                continue;
+            }
+            paths.push(Named { path: named.path.clone(), sure: true });
+        }
+        if let Some(path) = real(named.path.as_str()) {
+            if path != named.path {
+                paths.push(Named { path, sure: true });
+            }
+        }
+    }
+    call.paths = paths;
+    call
+}
+
+/// Whether a guard catches the call, by its path as it was given or by the file
+/// that this leads to.
+#[unconfined]
+fn is_caught(guard: &Guard, call: &Call) -> bool {
+    if catches(guard, call) {
+        return true;
+    }
+    if !guard.path.starts_with("/") {
+        return false;
+    }
+    match real(guard.path.as_str()) {
+        Some(path) => {
+            let mut led = guard.clone();
+            led.path = path;
+            catches(&led, call)
+        }
+        None => false,
+    }
+}
+
+/// Which of these guards catch what a program tells its hook.
+#[unconfined]
+pub fn caught(guards: &[Standing], input: &str) -> Option<Vec<Standing>> {
+    let call = looked_up(call_of(input)?);
+    let mut out: Vec<Standing> = Vec::new();
+    for one in guards {
+        if is_caught(one.guard(), &call) {
+            out.push(one.clone());
+        }
+    }
+    Some(out)
+}
+
+/// The answer to a program, and the mark that is taken away once it is given.
+#[derive(Drop)]
+pub struct Looked {
+    pub text: String,
+    mark: Option<String>,
+}
+
+impl Looked {
+    /// The answer is out.
+    #[unconfined]
+    pub fn is_given(self) {
+        if let Some(mark) = &self.mark {
+            let _ = fs::remove_file(mark.as_str());
+        }
+    }
+}
+
+#[unconfined]
+fn begin(dir: &str, now: u64) -> Option<String> {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.subsec_nanos();
+    let path = inside(dir, format!("{}{}-{}-{}", MARK, now, std::process::id(), nanos).as_str());
+    if fs::write(path.as_str(), &[]).is_ok() { Some(path) } else { None }
+}
+
+/// How many looks didn't come to their end. Their marks are taken away.
+#[unconfined]
+fn unfinished(dir: &str, now: u64) -> u64 {
+    let mut out: u64 = 0;
+    let Ok(entries) = fs::read_dir(folder(dir).as_str()) else {
+        return 0;
+    };
+    for entry in entries {
+        let Some(name) = entry.ok().and_then(|entry| entry.file_name().to_str().map(|name| String::from(name))) else {
+            continue;
+        };
+        let begun = name.strip_prefix(MARK).and_then(|rest| rest.split('-').next()).and_then(|at| at.parse::<u64>().ok());
+        if begun.is_some_and(|at| now > at.saturating_add(LOOK_SECONDS) || at > now.saturating_add(LOOK_SECONDS)) && fs::remove_file(inside(dir, name.as_str()).as_str()).is_ok() {
+            out = out.saturating_add(1);
+        }
+    }
+    out
+}
+
+/// Two that write at the same moment may lose a line. The numbers are for the
+/// user to see how often a guard acts, not a proof of anything.
+#[unconfined]
+fn log(dir: &str, ids: &[u64], what: &str, now: u64) {
+    let path = inside(dir, LOG);
+    let before = fs::read_to_string(path.as_str()).unwrap_or(String::new());
+    let lines: Vec<&str> = before.lines().collect();
+    let mut out = String::new();
+    for line in lines.iter().skip(lines.len().saturating_sub(LOGGED)) {
+        out.push_str(line);
+        out.push_str("\n");
+    }
+    for &id in ids {
+        out.push_str(format!("{} {} {}\n", now, id, what).as_str());
+    }
+    let _ = fs::write(path.as_str(), out.as_bytes());
+}
+
+/// One line of the log: when, which rule, and `asked`, `stopped`, `unchecked` or,
+/// with the rule 0, `unfinished`.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Acted {
+    pub at: u64,
+    pub id: u64,
+    pub what: String,
+}
+
+#[unconfined]
+pub fn acted(dir: &str) -> Vec<Acted> {
+    let mut out: Vec<Acted> = Vec::new();
+    for line in fs::read_to_string(inside(dir, LOG).as_str()).unwrap_or(String::new()).lines() {
+        let mut words = line.split_whitespace();
+        let at = words.next().and_then(|word| word.parse::<u64>().ok());
+        let id = words.next().and_then(|word| word.parse::<u64>().ok());
+        if let (Some(at), Some(id), Some(what)) = (at, id, words.next()) {
+            out.push(Acted { at, id, what: String::from(what) });
+        }
+    }
+    out
+}
+
+/// What is said and decided if the rules can't be read: by the list beside the
+/// store. A guard that is strict stops the step, the others only say that nobody
+/// was asked.
+#[unconfined]
+fn without_store(dir: &str, session: &str, project: &str, input: &str, now: u64) -> (Option<(bool, String)>, String) {
+    let text = match fs::read_to_string(inside(dir, LIST).as_str()) {
+        Ok(text) => text,
+        Err(why) => return (None, String::from(if why.kind() == io::ErrorKind::NotFound { "" } else { NO_LIST })),
+    };
+    let scopes = scopes_of(session, project);
+    let call = call_of(input).map(looked_up);
+    let mut strict: Vec<u64> = Vec::new();
+    let mut others: Vec<u64> = Vec::new();
+    let mut beside = String::new();
+    for line in text.lines() {
+        let Some(one) = listed(line) else {
+            beside = String::from(NO_LIST);
+            continue;
+        };
+        if !scopes.contains(&one.scope) || is_past(one.until, now) {
+            continue;
+        }
+        let fits = match &call {
+            Some(call) => is_caught(&one.guard, call),
+            // It isn't known what the step does.
+            None => true,
+        };
+        if fits {
+            if one.guard.strict { strict.push(one.id) } else { others.push(one.id) }
+        }
+    }
+    log(dir, strict.as_slice(), "stopped", now);
+    log(dir, others.as_slice(), "unchecked", now);
+    if !strict.is_empty() {
+        let mut why = String::from("Moult: this step hasn't run. The user guards it, and Moult's store can't be read now; for this case the user chose that the step is stopped. The rule is ");
+        push_numbers(&mut why, strict.as_slice());
+        why.push_str(". Tell the user, and don't try another way.");
+        return (Some((true, why)), beside);
+    }
+    if !others.is_empty() {
+        beside.push_str("MOULT: THE USER GUARDS THIS STEP, BUT THE STORE CAN'T BE READ, so nobody was asked and the step wasn't stopped. The rule is ");
+        push_numbers(&mut beside, others.as_slice());
+        beside.push_str(". Tell the user before you go on.\n");
+    }
+    (None, beside)
+}
+
+fn push_numbers(out: &mut String, ids: &[u64]) {
+    let mut first = true;
+    for &id in ids {
+        out.push_str(if first { "#" } else { ", #" });
+        out.push_str(decimal(id).as_str());
+        first = false;
+    }
+}
+
+/// Before a tool call, whose description is `input`: whether a guard of the
+/// user's stops it or has the user asked, and the rules whose trigger fits it. It
+/// waits for nobody longer than the other hooks do, and what it gives is always a
+/// whole answer or none.
+#[unconfined]
+pub fn look(dir: &str, session: &str, project: &str, input: &str, form: Form, now: u64) -> Looked {
+    let mut mark = None;
+    let mut missed: u64 = 0;
+    if has_guards(dir) {
+        missed = unfinished(dir, now);
+        mark = begin(dir, now);
+    }
+    let mut decision: Option<(bool, String)> = None;
+    let mut beside = String::new();
+    match rules_now(dir) {
+        Ok(rules) => {
+            let guards = guards_in(dir, &rules, session, project, now);
+            if !guards.is_empty() {
+                match caught(guards.as_slice(), input) {
+                    Some(caught) if !caught.is_empty() => {
+                        let stops = is_stop(caught.as_slice(), form);
+                        let ids: Vec<u64> = caught.iter().map(|one| one.id()).collect();
+                        log(dir, ids.as_slice(), if stops { "stopped" } else { "asked" }, now);
+                        decision = Some((stops, reason(caught.as_slice(), form)));
+                    }
+                    Some(_) => {}
+                    None => {
+                        let strict: Vec<Standing> = guards.iter().filter(|one| one.guard().strict).map(|one| one.clone()).collect();
+                        if strict.is_empty() {
+                            beside.push_str(NOT_READ);
+                        } else {
+                            decision = Some((true, reason(strict.as_slice(), Form::Stops)));
+                        }
+                    }
+                }
+            }
+            beside.push_str(words_for(dir, rules, session, project, input, false, now).as_str());
+        }
+        Err(_) => {
+            let (found, said) = without_store(dir, session, project, input, now);
+            decision = found;
+            beside.push_str(said.as_str());
+        }
+    }
+    if missed > 0 {
+        log(dir, &[0], "unfinished", now);
+        beside.push_str("MOULT: an earlier check of a step against the user's guards didn't come to its end, so that step may have run without the user being asked. Tell the user.\n");
+    }
+    let text = match &decision {
+        Some((stops, why)) => answer(Some((*stops, why.as_str())), beside.as_str()),
+        None => answer(None, beside.as_str()),
+    };
+    Looked { text, mark }
+}
+
+/// The guards that hold for a session.
+#[unconfined]
+pub(crate) fn guards_in(dir: &str, rules: &crate::Rules, session: &str, project: &str, now: u64) -> Vec<Standing> {
+    let (history, _) = history_of(dir, project);
+    let mut notes = rules.notes.clone();
+    apply_history(&history, &mut notes);
+    let mut scopes = scopes_of(session, project);
+    history.add_scopes(&mut scopes);
+    standing(notes.as_slice(), scopes.as_slice(), now)
+}
+
+/// The guards that hold for a session of this project.
+#[unconfined]
+pub fn guards_for(dir: &str, session: &str, project: &str, now: u64) -> Result<Vec<Standing>, Error> {
+    let rules = rules_now(dir)?;
+    Ok(guards_in(dir, &rules, session, project, now))
+}
+
+/// Every guard of the store, of all projects.
+#[unconfined]
+pub fn all_guards(dir: &str, now: u64) -> Result<Vec<Standing>, Error> {
+    Ok(standing(rules_now(dir)?.notes.as_slice(), &[], now))
+}
+
+/// What is wrong with the hook's answers, if anything: each guard is given a made-up
+/// call that it catches, and the answer has to be whole and a stop. Nothing is run.
+#[unconfined]
+pub fn try_all(dir: &str, now: u64) -> Result<Vec<u64>, Error> {
+    let mut wrong: Vec<u64> = Vec::new();
+    for one in all_guards(dir, now)?.iter() {
+        let guards = vec![one.clone()];
+        let answered = match caught(guards.as_slice(), made_up(one.guard()).as_str()) {
+            Some(caught) => !caught.is_empty() && read(answer(Some((true, reason(caught.as_slice(), Form::Stops).as_str())), "").as_bytes()).is_some(),
+            None => false,
+        };
+        if !answered || !has_guards(dir) {
+            wrong.push(one.id());
+        }
+    }
+    Ok(wrong)
+}
+
+/// A call that a guard catches, as a program would tell of it.
+fn made_up(guard: &Guard) -> String {
+    let text = |value: &str| Json::String(String::from(value));
+    let mut tool = String::from(guard.tool.trim().trim_end_matches('*'));
+    if tool.is_empty() {
+        tool = String::from(if guard.command.is_empty() { "Edit" } else { "Bash" });
+    }
+    let mut given: Vec<(String, Json)> = Vec::new();
+    if !guard.command.is_empty() {
+        given.push((String::from("command"), text(guard.command.as_str())));
+    }
+    if !guard.path.is_empty() {
+        given.push((String::from("file_path"), text(guard.path.as_str())));
+    }
+    let mut out: Vec<(String, Json)> = Vec::new();
+    out.push((String::from("tool_name"), text(tool.as_str())));
+    out.push((String::from("cwd"), text("/")));
+    out.push((String::from("tool_input"), Json::Object(given)));
+    String::from_utf8(write(&Json::Object(out))).unwrap_or(String::new())
+}

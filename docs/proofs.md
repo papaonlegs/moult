@@ -39,6 +39,9 @@ are in [`core/specs/Lib.antt`](../core/specs/Lib.antt).
   600 bytes for the rest, and parts what is shown from what is left out.
 - Whatever a session-start hook gives as your words is the exact text of records
   with your trust that are current in the list it was given.
+- Only a rule that you write yourself can have a guard, and what a hook acts on is
+  the guard of a record with your trust that is current. With the lines above: no
+  session makes, changes or ends one.
 
 These are statements about values inside the program. That a request which is
 allowed is also carried out, that an open record gives way only to a note of its
@@ -53,7 +56,7 @@ leave your rule is tested, for the hooks, `moult_context`, `moult_get` and
 for" rests; that the files hold what these functions decided; that a
 crash loses nothing that was acknowledged; several writers; purging; backups;
 the hooks, tools and commands themselves; that a check is stored, and who may
-make one; that states come before logs; that what else a start hook quotes is
+make one; what a guard catches and what a program is told then; that states come before logs; that what else a start hook quotes is
 the session's own; that the list a hook is given is the store's as it stands; that
 a copy is of one moment; and that search ranks by BM25.
 

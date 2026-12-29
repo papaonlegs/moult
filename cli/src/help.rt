@@ -29,7 +29,7 @@ const ABOUT_NOTE: &str = "  --source S      where it comes from: a file with its
 ";
 
 /// An empty name begins a group.
-pub const COMMANDS: [Command; 45] = [
+pub const COMMANDS: [Command; 46] = [
     Command { name: "", takes: "", about: "Begin", options: "", more: "" },
     Command { name: "setup", takes: "[PROGRAM]", about: "have a program use Moult; without a name, list them", options: "--check --undo --yes --remote --project", more: "\
 It shows what it would change in the program's settings and asks before it
@@ -103,6 +103,22 @@ It finds words, not meanings: try another word if one finds nothing.
 
 Without a terminal it is stored as what a session says that you said.
 
+" },
+    Command { name: "guard", takes: "[ID]", about: "have a rule of yours stop a step, or ask you first", options: "--command --path --tool --stop --strict --off --try", more: "\
+A help against mistakes and no lock: an agent with a shell can write a script or
+take another way, and if the hook crashes, the program lets the step run.
+
+  moult guard 7 --command \"sluice flash\"   ask before a command with these words
+  moult guard 7 --path infra/prod          ask before a change there or below
+  moult guard 7 --tool \"mcp__mail__*\"      ask before these tools
+  moult guard 7 --off                      the rule stays, its guard ends
+  moult guard --try 'sluice flash --all'   what the guards would do; runs nothing
+  moult guard                              the guards, and how often each acted
+
+  --stop          stop the step instead of asking
+  --strict        stop it too when the store can't be read
+Only Claude Code can ask you. In Codex the step is stopped and the agent told to
+ask you. Over HTTP it is only a reminder. If several are given, all have to fit.
 " },
     Command { name: "allow", takes: "TEXT", about: "something you allow", options: "NOTE", more: "Without a terminal it is stored as what a session says that you said.\n\n" },
     Command { name: "deny", takes: "TEXT", about: "something you forbid, or allowed once and take back", options: "NOTE", more: "Without a terminal it is stored as what a session says that you said.\n\n" },

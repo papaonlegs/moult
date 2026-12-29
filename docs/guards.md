@@ -1,0 +1,75 @@
+# Guards: a rule that can stop a step
+
+**A guard helps against mistakes and is no lock.** An agent with a shell can write
+a script or take another program. And if the hook crashes, is too slow for the
+program or isn't trusted there, the program runs the step and tells nobody. Don't
+rely on a guard for anything that must not happen.
+
+Nothing is guarded until you say so, rule by rule, at a terminal:
+
+```sh
+moult rule "Ask me before you flash the sluice."   # say it is #7
+moult guard 7 --command "sluice flash"             # it gets a new number, say #8
+moult guard --try "cd gate && ./sluice flash -a"   # what would happen; runs nothing
+moult guard                                        # the guards, and how often each acted
+moult guard 8 --off                                # the rule stays, its guard ends
+```
+
+When an agent is about to run `sluice flash`, its program asks you first, with your
+rule as the reason. With `--stop` the step is stopped instead.
+
+## What each program can do
+
+| | asks you | stops the step |
+|---|---|---|
+| Claude Code | yes; with nobody there, the step is refused | yes |
+| Codex | no: the step is stopped, and the agent told to ask you | yes |
+| others with a hook of `moult hook tool`, or one without `--as` | no, as Codex | if it takes Claude Code's answer |
+| programs without a hook before a tool call | no | no: the rule comes at the start as before |
+
+In Codex, after your yes, run the step yourself or end the guard for that time: an
+agent that tries again is stopped again. Codex has to trust the hook once (`/hooks`).
+
+From another machine it works the same over SSH, but links there aren't followed.
+Over HTTP it is only a reminder, because a program never obeys what a server
+elsewhere answers.
+
+## What it catches
+
+Plain matching, no model. If you give more than one, all have to fit.
+
+- `--command "sluice flash"`: these words in this order in one plain command;
+  others may stand between them, so `sluice --dry flash` is caught, and `git push`
+  also catches `git stash push`. Capitals count. The first word fits a program with
+  its folder too, an option fits with `=value`. Commands behind `&&`, `;` and `|`,
+  in brackets, in quotes and in `bash -c "…"` are looked at one by one, so a text
+  in quotes that reads like the command is caught as well.
+- `--path infra/prod`: this file or folder and all below it, wherever it stands; from
+  the root if it begins with `/`. It catches the tools that change files, patches,
+  and commands that name the path. Tools that only read go on, unless `--tool` names
+  one. `..` and links are followed.
+- `--tool "mcp__mail__*"`: a tool by its name, or by how it begins.
+
+It doesn't see an alias, a variable, a script that is run, `rm -r -f` for `rm -rf`, or
+what is typed into a shell that is open already.
+
+## If Moult can't look
+
+The step goes on and the session is told that nobody was asked. With `--strict` it is
+stopped. For that a folder lies beside the store, `store.guards`, from the first
+guard on. It has the patterns and numbers of the guards, not your rules' words, and
+the times at which they acted, not the commands.
+
+If a check was cut off half way, the next one tells the session. A hook that never
+started leaves no trace, so nobody can tell of that. `moult doctor` tries each guard
+with a made-up call.
+
+## Who can change one
+
+Only you, with a code at a terminal. A guard is part of your rule: a session can't
+make, widen, loosen or end one, an import can't bring one, and a session's doubt about
+the rule changes nothing. If you end the rule, or its time is over, the guard ends.
+A purge of a word that stands in the guard ends the guard too, and the rule stays.
+
+Moult 0.4.6 and older read the same store and only remind of such a rule. If you replace
+the rule with one of them, the guard is gone.

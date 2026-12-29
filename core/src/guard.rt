@@ -1,0 +1,569 @@
+//! Guards: a rule of the user's that a program's hook stops a step for, or asks
+//! the user about. This is a help against mistakes and no lock: an agent with a
+//! shell can write a script or take another program.
+//!
+//! A guard is a field of the user's own rule, so whoever could change it would
+//! have to change that rule. What it catches is plain matching: a tool's name,
+//! the words of a command in their order, a file or folder.
+
+use coilson::{Json, read, write};
+
+use crate::brief::in_reach;
+use crate::draft::{Draft, Note};
+use crate::head::is_current;
+use crate::hook::Words;
+use crate::record::{Body, Kind, MAX_LINE_BYTES, is_line};
+use crate::show::{decimal, is_expired, push_safe};
+
+/// So deep a command inside a command in quotes is looked at.
+const DEEP: usize = 5;
+/// Of so many rules the answer gives the words. Of more it gives the numbers.
+const TOLD: usize = 3;
+
+/// What a guard catches, and what happens then. Of what it names, all has to fit.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Guard {
+    /// The step is stopped. If not, the user is asked.
+    pub stops: bool,
+    /// The step is stopped too if the store can't be read.
+    pub strict: bool,
+    /// The tool's name, or how it begins with a `*` behind it.
+    pub tool: String,
+    /// Words of a command, in this order.
+    pub command: String,
+    /// A file or a folder, with all below it.
+    pub path: String,
+}
+
+impl Guard {
+    /// Whether it names something, each on one line.
+    pub fn is_fit(&self) -> bool {
+        let some = !self.tool.trim().is_empty() || !self.command.trim().is_empty() || !parts(self.path.trim()).is_empty();
+        let lines = is_line(self.tool.as_str(), MAX_LINE_BYTES) && is_line(self.command.as_str(), MAX_LINE_BYTES) && is_line(self.path.as_str(), MAX_LINE_BYTES);
+        // One that is given and says nothing would catch more than was meant.
+        let blank = |text: &str| !text.is_empty() && text.trim().is_empty();
+        let empty = blank(self.tool.as_str()) || blank(self.command.as_str()) || !self.path.is_empty() && parts(self.path.trim()).is_empty();
+        some && lines && !empty && !self.path.split('/').any(|part| part == "..")
+    }
+
+    /// One line for people.
+    pub fn line(&self) -> String {
+        let mut out = String::from(if self.stops { "stops" } else { "asks before" });
+        for (name, text) in [(" the command ", &self.command), (" the tool ", &self.tool), (" the path ", &self.path)] {
+            if !text.is_empty() {
+                out.push_str(name);
+                out.push_str("\"");
+                push_safe(&mut out, text.as_str(), false);
+                out.push_str("\"");
+            }
+        }
+        if self.strict {
+            out.push_str(", and stops if the store can't be read");
+        }
+        out
+    }
+}
+
+fn guard_in(body: &Option<Body>) -> Option<Guard>
+    ensures { result ≡ specs.guard_in body.now }
+{
+    match body {
+        Some(body) => body.guard.clone(),
+        None => None,
+    }
+}
+
+/// Whether a draft may have the guard that it has: only a rule that the user
+/// writes may have one.
+pub fn may_guard(draft: &Draft) -> bool
+    ensures { (result ≡ true) → specs.OnlyUsersGuard draft.now }
+{
+    match &draft.body.guard {
+        None => true,
+        Some(_) => match draft.kind {
+            Kind::Rule => draft.channel.is_user(),
+            _ => false,
+        },
+    }
+}
+
+/// A guard that holds. Its fields are private and only `Standing::of` makes one.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Standing {
+    words: Words,
+    guard: Guard,
+}
+
+impl Standing {
+    /// The guard of a record, if the record has the user's trust and is current.
+    pub fn of(note: &Note) -> Option<Standing>
+        ensures { specs.WhenSome result (specs.Guards note.now) }
+    {
+        let words = match Words::of(note) {
+            Some(words) => words,
+            None => return None,
+        };
+        match guard_in(&note.body) {
+            Some(guard) => Some(Standing { words, guard }),
+            None => None,
+        }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.words.id()
+    }
+
+    pub fn text(&self) -> &str {
+        self.words.text()
+    }
+
+    pub fn guard(&self) -> &Guard {
+        &self.guard
+    }
+}
+
+/// The guards that hold for a session: the user's current rules in its reach
+/// whose time isn't over.
+pub fn standing(notes: &[Note], scopes: &[String], now: u64) -> Vec<Standing> {
+    let mut out: Vec<Standing> = Vec::new();
+    for note in notes {
+        if note.head.kind == Kind::Rule && in_reach(note, scopes) && !is_expired(&note.body, now) {
+            match Standing::of(note) {
+                Some(guard) => out.push(guard),
+                None => {}
+            }
+        }
+    }
+    out
+}
+
+// ---- What a call is
+
+/// A path that a call names.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Named {
+    /// Whole, from the folder that the call works in.
+    pub path: String,
+    /// It is a path for certain. A bare word of a command may be anything, so
+    /// it counts only if there is such a file.
+    pub sure: bool,
+}
+
+/// What a program is about to do, as far as a guard looks at it.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Call {
+    pub tool: String,
+    /// The plain commands in it, each as its words.
+    pub commands: Vec<Vec<String>>,
+    pub paths: Vec<Named>,
+}
+
+/// A command's text taken apart: its plain commands, and what stood in quotes and
+/// may be a command itself.
+#[derive(Drop)]
+struct Split {
+    commands: Vec<Vec<String>>,
+    inside: Vec<String>,
+    words: Vec<String>,
+    word: String,
+    begun: bool,
+    quoted: bool,
+}
+
+impl Split {
+    fn end_word(&mut self) {
+        if self.begun {
+            let word = self.word.clone();
+            if self.quoted && word.contains(|c: char| [' ', '\n', '\t', ';', '&', '|', '(', '`'].contains(&c)) {
+                self.inside.push(word.clone());
+            }
+            self.words.push(word);
+        }
+        self.word = String::new();
+        self.begun = false;
+        self.quoted = false;
+    }
+
+    fn end_command(&mut self) {
+        self.end_word();
+        if !self.words.is_empty() {
+            self.commands.push(self.words.clone());
+        }
+        self.words = Vec::new();
+    }
+}
+
+/// Takes a command apart about as a shell does. Nothing is filled in: a variable
+/// or an alias stays the word that it is.
+fn split(text: &str) -> Split {
+    let mut out = Split { commands: Vec::new(), inside: Vec::new(), words: Vec::new(), word: String::new(), begun: false, quoted: false };
+    let mut quote = ' ';
+    let mut escaped = false;
+    let mut comment = false;
+    let mut before = ' ';
+    for c in text.chars() {
+        if comment {
+            if c == '\n' {
+                comment = false;
+                out.end_command();
+            }
+        } else if escaped {
+            // A line that goes on in the next one is one line.
+            if c != '\n' {
+                out.word.push(c);
+                out.begun = true;
+            }
+            escaped = false;
+        } else if quote == '\'' {
+            if c == '\'' { quote = ' ' } else { out.word.push(c) }
+        } else if c == '\\' {
+            escaped = true;
+        } else if quote == '"' {
+            if c == '"' { quote = ' ' } else { out.word.push(c) }
+        } else if c == '\'' || c == '"' {
+            quote = c;
+            out.begun = true;
+            out.quoted = true;
+        } else if c == ' ' || c == '\t' || c == '\r' || c == '<' || c == '>' || c == '&' && before == '>' {
+            out.end_word();
+        } else if [';', '&', '|', '\n', '(', ')', '`'].contains(&c) {
+            out.end_command();
+        } else if c == '#' && !out.begun {
+            comment = true;
+        } else {
+            out.word.push(c);
+            out.begun = true;
+        }
+        before = c;
+    }
+    out.end_command();
+    out
+}
+
+/// The parts of a path, without empty ones and `.`; each `..` takes one away.
+fn parts(path: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in path.split('/') {
+        if part == ".." {
+            let _ = out.pop();
+        } else if !part.is_empty() && part != "." {
+            out.push(String::from(part));
+        }
+    }
+    out
+}
+
+/// A path from this folder, whole and without `..`.
+fn whole(folder: &str, path: &str) -> String {
+    let mut from = String::new();
+    if !path.starts_with("/") && !path.starts_with("~") {
+        from.push_str(folder);
+        from.push_str("/");
+    }
+    from.push_str(path);
+    let mut out = String::new();
+    for part in parts(from.as_str()).iter() {
+        out.push_str("/");
+        out.push_str(part.as_str());
+    }
+    out
+}
+
+/// Adds the plain commands of a text, those in quotes too, and the paths that
+/// they may name. `cd` is followed.
+fn add_commands(call: &mut Call, text: &str, folder: &str) {
+    let mut here = String::from(folder);
+    let mut left: Vec<String> = vec![String::from(text)];
+    for _ in 0..DEEP {
+        let mut inside: Vec<String> = Vec::new();
+        for text in left.iter() {
+            let found = split(text.as_str());
+            for words in found.commands.iter() {
+                let mut first = true;
+                for word in words.iter() {
+                    let word = match word.split_once('=') {
+                        Some((_, path)) => path,
+                        None => word.as_str(),
+                    };
+                    if !first && !word.is_empty() && !word.starts_with("-") {
+                        call.paths.push(Named { path: whole(here.as_str(), word), sure: word.contains('/') });
+                    }
+                    first = false;
+                }
+                if words.len() == 2 && words.first().is_some_and(|word| word.as_str() == "cd") {
+                    match words.get(1) {
+                        Some(to) => here = whole(here.as_str(), to.as_str()),
+                        None => {}
+                    }
+                }
+                call.commands.push(words.clone());
+            }
+            for text in found.inside.iter() {
+                inside.push(text.clone());
+            }
+        }
+        left = inside;
+    }
+}
+
+/// The files that a patch of Codex names.
+fn add_patch(call: &mut Call, patch: &str, folder: &str) {
+    for line in patch.split('\n') {
+        for front in ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: "] {
+            match line.strip_prefix(front) {
+                Some(path) => call.paths.push(Named { path: whole(folder, path.trim()), sure: true }),
+                None => {}
+            }
+        }
+    }
+}
+
+fn add_texts(out: &mut Vec<String>, json: Option<&Json>) {
+    match json {
+        Some(Json::String(text)) => out.push(text.clone()),
+        Some(Json::Array(list)) => {
+            for one in list.iter() {
+                match one {
+                    Json::String(text) => out.push(text.clone()),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The call that a program tells its hook about, or `None` if this isn't one.
+pub fn call_of(input: &str) -> Option<Call> {
+    let json = read(input.as_bytes())?;
+    let tool = match json.get("tool_name") {
+        Some(Json::String(name)) => name.clone(),
+        _ => return None,
+    };
+    let folder = match json.get("cwd") {
+        Some(Json::String(folder)) => folder.clone(),
+        _ => String::new(),
+    };
+    let folder = folder.as_str();
+    let mut call = Call { tool, commands: Vec::new(), paths: Vec::new() };
+    let Some(given) = json.get("tool_input") else {
+        return Some(call);
+    };
+    for name in ["command", "cmd"] {
+        match given.get(name) {
+            Some(Json::String(text)) => {
+                if call.tool.as_str() == "apply_patch" {
+                    add_patch(&mut call, text.as_str(), folder);
+                } else {
+                    add_commands(&mut call, text.as_str(), folder);
+                }
+            }
+            Some(Json::Array(_)) => {
+                // A program and its arguments, of which one may be a command itself.
+                let mut words: Vec<String> = Vec::new();
+                add_texts(&mut words, given.get(name));
+                for word in words.iter() {
+                    if word.contains(' ') {
+                        add_commands(&mut call, word.as_str(), folder);
+                    }
+                }
+                call.commands.push(words);
+            }
+            _ => {}
+        }
+    }
+    let mut files: Vec<String> = Vec::new();
+    for name in ["file_path", "path", "notebook_path", "paths", "file", "files", "filename", "source", "destination"] {
+        add_texts(&mut files, given.get(name));
+    }
+    for file in files.iter() {
+        call.paths.push(Named { path: whole(folder, file.as_str()), sure: true });
+    }
+    Some(call)
+}
+
+// ---- What a guard catches
+
+fn tool_fits(wanted: &str, tool: &str) -> bool {
+    match wanted.strip_suffix("*") {
+        Some(front) => tool.starts_with(front),
+        None => tool == wanted,
+    }
+}
+
+/// Whether a word of a command is the one wanted. A program may stand there with
+/// its folder, and an option with its value.
+fn word_fits(wanted: &str, word: &str, first: bool) -> bool {
+    if word == wanted {
+        return true;
+    }
+    if first && !wanted.contains('/') {
+        return word.rsplit('/').next() == Some(wanted);
+    }
+    match word.strip_prefix(wanted) {
+        Some(rest) => wanted.starts_with("-") && rest.starts_with("="),
+        None => false,
+    }
+}
+
+/// Whether the wanted words stand in one plain command, in their order. Others
+/// may stand between them.
+fn command_fits(wanted: &str, words: &Vec<String>) -> bool {
+    let mut left = wanted.split_whitespace();
+    let mut next = left.next();
+    let mut first = true;
+    for word in words.iter() {
+        match next {
+            Some(want) => {
+                if word_fits(want, word.as_str(), first) {
+                    next = left.next();
+                    first = false;
+                }
+            }
+            None => return true,
+        }
+    }
+    next.is_none()
+}
+
+/// Whether these parts begin with those, in capitals or not, because on many a
+/// disk both are the same file.
+fn begins(parts: &[String], wanted: &Vec<String>) -> bool {
+    let mut left = parts.iter();
+    for want in wanted.iter() {
+        match left.next() {
+            Some(part) => {
+                if part.to_lowercase() != want.to_lowercase() {
+                    return false;
+                }
+            }
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Whether a path is the wanted file or folder, or lies below it. One that
+/// begins with a stroke is meant from the root, any other wherever it stands.
+fn path_fits(wanted: &str, path: &str) -> bool {
+    let wanted = wanted.trim();
+    let want = parts(wanted);
+    let have = parts(path);
+    if want.is_empty() {
+        return false;
+    }
+    if wanted.starts_with("/") {
+        return begins(have.as_slice(), &want);
+    }
+    for at in 0..have.len() {
+        match have.get(at..) {
+            Some(rest) => {
+                if begins(rest, &want) {
+                    return true;
+                }
+            }
+            None => {}
+        }
+    }
+    false
+}
+
+/// The tools that only look. A guard of a path lets them, unless it names them.
+fn only_looks(tool: &str) -> bool {
+    ["Read", "Glob", "Grep", "LS", "NotebookRead"].contains(&tool)
+}
+
+/// Whether the guard catches this call.
+pub fn catches(guard: &Guard, call: &Call) -> bool {
+    if !guard.is_fit() {
+        return false;
+    }
+    if !guard.tool.is_empty() && !tool_fits(guard.tool.trim(), call.tool.as_str()) {
+        return false;
+    }
+    if !guard.command.is_empty() && !call.commands.iter().any(|words| command_fits(guard.command.as_str(), words)) {
+        return false;
+    }
+    if !guard.path.is_empty() {
+        if guard.tool.is_empty() && only_looks(call.tool.as_str()) {
+            return false;
+        }
+        return call.paths.iter().any(|named| named.sure && path_fits(guard.path.as_str(), named.path.as_str()));
+    }
+    true
+}
+
+// ---- What the program is told
+
+/// How a program takes an answer.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Form {
+    /// It can ask its user, and stop.
+    Asks,
+    /// It can only stop. If it is told to ask, it lets the call run.
+    Stops,
+}
+
+/// What a program can do that calls the hook under this name. One that isn't
+/// known is never told to ask.
+pub fn form_of(program: &str) -> Form {
+    if program == "claude" { Form::Asks } else { Form::Stops }
+}
+
+/// Whether the step is stopped: a stop comes before a question, and where nobody
+/// can be asked by the program, a question is a stop.
+pub fn is_stop(caught: &[Standing], form: Form) -> bool {
+    form == Form::Stops || caught.iter().any(|one| one.guard.stops)
+}
+
+/// The words for the user and the agent.
+pub fn reason(caught: &[Standing], form: Form) -> String {
+    let mut out = String::from("Moult: this step hasn't run. The user guards it with ");
+    out.push_str(if caught.len() == 1 { "this rule:\n" } else { "these rules:\n" });
+    let mut told: usize = 0;
+    for one in caught {
+        out.push_str("#");
+        out.push_str(decimal(one.id()).as_str());
+        if told < TOLD {
+            out.push_str(": ");
+            push_safe(&mut out, one.text(), true);
+            told = told.saturating_add(1);
+        }
+        out.push_str("\n");
+    }
+    out.push_str(if caught.iter().any(|one| one.guard.stops) {
+        "It is to be stopped. Don't try another way to the same end. If it is needed, tell the user."
+    } else if form == Form::Stops {
+        "The user wants to be asked first, and this program can't ask by itself. Ask the user, and don't try another way. The user can run it, or end the guard at a terminal with moult guard."
+    } else {
+        "The user wants to be asked first. If nobody could be asked, ask the user and don't try another way."
+    });
+    out
+}
+
+/// The answer of a hook before a tool call: with a reason not to run it, a text
+/// beside it, or both. With neither it is empty, and the call goes on.
+pub fn answer(decision: Option<(bool, &str)>, beside: &str) -> String {
+    if decision.is_none() && beside.is_empty() {
+        return String::new();
+    }
+    let text = |value: &str| Json::String(String::from(value));
+    let mut inside: Vec<(String, Json)> = Vec::new();
+    inside.push((String::from("hookEventName"), text("PreToolUse")));
+    match decision {
+        Some((stops, why)) => {
+            inside.push((String::from("permissionDecision"), text(if stops { "deny" } else { "ask" })));
+            inside.push((String::from("permissionDecisionReason"), text(why)));
+        }
+        None => {}
+    }
+    if !beside.is_empty() {
+        inside.push((String::from("additionalContext"), text(beside)));
+    }
+    let mut out: Vec<(String, Json)> = Vec::new();
+    out.push((String::from("hookSpecificOutput"), Json::Object(inside)));
+    match String::from_utf8(write(&Json::Object(out))) {
+        Ok(text) => text,
+        Err(_) => String::new(),
+    }
+}
