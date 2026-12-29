@@ -30,6 +30,7 @@ one() {
 # Read as a whole first, so that no suite can take lines from the list.
 mapfile -t suites <<'SUITES'
 http python3 tests/hosts/http.py
+ends python3 tests/hosts/ends.py
 rules python3 tests/hosts/rules.py
 facts python3 tests/hosts/facts.py
 remote python3 tests/hosts/remote.py

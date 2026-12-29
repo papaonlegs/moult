@@ -51,7 +51,7 @@ writes. Everything else in them stays as it is.
 " },
     Command { name: "project", takes: "[use NAME | use --auto | rename OLD NEW | join FROM INTO]", about: "list projects or change their names and folder choices", options: "--auto", more: "" },
     Command { name: "remote", takes: "add NAME KEYFILE --from ADDRESS | add NAME --http | list | revoke NAME", about: "who may come from other machines, over SSH or HTTP", options: "--from --http --project", more: "" },
-    Command { name: "serve", takes: "", about: "the tools and hooks over HTTP, for agents on other machines", options: "--listen --listen-outside --allowed-host", more: "\
+    Command { name: "serve", takes: "", about: "the tools and hooks over HTTP, for agents on other machines", options: "--listen --listen-outside --allowed-host --end-after-purge", more: "\
 It listens on 127.0.0.1:7717 until you stop it, for those who show a credential
 from `moult remote add NAME --http`. It has no encryption of its own.
 
@@ -60,6 +60,9 @@ from `moult remote add NAME --http`. It has no encryption of its own.
                             can be read on the way, so SSH is safer
   --allowed-host NAME       another name that agents reach this server by; more
                             with commas between
+  --end-after-purge         ends after a purge or a restore, and its memory with
+                            it; it stays down unless something starts it again,
+                            like systemd (docs/http.md)
 " },
     Command { name: "status", takes: "", about: "what you said last, who was told, what needs you", options: "", more: "" },
     Command { name: "", takes: "", about: "Write", options: "", more: "" },

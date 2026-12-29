@@ -88,6 +88,45 @@ page sends, is refused, and so is one that calls the server by a name it wasn't
 given. Behind a proxy all callers have the proxy's address: they share the 8
 connections, and only the credential tells them apart.
 
+## Ending after a purge
+
+A server that keeps running usually clears a purged text from its memory within half
+a minute, but nothing guarantees that ([limits](limits.md)). `moult purge` and `moult
+restore` tell you when one is running. With `--end-after-purge` the server answers the
+requests that are under way, for at most 20 seconds, and ends. Its memory goes with it. It is
+off unless you ask for it.
+
+**Moult doesn't start itself again.** Without a service manager the server stays
+down, and the agents are told that Moult can't be reached. With systemd, a user
+service in `~/.config/systemd/user/moult.service` looks like this:
+
+```ini
+[Unit]
+Description=Moult over HTTP
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/bin/moult serve --listen 100.64.0.7 --end-after-purge
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=default.target
+```
+
+`StartLimitIntervalSec=0` matters: otherwise systemd gives up after a few starts in a
+row. The server warns at its start if it doesn't look like a service of systemd.
+It can't know whether `Restart=always` is set.
+
+- Agents can't reach Moult between the end and the next start.
+- It runs for at least five seconds, so purges in a row don't keep it from answering.
+- A purge that isn't finished, because a file of the archive is damaged, doesn't end it
+  until it is.
+- It ends only when a text it knew is gone or changed, or the store was restored. A
+  piece that is cut out of a note within about a second of its writing can escape it.
+- It keeps the store open a second time for this, which costs as much memory again.
+- It doesn't go with `--listen-outside`, which you confirm at a terminal at each start.
+
 ## What stays open
 
 - Whoever has a credential can read the whole store, other projects too, until

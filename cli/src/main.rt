@@ -743,9 +743,18 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
         out.push_str("\n");
         say(out.as_str());
     }
+    tell_of_server(folder(&args)?.as_str());
     match half {
         Some(why) => Err(Stop::Failed(why)),
         None => Ok(()),
+    }
+}
+
+/// A server that keeps running may still have the old text in its memory.
+#[unconfined]
+fn tell_of_server(store: &str) {
+    if moult_store::credentials::is_served(store) {
+        say("A `moult serve` is running on this store. It usually clears the text from its memory within half a minute, but nothing guarantees that. To be sure, start it again.\n");
     }
 }
 
@@ -1274,6 +1283,7 @@ fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
         }
     }
     say(out.as_str());
+    tell_of_server(dir.as_str());
     Ok(())
 }
 
