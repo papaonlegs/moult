@@ -1223,19 +1223,19 @@ fn is_unplaced(args: &Args) -> bool {
 const PLUGIN: &str = "plugin";
 
 /// Such a program starts the plugin's processes in the plugin's own folder, which
-/// says nothing of the project. Then nothing else names one.
+/// says nothing of the project. Only the user can name one then; the name of a
+/// session names none.
 #[unconfined]
 fn is_plugin(args: &Args) -> bool {
-    args.option("--as") == Some(PLUGIN) && args.option("--project").is_none() && variable("MOULT_SESSION").is_none() && variable("MOULT_PROJECT").is_none()
+    args.option("--as") == Some(PLUGIN) && args.option("--project").is_none() && variable("MOULT_PROJECT").is_none()
 }
 
-/// Goes into the folder where the agent works, as a hook of such a plugin is told.
+/// The project of the folder where the agent works, as a hook of such a plugin is
+/// told, or nothing if it isn't told one that is there.
 #[unconfined]
-fn enter(input: &str) -> bool {
-    match cwd_of(input) {
-        Some(path) => path.starts_with("/") && std::env::set_current_dir(path.as_str()).is_ok(),
-        None => false,
-    }
+fn told_project(dir: &str, input: &str) -> Option<Choice> {
+    let path = cwd_of(input).filter(|path| path.starts_with("/"))?;
+    project::of_folder(dir, path.as_str(), project::for_a_hook()).ok()
 }
 
 /// The hooks of Claude Code. It gives the call on standard input, which only
@@ -1279,16 +1279,17 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
         }
         return Ok(());
     }
-    // The store may be named from the folder where the hook began.
-    let dir = absolute(dir.as_str());
-    if is_plugin(&args) {
-        is_lost = !enter(input.as_str());
-    }
     // Whatever goes wrong with names, the rules are given: a session that hears
     // only of a fault would go on as if there were none.
     let mut unsure = false;
-    let (session, choice) = if is_lost {
-        plainly(program, None)
+    let (session, choice) = if is_plugin(&args) {
+        match told_project(dir.as_str(), input.as_str()) {
+            Some(choice) => (variable("MOULT_SESSION").or_else(|| choice.name.as_ref().map(|name| session_name(program, name.as_str()))), choice),
+            None => {
+                is_lost = true;
+                plainly(program, None)
+            }
+        }
     } else {
         who_is(&args, dir.as_str(), project::for_a_hook()).unwrap_or_else(|_| {
             unsure = true;
@@ -1338,7 +1339,8 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
         Some("tool") => {
             let home = variable("HOME").unwrap_or(String::new());
             // The look may leave the program in another folder.
-            let looked = look_soon(dir, session, project, input.as_str(), home.as_str(), form_of(program), now());
+            let dir = absolute(dir);
+            let looked = look_soon(dir.as_str(), session, project, input.as_str(), home.as_str(), form_of(program), now());
             if program == PLUGIN {
                 say(only_stops(looked.text.as_str()).as_str());
             } else {

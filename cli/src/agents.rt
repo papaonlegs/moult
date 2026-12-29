@@ -2,9 +2,8 @@
 //! AGENTS.md. `mark` sets the marks, `block` knows the file; this brings the notes
 //! of the right project to the right file.
 
-use moult_core::{Kind, is_current, is_expired};
 use moult_store::projects::Registry;
-use moult_store::{now, read_rules, scopes_of};
+use moult_store::{now, rules_in};
 
 use crate::args::{Args, number};
 use crate::block::Told;
@@ -36,11 +35,12 @@ pub fn agents_md(given: Vec<String>) -> Result<(), Stop> {
         return if args.rest.is_empty() { mark::list(&args) } else { Err(usage(TAKES)) };
     }
     let path = args.only().unwrap_or("AGENTS.md");
-    let scopes = scopes_for(&args, path)?;
+    let dir = folder(&args)?;
+    let of = project_of(&args, dir.as_str(), path)?;
     let told = if is_yes(&args, "--read")? {
-        block::read(path, rules(&args, scopes.as_slice())?.as_slice())
+        block::read(path, rules_in(dir.as_str(), of.as_str(), now()).map_err(failed)?.as_slice())
     } else {
-        kept(&args, path, scopes.as_slice())?
+        kept(&args, path, of.as_str())?
     };
     if told.code == 0 {
         say(told.text.as_str());
@@ -49,72 +49,48 @@ pub fn agents_md(given: Vec<String>) -> Result<(), Stop> {
     Err(Stop::Failed(String::from(told.text.as_str().trim_end())))
 }
 
-/// What the file may get: notes for everyone, and those of the project that the
-/// file is in. That needn't be the one where the user is just now.
+/// The project that the file is in, or nothing if it is in none. Neither where the
+/// user is nor what a program's variables say counts: the file may be public, and
+/// another project's notes would stand in it.
 #[unconfined]
-fn scopes_for(args: &Args, path: &str) -> Result<Vec<String>, Stop> {
-    let dir = crate::absolute(folder(args)?.as_str());
-    let here = std::env::current_dir().map_err(|_| Stop::Failed(String::from("the folder here can't be found")))?;
-    let above = match path.rsplit_once('/') {
-        Some(("", _)) => "/",
-        Some((above, _)) => above,
-        None => ".",
+fn project_of(args: &Args, dir: &str, path: &str) -> Result<String, Stop> {
+    let choice = match args.option("--project") {
+        Some(name) => Registry::read(dir).map_err(failed)?.named(name),
+        None => project::of_folder(dir, match path.rsplit_once('/') {
+            Some(("", _)) => "/",
+            Some((above, _)) => above,
+            None => ".",
+        }, project::for_a_command())?,
     };
-    if std::env::set_current_dir(above).is_err() {
-        return Err(Stop::Failed(format!("there is no folder {}", moult_core::show::safe(above, false))));
-    }
-    // Here nobody has named a program, and still the folder says the project.
-    let found = match args.option("--project") {
-        Some(name) => Registry::read(dir.as_str()).map_err(failed).map(|registry| registry.named(name)),
-        None => project::choose(dir.as_str(), true, project::for_a_command()),
-    };
-    if std::env::set_current_dir(here).is_err() {
-        return Err(Stop::Failed(String::from("the folder here is gone")));
-    }
-    Ok(scopes_of("", found?.scope.as_deref().unwrap_or("")))
+    Ok(choice.scope.unwrap_or(String::new()))
 }
 
 /// Shows, writes or checks the block.
 #[unconfined]
-fn kept(args: &Args, path: &str, scopes: &[String]) -> Result<Told, Stop> {
+fn kept(args: &Args, path: &str, of: &str) -> Result<Told, Stop> {
     // What is missing from such a store may have ended one of the marks.
     if let Some(line) = cut_line(folder(args)?.as_str()) {
         return Err(Stop::Failed(format!("{}\nSo it isn't certain what is marked, and the file was left as it is", line.as_str().trim_end())));
     }
     let notes = open(args)?;
     let mut lines: Vec<(u64, String)> = Vec::new();
-    for one in notes.published(scopes).map_err(failed)?.iter() {
+    for one in notes.published(of).map_err(failed)?.iter() {
         lines.push((one.id(), String::from(one.text())));
     }
-    let others = notes.marked(now()).map_err(failed)?.len().saturating_sub(lines.len());
+    let others = notes.marked(now()).map_err(failed)?.iter().filter(|one| !lines.iter().any(|(id, _)| *id == one.id())).count();
     if is_yes(args, "--check")? {
         return Ok(block::check(path, lines.as_slice()));
     }
     let mut told = if is_yes(args, "--write")? { block::write(path, lines.as_slice()) } else { block::show(path, lines.as_slice()) };
     if told.code == 0 {
-        told.text.push_str(match scopes.get(1) {
-            Some(scope) => format!("The file counts as one of {}, and gets its notes and those for every project.\n", moult_core::show::safe(scope.as_str(), false)),
-            None => String::from("The file counts for no project, so it gets only the notes for every project.\n"),
+        told.text.push_str(if of.is_empty() {
+            String::from("The file counts for no project, so it gets only the notes for every project.\n")
+        } else {
+            format!("The file counts as one of the project {}, and gets its notes and those for every project.\n", moult_core::show::safe(of, false))
         }.as_str());
     }
     if told.code == 0 && others > 0 {
         told.text.push_str(format!("Marked for other projects, so not for this file: {}. moult agents-md --marked lists all.\n", others).as_str());
     }
     Ok(told)
-}
-
-/// The user's own rules that hold here, marked or not.
-#[unconfined]
-fn rules(args: &Args, scopes: &[String]) -> Result<Vec<(u64, String)>, Stop> {
-    let mut out: Vec<(u64, String)> = Vec::new();
-    for note in read_rules(folder(args)?.as_str()).map_err(failed)?.notes.iter() {
-        let holds = note.head.kind == Kind::Rule && note.head.trust.is_user() && is_current(&note.head) && !note.is_forgetting() && !is_expired(&note.body, now());
-        if holds && scopes.contains(&note.scope) {
-            if let Some(body) = &note.body {
-                out.push((note.head.id, body.text.clone()));
-            }
-        }
-    }
-    out.sort();
-    Ok(out)
 }
