@@ -238,20 +238,40 @@ def kin(base):
     assert place.run("init")[0] == 0
     place.run("hook", "start", "--as", "qwen")
     place.must("rule", "Keep the hatch shut.", "--scope", "project:silo")
-    place.must("agents-md", "--mark", 1)
+    place.must("rule", "Oil the latch.", "--scope", "project:silo")
+    for id in (1, 2):
+        place.must("agents-md", "--mark", id)
     said = place.run("hook", "start", "--as", "qwen", at=two)[1]
     assert "silo-2" in said, said
-    old = place.marked()["Keep the hatch shut."]
-    place.must("rule", "Keep the hatch open.", "--scope", "project:silo", "--replaces", old)
-    place.must("agents-md", "--mark", old + 1)
-    for at in (one, two):
-        (at / "AGENTS.md").write_text("Silo.\n")
-        code, said = place.file("AGENTS.md", "--write", at=at)
-        text = (at / "AGENTS.md").read_text()
-        mine, other = ("open", "shut") if at == one else ("shut", "open")
-        check(code == 0 and f"hatch {mine}" in text and f"hatch {other}" not in text, f"after a split each file has what holds in its project: {at.parent.name}", (said, text))
+
+    def fresh(said):
+        """Marks the rule that was just stored."""
+        place.must("agents-md", "--mark", re.findall(r"as #(\d+)", said)[-1])
+
+    def both(label, *wanted):
+        """What is in the file of each, and that the list and --check agree with it."""
+        for at, lines in zip((one, two), wanted):
+            code, said = place.file("AGENTS.md", "--write", at=at)
+            text = (at / "AGENTS.md").read_text() if (at / "AGENTS.md").exists() else ""
+            there = {line[2:] for line in text.splitlines() if line.startswith("- ")}
+            check(code == 0 and there == lines and lines <= set(place.marked()), f"{label}: {at.parent.name}", (said, text))
+            check(place.file("AGENTS.md", "--check", at=at)[0] == 0, "and --check agrees")
+
+    shut, latch, ajar = "Keep the hatch shut.", "Oil the latch.", "Keep the hatch open."
+    both("after a split what was marked before stands in both files", {shut, latch}, {shut, latch})
+    place.must("agents-md", "--unmark", place.marked()[latch])
+    check(latch not in place.marked(), "a mark that is ended is off the list")
+    check(all(place.file("AGENTS.md", "--check", at=at)[0] == 1 for at in (one, two)), "and --check finds both files out of date")
+    both("it is ended for both", {shut}, {shut})
+    # The other project keeps the old rule, but not in its file.
+    old = place.marked()[shut]
+    fresh(place.must("rule", ajar, "--scope", "project:silo", "--replaces", old))
+    both("a rule that was replaced in one project leaves the other's file", {ajar}, set())
+    for at, mine, other in ((one, ajar, shut), (two, shut, ajar)):
         said = place.file("AGENTS.md", "--read", at=at)[1]
-        check(f"hatch {mine}" in said and f"hatch {other}" not in said, "and --read too", said)
+        check(mine in said and other not in said, f"--read has the rule that holds there: {at.parent.name}", said)
+    fresh(place.must("rule", shut, "--scope", "project:silo-2"))
+    both("stored and marked for the other project it goes in there", {ajar}, {shut})
 
 
 def texts(place):

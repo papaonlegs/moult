@@ -144,6 +144,7 @@ fn profiles(t: &mut Tally) {
     let both = |own: &str, view: &str| profiled("RunCommand", format!("{{\"command\":\"{}\"}}", own).as_str(), format!("{{\"name\":\"shell\",\"input\":{{\"command\":\"{}\"}}}}", view).as_str());
     t.check(hits(&flash, both("sluice flash", "ls").as_str()) && hits(&flash, both("ls", "sluice flash").as_str()) && hits(&flash, both("sluice flash", "sluice flash").as_str()) && !hits(&flash, both("sluice", "flash").as_str()), "of two views that differ either is enough, and they aren't mixed");
     t.check(hits(&flash, profiled("Read", "{\"script\":\"x\"}", "{\"name\":\"shell\",\"input\":{\"command\":\"sluice flash\"}}").as_str()) && hits(&folder, profiled("Read", "{}", "{\"name\":\"shell\",\"input\":{\"command\":\"rm infra/prod/x\"}}").as_str()), "a tool that is called Read and runs a command doesn't only look");
+    t.check(!sure(&folder, profiled("Read", "{}", "{\"name\":\"shell\",\"input\":{\"command\":7}}").as_str()), "also if its command can't be read: then it isn't known what it does");
     t.check(hits(&flash, profiled("apply_patch", "{\"command\":\"sluice flash\"}", "{\"name\":\"shell\",\"input\":{\"command\":\"sluice flash\"}}").as_str()), "nor is a command taken for a patch by the tool's name");
 
     let modifies = |tool: &str, operations: &str| profiled(tool, "{\"uri\":\"x\"}", format!("{{\"name\":\"file.modify\",\"input\":{{\"operations\":{}}}}}", operations).as_str());

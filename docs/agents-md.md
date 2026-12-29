@@ -34,6 +34,10 @@ you end it. If you replace the rule or cut a word out of it, the new text isn't 
 If you put a backup or an export in the store's place, its marks come with it, and
 Moult lists them before you type the code.
 
+If two projects of one name were told apart, a rule from before stands in the files of
+both. Once you end its mark or replace it, it leaves both files, also where the old rule
+still holds. For the other project, store it again with its `--scope` and mark that.
+
 If a marked rule ends, it leaves the file with the next `--write`.
 `--check` in your project's checks tells you when that is due. It needs your store, so it
 belongs on your machine, such as in a hook of git, and not on a server without your notes.

@@ -34,8 +34,9 @@ impl Notes {
     #[unconfined]
     pub fn published_at(&self, project: &str, now: u64) -> Result<Vec<Published>, Error> {
         let history = History::read(self.dir.as_str(), project)?;
-        // One that was replaced in another project may still hold in this one.
-        let mut notes = self.with_mark(Some(&history))?;
+        // One that was replaced in another project may still hold in this one, but its
+        // mark doesn't: the user may have ended just that, and couldn't end it here.
+        let mut notes = self.with_mark()?;
         apply_history(&history, &mut notes);
         Ok(publishable(notes.as_slice(), scopes_with(&history, project).as_slice(), now))
     }
@@ -44,23 +45,18 @@ impl Notes {
     /// user. A file gets only what `published` gives.
     #[unconfined]
     pub fn marked(&self, now: u64) -> Result<Vec<Published>, Error> {
-        Ok(each_marked(self.with_mark(None)?.as_slice(), now))
+        Ok(each_marked(self.with_mark()?.as_slice(), now))
     }
 
-    /// The user's own rules and decisions that hold, in a project with this history
-    /// or at all.
+    /// The user's own rules and decisions that weren't replaced or withdrawn.
     #[unconfined]
-    fn with_mark(&self, history: Option<&History>) -> Result<Vec<Note>, Error> {
+    fn with_mark(&self) -> Result<Vec<Note>, Error> {
         if self.damaged {
             return Err(Error::Damage);
         }
         let mut out: Vec<Note> = Vec::new();
         for head in self.view.heads.iter() {
-            let holds = match history {
-                Some(history) => is_current(&history.head(self.view.names.text(head.scope), head)),
-                None => is_current(head),
-            };
-            if may_have_mark(head) && holds {
+            if may_have_mark(head) && is_current(head) {
                 out.push(self.view.note(self.store.state(), head)?);
             }
         }

@@ -611,21 +611,23 @@ fn add_profile(call: &mut Call, json: &Json, cwd: &str, folder: &str, home: &str
     };
     let given = json.get("tool_input");
     let good = match name {
-        "shell" => match input.and_then(|input| input.get("command")) {
-            Some(Json::String(text)) => {
-                // Most often it is the same command once more.
-                let same = call.tool.as_str() != "apply_patch" && ["command", "cmd"].iter().any(|name| match given.and_then(|given| given.get(*name)) {
-                    Some(Json::String(own)) => own == text,
-                    _ => false,
-                });
-                if !same {
-                    add_commands(call, text.as_str(), folder, home);
+        "shell" => {
+            call.looks = false;
+            match input.and_then(|input| input.get("command")) {
+                Some(Json::String(text)) => {
+                    // Most often it is the same command once more.
+                    let same = call.tool.as_str() != "apply_patch" && ["command", "cmd"].iter().any(|name| match given.and_then(|given| given.get(*name)) {
+                        Some(Json::String(own)) => own == text,
+                        _ => false,
+                    });
+                    if !same {
+                        add_commands(call, text.as_str(), folder, home);
+                    }
+                    true
                 }
-                call.looks = false;
-                true
+                _ => false,
             }
-            _ => false,
-        },
+        }
         "file.modify" => {
             call.looks = false;
             input.is_some_and(|input| add_operations(call, input, folder, home))
