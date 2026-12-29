@@ -28,7 +28,7 @@
 <main id="top">
   <h1>My plan ran out halfway through a job. Another agent picked it up.</h1>
   <p class="lead">It was my Codex plan, and Claude Code went on from there. That worked because the decisions, the open problems and the next steps were written down, not stuck in one agent's chat.</p>
-  <p>That day I did it with plain notes. I'm building Moult to make it the normal way: one shared memory for all your coding agents. One stops, for whatever reason, and the next can read which rules you set, what was decided and what's still open. It's one program and one folder on your machine, and you need no server and no account.</p>
+  <p>That day I did it with plain notes. I'm building Moult to make it the normal way: one shared memory for all your coding agents. One stops, and the next can read what it had written down: your rules, what was decided and what's still open. It's one program and one folder on your machine, and you need no server and no account.</p>
   <div class="actions">
     <a class="button main" href="#download">Get Moult 0.4.2</a>
     <a class="button" href="https://github.com/papaonlegs/moult">Read the code</a>
@@ -45,7 +45,7 @@
       <p>Dates mended, all 5 tests pass. Next: review.</p>
       <p><code>claude-mill</code></p>
     </div>
-    <figcaption>How it looks in Moult, with made-up notes: Codex stopped at its limit, and Claude Code went on from what it had written down. The newer status takes the old one's place, like a snake leaving its skin, and the old one says what replaced it.</figcaption>
+    <figcaption>How it looks in Moult, with made-up notes: Codex stopped at its limit and had left its status open, so Claude Code went on from it. The newer status takes the old one's place, like a snake leaving its skin, and the old one says what replaced it.</figcaption>
   </figure>
 
   <section id="what">
@@ -148,18 +148,18 @@ moult setup claude --undo     # takes it out again</code></pre></div>
       <li><strong>One key for each piece of work.</strong> <span>For example <code>pr/mill/7</code>. The next status under it replaces the last.</span></li>
     </ul>
     <p>An agent can replace only its own notes, unless they were left open. So use <code>--open yes</code> for work that you hand from one to another:</p>
-    <div class="code"><span>The example from the top of this page</span><pre tabindex="0"><code>MOULT_SESSION=claude-mill moult remember --kind status --key pr/mill/7 --open yes \
-  "Tests pass. Next: somebody reviews it."
+    <div class="code"><span>The example from the top of this page</span><pre tabindex="0"><code>MOULT_SESSION=codex-mill moult remember --kind status --key pr/mill/7 --open yes \
+  "Import works, 3 of 5 tests pass. Next: the two date tests."
 
-MOULT_SESSION=codex-mill moult remember --kind status --key pr/mill/7 --open yes \
-  "Reviewed, one typo mended. Next: merge."
+MOULT_SESSION=claude-mill moult remember --kind status --key pr/mill/7 --open yes \
+  "Dates mended, all 5 tests pass. Next: review."
 
 moult now pr
 <i>#2 status agent 0s, not checked since … open=yes replaces=#1
-author: codex-mill
+author: claude-mill
 key: pr/mill/7
 
-Reviewed, one typo mended. Next: merge.</i></code></pre></div>
+Dates mended, all 5 tests pass. Next: review.</i></code></pre></div>
     <p>Agents do the same through the tools. <code>moult status</code> shows you which sessions have been told your latest rules.</p>
     <p>Two repositories in folders of the same name, such as <code>app</code>, are two projects. <code>moult project</code> lists the projects that have names, and <code>moult project use NAME</code> chooses one for a folder.</p>
     <h3>Agents on other machines</h3>
