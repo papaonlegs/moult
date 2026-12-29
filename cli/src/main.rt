@@ -745,9 +745,18 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
         out.push_str("\n");
         say(out.as_str());
     }
+    tell_of_server(folder(&args)?.as_str());
     match half {
         Some(why) => Err(Stop::Failed(why)),
         None => Ok(()),
+    }
+}
+
+/// A server that keeps running may still have the old text in its memory.
+#[unconfined]
+fn tell_of_server(store: &str) {
+    if moult_store::credentials::is_served(store) {
+        say("A `moult serve` is running on this store. It usually clears the text from its memory within half a minute, but nothing guarantees that. To be sure, start it again.\n");
     }
 }
 
@@ -1405,6 +1414,7 @@ fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
         }
     }
     say(out.as_str());
+    tell_of_server(dir.as_str());
     Ok(())
 }
 
@@ -1615,11 +1625,35 @@ fn search(given: Vec<String>) -> Result<(), Stop> {
 
 #[unconfined]
 fn list(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir", "--limit", "--archived", "--author", "--kind", "--from", "--everywhere"]).map_err(Stop::Usage)?;
+    let args = Args::read(given, &["--dir", "--limit", "--archived", "--author", "--kind", "--from", "--open", "--everywhere"]).map_err(Stop::Usage)?;
     if !args.rest.is_empty() {
         return Err(usage("list takes no words; `moult search` does"));
     }
-    let ask = asked(&args, "")?;
+    let mut ask = asked(&args, "")?;
+    if is_yes(&args, "--open")? {
+        if ask.kinds.is_empty() {
+            ask.kinds.push(Kind::Promise);
+            ask.kinds.push(Kind::Question);
+        }
+        if ask.archived || args.option("--from").is_some() || ask.kinds.iter().any(|kind| *kind != Kind::Promise && *kind != Kind::Question) {
+            return Err(usage("only promises and questions are open, and --open goes with neither --archived nor --from"));
+        }
+        let notes = open(&args)?;
+        let shown = ask.limit;
+        // One more than are shown, to know whether there are more.
+        ask.limit = shown.saturating_add(1);
+        let mut found = notes.listed(&ask, 0).map_err(failed)?;
+        let more = found.len() > shown;
+        found.truncate(shown);
+        say_lines(&notes, found.as_slice(), &ask.history);
+        say_there_is_more(&ask.scopes);
+        if found.is_empty() {
+            complain("no promise or question is open here");
+        } else if more {
+            complain("more are open; --limit shows more");
+        }
+        return Ok(());
+    }
     let notes = open(&args)?;
     let found = notes.list(&ask, args.option("--from").unwrap_or("")).map_err(failed)?;
     say_lines(&notes, found.as_slice(), &ask.history);
