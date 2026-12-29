@@ -202,6 +202,7 @@ pub fn page_entry(entry: &Entry) -> String {
                 inside.push((String::from("path"), text(guard.path.as_str())));
                 m.put("guard", Json::Object(inside));
             }
+            m.flag("published", body.published);
         }
         None => {}
     }
@@ -407,6 +408,7 @@ fn body_at(json: &Json, text: String) -> Option<Body> {
         covers: numbers_at(json, "covers")?,
         forgetting,
         guard,
+        published: flag_at(json, "published")?,
     })
 }
 

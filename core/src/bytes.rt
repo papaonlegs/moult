@@ -37,6 +37,8 @@ const RUN: u8 = 14;
 const RETRY: u8 = 15;
 /// Moult 0.4 and older pass over this one.
 const GUARD: u8 = 16;
+/// Moult 0.5 and older pass over this one.
+const PUBLISHED: u8 = 17;
 
 fn kind_from(code: u8) -> Option<Kind> {
     for &kind in KINDS.iter() {
@@ -241,6 +243,9 @@ pub fn encode_body(body: &Body) -> Vec<u8> {
         push_text(&mut content, 3, guard.path.as_str());
         push_part(&mut out, GUARD, content.as_slice());
     }
+    if body.published {
+        push_part(&mut out, PUBLISHED, &[]);
+    }
     if body.run != 0 {
         push_number(&mut out, RUN, body.run);
     }
@@ -330,6 +335,8 @@ fn take_part(body: &mut Body, tag: u8, content: &[u8]) -> Option<()> {
         13 => body.forgetting = Some(stays_in(content)?),
         14 => body.run = number_in(content)?,
         16 => body.guard = Some(guard_in(content)?),
+        // Written without content. With some it means what this version doesn't know.
+        17 => body.published = content.is_empty(),
         15 => {
             if content.len() != 32 { return None; }
             body.retry = content.to_vec();

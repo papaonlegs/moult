@@ -109,6 +109,9 @@ pub struct Body {
     pub forgetting: Option<Stays>,
     /// On a rule of the user's: the steps that are stopped or asked about.
     pub guard: Option<Guard>,
+    /// On a rule or a decision of the user's: it may go into the block that Moult
+    /// writes into a project's AGENTS.md.
+    pub published: bool,
 }
 
 impl Body {
@@ -131,6 +134,7 @@ impl Body {
             covers: Vec::new(),
             forgetting: None,
             guard: None,
+            published: false,
         }
     }
 }
@@ -169,6 +173,10 @@ pub fn without(body: &Body, secret: &str) -> Option<Body> {
     if body.guard.as_ref().is_some_and(|guard| guard.command.contains(secret) || guard.tool.contains(secret) || guard.path.contains(secret)) {
         out.guard = None;
     }
+    // The user marked the text as it was, not what is left of it.
+    if out.text != body.text {
+        out.published = false;
+    }
     out.also = Vec::new();
     for word in body.also.iter() {
         out.also.push(taken_out(word.as_str(), secret, MAX_NAME_BYTES, MAX_NAME_BYTES));
@@ -206,6 +214,7 @@ pub enum Refusal {
     NoTriggerHere,
     BadGuard,
     NoGuardHere,
+    NoMarkHere,
     NoDenialHere,
     NoCoversHere,
     TooManyLinks,
@@ -233,6 +242,7 @@ impl Refusal {
             Refusal::NoTriggerHere => "only a rule of the user's has a trigger",
             Refusal::BadGuard => "a guard names a tool, a command or a path, each one line of at most 512 bytes, and no path with ..",
             Refusal::NoGuardHere => "only a rule of the user's has a guard",
+            Refusal::NoMarkHere => "only a rule or a decision that the user wrote or confirmed can be marked for AGENTS.md",
             Refusal::NoDenialHere => "only a permission can be denied",
             Refusal::NoCoversHere => "only a summary covers other records",
             Refusal::TooManyLinks => "a record names at most 64 others that it replaces, disputes or covers",

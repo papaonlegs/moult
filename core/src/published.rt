@@ -1,0 +1,150 @@
+//! The mark for AGENTS.md: which of the user's rules and decisions Moult may
+//! write into a file that agents without Moult read, and that is often public.
+//!
+//! The mark is a field of the user's own record, so whoever could set or end it
+//! would have to change that record. Nothing here writes a file.
+
+use crate::brief::in_reach;
+use crate::draft::{Draft, Note};
+use crate::head::{Origin, is_current};
+use crate::hook::Words;
+use crate::record::{Body, Kind};
+use crate::show::is_expired;
+
+fn is_kind(kind: Kind) -> bool
+    ensures { (result ≡ true) → specs.RuleOrDecision kind }
+{
+    match kind {
+        Kind::Rule => true,
+        Kind::Decision => true,
+        _ => false,
+    }
+}
+
+fn is_written(origin: Origin) -> bool
+    ensures { (result ≡ true) → specs.WrittenHere origin }
+{
+    match origin {
+        Origin::Written => true,
+        Origin::Imported { signed: _ } => false,
+    }
+}
+
+/// Whether a draft may have the mark that it has: only a rule or a decision that
+/// the user writes here may have one, and no settings rule.
+pub fn may_publish(draft: &Draft) -> bool
+    ensures { (result ≡ true) → specs.OnlyUsersMark draft.now }
+{
+    if !draft.body.published {
+        return true;
+    }
+    if !is_kind(draft.kind) {
+        return false;
+    }
+    if !draft.channel.is_user() {
+        return false;
+    }
+    if !is_written(draft.origin) {
+        return false;
+    }
+    match &draft.body.forgetting {
+        None => true,
+        Some(_) => false,
+    }
+}
+
+fn is_marked(body: &Option<Body>) -> bool
+    ensures { result ≡ specs.marked_in body.now }
+{
+    match body {
+        Some(body) => body.published,
+        None => false,
+    }
+}
+
+fn has_no_settings(body: &Option<Body>) -> bool
+    ensures { (result ≡ true) → specs.no_settings body.now }
+{
+    match body {
+        Some(body) => match &body.forgetting {
+            None => true,
+            Some(_) => false,
+        },
+        None => true,
+    }
+}
+
+/// A text that may go into AGENTS.md. Its fields are private and only
+/// `Published::of` makes one.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Published {
+    words: Words,
+    scope: String,
+    kind: Kind,
+}
+
+impl Published {
+    /// The words of a record, if the user marked it, and it is the user's own and
+    /// current.
+    pub fn of(note: &Note) -> Option<Published>
+        ensures { specs.WhenSome result (specs.Publishes note.now) }
+    {
+        if !is_kind(note.head.kind) {
+            return None;
+        }
+        if !is_written(note.head.origin) {
+            return None;
+        }
+        if !is_marked(&note.body) {
+            return None;
+        }
+        if !has_no_settings(&note.body) {
+            return None;
+        }
+        match Words::of(note) {
+            Some(words) => Some(Published { words, scope: note.scope.clone(), kind: note.head.kind }),
+            None => None,
+        }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.words.id()
+    }
+
+    pub fn text(&self) -> &str {
+        self.words.text()
+    }
+
+    pub fn scope(&self) -> &str {
+        self.scope.as_str()
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+}
+
+/// Whether notes of this scope go into a file at all: those for everyone and
+/// those of a project, never those of one session.
+pub fn is_for_a_file(scope: &str) -> bool {
+    scope == "shared" || scope.starts_with("project:")
+}
+
+/// What the user marked, of the notes in these scopes whose time isn't over.
+/// Without a scope it is nothing.
+pub fn publishable(notes: &[Note], scopes: &[String], now: u64) -> Vec<Published> {
+    let mut out: Vec<Published> = Vec::new();
+    // To `in_reach` no scope means every one, and here that would mix projects.
+    if scopes.is_empty() {
+        return out;
+    }
+    for note in notes {
+        if is_current(&note.head) && in_reach(note, scopes) && is_for_a_file(note.scope.as_str()) && !is_expired(&note.body, now) {
+            match Published::of(note) {
+                Some(one) => out.push(one),
+                None => {}
+            }
+        }
+    }
+    out
+}
