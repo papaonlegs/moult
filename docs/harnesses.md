@@ -30,9 +30,14 @@ With `--remote http://HOST:PORT` they are the settings for `moult serve`.
 
 ## Project and session names
 
-Two repositories with the same folder name get separate project names. A linked
-Git worktree uses its repository's project. Earlier notes and rules are still
-readable from the second project, with their IDs marked.
+Two repositories with the same folder name get separate project names. Earlier
+notes and rules are still readable from the second project, with their IDs marked.
+
+**All worktrees of one Git repository are one project.** Their sessions share its
+notes and rules, which is what you want for most of them. Moult doesn't note the
+branch, so say it in the text, and give each branch a key of its own, such as
+`branch/new-gate`, so that two worktrees don't replace each other's status. To keep
+one apart, set `MOULT_PROJECT` for the programs in it.
 
 Run `moult project` to list names. Use `moult project use mill` to choose the
 project from a terminal, or `moult project use --auto` to resume automatic

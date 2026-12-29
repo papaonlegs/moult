@@ -46,6 +46,7 @@ use moult_core::{
     archive as put_away, channel_of, fit, check, clean, close, decide, decode_body, decode_head, encode_body, encode_head, forget, head_of,
     covers, dated, gist_of, goes_early, is_current, is_expired, is_here, is_stale, is_under, last_look as latest_look, may_check, plan, said_in, state_first, purge, restore, sign, withdraw, without,
 };
+use rattle_crypto::sha256;
 use rattle_journal::crc32c;
 use rattle_store::{Batch, Column, Effect, Refreshed, State, Store, StoreError, TableDef, Value, column, encode_effects, key1};
 use rattle_words::{likeness, trigrams};
@@ -1409,6 +1410,108 @@ pub fn mark(dir: &str) -> Mark {
     };
     let restored = carry::restore_stamp(dir);
     Mark { snapshot, restored, seen: folder && known && restored.is_some() }
+}
+
+/// Tells a purge or a restore from other writing. It follows the store and keeps a
+/// checksum of each text, also of those in the archive. A stored text never changes
+/// unless a piece is cut out of it. Nothing is written for this.
+#[derive(Drop)]
+pub struct Known {
+    notes: Notes,
+    texts: BTreeMap<u64, Vec<u8>>,
+    /// Records that were purged whole keep their heads.
+    purged: BTreeSet<u64>,
+    restored: Option<carry::Reserved>,
+    /// Something is gone since the first look, or was going then.
+    found: bool,
+    /// The last look failed, so the next one opens the store anew and compares everything.
+    whole: bool,
+}
+
+fn sum_of(body: &Body) -> Vec<u8> {
+    sha256(encode_body(body).as_slice()).to_vec()
+}
+
+impl Known {
+    #[unconfined]
+    pub fn read(dir: &str) -> Result<Known, Error> {
+        let restored = carry::restore_stamp(dir);
+        let notes = Notes::open(dir)?;
+        let mut known = Known { notes, texts: BTreeMap::new(), purged: BTreeSet::new(), restored, found: false, whole: true };
+        known.compare()?;
+        // Who read the store while a purge was under way may have read the old text.
+        known.found = known.notes.is_purging()?;
+        Ok(known)
+    }
+
+    /// Takes in what was written since the last look. Whether something was purged or the
+    /// store restored since the first one, and is out of every file by now.
+    #[unconfined]
+    pub fn look(&mut self) -> Result<bool, Error> {
+        let dir = self.notes.dir.clone();
+        let restored = carry::restore_stamp(dir.as_str());
+        if restored.is_some() && restored != self.restored {
+            self.found = true;
+        }
+        // Until this look is through, the next one starts anew: what a failed one had
+        // taken in doesn't come a second time.
+        let missed = std::mem::replace(&mut self.whole, true);
+        let news = if missed { None } else { self.notes.store.refresh(patience()).ok() };
+        let Some(news) = news else {
+            self.notes = Notes::open(dir.as_str())?;
+            self.compare()?;
+            return Ok(self.found && !self.notes.is_purging()?);
+        };
+        self.notes.view.follow(self.notes.store.state(), &news)?;
+        for effect in news.effects.iter() {
+            if let Effect::Set(table, row) = effect {
+                if *table == PURGING {
+                    self.found = true;
+                } else if *table == BODIES {
+                    self.take(int_in(&row.fields, 0), sum_of(&body_in(&row.fields)?));
+                }
+            }
+        }
+        if news.reloaded {
+            self.compare()?;
+        }
+        self.whole = false;
+        Ok(self.found && !self.notes.is_purging()?)
+    }
+
+    fn take(&mut self, id: u64, sum: Vec<u8>) {
+        if self.texts.get(&id).is_some_and(|before| *before != sum) {
+            self.found = true;
+        }
+        self.texts.insert(id, sum);
+    }
+
+    #[unconfined]
+    fn compare(&mut self) -> Result<(), Error> {
+        let purged: BTreeSet<u64> = self.notes.view.heads.iter().filter(|head| head.place == Place::Purged).map(|head| head.id).collect();
+        if purged.iter().any(|id| !self.purged.contains(id)) {
+            self.found = true;
+        }
+        self.purged = purged;
+        let mut now: Vec<(u64, Vec<u8>)> = Vec::new();
+        let state = self.notes.store.state();
+        for id in ids_in(state, BODIES)? {
+            if let Some(body) = body_of(state, id)? {
+                now.push((id, sum_of(&body)));
+            }
+        }
+        for (id, (_, bytes)) in texts_of(self.notes.dir.as_str(), state)?.into_iter() {
+            // Written anew as above, so that a note is the same before and after it's put away.
+            if let Some(body) = decode_body(bytes.as_slice()) {
+                now.push((id, sum_of(&body)));
+            }
+        }
+        for (id, sum) in now.into_iter() {
+            self.take(id, sum);
+        }
+        self.whole = false;
+        Ok(())
+    }
 }
 
 /// A store of records, as this process last read it.

@@ -14,13 +14,13 @@ use moult_setup::remote::{event, program, word};
 use moult_store::credentials::{self, Credential, Grant};
 use moult_store::host::real_folder;
 use moult_store::projects::Registry;
-use moult_store::{Mark, Notes, mark, now};
+use moult_store::{Known, Mark, Notes, mark, now};
 
 use crate::args::Args;
 use crate::far::MOST;
 use crate::remote::{Caller, hook_words};
 use crate::terminal::{Consent, ask};
-use crate::{Stop, complain, failed, folder, on_a_mac, say, usage};
+use crate::{Stop, complain, failed, folder, on_a_mac, say, usage, variable};
 
 const PORT: u16 = 7717;
 
@@ -36,6 +36,15 @@ const TURN: u64 = 250;
 /// that: a request that was under way holds its own until it ends.
 const LOOK: u64 = 1000;
 const LOOKS: u32 = 30;
+
+/// With --end-after-purge: how many seconds the server runs at least, so that many
+/// purges in a row don't keep it from answering; how long it waits for requests that are
+/// under way; for how many milliseconds none may be, as the last answer has to leave;
+/// and for how many looks at most it rests after one that failed.
+const LEAST: u64 = 5;
+const FINISH: u64 = 20;
+const QUIET: u64 = 500;
+const AGAIN: u32 = 10;
 
 const MOST_AT_ONCE: usize = 64;
 const ENDING: u32 = 160;
@@ -65,10 +74,29 @@ enum Route {
     Hook { program: String, event: String },
 }
 
+/// One request under way, from the moment its credential was accepted.
+struct Busy {
+    count: Arc<AtomicU64>,
+}
+
+impl Busy {
+    fn one(count: &Arc<AtomicU64>) -> Busy {
+        count.fetch_add(1, Ordering::SeqCst);
+        Busy { count: count.clone() }
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.count.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 #[derive(Drop)]
 struct Ticket {
     who: Credential,
     route: Route,
+    busy: Busy,
 }
 
 #[derive(Drop)]
@@ -85,6 +113,8 @@ struct Door {
     answered: AtomicU64,
     /// Nobody looks for purges.
     blind: AtomicBool,
+    /// How many requests are under way.
+    busy: Arc<AtomicU64>,
 }
 
 #[total]
@@ -296,7 +326,7 @@ impl Handler for Door {
         }
         match enter(near, clean, known) {
             Some(who) => match route(head.path()) {
-                Some(route) => Admission::Accept { ticket: Ticket { who, route }, max_body: MOST },
+                Some(route) => Admission::Accept { ticket: Ticket { who, route, busy: Busy::one(&self.busy) }, max_body: MOST },
                 None => Admission::Reject(plain(404, "")),
             },
             None if near && clean => Admission::Reject(plain(401, "").header("www-authenticate", "Bearer")),
@@ -325,6 +355,49 @@ impl Handler for Door {
     }
 }
 
+/// Waits until something was purged or the store restored. `known` was read before the
+/// server answered anybody. False if it can't wait any more.
+#[unconfined]
+fn was_purged(mut known: Known) -> bool {
+    let start = Instant::now();
+    let (mut skip, mut misses): (u32, u32) = (0, 0);
+    while std::thread::try_sleep(Duration::from_millis(LOOK)).is_ok() {
+        if skip > 0 {
+            skip = skip.saturating_sub(1);
+            continue;
+        }
+        match known.look() {
+            Ok(true) => {
+                while start.elapsed().as_secs() < LEAST && std::thread::try_sleep(Duration::from_millis(LOOK)).is_ok() {}
+                return true;
+            }
+            Ok(false) => misses = 0,
+            // What it can't read says nothing yet. A restore is through in a moment, a
+            // damaged file may stay for long.
+            Err(_) => {
+                skip = misses;
+                misses = misses.saturating_add(1).min(AGAIN);
+            }
+        }
+    }
+    false
+}
+
+/// Waits for the requests that are under way, but not for ever.
+#[unconfined]
+fn finish(busy: &AtomicU64) {
+    let start = Instant::now();
+    let mut quiet = Instant::now();
+    while start.elapsed().as_secs() < FINISH && quiet.elapsed() < Duration::from_millis(QUIET) {
+        if busy.load(Ordering::SeqCst) > 0 {
+            quiet = Instant::now();
+        }
+        if std::thread::try_sleep(Duration::from_millis(10)).is_err() {
+            return;
+        }
+    }
+}
+
 fn listen_at(text: &str) -> Option<SocketAddr> {
     if let Ok(whole) = text.parse::<SocketAddr>() {
         return Some(whole);
@@ -349,14 +422,18 @@ fn limits() -> Config {
 
 #[unconfined]
 pub fn command(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir", "--listen", "--listen-outside", "--allowed-host"]).map_err(Stop::Usage)?;
+    let args = Args::read(given, &["--dir", "--listen", "--listen-outside", "--allowed-host", "--end-after-purge"]).map_err(Stop::Usage)?;
     if !args.rest.is_empty() || args.option("--listen").is_some() && args.option("--listen-outside").is_some() {
-        return Err(usage("serve [--listen ADDRESS | --listen-outside ADDRESS] [--allowed-host NAME,NAME]"));
+        return Err(usage("serve [--listen ADDRESS | --listen-outside ADDRESS] [--allowed-host NAME,NAME] [--end-after-purge]"));
     }
     if on_a_mac() {
         return Err(Stop::Failed(String::from("`moult serve` doesn't work on a Mac yet. Let agents on other hosts come over SSH: `moult help remote`")));
     }
     let outside = args.option("--listen-outside").is_some();
+    let ends = args.option("--end-after-purge") == Some("yes");
+    if ends && outside {
+        return Err(usage("--end-after-purge doesn't go with --listen-outside, which has to be confirmed at a terminal at each start"));
+    }
     let at = match args.option("--listen-outside").or(args.option("--listen")) {
         Some(text) => listen_at(text).ok_or(usage("give one address of this host, like 100.64.0.7 or 100.64.0.7:7717"))?,
         None => SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), PORT),
@@ -399,12 +476,39 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
     let reach = if outside { "everyone who can reach it" }
         else if place(local.ip()) == Place::Here { "this host only" } else { "this host and the tailnet" };
     let hosts = hosts_served(local.ip(), extra.as_slice());
+    if ends && variable("INVOCATION_ID").is_none() {
+        complain("--end-after-purge: this doesn't look like a service of systemd. After a purge or a restore the server ends, and stays down unless something starts it again");
+    }
     say(format!("Moult listens on {}, for {}, {} credential{}.\n", local, reach, count, if count == 1 { "" } else { "s" }).as_str());
     let last = mark(store.as_str());
-    let door = Arc::new(Door { store, own: at.ip(), outside, hosts, kept: Mutex::new(Kept { notes: None, since: Instant::now(), out: false, from: Instant::now() }), answered: AtomicU64::new(0), blind: AtomicBool::new(false) });
+    let busy = Arc::new(AtomicU64::new(0));
+    let ended = Arc::new(AtomicBool::new(false));
+    // Those that keep running say so to a purge, which can't clear their memory for certain.
+    let held = if ends { None } else { credentials::hold_serving(store.as_str()) };
+    if held.is_none() && !ends {
+        complain("`moult purge` and `moult restore` can't tell that this server runs, because it couldn't take its file `serving` beside the credentials. Start it again after a purge");
+    }
+    if ends {
+        let (stopper, says) = (server.stopper(), ended.clone());
+        let known = Known::read(store.as_str()).map_err(|why| Stop::Failed(format!("a purge can't be told from other writing, because the store couldn't be read whole: {}", why.message())))?;
+        std::thread::Builder::new().spawn(move || {
+            if was_purged(known) {
+                says.store(true, Ordering::SeqCst);
+                stopper.stop();
+            } else {
+                complain("the server can't look for purges any more, so it won't end after one; start it again");
+            }
+        }).map_err(|_| Stop::Failed(String::from("can't start the thread that looks for purges")))?;
+    }
+    let waits = busy.clone();
+    let door = Arc::new(Door { store, own: at.ip(), outside, hosts, kept: Mutex::new(Kept { notes: None, since: Instant::now(), out: false, from: Instant::now() }), answered: AtomicU64::new(0), blind: AtomicBool::new(false), busy });
     let watched = door.clone();
     std::thread::Builder::new().spawn(move || watched.watch(last)).map_err(|_| Stop::Failed(String::from("can't start the thread that looks for purged texts")))?;
     std::alloc::release_kept();
     server.serve(limits(), door);
+    if ended.load(Ordering::SeqCst) {
+        finish(&waits);
+        say("Something was purged or the store restored, so the server ends.\n");
+    }
     Ok(())
 }
