@@ -2,10 +2,10 @@ class Moult < Formula
   desc "Notes shared by agents on one machine"
   homepage "https://github.com/papaonlegs/moult"
   if OS.mac?
-    url "https://github.com/papaonlegs/moult/releases/download/v0.4.2/moult-0.4.2-macos-arm64.tar.gz"
+    url "https://github.com/papaonlegs/moult/releases/download/v0.4.3/moult-0.4.3-macos-arm64.tar.gz"
     sha256 "@MAC_SHA256@"
   else
-    url "https://github.com/papaonlegs/moult/releases/download/v0.4.2/moult-0.4.2-linux-x86_64.tar.gz"
+    url "https://github.com/papaonlegs/moult/releases/download/v0.4.3/moult-0.4.3-linux-x86_64.tar.gz"
     sha256 "@LINUX_SHA256@"
   end
   license "MIT"
