@@ -151,6 +151,8 @@ quoted. At a prompt it is told what changed in your rules, a word cut out of one
 too, and usually nothing. A rule that has no room is named by its number, and
 `moult status` says then that the session wasn't given all of them. Before a tool
 call that fits a rule's trigger, it is given that rule, unless its time is over.
+How far that goes differs from program to program, and with Hermes a change is told to one
+conversation only: [what each can do](harnesses.md#what-each-one-can-do), [limits](limits.md).
 The hooks read one small file. If a writer was stopped before it wrote that file
 anew, they notice, and read the store.
 

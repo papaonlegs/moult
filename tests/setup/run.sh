@@ -9,7 +9,7 @@ set -u
 moult=$(realpath "${1:?which program?}"); dir=$(mktemp -d) || exit 2
 trap 'rm -rf "$dir"' EXIT
 export HOME=$dir/home; mkdir -p "$HOME/mill/.git" "$HOME/mill/deep"
-unset MOULT_DIR MOULT_SESSION MOULT_PROJECT XDG_DATA_HOME XDG_CONFIG_HOME CODEX_HOME COPILOT_HOME HERMES_HOME CLAUDE_PROJECT_DIR
+unset MOULT_DIR MOULT_SESSION MOULT_PROJECT XDG_DATA_HOME XDG_CONFIG_HOME CODEX_HOME COPILOT_HOME HERMES_HOME CLAUDE_PROJECT_DIR CLAUDE_CONFIG_DIR
 passed=0; failed=0
 check() { local label=$1; shift; if "$@" >"$dir/out" 2>&1; then passed=$((passed + 1)); echo "ok   $label"; else failed=$((failed + 1)); echo "FAIL $label"; head -5 "$dir/out"; fi; }
 not() { ! "$@"; }
@@ -85,6 +85,23 @@ while read -r line; do check "$line" bash -c "[[ '${line//\'/}' != *BAD* && '${l
 check "every program was tried" test "$(grep -c 'good$' "$dir/ran")" -ge "$(grep -q "no tomllib" "$dir/ran" && echo 13 || echo 15)"
 check "each writes under its own name, from the project above" bash -c "'$moult' search 'came by' --limit 20 --scope project:mill 2>/dev/null; '$moult' list --author gemini-mill | grep -q 'gemini-mill: Came by'"
 cd "$dir" || exit 2
+# The one step that is the user's, as Claude Code itself writes it.
+added() { python3 -I -c 'import json, sys; json.dump({"userID": "private-word", "mcpServers": {"moult": {"type": "stdio", "command": sys.argv[2], "args": ["mcp", "--as", "claude"], "env": {}}} if sys.argv[2] else {}}, open(sys.argv[1], "w"), indent=2)' "$HOME/.claude.json" "$1"; }
+says() { local want=$1; shift; "$moult" setup "$@" </dev/null >"$dir/says" 2>&1; grep -q -- "$want" "$dir/says" && ! grep -q private-word "$dir/says"; }
+check "claude: without its file, --check says that it can't tell" says "yours    this can't be seen" claude --check
+added ""; check "claude: --check says that the command wasn't run" says "yours    not done, by .*claude.json: claude mcp add" claude --check
+added "$moult"; cp "$HOME/.claude.json" "$dir/added"; check "claude: and that it was" says "ok       the server moult in" claude --check
+added /old/moult; check "claude: or that another one stands there" says "started in another way" claude --check
+cp "$dir/added" "$HOME/.claude.json"; check "claude: elsewhere it can't tell" env CLAUDE_CONFIG_DIR="$dir/c" bash -c "'$moult' setup claude --check | grep -q \"this can't be seen\""
+check "cursor: what was done by hand is named" says "turn them on again" cursor --undo --yes
+check "and a file with nothing left in it" grep -q "Nothing is left in this file.*cursor" "$dir/says"
+check "opencode: the line in AGENTS.md too" says "take it out" opencode --undo --yes
+check "claude: the command to take the server out is named" says "claude mcp remove --scope user moult" claude --undo --yes
+check "and a file that holds the user's own isn't called empty" not grep -q "Nothing is left" "$dir/says"
+check "and Claude Code's own file is only read" cmp "$dir/added" "$HOME/.claude.json"
+added ""; "$moult" setup claude --yes </dev/null >/dev/null 2>&1
+check "claude: without the server, --undo asks for no command" bash -c "! '$moult' setup claude --undo --yes </dev/null | grep -q 'mcp remove'"
+rm "$HOME/.claude.json"
 for p in $all; do check "$p: taken out" "$moult" setup "$p" --undo --yes </dev/null; done
 check "the user's own settings are as they were" bash -c "cmp '$dir/was/.claude/settings.json' '$HOME/.claude/settings.json' && cmp '$dir/was/.codex/config.toml' '$HOME/.codex/config.toml' && cmp '$dir/was/.hermes/config.yaml' '$HOME/.hermes/config.yaml'"
 check "nothing of Moult is left in any" not grep -rq moult "$HOME/.claude" "$HOME/dots" "$HOME/.codex" "$HOME/.copilot/mcp-config.json" "$HOME/.gemini" "$HOME/.cursor" "$HOME/.hermes" "$HOME/.config"

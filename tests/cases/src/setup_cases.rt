@@ -2,7 +2,7 @@
 //! the rest stays byte for byte.
 
 use mcp_core::{Json, read};
-use moult_setup::programs::{Call, Homes, PROGRAMS, any, applied, count, difference, left, plan, remains, started, strays, taken_out};
+use moult_setup::programs::{Call, Homes, PROGRAMS, Server, any, applied, claude_server, count, difference, is_bare, left, plan, remains, started, strays, taken_out, undo_by_hand};
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, lasting, project_name, session_name, usual_store};
 use moult_setup::jsonc::{is_object, items_at, push, remove, remove_item, set, value_at};
@@ -104,6 +104,17 @@ fn programs(t: &mut Tally) {
     }
     let plain = Call { program: String::from("/bin/moult"), store: None, project: None };
     t.check(plan("emacs", &homes, &plain).is_none(), "a program that it doesn't know is refused");
+    // What `claude mcp add` of Claude Code 2.1.358 writes.
+    let added = "{\"userID\": \"x\", \"mcpServers\": {\"moult\": {\"type\": \"stdio\", \"command\": \"/bin/moult\", \"args\": [\"mcp\", \"--as\", \"claude\"], \"env\": {}}}}";
+    let stored = Call { program: String::from("/bin/moult"), store: Some(String::from("/home/sam/the notes")), project: None };
+    t.check(claude_server(added, &plain) == Server::Same, "claude: the server that the user added is found");
+    t.check(claude_server(added, &stored) == Server::Other, "claude: one with another store is another");
+    t.check(claude_server(added.replace("/bin/moult", "/old/moult").as_str(), &plain) == Server::Other, "claude: one of another program too");
+    t.check(claude_server(added.replace("\"moult\"", "\"other\"").as_str(), &plain) == Server::Absent, "claude: somebody else's server isn't Moult's");
+    t.check(claude_server("", &plain) == Server::Absent && claude_server("{broken", &plain) == Server::Absent, "claude: nor is there one in a text that can't be read");
+    t.check(["", "{}\n", "{\n  \"version\": 1\n}\n"].iter().all(|text| is_bare(text)), "a file with nothing left in it is known");
+    t.check(!["{\"model\": \"m\"}", "# mine\n", "{\"version\": 1, \"hooks\": {}}"].iter().any(|text| is_bare(text)), "and one with anything of the user's isn't taken for one");
+    t.check(undo_by_hand("claude").is_some() && undo_by_hand("gemini").is_none(), "only what was done by hand has to be undone by hand");
     t.check(read(any(&plain).as_str().as_bytes()).is_some(), "the entry for any other program is JSON");
     let Some(codex) = plan("codex", &homes, &plain) else {
         return;
