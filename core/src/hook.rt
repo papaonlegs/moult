@@ -654,7 +654,19 @@ pub fn cwd_of(input: &str) -> Option<String> {
     }
 }
 
-/// The name and the arguments of the call that Claude Code tells a hook about.
+/// The portable view of a call that a program of the format Agent Plugins gives beside
+/// its own: the profile's name and its input. `None` if there is none or it has no
+/// name, and then it means nothing.
+pub(crate) fn profile_of(call: &Json) -> Option<(&str, Option<&Json>)> {
+    let profile = call.get("tool_profile")?;
+    match profile.get("name") {
+        Some(Json::String(name)) => Some((name.as_str(), profile.get("input"))),
+        _ => None,
+    }
+}
+
+/// The name and the arguments of the call that a program tells a hook about, and the
+/// command that its profile gives.
 pub fn call_text(input: &str) -> Option<String> {
     let json = read(input.as_bytes())?;
     let mut out = match json.get("tool_name") {
@@ -667,6 +679,12 @@ pub fn call_text(input: &str) -> Option<String> {
             out.push_str(String::from_utf8(write(arguments)).ok()?.as_str());
         }
         None => {}
+    }
+    if let Some(("shell", Some(input))) = profile_of(&json) {
+        if let Some(Json::String(command)) = input.get("command") {
+            out.push_str(" ");
+            out.push_str(command.as_str());
+        }
     }
     Some(out)
 }
