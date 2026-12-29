@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Measures how often a purged text stays in the memory of `moult serve`: on each two
 # processors two servers and a busy loop. Prints the sum, for GitHub's summary too.
-# On 29 December 2026 with 0.4.4 on GitHub's machines: of 2,472 purges and restores 14
-# had a copy after 8 seconds, and 2 kept it. More than one in a hundred is a fault.
+# What was measured stands in docs/limits.md. More than one in a hundred is a fault.
 #
 #   tools/ci/left.sh MOULT SECONDS
 set -euo pipefail

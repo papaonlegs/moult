@@ -531,8 +531,8 @@ def leaves(process, text, what):
 
 
 def forgotten(moult, it, one, two, room):
-    """What is purged usually leaves the memory of a server that nobody calls. About once in
-    a thousand times a piece stays (docs/limits.md), so a second one is a fault. It is never shown."""
+    """What is purged usually leaves the memory of a server that nobody calls. How often a
+    copy stayed when it was measured stands in docs/limits.md. It is never shown."""
     copy = room / "before"
     run(moult, "backup", str(copy))
     for how in ("purge", "a piece", "restore"):
