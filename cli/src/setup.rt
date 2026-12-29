@@ -5,7 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Want, any, applied, count, difference, left, plan, project_in, remains, started, strays, taken_out, title};
+use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Server, Want, any, applied, claude_server, count, difference, is_bare, left, plan, project_in, remains, started, strays, taken_out, title, undo_by_hand};
 use moult_setup::who::{above, dotted, lasting, under};
 use moult_core::show::decimal;
 use moult_store::Notes;
@@ -294,8 +294,21 @@ fn state(want: &Want) -> Result<(bool, String), Stop> {
     Ok((there == all, out))
 }
 
+/// Where Claude Code keeps the servers that the user added by command, and what it
+/// says of Moult's. `None` if that can't be told. The file is only read, and
+/// nothing else in it is shown.
 #[unconfined]
-fn check(plan: &Plan, dir: &str) -> Result<(), Stop> {
+fn seen_server(homes: &Homes, call: &Call) -> Option<(String, Server)> {
+    if variable("CLAUDE_CONFIG_DIR").is_some() {
+        return None;
+    }
+    let file = under(homes.home.as_str(), ".claude.json");
+    let text = text_of(to_read(file.as_str()).as_str()).ok()??;
+    Some((file, claude_server(text.as_str(), call)))
+}
+
+#[unconfined]
+fn check(plan: &Plan, dir: &str, server: Option<(String, Server)>) -> Result<(), Stop> {
     let mut good = true;
     let mut out = String::new();
     for want in plan.files.iter() {
@@ -322,7 +335,25 @@ fn check(plan: &Plan, dir: &str) -> Result<(), Stop> {
     out.push_str(dir);
     out.push_str("\n");
     for line in plan.by_hand.iter() {
-        out.push_str("yours    this can't be seen from here: ");
+        match &server {
+            Some((file, Server::Same)) => {
+                out.push_str("ok       the server moult in ");
+                out.push_str(file.as_str());
+                out.push_str("\n");
+                continue;
+            }
+            Some((file, Server::Other)) => {
+                out.push_str("yours    the server moult in ");
+                out.push_str(file.as_str());
+                out.push_str(" is started in another way. To put this one in its place: claude mcp remove --scope user moult, then ");
+            }
+            Some((file, Server::Absent)) => {
+                out.push_str("yours    not done, by ");
+                out.push_str(file.as_str());
+                out.push_str(": ");
+            }
+            None => out.push_str("yours    this can't be seen from here: "),
+        }
         out.push_str(line.as_str());
         out.push_str("\n");
     }
@@ -441,8 +472,10 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
         return Err(usage("setup doesn't know that program; `moult setup` lists those it knows, and `moult setup any` is for all others"));
     };
     let store = call.store.clone().unwrap_or(given_folder());
+    // Only Claude Code's own step can be looked up.
+    let server = if plan.name == "claude" { seen_server(&homes, &call) } else { None };
     if only_check {
-        return check(&plan, store.as_str());
+        return check(&plan, store.as_str(), server);
     }
     let changes = changes(&plan, undo)?;
     let missing = !undo && !here(store.as_str());
@@ -499,8 +532,16 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
         }
     }
     if undo {
-        if plan.name == "claude" {
-            say("One step is yours: claude mcp remove --scope user moult\n");
+        for change in changes.iter().filter(|change| is_bare(change.new.as_str())) {
+            say("Nothing is left in this file, and it stays; delete it if you don't need it: ");
+            say(change.file.as_str());
+            say("\n");
+        }
+        let gone = server.as_ref().is_some_and(|seen| seen.1 == Server::Absent);
+        if let Some(line) = undo_by_hand(plan.name).filter(|_| !gone) {
+            say("One step is yours: ");
+            say(line);
+            say("\n");
         }
         return Ok(());
     }

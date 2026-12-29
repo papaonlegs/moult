@@ -135,7 +135,10 @@ jobs:
         run: tests/terminal/run.sh ./bazel-bin/cli/moult
       - name: Rules, hosts, sessions, feedback, installer and gate
         if: ${{ !cancelled() && steps.prove.outcome == 'success' }}
-        run: tools/ci/suites.sh ./bazel-bin/cli/moult
+        run: |
+          # tests/hosts/swapped.py holds the server up with it.
+          command -v strace || { sudo apt-get update -q; sudo apt-get install -y -q -o Acquire::Retries=3 strace; }
+          tools/ci/suites.sh ./bazel-bin/cli/moult
       - name: What the clearing after a purge leaves
         if: ${{ !cancelled() && steps.prove.outcome == 'success' }}
         run: python3 tests/forget/run.py ./bazel-bin/tests/forget/forget

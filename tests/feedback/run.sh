@@ -123,4 +123,15 @@ if [ -d "$forms" ]; then
 else
     echo 'skipped issue form agreement (templates absent)'
 fi
+# A store with notes: none of them, nor who wrote them and where, is in any draft.
+out init || fail 'no store'
+out remember --kind fact --key private-key-marker --source private-source-marker 'The private-note-marker is under the kettle.' || fail 'no note'
+out search kettle
+has 'private-note-marker'
+for kind in '' feature bug; do
+    # shellcheck disable=SC2086
+    out feedback $kind 'The kettle works'
+    has "$base"
+    lacks 'private-'
+done
 echo 'ok feedback'

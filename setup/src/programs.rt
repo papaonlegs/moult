@@ -2,7 +2,7 @@
 //! documentation as of 27 December 2026; `docs/harnesses.md` says where, and
 //! which of them were tried. Pure.
 
-use crate::calls::{behind, call, commands, is_same, speaks};
+use crate::calls::{behind, call, call as call_of, commands, is_same, speaks};
 use crate::jsonc;
 use crate::http::Far;
 use crate::remote::{Remote, local_failure, ssh_args};
@@ -632,6 +632,43 @@ pub fn remains(text: &str, want: &Want) -> bool {
         Entry::Toml(_) => toml::has_moult(text),
         Entry::Yaml { top, name, .. } => *name == "moult" && yaml::entry(text, top, name).is_some(),
     })
+}
+
+/// What Claude Code's own file says of the server that the user adds by command.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Server {
+    Absent,
+    /// It starts this very program with this store.
+    Same,
+    Other,
+}
+
+/// Looks for the server in the text of `~/.claude.json`, which setup only reads.
+pub fn claude_server(text: &str, call: &Call) -> Server {
+    let own = Invocation { program: call.program.as_str(), store: call.store.as_deref(), project: None, remote: None, far: None };
+    match jsonc::value_at(text, &["mcpServers", "moult"]) {
+        None => Server::Absent,
+        // Word for word: another program or another store isn't this one.
+        Some(found) if call_of(found).is_some_and(|there| Some(there) == call_of(own.server("claude", "").as_str())) => Server::Same,
+        Some(_) => Server::Other,
+    }
+}
+
+/// What `--undo` can't take back: a step that the user did by hand.
+pub fn undo_by_hand(name: &str) -> Option<&'static str> {
+    match name {
+        "claude" => Some("claude mcp remove --scope user moult"),
+        "cursor" => Some("if you turned off Claude's hooks in Cursor's settings (third-party hooks) for Moult, turn them on again"),
+        "opencode" => Some("if you put the line about moult_context in its AGENTS.md, take it out"),
+        _ => None,
+    }
+}
+
+/// Whether a settings file says nothing any more: no text, an empty object, or
+/// only the version of its format.
+pub fn is_bare(text: &str) -> bool {
+    let left: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    ["", "{}", "{\"version\":1}"].contains(&left.as_str())
 }
 
 /// Hooks of Moult's in the text that would speak beside those of this program,

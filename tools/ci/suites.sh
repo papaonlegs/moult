@@ -31,6 +31,7 @@ one() {
 mapfile -t suites <<'SUITES'
 http python3 tests/hosts/http.py
 ends python3 tests/hosts/ends.py
+swapped python3 tests/hosts/swapped.py
 rules python3 tests/hosts/rules.py
 standing python3 tests/hosts/standing.py
 facts python3 tests/hosts/facts.py

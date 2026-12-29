@@ -1,5 +1,16 @@
-"""Plant one change at a time and require a regression to fail for each."""
+"""Plant one fault at a time, build the program with it, and require a suite to fail.
+
+    tests/hosts/mutations.py [NUMBER...]     those faults, or all
+    tests/hosts/mutations.py --part 2/6      every sixth one, from the second on
+    tests/hosts/mutations.py --look          only whether each still fits the source
+
+It changes files of the source and puts them back, so use a copy of your own. A suite
+has to pass first without any fault: one that always fails would catch everything.
+BUILD is the command that builds //cli:moult, if it isn't `bazel build`.
+"""
+import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
@@ -12,6 +23,9 @@ RULES = ["python3", "tests/hosts/rules.py"]
 REMOTE = ["python3", "tests/hosts/remote.py"]
 HTTP = ["python3", "tests/hosts/http.py"]
 GIVEN = ["python3", "tests/given/run.py"]
+SWAPPED = ["python3", "tests/hosts/swapped.py"]
+SETUP = ["bash", "tests/setup/run.sh"]
+TERMINAL = ["bash", "tests/terminal/run.sh"]
 BINARY = "bazel-bin/cli/moult"
 
 MUTATIONS = [
@@ -127,40 +141,96 @@ MUTATIONS = [
      "        opened.watch(self.marks().as_str());\n", "", HTTP),
     ("callers wait behind the one who waits", "cli/src/serve.rt",
      "start.elapsed() >= Duration::from_millis(TURN)", "start.elapsed() >= Duration::from_secs(TURN)", HTTP),
+    ("a link in the place of the credentials is followed", "store/src/credentials.rt",
+     "if is_same(&info, &after) && is_regular(&info, owner, private) && is_regular(&after, owner, private) {",
+     "if is_regular(&info, owner, private) && after.uid() == owner {", SWAPPED),
+    ("a log that somebody cut passes for whole", "store/src/rules.rt",
+     "was != is || is != still || left >= length", "was != is || is != still || left < length", TERMINAL),
+    ("a backup of a cut store passes for whole", "store/src/lib.rt",
+     "        rules::pass_cut(self.dir.as_str(), dir)?;\n", "", TERMINAL),
+    ("setup takes another store's server for this one", "setup/src/programs.rt",
+     "call_of(found).is_some_and(|there| Some(there) == call_of(own.server(\"claude\", \"\").as_str()))",
+     "call_of(found).is_some()", SETUP),
 ]
 
 
+def build():
+    command = shlex.split(os.environ.get("BUILD", "bazel build --jobs=2"))
+    return subprocess.run([*command, "//cli:moult"], capture_output=True, text=True)
+
+
+def fails(test):
+    """What the suite says if it fails, and nothing if it passes."""
+    try:
+        result = subprocess.run([*test, BINARY], capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return "it didn't end within ten minutes"
+    # Which checks failed, where a suite says so, comes last.
+    lines = (result.stdout + result.stderr).splitlines()
+    lines += [line for line in lines if line.startswith("FAIL ")][:5]
+    return "\n".join(lines)[-3000:] or "it failed without a word" if result.returncode else ""
+
+
+def misfits():
+    """Faults whose text isn't in the source exactly once any more: a rebuild of the
+    code would switch them off without a word."""
+    return [f"{number}: {label}: {Path(filename).read_text().count(old)} times in {filename}"
+            for number, (label, filename, old, new, _) in enumerate(MUTATIONS, 1)
+            if Path(filename).read_text().count(old) != 1 or old == new]
+
+
+def chosen(words):
+    everything = list(range(1, len(MUTATIONS) + 1))
+    if words[:1] == ["--part"]:
+        which, parts = map(int, words[1].split("/"))
+        assert 1 <= which <= parts
+        return everything[which - 1::parts]
+    return [int(word) for word in words] or everything
+
+
 def main():
-    numbers = [int(word) for word in sys.argv[1:]] or range(1, len(MUTATIONS) + 1)
+    wrong = misfits()
+    if wrong:
+        raise SystemExit("Faults that no longer fit the source:\n" + "\n".join(wrong))
+    if sys.argv[1:] == ["--look"]:
+        print(f"{len(MUTATIONS)} faults fit the source")
+        return
+    numbers = chosen(sys.argv[1:])
+    assert numbers, "nothing to do"
+    built = build()
+    if built.returncode:
+        raise SystemExit(f"The program doesn't build without a fault either:\n{built.stdout}{built.stderr}")
+    for test in {tuple(MUTATIONS[number - 1][4]) for number in numbers}:
+        said = fails(test)
+        if said:
+            raise SystemExit(f"{test[-1]} fails without any fault:\n{said}")
+        print(f"{test[-1]} passes without a fault", flush=True)
     failed = []
     for number in numbers:
         label, filename, old, new, test = MUTATIONS[number - 1]
         path = Path(filename)
         intact = path.read_bytes()
-        source = intact.decode()
-        if source.count(old) != 1:
-            raise SystemExit(f"Mutation {number} no longer matches {filename}")
         try:
-            path.write_text(source.replace(old, new))
-            print(f"{number}: {label}", flush=True)
-            built = subprocess.run(["bazel", "build", "--jobs=2", "//cli:moult"],
-                                   capture_output=True, text=True)
+            path.write_text(intact.decode().replace(old, new))
+            built = build()
             if built.returncode:
-                print(f"{number}: BUILD FAILED ({label})", flush=True)
-                print(built.stdout, built.stderr, sep="", flush=True)
+                print(f"{number}: BUILD FAILED ({label})\n{built.stdout}{built.stderr}", flush=True)
                 failed.append(number)
                 continue
-            result = subprocess.run([*test, BINARY], capture_output=True, text=True, timeout=150)
-            if result.returncode == 0:
-                failed.append(number)
-                print(f"{number}: SURVIVED ({label})", flush=True)
+            said = fails(test)
+            if said:
+                lines = said.strip().splitlines()
+                named = [line for line in lines if line.startswith("FAIL ")]
+                why = "; ".join(dict.fromkeys(named)) or lines[-1]
+                print(f"{number}: CAUGHT by {test[-1]} ({label}): {why[:400]}", flush=True)
             else:
-                print(f"{number}: CAUGHT ({label})", flush=True)
-                print(result.stdout, result.stderr, sep="", flush=True)
+                print(f"{number}: SURVIVED ({label})", flush=True)
+                failed.append(number)
         finally:
             path.write_bytes(intact)
+    print(f"{len(numbers) - len(failed)} of {len(numbers)} faults caught")
     if failed:
-        raise SystemExit(f"Unverified mutations: {failed}")
+        raise SystemExit(f"Not caught: {failed}")
 
 
 if __name__ == "__main__":
