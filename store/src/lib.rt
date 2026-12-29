@@ -25,6 +25,7 @@ mod given;
 mod guards;
 pub mod host;
 pub mod projects;
+mod published;
 mod rules;
 pub mod retry;
 pub mod runs;
@@ -1691,6 +1692,8 @@ impl Notes {
         body.forgetting = None;
         // No session can write one; if something did, the user hasn't seen it.
         body.guard = None;
+        // The mark for AGENTS.md is set by a question of its own.
+        body.published = false;
         let mut draft = Draft::new(head.kind, USER, now, body);
         draft.channel = Trust::User;
         draft.scope = note.scope.clone();

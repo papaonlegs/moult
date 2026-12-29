@@ -1,0 +1,51 @@
+//! What the user marked for AGENTS.md, read from the store.
+
+use moult_core::{Kind, Note, Published, is_current, publishable};
+
+use crate::{Error, Notes, now};
+
+impl Notes {
+    /// What may go into the AGENTS.md of a project, in order of ids. `scopes` are
+    /// `shared` and the project's own; a note of any other scope stays out.
+    /// Refused if the store is damaged: a later note that can't be read may have
+    /// ended one of these.
+    #[unconfined]
+    pub fn published(&self, scopes: &[String]) -> Result<Vec<Published>, Error> {
+        self.published_at(scopes, now())
+    }
+
+    /// The same as of a given time.
+    #[unconfined]
+    pub fn published_at(&self, scopes: &[String], now: u64) -> Result<Vec<Published>, Error> {
+        Ok(publishable(self.may_be_marked()?.as_slice(), scopes, now))
+    }
+
+    /// Every note that has the mark and holds, of all projects, to be shown to the
+    /// user. A file gets only what `published` gives.
+    #[unconfined]
+    pub fn marked(&self, now: u64) -> Result<Vec<Published>, Error> {
+        let notes = self.may_be_marked()?;
+        let mut scopes: Vec<String> = Vec::new();
+        for note in notes.iter() {
+            if !scopes.contains(&note.scope) {
+                scopes.push(note.scope.clone());
+            }
+        }
+        Ok(publishable(notes.as_slice(), scopes.as_slice(), now))
+    }
+
+    /// The user's own rules and decisions that are current.
+    #[unconfined]
+    fn may_be_marked(&self) -> Result<Vec<Note>, Error> {
+        if self.damaged {
+            return Err(Error::Damage);
+        }
+        let mut out: Vec<Note> = Vec::new();
+        for head in self.view.heads.iter() {
+            if head.trust.is_user() && is_current(head) && (head.kind == Kind::Rule || head.kind == Kind::Decision) {
+                out.push(self.view.note(self.store.state(), head)?);
+            }
+        }
+        Ok(out)
+    }
+}

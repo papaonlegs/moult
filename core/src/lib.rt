@@ -26,6 +26,7 @@ pub mod hook;
 pub mod moves;
 pub mod names;
 pub mod page;
+pub mod published;
 pub mod record;
 pub mod run;
 pub mod secret;
@@ -51,6 +52,7 @@ pub use hook::{HOOK_BUDGET, HOOK_CAP, IDS_ON_A_LINE, Label, Own, Part, Words, ca
 pub use moves::{accept, archive, close, purge, restore, sign, withdraw};
 pub use names::Names;
 pub use page::{Cover, Entry, page_cover, page_entry, page_heading, read_cover, read_page};
+pub use published::{Published, is_for_a_file, may_publish, publishable};
 pub use record::{
     Body, KINDS, Kind, MAX_ALSO, MAX_GIST_CHARS, MAX_LINE_BYTES, MAX_LINKS, MAX_NAME_BYTES, MAX_QUOTE_BYTES, MAX_TEXT_BYTES,
     REMOVED, Refusal, SAID_UNKNOWN, USER, gist_of, is_name, without,
