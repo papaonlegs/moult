@@ -33,6 +33,12 @@ fn limit() -> Duration {
     Duration::from_secs(5)
 }
 
+/// How long to wait before the second try.
+#[total]
+fn pause() -> Duration {
+    Duration::from_millis(200)
+}
+
 #[unconfined]
 fn key(args: &Args) -> Option<String> {
     let path = match args.option("--key-file") {
@@ -94,8 +100,7 @@ fn addresses(server: &str, start: Instant) -> Option<Vec<SocketAddr>> {
 }
 
 #[unconfined]
-fn ask(server: &str, head: &str, body: &[u8]) -> Option<(u16, String)> {
-    let start = Instant::now();
+fn ask(server: &str, head: &str, body: &[u8], start: Instant) -> Option<(u16, String)> {
     let mut stream: Option<TcpStream> = None;
     for at in addresses(server, start)? {
         if let Ok(open) = TcpStream::connect_timeout(&at, left(start)?) {
@@ -129,6 +134,32 @@ fn ask(server: &str, head: &str, body: &[u8]) -> Option<(u16, String)> {
         }
         got.extend_from_slice(piece.get(..n)?);
     }
+}
+
+/// Whether a second try may help and can't do harm. A server that says 503 has
+/// told nothing. When an answer got lost, news may count as told already; only
+/// a start brings the rules and notes again. What it says once, that a project
+/// goes by another name here, can get lost with the answer.
+#[total]
+fn worth_another(when: &str, got: Option<u16>) -> bool {
+    match got {
+        Some(status) => status == 503,
+        None => when == "start",
+    }
+}
+
+/// Asks, and once more after a moment if that may help, in five seconds together.
+#[unconfined]
+fn ask_twice(server: &str, head: &str, body: &[u8], when: &str) -> Option<(u16, String)> {
+    let start = Instant::now();
+    let first = ask(server, head, body, start);
+    if !worth_another(when, first.as_ref().map(|answer| answer.0)) || left(start).is_none_or(|left| left <= pause()) {
+        return first;
+    }
+    if std::thread::try_sleep(pause()).is_err() {
+        return first;
+    }
+    ask(server, head, body, start)
 }
 
 /// Of what a hook is given at a start or a prompt only which conversation it is
@@ -165,7 +196,7 @@ fn text(args: &Args, name: &str, when: &str) -> Result<String, &'static str> {
     }
     let far = Far { server, project: project.map(String::from) };
     let head = request(&far, name, when, key.as_str(), input.len());
-    match ask(far.server.as_str(), head.as_str(), input.as_slice()) {
+    match ask_twice(far.server.as_str(), head.as_str(), input.as_slice(), when) {
         Some((200, text)) => Ok(text),
         Some((401, _)) | Some((403, _)) => Err(REFUSED),
         Some((413, _)) => Err(TOO_LONG),

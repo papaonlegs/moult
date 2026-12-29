@@ -3,13 +3,14 @@
 
 use std::fs;
 use std::io::{self, Read};
+use std::time::Duration;
 
 use moult_core::{USER, age, tool_answer};
 use moult_setup::http::Far;
 use moult_setup::programs::{Homes, Plan, applied, remote_plan};
 use moult_setup::remote::{Action, Remote, author, host, request, word};
 use moult_setup::spoken::{is_first, spoken};
-use moult_store::credentials::{self, Grant};
+use moult_store::credentials::{self, Credential, Grant};
 use moult_store::host::real_folder;
 use moult_store::projects::Registry;
 use moult_store::{Notes, now, session_compact, session_prompt, session_start, tool_words};
@@ -193,7 +194,7 @@ pub fn gate(given: Vec<String>) -> Result<(), Stop> {
     let original = variable("SSH_ORIGINAL_COMMAND").ok_or(usage("missing SSH request"))?;
     let wanted = request(original.as_str()).ok_or(usage("unrecognized SSH request"))?;
     let grant = Grant { folder: dir.clone(), id: id.clone() };
-    let credential = grant.admit(now(), 0).map_err(Stop::Failed)?;
+    let credential = admitted(&grant).map_err(Stop::Failed)?;
     let authorized = author(&wanted, credential.author.as_str());
     let name = authorized.as_str();
     let store = credential.store.as_str();
@@ -224,6 +225,20 @@ pub fn gate(given: Vec<String>) -> Result<(), Stop> {
         }
     }
     Ok(())
+}
+
+/// Looks the credential up, and once more after a moment if the list couldn't be
+/// read: a start without the user's rules is worse than one that takes longer.
+/// Who was revoked is refused at once.
+#[unconfined]
+fn admitted(grant: &Grant) -> Result<Credential, String> {
+    match grant.admit(now(), 0) {
+        Err(why) if why.as_str() != credentials::REVOKED => {
+            std::thread::try_sleep(Duration::from_millis(200)).map_err(|_| why)?;
+            grant.admit(now(), 0)
+        }
+        answer => answer,
+    }
 }
 
 /// Whether what the program gives a remote hook is needed there: the tool call,

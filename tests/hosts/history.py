@@ -1,4 +1,5 @@
 """Project splits preserve old reads without pulling in new project notes."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -6,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 
 
 def run(*words, cwd=None):
@@ -41,6 +43,26 @@ def confirm(*words, cwd=None):
         os.close(terminal)
         _, result = os.waitpid(pid, 0)
     assert answered and result == 0, output.decode()
+
+
+@contextmanager
+def replacing(listed):
+    """Puts the same list in its own place over and over, as each write of a remote note does."""
+    whole, stop = listed.read_bytes(), threading.Event()
+    scratch = listed.with_name("scratch")
+
+    def replace():
+        while not stop.is_set():
+            scratch.write_bytes(whole)
+            scratch.chmod(0o600)
+            scratch.rename(listed)
+    worker = threading.Thread(target=replace)
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        worker.join()
 
 
 def tool(moult, repo, name, arguments):

@@ -496,10 +496,9 @@ fn hooked(t: &mut Tally, base: &str) -> Result<(), Error> {
     }
     let done = restorer.join();
     t.check(done == 25 && hooks > 10, "control: the hooks ran beside the restores");
-    if wrong > 0 {
-        println!("wrong {} of {}: {}", wrong, hooks, last);
-    }
-    t.check(wrong == 0 && fs::metadata(path(store.as_str(), "/damaged").as_str()).is_err(), "a hook beside a restore has the rules, and doesn't take the store for damaged");
+    let missing = if wrong == 0 { String::new() } else { format!(": {} of {} hooks had not, the first said: {}", wrong, hooks, last) };
+    t.check(wrong == 0, format!("a hook beside a restore has the rules{}", missing).as_str());
+    t.check(fs::metadata(path(store.as_str(), "/damaged").as_str()).is_err(), "and leaves no word that the store is damaged");
 
     let mut notes = Notes::open(store.as_str())?;
     notes.remember(rule("Never sell the kettle."), TIME + 60)?;
