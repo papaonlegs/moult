@@ -30,7 +30,7 @@
   <p class="lead">It was my Codex plan, and Claude Code went on from there. That worked because the decisions, the open problems and the next steps were written down, not stuck in one agent's chat.</p>
   <p>That day I did it with plain notes. I'm building Moult to make it the normal way: one shared memory for all your coding agents. One stops, and the next can read what it had written down: your rules, what was decided and what's still open. It's one program and one folder on your machine, and you need no server and no account.</p>
   <div class="actions">
-    <a class="button main" href="#download">Get Moult 0.4.7</a>
+    <a class="button main" href="#download">Get Moult 0.5.0</a>
     <a class="button" href="https://github.com/papaonlegs/moult">Read the code</a>
   </div>
 
@@ -55,6 +55,7 @@
       <li><strong>Knows what is true now.</strong> <span>A new status, decision or fact replaces the old one under the same key. Nothing is replaced just because two texts look alike.</span></li>
       <li><strong>Shows how old a note is.</strong> <span>A status that nobody has checked for a day is marked as possibly out of date.</span></li>
       <li><strong>Keeps your word apart from theirs.</strong> <span>A rule counts as yours only if you confirm it at a terminal. A session can't replace or withdraw it.</span></li>
+      <li><strong>Can stop a step, if you say so.</strong> <span>Give a rule of yours a guard, and Claude Code asks you before it runs a command that the guard names, or doesn't run it at all. Only a code that you type at a terminal sets, changes or ends one. It helps against mistakes and is no lock: <a href="https://github.com/papaonlegs/moult/blob/main/docs/guards.md">what gets past it</a>.</span></li>
       <li><strong>Forgets with care.</strong> <span>Old logs and finished promises can go to an archive, and you can bring them back. <code>purge</code> is for passwords and private data: it destroys the text.</span></li>
     </ul>
     <p>Moult is written in <a href="https://github.com/anthropics/rattle">Rattle</a>, a language whose compiler checks proofs. Who may change a note and what may be forgotten is proved on every build. Reading and writing files is tested, not proved.</p>
@@ -65,7 +66,7 @@
 
   <section id="download">
     <h2>Download</h2>
-    <p>Version 0.4.7 has ready-made programs for 64-bit Linux (x86-64, processors since about 2013) and, as an <strong>experiment</strong>, for Macs with Apple silicon (macOS 15 or later).</p>
+    <p>Version 0.5.0 has ready-made programs for 64-bit Linux (x86-64, processors since about 2013) and, as an <strong>experiment</strong>, for Macs with Apple silicon (macOS 15 or later).</p>
     <div class="code" data-copy><span>Install it with one line</span><pre tabindex="0"><code>curl -fsSL https://raw.githubusercontent.com/papaonlegs/moult/main/install.sh \
   | sh</code></pre></div>
     <div class="code" data-copy><span>Or with Homebrew, on Linux or an Apple silicon Mac</span><pre tabindex="0"><code>brew install papaonlegs/tap/moult</code></pre></div>
@@ -80,9 +81,9 @@ moult search "cedar kettle"</code></pre></div>
     <p>Rattle itself makes no programs for Macs, so this one comes from <a href="https://github.com/xymoxy/rattle">xymoxy's unofficial fork of Rattle</a>, at commit <code>a841c50c11ee0b7308b79d8dcfe4cc46de33b1bd</code>. Moult's proofs are checked in that build too, but they stop before the machine code. The step to ARM instructions, the runtime and the calls to macOS are tested, not proved. <a href="https://github.com/papaonlegs/moult/blob/main/docs/proofs.md#the-program-for-macs">More about the proofs</a></p>
     <h3>Download by hand</h3>
     <ul class="lines">
-      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.4.7/moult-0.4.7-linux-x86_64.tar.gz">Linux, x86-64</a> (1.4 MB) <span>SHA-256 <code>30fce9bbf850402a2088f1d840cc9153c12f64084f8a4f21fb246d2b0619a58f</code></span></li>
-      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.4.7/moult-0.4.7-macos-arm64.tar.gz">Mac with Apple silicon, experimental</a> (1.9 MB) <span>SHA-256 <code>792bac72dc4dd6c5172d01c0b1107554ffe911d38d7cbc1ccea2f71aa502e3d9</code></span></li>
-      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.4.7/moult-0.4.7.mcpb">Bundle for programs that take <code>.mcpb</code></a> (9.6 MB) <span>SHA-256 <code>a6337390a3e38a56f0cba31d5d0717055bb3fdec9a4d1d53b73908e8f2a6f14f</code></span></li>
+      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.5.0/moult-0.5.0-linux-x86_64.tar.gz">Linux, x86-64</a> (1.5 MB) <span>SHA-256 <code>1c3ee4ec6306c423a52945975c19e6806426490d3542cdfe71eeaf0d07d07b3b</code></span></li>
+      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.5.0/moult-0.5.0-macos-arm64.tar.gz">Mac with Apple silicon, experimental</a> (2.1 MB) <span>SHA-256 <code>fd202cc14db41907344917522ee3ffa7c8000632bbb3bbc19471a9cc237a25d9</code></span></li>
+      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.5.0/moult-0.5.0.mcpb">Bundle for programs that take <code>.mcpb</code></a> (10.4 MB) <span>SHA-256 <code>d89e13f18e68936432cc3cb0700ae423add2f84f1a30c5627ec903caab2b0180</code></span></li>
     </ul>
     <p>You can also <a href="https://github.com/papaonlegs/moult/blob/main/docs/building.md">build it yourself</a>. That needs a Rattle compiler, and building one of those takes hours.</p>
     <h3>Bring the notes you have</h3>
@@ -179,7 +180,7 @@ Dates mended, all 5 tests pass. Next: review.</i></code></pre></div>
 common --registry=https://bcr.bazel.build</code></pre></div>
     <p>Then the module to your <code>MODULE.bazel</code>:</p>
     <div class="code" data-copy><pre tabindex="0"><code>bazel_dep(name = "rattle")
-bazel_dep(name = "moult", version = "0.4.7")
+bazel_dep(name = "moult", version = "0.5.0")
 
 local_path_override(module_name = "rattle", path = "/path/to/rattle/rattle")</code></pre></div>
     <p>And depend on the part you need:</p>
@@ -203,7 +204,7 @@ bazel test //...      # the tests that need no terminal</code></pre></div>
   <section id="limits">
     <h2>What it doesn't do</h2>
     <ul class="lines">
-      <li><strong>It doesn't make a model obey.</strong> <span>A session is shown your rules. Nothing forces it to follow them.</span></li>
+      <li><strong>It doesn't make a model obey.</strong> <span>A session is shown your rules. A guard can stop a single step, but an agent with a shell can get around it.</span></li>
       <li><strong>It doesn't understand meaning.</strong> <span>Search goes by words, so “car” doesn't find “vehicle”.</span></li>
       <li><strong>It isn't a place for secrets.</strong> <span>It leaves out some common shapes of passwords and keys. Others get through.</span></li>
       <li><strong>It doesn't stop a hostile program.</strong> <span>Anything that runs under your account can edit the files.</span></li>
