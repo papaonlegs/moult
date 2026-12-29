@@ -170,6 +170,8 @@ MUTATIONS = [
      "if read_file(path)? != *was {", "if false {", AGENTS_MD),
     ("AGENTS.md gets the notes of the folder where the user is", "cli/src/agents.rt",
      "if std::env::set_current_dir(above).is_err() {", "if std::env::set_current_dir(\".\").is_err() {", AGENTS_MD),
+    ("in a plain shell AGENTS.md has no project", "cli/src/agents.rt",
+     "None => project::choose(dir.as_str(), true, project::for_a_command()),", "None => project::choose(dir.as_str(), false, project::for_a_command()),", AGENTS_MD),
     ("the common package's hook doesn't say that a guard stops", "cli/src/main.rt",
      "say(only_stops(looked.text.as_str()).as_str());", "say(only_stops(\"\").as_str());", PLUGIN),
     ("a store that was cut writes AGENTS.md all the same", "cli/src/agents.rt",
