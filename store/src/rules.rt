@@ -18,7 +18,7 @@ use rattle_crypto::sha256;
 use rattle_journal::{Stopped, crc32c, frame_all, read_first, read_from, scratch_name, sync_dir, write_atomically};
 use rattle_store::State;
 
-use crate::{carry, given};
+use crate::{carry, given, guards};
 use crate::projects::{History, Registry};
 use crate::{Error, Notes, View, body_of, is_state, patience, refusal};
 
@@ -165,6 +165,7 @@ fn records_for(state: &State, view: &View, projects: Option<&Registry>) -> Resul
 pub(crate) fn publish(dir: &str, state: &State, view: &View) {
     carry::note_ids(dir, state);
     given::publish(dir, state, view);
+    guards::publish(dir, state, view);
     let path = joined(dir, RULES);
     let projects = Registry::read(dir).ok();
     let written = match records_for(state, view, projects.as_ref()).and_then(|records| frame_all(&records).ok_or(Error::Full)) {

@@ -9,6 +9,7 @@ use coilson::{Json, Number, read, write};
 
 use crate::forget::Stays;
 use crate::draft::Note;
+use crate::guard::Guard;
 use crate::head::{Head, Origin, Place, Trust};
 use crate::record::{Body, Kind};
 use crate::show::{date, decimal};
@@ -192,6 +193,15 @@ pub fn page_entry(entry: &Entry) -> String {
             if let Some(stays) = body.forgetting {
                 m.numbers("forgetting", &vec![stays.logs, stays.statuses, stays.lore, stays.closed]);
             }
+            if let Some(guard) = &body.guard {
+                let mut inside: Vec<(String, Json)> = Vec::new();
+                inside.push((String::from("stops"), Json::Bool(guard.stops)));
+                inside.push((String::from("strict"), Json::Bool(guard.strict)));
+                inside.push((String::from("tool"), text(guard.tool.as_str())));
+                inside.push((String::from("command"), text(guard.command.as_str())));
+                inside.push((String::from("path"), text(guard.path.as_str())));
+                m.put("guard", Json::Object(inside));
+            }
         }
         None => {}
     }
@@ -370,6 +380,16 @@ fn body_at(json: &Json, text: String) -> Option<Body> {
             }
         }
     };
+    let guard = match json.get("guard") {
+        None => None,
+        Some(inside) => Some(Guard {
+            stops: flag_at(inside, "stops")?,
+            strict: flag_at(inside, "strict")?,
+            tool: text_at(inside, "tool")?,
+            command: text_at(inside, "command")?,
+            path: text_at(inside, "path")?,
+        }),
+    };
     Some(Body {
         gist: text_at(json, "gist")?,
         run: number_at(json, "run")?,
@@ -386,6 +406,7 @@ fn body_at(json: &Json, text: String) -> Option<Body> {
         disputes: numbers_at(json, "disputes")?,
         covers: numbers_at(json, "covers")?,
         forgetting,
+        guard,
     })
 }
 

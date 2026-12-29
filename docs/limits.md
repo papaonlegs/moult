@@ -2,6 +2,8 @@
 
 What Moult doesn't do, and what is known to be wrong with it.
 
+- A guard is no lock. If its hook crashes or is too slow, Claude Code runs the step
+  and tells nobody. [More on guards](guards.md)
 - A start hook gives a session its own words back. If a web page talked it into
   noting a promise, it reads that promise again after a compaction. The heading
   says that you have not confirmed it, which helps and doesn't bind. A note that

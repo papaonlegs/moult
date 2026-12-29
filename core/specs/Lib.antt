@@ -8,7 +8,7 @@ from Rattle.moult_core.types use
     Accepted, Refused, decide-Answer as Answer, draft-Draft as Draft,
     Confirmed, Found, News, Owed, Told, brief-Class as Class, brief-Item as Item,
     Fixed, Mine, Number, Said, draft-Note as Note, hook-Part as Part, hook-Words as Words, record-Body as Body,
-    show-Line as Line,
+    guard-Guard as Guard, guard-Standing as Standing, show-Line as Line,
     Agent, Archived, Correction, Decision, Fact, Here, Imported, Log, Outside, Permission, Pointer,
     Promise, Purged, Question, Reported, Rule, Status, Summary, User, Written, head-Head as Head,
     head-Origin as Origin, head-Place as Place, head-Trust as Trust, head-Writer as Writer,
@@ -840,6 +840,29 @@ Says note words =
     × (is_current note.head ≡ true)
     × (words.id ≡ note.head.id)
     × (text_in note.body ≡ some words.text)
+
+-- ---- Guards
+--
+-- A guard is a field of a rule. `check` lets a draft with one through only if it is a rule on the
+-- user's own channel (`OnlyUsersGuard`), so no session, import or outside text can make one; and
+-- `Standing::of`, the only maker of what the hook acts on, takes it from a record that has the
+-- user's trust and is current (`Guards`). Who may replace, close, withdraw or put away such a
+-- record is said above: a head with the user's trust changes only on the user's channel, so nobody
+-- else widens, loosens or ends a guard, and it ends with its rule. What a guard catches isn't
+-- promised here, nor that the files a hook reads say what the store says; the cases test both.
+
+-- The guard of a record, if it has one.
+abbrev pub guard_in : Option Body → Option Guard
+guard_in none = none
+guard_in (some body) = body.guard
+
+-- There is no guard, or this is a rule that the user writes.
+abbrev pub OnlyUsersGuard : Draft → Type 0
+OnlyUsersGuard draft = (draft.body.guard ≡ none) ⊎ ((draft.kind ≡ Rule) × (draft.channel ≡ User))
+
+-- The guard and the words are those of the record, which has the user's trust and is current.
+abbrev pub Guards : Note → Standing → Type 0
+Guards note one = Says note one.words × (guard_in note.body ≡ some one.guard)
 
 -- The words are those of a record of the list that has the user's trust and is current.
 abbrev pub UsersOwn : List Note → Words → Type 0

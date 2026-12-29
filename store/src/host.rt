@@ -11,16 +11,29 @@ use rattle_journal::scratch_name;
 use crate::random;
 
 /// A folder's path without links. The compiler for the Mac can't read a link
-/// yet; there it goes into the folder and asks where it is. That is for a
-/// program with one thread, as all are that ask for it on a Mac.
+/// yet; there it goes into the folder, asks where it is, and goes back, or to
+/// `/` if it can't. Meanwhile the whole program is in that folder: other paths
+/// it uses have to be absolute, and **two threads must not ask at once**.
+/// `moult serve` would, so it needs another way before it runs on a Mac.
+///
+/// A hook that looks at a guard can come here twice: after its two seconds run out,
+/// the look goes on to the guard's folder while the first thread may still be here.
+/// That is harmless, because `paths` in `guards.rt` is false by then: the call already
+/// counts as one that a guard may have missed.
 #[unconfined]
 pub fn real_folder(path: &str) -> io::Result<String> {
     let found = match fs::canonicalize(path) {
         Err(why) if why.kind() == io::ErrorKind::Unsupported => {
-            let before = std::env::current_dir()?;
+            let before = std::env::current_dir();
             std::env::set_current_dir(path)?;
             let found = std::env::current_dir();
-            std::env::set_current_dir(before)?;
+            let back = match before {
+                Ok(before) => std::env::set_current_dir(before),
+                Err(why) => Err(why),
+            };
+            if back.is_err() {
+                std::env::set_current_dir("/")?;
+            }
             found?
         }
         found => found?,

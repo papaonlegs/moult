@@ -369,6 +369,67 @@ class Cases(unittest.TestCase):
         self.assertIn("#1 replaced by #2", self.hook("b"))
         self.assertEqual(self.hook("b"), "")
 
+    def flashes(self, *more):
+        said = self.hook("b", "tool", *more, tool_name="Bash", cwd="/", tool_input={"command": "sluice flash"})
+        return json.loads(said)["hookSpecificOutput"].get("permissionDecision") if said else None
+
+    @unittest.skipUnless(os.environ.get("MOULT_OLD"), "no verified release binary")
+    def test_old_writer_leaves_guards(self):
+        """A session that began before an upgrade still writes with the older program."""
+        self.asked("a", "rule", "Ask me before you flash the sluice.")
+        self.asked("a", "guard", "1", "--command", "sluice flash")
+        self.assertEqual(self.flashes("claude"), "ask")
+        self.put("a", "The green balloon.", program=os.environ["MOULT_OLD"])
+        self.assertEqual(self.flashes("claude"), "ask")
+        self.assertEqual(self.flashes("codex"), "deny")
+        self.assertIn("sluice flash", self.run_moult("a", "guard"))
+        # A list that isn't whole is no proof that there is no guard.
+        listed = Path(str(self.store) + ".guards") / "list"
+        for text in ("", listed.read_text().split("\n")[0] + "\n"):
+            listed.write_text(text)
+            said = self.hook("b", "tool", "claude", tool_name="Bash", cwd="/", tool_input={"command": "sluice flash"})
+            self.assertIn("can't be read", said)
+        listed.unlink()
+        self.assertIn("can't be read", self.hook("b", "tool", "claude", tool_name="Bash", cwd="/", tool_input={"command": "ls"}))
+        self.put("a", "The grey balloon.")
+        self.assertEqual(self.flashes("claude"), "ask")
+
+    def test_guard_answers_in_time(self):
+        """A disk that doesn't answer: a pipe that nobody writes to stands in for it."""
+        self.asked("a", "rule", "Ask me before you touch the weir.")
+        self.asked("a", "guard", "1", "--path", str(Path(os.environ.get("HOME", "/")) / "weir"))
+        said = self.hook("b", "tool", "claude", tool_name="Bash", cwd="/", tool_input={"command": "rm ~/weir/gate"})
+        self.assertIn('"permissionDecision":"ask"', said.replace(" ", ""))
+        listed = Path(str(self.store) + ".guards") / "list"
+        listed.unlink()
+        os.mkfifo(listed)
+        began = time.monotonic()
+        said = json.loads(self.hook("b", "tool", "claude", tool_name="Bash", cwd="/", tool_input={"command": "ls"}))
+        self.assertLess(time.monotonic() - began, 12)
+        self.assertIn("didn't answer in time", said["hookSpecificOutput"]["additionalContext"])
+
+    def test_strict_guard_with_a_store_that_hangs(self):
+        """The list beside the store answers, the store doesn't: a pipe for the file of the rules."""
+        self.asked("a", "rule", "Never flash the sluice.")
+        self.asked("a", "guard", "1", "--command", "sluice flash", "--strict")
+        rules = next(path for path in (self.store / "rules", Path(str(self.store) + ".rules")) if path.exists())
+        rules.unlink()
+        os.mkfifo(rules)
+        said = json.loads(self.hook("b", "tool", "claude", tool_name="Bash", cwd="/", tool_input={"command": "sluice flash"}))["hookSpecificOutput"]
+        self.assertEqual(said["permissionDecision"], "deny")
+        self.assertIn("didn't answer in time", said["permissionDecisionReason"])
+        said = json.loads(self.hook("b", "tool", "claude", tool_name="Bash", cwd="/", tool_input={"command": "ls"}))["hookSpecificOutput"]
+        self.assertNotIn("permissionDecision", said)
+
+    def test_guard_without_its_list(self):
+        """The folder beside the store can't be made: the user hears it at once."""
+        self.asked("a", "rule", "Ask me before you flash the sluice.")
+        beside = Path(str(self.store) + ".guards")
+        beside.write_text("in the way")
+        out = self.asked("a", "guard", "1", "--command", "sluice flash")
+        self.assertIn("list for the time when the store can't be read is missing", " ".join(str(out).split()))
+        self.assertEqual(self.flashes("claude"), "ask")
+
     def test_damage(self):
         self.put("a", "A toy trail.", "--key", "trail")
         self.run_moult("b", "get", "1")

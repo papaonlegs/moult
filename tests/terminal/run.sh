@@ -323,4 +323,78 @@ refuses_settings_race() {
     ! settings_race && periods_unchanged && has 1 "The shed is open." && none 2
 }
 check "a new key holder while the user is asked prevents the update" refuses_settings_race
+
+# Guards: only the user at a terminal makes, changes or ends one.
+export MOULT_DIR=$dir/guarded
+"$moult" init >/dev/null
+at_terminal right "$moult" rule "'Ask me before a flash.'"
+flash='{"tool_name":"Bash","tool_input":{"command":"sluice flash --all"}}'
+call() { printf '%s' "${2:-$flash}" | "$moult" hook tool ${1:+--as "$1"}; }
+decides() { call "$1" "${3:-}" | grep -qF "\"permissionDecision\":\"$2\""; }
+unguarded() { ! call claude | grep -q permissionDecision; }
+check "without a guard a step goes on" unguarded
+"$moult" guard 1 --command "sluice flash" </dev/null >/dev/null 2>&1
+check "a shell can't set a guard" unguarded
+at_terminal wrong "$moult" guard 1 --command "'sluice flash'"
+check "a wrong code can't either" unguarded
+at_terminal right "$moult" guard 1 --command "'sluice flash'"
+check "the user can" decides claude ask
+check "the user sees before the code that it is no lock" grep -q "no lock" "$dir/out"
+check "and that Codex can only stop" grep -q "In Codex" "$dir/out"
+check "Codex is told to stop, never to ask" decides codex deny
+check "so is a program that isn't named" decides "" deny
+check "another step goes on without a word" bash -c "[ -z \"\$(printf '%s' '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}}' | '$moult' hook tool --as claude)\" ]"
+check "--try says who would be asked" says "You would be asked" "$moult" guard --try "cd x && sluice flash"
+check "and what isn't caught" says "No guard catches this" "$moult" guard --try "sluice open"
+check "status counts what was asked and stopped" says "; asked 1, last" "$moult" status
+check "moult get shows the guard" says 'guard: asks before the command "sluice flash"' "$moult" get 2
+check "doctor tries each guard" says "answered rightly" "$moult" doctor
+"$moult" guard 2 --off </dev/null >/dev/null 2>&1
+check "a shell can't end a guard" decides claude ask
+"$moult" remember --kind rule --replaces 2 "Flash as you like." >/dev/null 2>&1
+check "nor replace its rule" decides claude ask
+"$moult" remember --kind fact --disputes 2 "The rule is wrong." >/dev/null
+check "nor lift it by a dispute" decides claude ask
+"$moult" retire 2 </dev/null >/dev/null 2>&1
+check "nor retire the rule" decides claude ask
+at_terminal right "$moult" guard 2 --command "'sluice flash'" --stop
+check "the user can make it a stop" decides claude deny
+"$moult" backup "$dir/guarded-backup" >/dev/null
+"$moult" export "$dir/guarded-export" >/dev/null
+at_terminal right "$moult" guard 4 --off
+check "the user can end it, and the rule stays" bash -c "'$moult' list --kind rule | grep -q 'Ask me before a flash'"
+check "then the step goes on" unguarded
+check "and the list beside the store says that there is none" test "$(cat "$dir/guarded.guards/list")" = end
+at_terminal right "$moult" restore "$dir/guarded-export"
+check "an export that the user puts back has the guard" decides claude deny
+at_terminal right "$moult" guard 4 --off
+at_terminal right "$moult" restore "$dir/guarded-backup"
+check "so has a backup" decides claude deny
+check "a password in a guard is refused" bash -c "! '$moult' guard 4 --command 'login ghp_0123456789abcdefghijABCDEFGHIJ012345' 2>&1 </dev/null | grep -q '^#'"
+check "a fact can't have a guard" says "only a rule of your own" "$moult" guard 3 --tool Edit
+mkdir -p "$dir/water/deep"
+ln -s "$dir/water" "$dir/way"
+# One project, wherever the program is started.
+export MOULT_DIR=$dir/guarded-links MOULT_PROJECT=mill
+"$moult" init >/dev/null
+at_terminal right "$moult" rule "'Ask me before the water.'"
+at_terminal right "$moult" guard 1 --path "$dir/water"
+write() { printf '{"tool_name":"Write","tool_input":{"file_path":"%s","content":"x"}}' "$1"; }
+check "a guard on a folder holds for a new file in it" decides claude ask "$(write "$dir/water/new.txt")"
+check "and behind a link to the folder" decides claude ask "$(write "$dir/way/new.txt")"
+check "but not beside it" bash -c "! printf '%s' '$(write "$dir/other.txt")' | '$moult' hook tool --as claude | grep -q permissionDecision"
+at_terminal right "$moult" guard 2 --path "$dir/way/deep"
+check "a guard on a link holds for what it leads to" decides claude ask "$(write "$dir/water/deep/a.txt")"
+here=$PWD
+cd "$dir" && export MOULT_DIR=guarded-links
+check "a store named from where the program is works too" decides claude ask "$(write "$dir/water/deep/b.txt")"
+check "and leaves no mark of a look that didn't end" bash -c "! ls '$dir/guarded-links.guards' | grep -q '^look-'"
+mkdir "$dir/gone" && cd "$dir/gone" && rmdir "$dir/gone" && export MOULT_DIR=$dir/guarded-links
+check "nor does it matter that the program's own folder is gone" decides claude ask "$(write "$dir/water/deep/b.txt")"
+cd "$here"
+unset MOULT_PROJECT
+export MOULT_DIR=$dir/guarded
+mv "$dir/guarded" "$dir/guarded-away"
+check "with the store away the session is told" bash -c "printf '%s' '$flash' | '$moult' hook tool --as claude | grep -q \"CAN'T BE READ\""
+mv "$dir/guarded-away" "$dir/guarded"
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi

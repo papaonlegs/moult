@@ -11,6 +11,7 @@ use moult_core::{
 };
 use rattle_journal::crc32c;
 
+use crate::guards::{caught, guards_in};
 use crate::rules_now;
 use crate::rules::{OWN, Rules, Seen, mark_seen_for, mark_warned, seen, was_warned};
 use crate::given::{changes_for, mark_given, notice};
@@ -229,7 +230,7 @@ pub fn was_told_in(dir: &str, rules: &Rules, seen: &Seen) -> Told {
     told_for(said_with(notes.as_slice(), scopes.as_slice(), &labels), seen)
 }
 
-fn apply_history(history: &History, notes: &mut Vec<Note>) {
+pub(crate) fn apply_history(history: &History, notes: &mut Vec<Note>) {
     notes.retain(|note| history.allows(note.scope.as_str(), note.head.id));
     for note in notes.iter_mut() {
         history.show(note);
@@ -264,7 +265,7 @@ pub fn hook_start(dir: &str, session: &str, project: &str, now: u64) -> String {
 /// What this project may read of an earlier one. Without the list of projects
 /// it is told what is its own and what is for everybody, with a warning.
 #[unconfined]
-fn history_of(dir: &str, project: &str) -> (History, &'static str) {
+pub(crate) fn history_of(dir: &str, project: &str) -> (History, &'static str) {
     match History::read(dir, project) {
         Ok(history) => (history, ""),
         Err(_) => (History::empty(), NO_PROJECTS),
@@ -628,7 +629,7 @@ fn prompt_rules(dir: &str, session: &str, project: &str, run: u64, talk: &str, n
 
 /// Before a tool call, whose description is `input`: the user's rules whose
 /// trigger fits it and whose time isn't over, in the form that Claude Code takes.
-/// It never blocks.
+/// This is the reminder alone; with the guards it is `look`.
 #[unconfined]
 pub fn hook_tool(dir: &str, session: &str, project: &str, input: &str, now: u64) -> String {
     let text = tool_words(dir, session, project, input, now);
@@ -636,11 +637,21 @@ pub fn hook_tool(dir: &str, session: &str, project: &str, input: &str, now: u64)
 }
 
 /// The same as plain text, for a hook elsewhere that gives it its form itself.
+/// What comes over HTTP is only ever shown there, so a rule whose guard catches the
+/// call is among them.
 #[unconfined]
 pub fn tool_words(dir: &str, session: &str, project: &str, input: &str, now: u64) -> String {
-    let Ok(mut rules) = rules_now(dir) else {
+    let Ok(rules) = rules_now(dir) else {
         return String::new();
     };
+    words_for(dir, rules, session, project, input, true, now)
+}
+
+/// The same from rules that are read already. `guards` says whether those rules
+/// come too whose guard catches the call.
+#[unconfined]
+pub(crate) fn words_for(dir: &str, mut rules: Rules, session: &str, project: &str, input: &str, guards: bool, now: u64) -> String {
+    let caught = if guards { caught(guards_in(dir, &rules, session, project, now).as_slice(), input, "").unwrap_or(Vec::new()) } else { Vec::new() };
     let Some(call) = call_text(input) else {
         return String::new();
     };
@@ -648,7 +659,8 @@ pub fn tool_words(dir: &str, session: &str, project: &str, input: &str, now: u64
     apply_history(&history, &mut rules.notes);
     let mut fits: Vec<Note> = Vec::new();
     for note in rules.notes.iter() {
-        if fires(note, call.as_str()) && !is_expired(&note.body, now) {
+        let guarded = caught.iter().any(|one| one.id() == note.head.id);
+        if (guarded || fires(note, call.as_str())) && !is_expired(&note.body, now) {
             fits.push(note.clone());
         }
     }

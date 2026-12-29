@@ -1,6 +1,7 @@
 //! What a record says, and the limits it has to meet.
 
 use crate::forget::Stays;
+use crate::guard::Guard;
 
 /// What a note is for. The names are the ones agents and people type.
 #[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
@@ -106,6 +107,8 @@ pub struct Body {
     pub covers: Vec<u64>,
     /// Periods stored by the forgetting command.
     pub forgetting: Option<Stays>,
+    /// On a rule of the user's: the steps that are stopped or asked about.
+    pub guard: Option<Guard>,
 }
 
 impl Body {
@@ -127,6 +130,7 @@ impl Body {
             disputes: Vec::new(),
             covers: Vec::new(),
             forgetting: None,
+            guard: None,
         }
     }
 }
@@ -161,6 +165,10 @@ pub fn without(body: &Body, secret: &str) -> Option<Body> {
     out.source = taken_out(body.source.as_str(), secret, MAX_LINE_BYTES, MAX_LINE_BYTES);
     out.quote = taken_out(body.quote.as_str(), secret, MAX_QUOTE_BYTES, MAX_QUOTE_BYTES);
     out.trigger = taken_out(body.trigger.as_str(), secret, MAX_LINE_BYTES, MAX_LINE_BYTES);
+    // A guard that lost a piece would catch something else.
+    if body.guard.as_ref().is_some_and(|guard| guard.command.contains(secret) || guard.tool.contains(secret) || guard.path.contains(secret)) {
+        out.guard = None;
+    }
     out.also = Vec::new();
     for word in body.also.iter() {
         out.also.push(taken_out(word.as_str(), secret, MAX_NAME_BYTES, MAX_NAME_BYTES));
@@ -196,6 +204,8 @@ pub enum Refusal {
     BadAlso,
     BadTrigger,
     NoTriggerHere,
+    BadGuard,
+    NoGuardHere,
     NoDenialHere,
     NoCoversHere,
     TooManyLinks,
@@ -221,6 +231,8 @@ impl Refusal {
             Refusal::BadAlso => "the other words to find it by are at most 12, each one line of at most 128 bytes",
             Refusal::BadTrigger => "the trigger has to be one line of at most 512 bytes",
             Refusal::NoTriggerHere => "only a rule of the user's has a trigger",
+            Refusal::BadGuard => "a guard names a tool, a command or a path, each one line of at most 512 bytes, and no path with ..",
+            Refusal::NoGuardHere => "only a rule of the user's has a guard",
             Refusal::NoDenialHere => "only a permission can be denied",
             Refusal::NoCoversHere => "only a summary covers other records",
             Refusal::TooManyLinks => "a record names at most 64 others that it replaces, disputes or covers",
@@ -290,6 +302,9 @@ pub(crate) fn check_body(body: &Body, kind: Kind) -> Result<(), Refusal> {
     }
     if !is_line(body.trigger.as_str(), MAX_LINE_BYTES) {
         return Err(Refusal::BadTrigger);
+    }
+    if body.guard.as_ref().is_some_and(|guard| !guard.is_fit()) {
+        return Err(Refusal::BadGuard);
     }
     if body.denies && kind != Kind::Permission {
         return Err(Refusal::NoDenialHere);

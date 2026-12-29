@@ -7,6 +7,7 @@
 
 use crate::decide::kind_code;
 use crate::forget::Stays;
+use crate::guard::Guard;
 use crate::head::{Head, Origin, Place, Trust};
 use crate::record::{Body, KINDS, Kind, MAX_ALSO, MAX_LINKS};
 
@@ -34,6 +35,8 @@ const SAID: u8 = 12;
 const FORGETTING: u8 = 13;
 const RUN: u8 = 14;
 const RETRY: u8 = 15;
+/// Moult 0.4 and older pass over this one.
+const GUARD: u8 = 16;
 
 fn kind_from(code: u8) -> Option<Kind> {
     for &kind in KINDS.iter() {
@@ -230,6 +233,14 @@ pub fn encode_body(body: &Body) -> Vec<u8> {
         }
         push_part(&mut out, FORGETTING, content.as_slice());
     }
+    if let Some(guard) = &body.guard {
+        let mut content: Vec<u8> = Vec::new();
+        content.push((if guard.stops { 1 } else { 0 }) | (if guard.strict { 2 } else { 0 }));
+        push_text(&mut content, 1, guard.tool.as_str());
+        push_text(&mut content, 2, guard.command.as_str());
+        push_text(&mut content, 3, guard.path.as_str());
+        push_part(&mut out, GUARD, content.as_slice());
+    }
     if body.run != 0 {
         push_number(&mut out, RUN, body.run);
     }
@@ -270,6 +281,31 @@ fn stays_in(content: &[u8]) -> Option<Stays> {
     })
 }
 
+/// A guard, or `None` if this isn't one that Moult wrote.
+fn guard_in(content: &[u8]) -> Option<Guard> {
+    let mut from = Reader { rest: content };
+    let marks = from.u8()?;
+    if marks > 3 {
+        return None;
+    }
+    let mut out = Guard { stops: marks & 1 != 0, strict: marks & 2 != 0, tool: String::new(), command: String::new(), path: String::new() };
+    for _ in 0..3 {
+        if from.rest.is_empty() {
+            break;
+        }
+        let tag = from.u8()?;
+        let count = from.number(4)? as usize;
+        let text = text_in(from.bytes(count)?)?;
+        match tag {
+            1 => out.tool = text,
+            2 => out.command = text,
+            3 => out.path = text,
+            _ => return None,
+        }
+    }
+    if from.rest.is_empty() { Some(out) } else { None }
+}
+
 /// Puts one part where it belongs. `None` if its content is wrong.
 fn take_part(body: &mut Body, tag: u8, content: &[u8]) -> Option<()> {
     match tag {
@@ -293,6 +329,7 @@ fn take_part(body: &mut Body, tag: u8, content: &[u8]) -> Option<()> {
         12 => body.said = number_in(content)?,
         13 => body.forgetting = Some(stays_in(content)?),
         14 => body.run = number_in(content)?,
+        16 => body.guard = Some(guard_in(content)?),
         15 => {
             if content.len() != 32 { return None; }
             body.retry = content.to_vec();

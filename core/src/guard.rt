@@ -1,0 +1,774 @@
+//! Guards: a rule of the user's that a program's hook stops a step for, or asks
+//! the user about. This is a help against mistakes and no lock: an agent with a
+//! shell can write a script or take another program.
+//!
+//! A guard is a field of the user's own rule, so whoever could change it would
+//! have to change that rule. What it catches is plain matching: a tool's name,
+//! the words of a command in their order, a file or folder.
+
+use std::collections::BTreeSet;
+
+use coilson::{Json, read, write};
+
+use crate::brief::in_reach;
+use crate::draft::{Draft, Note};
+use crate::head::is_current;
+use crate::hook::Words;
+use crate::record::{Body, Kind, MAX_LINE_BYTES, is_line};
+use crate::show::{decimal, is_expired, push_safe};
+
+/// So deep a command inside a command in quotes is looked at.
+const DEEP: usize = 5;
+/// Of so many rules the answer gives the words. Of more it gives the numbers.
+const TOLD: usize = 3;
+
+/// What a guard catches, and what happens then. Of what it names, all has to fit.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Guard {
+    /// The step is stopped. If not, the user is asked.
+    pub stops: bool,
+    /// The step is stopped too if the store can't be read.
+    pub strict: bool,
+    /// The tool's name, or how it begins with a `*` behind it.
+    pub tool: String,
+    /// Words of a command, in this order.
+    pub command: String,
+    /// A file or a folder, with all below it.
+    pub path: String,
+}
+
+impl Guard {
+    /// Whether it names something, each on one line.
+    pub fn is_fit(&self) -> bool {
+        let some = !self.tool.trim().is_empty() || !self.command.trim().is_empty() || !parts(self.path.trim()).is_empty();
+        let lines = is_line(self.tool.as_str(), MAX_LINE_BYTES) && is_line(self.command.as_str(), MAX_LINE_BYTES) && is_line(self.path.as_str(), MAX_LINE_BYTES);
+        // One that is given and says nothing would catch more than was meant.
+        let blank = |text: &str| !text.is_empty() && text.trim().is_empty();
+        let empty = blank(self.tool.as_str()) || blank(self.command.as_str()) || !self.path.is_empty() && parts(self.path.trim()).is_empty();
+        some && lines && !empty && !self.path.split('/').any(|part| part == "..")
+    }
+
+    /// One line for people.
+    pub fn line(&self) -> String {
+        let mut out = String::from(if self.stops { "stops" } else { "asks before" });
+        for (name, text) in [(" the command ", &self.command), (" the tool ", &self.tool), (" the path ", &self.path)] {
+            if !text.is_empty() {
+                out.push_str(name);
+                out.push_str("\"");
+                push_safe(&mut out, text.as_str(), false);
+                out.push_str("\"");
+            }
+        }
+        if self.strict {
+            out.push_str(", and stops if the store can't be read");
+        }
+        out
+    }
+}
+
+fn guard_in(body: &Option<Body>) -> Option<Guard>
+    ensures { result ≡ specs.guard_in body.now }
+{
+    match body {
+        Some(body) => body.guard.clone(),
+        None => None,
+    }
+}
+
+/// Whether a draft may have the guard that it has: only a rule that the user
+/// writes may have one.
+pub fn may_guard(draft: &Draft) -> bool
+    ensures { (result ≡ true) → specs.OnlyUsersGuard draft.now }
+{
+    match &draft.body.guard {
+        None => true,
+        Some(_) => match draft.kind {
+            Kind::Rule => draft.channel.is_user(),
+            _ => false,
+        },
+    }
+}
+
+/// A guard that holds. Its fields are private and only `Standing::of` makes one.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Standing {
+    words: Words,
+    guard: Guard,
+}
+
+impl Standing {
+    /// The guard of a record, if the record has the user's trust and is current.
+    pub fn of(note: &Note) -> Option<Standing>
+        ensures { specs.WhenSome result (specs.Guards note.now) }
+    {
+        let words = match Words::of(note) {
+            Some(words) => words,
+            None => return None,
+        };
+        match guard_in(&note.body) {
+            Some(guard) => Some(Standing { words, guard }),
+            None => None,
+        }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.words.id()
+    }
+
+    pub fn text(&self) -> &str {
+        self.words.text()
+    }
+
+    pub fn guard(&self) -> &Guard {
+        &self.guard
+    }
+}
+
+/// The guards that hold for a session: the user's current rules in its reach
+/// whose time isn't over.
+pub fn standing(notes: &[Note], scopes: &[String], now: u64) -> Vec<Standing> {
+    let mut out: Vec<Standing> = Vec::new();
+    for note in notes {
+        if note.head.kind == Kind::Rule && in_reach(note, scopes) && !is_expired(&note.body, now) {
+            match Standing::of(note) {
+                Some(guard) => out.push(guard),
+                None => {}
+            }
+        }
+    }
+    out
+}
+
+// ---- What a call is
+
+/// A path that a call names.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Named {
+    /// Whole, from the folder that the call works in.
+    pub path: String,
+    /// It is a path for certain. A bare word of a command may be anything, so
+    /// it counts only if there is such a file.
+    pub sure: bool,
+    /// The path as it is compared: in small letters, with a stroke at its end.
+    low: String,
+}
+
+impl Named {
+    /// A path that is whole already.
+    pub fn new(path: String, sure: bool) -> Named {
+        let low = compared(path.as_str());
+        Named { path, sure, low }
+    }
+}
+
+/// What a program is about to do, as far as a guard looks at it.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Call {
+    pub tool: String,
+    /// The plain commands in it, each as its words.
+    pub commands: Vec<Vec<String>>,
+    pub paths: Vec<Named>,
+    /// Some of it was nested too deep, or named too much, to be looked at whole.
+    pub partly: bool,
+}
+
+/// One plain command of a text.
+#[derive(Drop)]
+struct Plain {
+    words: Vec<String>,
+    /// The files that it writes to with `>`.
+    written: Vec<String>,
+    /// The files that it reads with `<`, or the word that ends a text.
+    read: Vec<String>,
+    /// What stood in quotes and may be a command itself.
+    inside: Vec<String>,
+    /// How many brackets were closed before it, and then opened.
+    closed: usize,
+    opened: usize,
+}
+
+impl Plain {
+    fn new() -> Plain {
+        Plain { words: Vec::new(), written: Vec::new(), read: Vec::new(), inside: Vec::new(), closed: 0, opened: 0 }
+    }
+}
+
+/// A command's text that is being taken apart.
+#[derive(Drop)]
+struct Split {
+    done: Vec<Plain>,
+    now: Plain,
+    word: String,
+    begun: bool,
+    quoted: bool,
+    /// The next word is the file of this `<` or `>`.
+    into: char,
+}
+
+impl Split {
+    fn end_word(&mut self) {
+        if self.begun {
+            let word = self.word.clone();
+            if self.quoted && word.contains(|c: char| [' ', '\n', '\t', ';', '&', '|', '(', '`'].contains(&c)) {
+                self.now.inside.push(word.clone());
+            }
+            if self.into == '>' {
+                // `>&1` is no file, and `>&-` none either.
+                if !is_number(word.as_str()) && word.as_str() != "-" {
+                    self.now.written.push(word);
+                }
+            } else if self.into == '<' {
+                self.now.read.push(word);
+            } else {
+                self.now.words.push(word);
+            }
+            self.into = ' ';
+        }
+        self.word = String::new();
+        self.begun = false;
+        self.quoted = false;
+    }
+
+    /// At a `<` or `>`. A number right before it isn't a word of the command.
+    fn turn(&mut self, c: char) {
+        if self.begun && !self.quoted && is_number(self.word.as_str()) {
+            self.word = String::new();
+            self.begun = false;
+        }
+        self.end_word();
+        self.into = c;
+    }
+
+    fn end_command(&mut self) {
+        self.end_word();
+        self.into = ' ';
+        if !(self.now.words.is_empty() && self.now.written.is_empty() && self.now.read.is_empty()) {
+            self.done.push(std::mem::replace(&mut self.now, Plain::new()));
+        }
+    }
+}
+
+fn is_number(word: &str) -> bool {
+    !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Takes a command apart about as a shell does. Nothing is filled in: a variable
+/// or an alias stays the word that it is.
+fn split(text: &str) -> Vec<Plain> {
+    let mut out = Split { done: Vec::new(), now: Plain::new(), word: String::new(), begun: false, quoted: false, into: ' ' };
+    let mut quote = ' ';
+    let mut escaped = false;
+    let mut comment = false;
+    // After a `&` the next letter says whether it ends the command or is a `&>`.
+    let mut and = false;
+    let mut before = ' ';
+    for c in text.chars() {
+        if and {
+            and = false;
+            if c != '>' {
+                out.end_command();
+            }
+        }
+        if comment {
+            if c == '\n' {
+                comment = false;
+                out.end_command();
+            }
+        } else if escaped {
+            // A line that goes on in the next one is one line.
+            if c != '\n' {
+                out.word.push(c);
+                out.begun = true;
+            }
+            escaped = false;
+            before = ' ';
+            continue;
+        } else if quote == '\'' {
+            if c == '\'' { quote = ' ' } else { out.word.push(c) }
+        } else if c == '\\' {
+            escaped = true;
+        } else if quote == '"' {
+            if c == '"' { quote = ' ' } else { out.word.push(c) }
+        } else if c == '\'' || c == '"' {
+            quote = c;
+            out.begun = true;
+            out.quoted = true;
+        } else if c == '<' || c == '>' {
+            out.turn(c);
+        } else if before == '>' && (c == '&' || c == '|') {
+            // `>&` and `>|` go on to their file.
+        } else if c == ' ' || c == '\t' || c == '\r' {
+            out.end_word();
+        } else if c == '&' {
+            and = true;
+        } else if c == '(' {
+            out.end_command();
+            out.now.opened = out.now.opened.saturating_add(1);
+        } else if c == ')' {
+            out.end_command();
+            if out.now.opened > 0 {
+                out.now.opened = out.now.opened.saturating_sub(1);
+            } else {
+                out.now.closed = out.now.closed.saturating_add(1);
+            }
+        } else if [';', '|', '\n', '`'].contains(&c) {
+            out.end_command();
+        } else if c == '#' && !out.begun {
+            comment = true;
+        } else {
+            out.word.push(c);
+            out.begun = true;
+        }
+        before = c;
+    }
+    out.end_command();
+    out.done
+}
+
+/// The parts of a path, without empty ones and `.`; each `..` takes one away.
+fn parts(path: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in path.split('/') {
+        if part == ".." {
+            let _ = out.pop();
+        } else if !part.is_empty() && part != "." {
+            out.push(String::from(part));
+        }
+    }
+    out
+}
+
+/// A path with the user's own folder in place of `~` or `$HOME` at its front. If that
+/// folder isn't known, the path stays as it is.
+pub fn at_home(home: &str, path: &str) -> String {
+    if !home.is_empty() {
+        for front in ["~", "$HOME", "${HOME}"] {
+            if let Some(rest) = path.strip_prefix(front) {
+                if rest.is_empty() || rest.starts_with("/") {
+                    let mut out = String::from(home);
+                    out.push_str(rest);
+                    return out;
+                }
+            }
+        }
+    }
+    String::from(path)
+}
+
+/// A path from this folder, whole and without `..`.
+fn whole(folder: &str, home: &str, path: &str) -> String {
+    let path = at_home(home, path);
+    let mut from = String::new();
+    if !path.starts_with("/") && !path.starts_with("~") {
+        from.push_str(folder);
+        from.push_str("/");
+    }
+    from.push_str(path.as_str());
+    let mut out = String::new();
+    for part in parts(from.as_str()).iter() {
+        out.push_str("/");
+        out.push_str(part.as_str());
+    }
+    out
+}
+
+/// Adds what a word of a command may name. The first word is a program, so without
+/// a stroke it is no path.
+fn add_word(call: &mut Call, known: &mut BTreeSet<String>, word: &str, first: bool, here: &str, home: &str) {
+    let word = match word.split_once('=') {
+        Some((_, path)) => path,
+        None => word,
+    };
+    let sure = word.contains('/') || word == "~";
+    if word.is_empty() || word.starts_with("-") || first && !sure || known.contains(word) {
+        return;
+    }
+    let _ = known.insert(String::from(word));
+    call.paths.push(Named::new(whole(here, home, word), sure));
+}
+
+/// Adds what the words of one plain command may name. `-C` is followed for programs
+/// that take a folder with it. It may mean something else there, so the paths count
+/// from both folders then.
+fn add_words(call: &mut Call, known: &mut BTreeSet<String>, words: &[String], here: &str, home: &str) {
+    let mut first = true;
+    for word in words {
+        add_word(call, known, word.as_str(), first, here, home);
+        first = false;
+    }
+    if !words.iter().any(|word| word.as_str() == "-C") || !words.iter().any(|word| ["git", "make", "tar"].contains(&word.as_str())) {
+        return;
+    }
+    let mut there = String::from(here);
+    let mut moves = false;
+    let mut first = true;
+    for word in words {
+        add_word(call, known, word.as_str(), first, there.as_str(), home);
+        if moves {
+            there = whole(there.as_str(), home, word.as_str());
+            *known = BTreeSet::new();
+        }
+        moves = word.as_str() == "-C";
+        first = false;
+    }
+    if there.as_str() != here {
+        *known = BTreeSet::new();
+    }
+}
+
+/// The folder that a command goes to, if it goes to another one.
+fn goes_to(words: &[String], here: &str, back: &str, home: &str) -> Option<String> {
+    let name = words.first()?.as_str();
+    if name == "popd" {
+        return Some(String::from(back));
+    }
+    if name != "cd" && name != "pushd" {
+        return None;
+    }
+    match words.iter().skip(1).find(|word| word.as_str() == "-" || !word.starts_with("-")) {
+        Some(to) => Some(if to.as_str() == "-" { String::from(back) } else { whole(here, home, to.as_str()) }),
+        None => if name == "pushd" { Some(String::from(back)) } else if home.is_empty() { None } else { Some(whole("", home, home)) },
+    }
+}
+
+/// Adds the plain commands of a text, those in quotes too, and the paths that
+/// they may name. `cd` is followed, in brackets up to their end.
+fn add_commands(call: &mut Call, text: &str, folder: &str, home: &str) {
+    let mut left: Vec<(String, String)> = vec![(String::from(text), String::from(folder))];
+    for _ in 0..DEEP {
+        let mut inside: Vec<(String, String)> = Vec::new();
+        for (text, folder) in left.iter() {
+            let mut here = folder.clone();
+            let mut back = folder.clone();
+            // The folders to go back to where a bracket ends.
+            let mut outside: Vec<String> = Vec::new();
+            // A long text names the same word again and again.
+            let mut known: BTreeSet<String> = BTreeSet::new();
+            let mut written: BTreeSet<String> = BTreeSet::new();
+            for plain in split(text.as_str()).iter() {
+                for _ in 0..plain.closed {
+                    let Some(folder) = outside.pop() else {
+                        break;
+                    };
+                    if folder != here {
+                        here = folder;
+                        known = BTreeSet::new();
+                        written = BTreeSet::new();
+                    }
+                }
+                for _ in 0..plain.opened {
+                    outside.push(here.clone());
+                }
+                add_words(call, &mut known, plain.words.as_slice(), here.as_str(), home);
+                for file in plain.read.iter() {
+                    add_word(call, &mut known, file.as_str(), false, here.as_str(), home);
+                }
+                for file in plain.written.iter() {
+                    if !file.is_empty() && !written.contains(file) {
+                        let _ = written.insert(file.clone());
+                        call.paths.push(Named::new(whole(here.as_str(), home, file.as_str()), true));
+                    }
+                }
+                for text in plain.inside.iter() {
+                    inside.push((text.clone(), here.clone()));
+                }
+                if let Some(to) = goes_to(plain.words.as_slice(), here.as_str(), back.as_str(), home) {
+                    back = here;
+                    here = to;
+                    known = BTreeSet::new();
+                    written = BTreeSet::new();
+                }
+                if !plain.words.is_empty() {
+                    call.commands.push(plain.words.clone());
+                }
+            }
+        }
+        left = inside;
+    }
+    if !left.is_empty() {
+        call.partly = true;
+    }
+}
+
+/// The files that a patch of Codex names.
+fn add_patch(call: &mut Call, patch: &str, folder: &str, home: &str) {
+    for line in patch.split('\n') {
+        for front in ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: "] {
+            match line.strip_prefix(front) {
+                Some(path) => call.paths.push(Named::new(whole(folder, home, path.trim()), true)),
+                None => {}
+            }
+        }
+    }
+}
+
+fn add_texts(out: &mut Vec<String>, json: Option<&Json>) {
+    match json {
+        Some(Json::String(text)) => out.push(text.clone()),
+        Some(Json::Array(list)) => {
+            for one in list.iter() {
+                match one {
+                    Json::String(text) => out.push(text.clone()),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The call that a program tells its hook about, or `None` if this isn't one. `home` is
+/// the user's folder on the machine where the program runs, or empty if it isn't known.
+pub fn call_of(input: &str, home: &str) -> Option<Call> {
+    let json = read(input.as_bytes())?;
+    let tool = match json.get("tool_name") {
+        Some(Json::String(name)) => name.clone(),
+        _ => return None,
+    };
+    let folder = match json.get("cwd") {
+        Some(Json::String(folder)) => folder.clone(),
+        _ => String::new(),
+    };
+    let folder = folder.as_str();
+    let mut call = Call { tool, commands: Vec::new(), paths: Vec::new(), partly: false };
+    let Some(given) = json.get("tool_input") else {
+        return Some(call);
+    };
+    // Codex says in `cwd` already where a command runs. Another program may say it here.
+    let folder = match given.get("workdir") {
+        Some(Json::String(there)) => whole(folder, home, there.as_str()),
+        _ => String::from(folder),
+    };
+    let folder = folder.as_str();
+    for name in ["command", "cmd"] {
+        match given.get(name) {
+            Some(Json::String(text)) => {
+                if call.tool.as_str() == "apply_patch" {
+                    add_patch(&mut call, text.as_str(), folder, home);
+                } else {
+                    add_commands(&mut call, text.as_str(), folder, home);
+                }
+            }
+            Some(Json::Array(_)) => {
+                // A program and its arguments, of which one may be a command itself.
+                let mut words: Vec<String> = Vec::new();
+                add_texts(&mut words, given.get(name));
+                for word in words.iter() {
+                    if word.contains(' ') {
+                        add_commands(&mut call, word.as_str(), folder, home);
+                    }
+                }
+                add_words(&mut call, &mut BTreeSet::new(), words.as_slice(), folder, home);
+                call.commands.push(words);
+            }
+            _ => {}
+        }
+    }
+    let mut files: Vec<String> = Vec::new();
+    for name in ["file_path", "path", "notebook_path", "paths", "file", "files", "filename", "source", "destination"] {
+        add_texts(&mut files, given.get(name));
+    }
+    for file in files.iter() {
+        call.paths.push(Named::new(whole(folder, home, file.as_str()), true));
+    }
+    Some(call)
+}
+
+// ---- What a guard catches
+
+fn tool_fits(wanted: &str, tool: &str) -> bool {
+    match wanted.strip_suffix("*") {
+        Some(front) => tool.starts_with(front),
+        None => tool == wanted,
+    }
+}
+
+/// Whether a word of a command is the one wanted. A program may stand there with
+/// its folder, and an option with its value.
+fn word_fits(wanted: &str, word: &str, first: bool) -> bool {
+    if word == wanted {
+        return true;
+    }
+    if first {
+        if !word.ends_with(wanted) {
+            return false;
+        }
+        return !wanted.contains('/') && word.rsplit('/').next() == Some(wanted);
+    }
+    if !wanted.starts_with("-") {
+        return false;
+    }
+    match word.strip_prefix(wanted) {
+        Some(rest) => rest.starts_with("="),
+        None => false,
+    }
+}
+
+/// Whether the wanted words stand in one plain command, in their order. Others
+/// may stand between them.
+fn command_fits(wanted: &[&str], words: &Vec<String>) -> bool {
+    let mut left = wanted.iter();
+    let mut next = left.next();
+    let mut first = true;
+    for word in words.iter() {
+        match next {
+            Some(want) => {
+                if word_fits(want, word.as_str(), first) {
+                    next = left.next();
+                    first = false;
+                }
+            }
+            None => return true,
+        }
+    }
+    next.is_none()
+}
+
+/// A path as it is compared: its parts in small letters, because on many a disk
+/// a name in capitals is the same file, with a stroke before each and at the end.
+fn compared(path: &str) -> String {
+    let mut out = String::new();
+    for part in parts(path).iter() {
+        out.push_str("/");
+        out.push_str(part.to_lowercase().as_str());
+    }
+    out.push_str("/");
+    out
+}
+
+/// Whether a path is the wanted file or folder, or lies below it. One that
+/// begins with a stroke is meant from the root, any other wherever it stands.
+fn path_fits(wanted: &str, from_root: bool, low: &str) -> bool {
+    if from_root { low.starts_with(wanted) } else { low.contains(wanted) }
+}
+
+/// The tools that only look. A guard of a path lets them, unless it names them.
+fn only_looks(tool: &str) -> bool {
+    ["Read", "Glob", "Grep", "LS", "NotebookRead"].contains(&tool)
+}
+
+/// Whether the guard catches this call.
+pub fn catches(guard: &Guard, call: &Call) -> bool {
+    if !guard.is_fit() {
+        return false;
+    }
+    if !guard.tool.is_empty() && !tool_fits(guard.tool.trim(), call.tool.as_str()) {
+        return false;
+    }
+    if !guard.command.is_empty() {
+        let wanted: Vec<&str> = guard.command.split_whitespace().collect();
+        if !call.commands.iter().any(|words| command_fits(wanted.as_slice(), words)) {
+            return false;
+        }
+    }
+    if !guard.path.is_empty() {
+        if guard.tool.is_empty() && only_looks(call.tool.as_str()) {
+            return false;
+        }
+        let wanted = compared(guard.path.trim());
+        let from_root = guard.path.trim().starts_with("/");
+        return wanted.as_str() != "/" && call.paths.iter().any(|named| named.sure && path_fits(wanted.as_str(), from_root, named.low.as_str()));
+    }
+    true
+}
+
+/// Whether the guard could catch this call if all of it were known: some of it may not
+/// have been read, or (without `paths`) it wasn't looked up which files it leads to.
+pub fn may_catch(guard: &Guard, call: &Call, paths: bool) -> bool {
+    if !guard.is_fit() || !guard.tool.is_empty() && !tool_fits(guard.tool.trim(), call.tool.as_str()) {
+        return false;
+    }
+    if !guard.path.is_empty() && (guard.tool.is_empty() && only_looks(call.tool.as_str()) || !call.partly && call.paths.is_empty()) {
+        return false;
+    }
+    if !guard.command.is_empty() && !call.partly {
+        let wanted: Vec<&str> = guard.command.split_whitespace().collect();
+        if !call.commands.iter().any(|words| command_fits(wanted.as_slice(), words)) {
+            return false;
+        }
+    }
+    call.partly && !(guard.command.is_empty() && guard.path.is_empty()) || !paths && !guard.path.is_empty()
+}
+
+// ---- What the program is told
+
+/// How a program takes an answer.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Form {
+    /// It can ask its user, and stop.
+    Asks,
+    /// It can only stop. If it is told to ask, it lets the call run.
+    Stops,
+}
+
+/// What a program can do that calls the hook under this name. One that isn't
+/// known is never told to ask.
+pub fn form_of(program: &str) -> Form {
+    if program == "claude" { Form::Asks } else { Form::Stops }
+}
+
+/// Whether the step is stopped: a stop comes before a question, and where nobody
+/// can be asked by the program, a question is a stop.
+pub fn is_stop(caught: &[Standing], form: Form) -> bool {
+    form == Form::Stops || caught.iter().any(|one| one.guard.stops)
+}
+
+/// The words for the user and the agent.
+pub fn reason(caught: &[Standing], form: Form) -> String {
+    let mut out = String::from("Moult: this step hasn't run. The user guards it with ");
+    out.push_str(if caught.len() == 1 { "this rule:\n" } else { "these rules:\n" });
+    let mut told: usize = 0;
+    for one in caught {
+        out.push_str("#");
+        out.push_str(decimal(one.id()).as_str());
+        if told < TOLD {
+            out.push_str(": ");
+            push_safe(&mut out, one.text(), true);
+            told = told.saturating_add(1);
+        }
+        out.push_str("\n");
+    }
+    out.push_str(if caught.iter().any(|one| one.guard.stops) {
+        "It is to be stopped. Don't try another way to the same end. If it is needed, tell the user."
+    } else if form == Form::Stops {
+        "The user wants to be asked first, and this program can't ask by itself. Ask the user, and don't try another way. The user can run it, or end the guard at a terminal with moult guard."
+    } else {
+        "The user wants to be asked first. If nobody could be asked, ask the user and don't try another way."
+    });
+    out
+}
+
+/// The agent reads what stands beside the answer only after the step, and doesn't see that
+/// somebody was asked. Without this it takes the step for a broken rule.
+const ASKED: &str = "Moult had this program ask the user before this step. If the step ran, it ran after that question. The answer is for this step alone.\n";
+
+/// The answer of a hook before a tool call: with a reason not to run it, a text
+/// beside it, or both. With neither it is empty, and the call goes on.
+pub fn answer(decision: Option<(bool, &str)>, beside: &str) -> String {
+    if decision.is_none() && beside.is_empty() {
+        return String::new();
+    }
+    let text = |value: &str| Json::String(String::from(value));
+    let mut inside: Vec<(String, Json)> = Vec::new();
+    inside.push((String::from("hookEventName"), text("PreToolUse")));
+    match decision {
+        Some((stops, why)) => {
+            inside.push((String::from("permissionDecision"), text(if stops { "deny" } else { "ask" })));
+            inside.push((String::from("permissionDecisionReason"), text(why)));
+        }
+        None => {}
+    }
+    let mut beside = String::from(beside);
+    if let Some((false, _)) = decision {
+        beside.push_str(ASKED);
+    }
+    if !beside.is_empty() {
+        inside.push((String::from("additionalContext"), Json::String(beside)));
+    }
+    let mut out: Vec<(String, Json)> = Vec::new();
+    out.push((String::from("hookSpecificOutput"), Json::Object(inside)));
+    match String::from_utf8(write(&Json::Object(out))) {
+        Ok(text) => text,
+        Err(_) => String::new(),
+    }
+}
