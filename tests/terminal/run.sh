@@ -6,6 +6,8 @@
 # It needs bash and `script` (on macOS `expect`), which gives a command a
 # terminal of its own.
 set -u
+# `script` would wait for an input that stays open.
+exec </dev/null
 moult=$(realpath "${1:?which program?}")
 dir=$(mktemp -d) || exit 2
 trap 'rm -rf "$dir"' EXIT
