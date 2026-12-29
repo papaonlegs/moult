@@ -104,8 +104,9 @@ pub fn to_the_end() {
     }
 }
 
-/// Gives freed memory back to the system and writes over what the heap keeps of it. It
-/// takes about a tenth of a second and holds up nobody.
+/// Gives freed memory back to the system and writes over what the heap keeps of it. On a
+/// small server it takes about 0.15 seconds of one processor, and requests are answered
+/// meanwhile. At its peak the process has about 30 MB.
 #[unconfined]
 pub fn forget_free() {
     over_each_size();
