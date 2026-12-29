@@ -125,6 +125,18 @@ take another way, and if the hook crashes, the program lets the step run.
 Only Claude Code can ask you. In Codex the step is stopped and the agent told to
 ask you. Over HTTP it is only a reminder. If several are given, all have to fit.
 " },
+    Command { name: "agents-md", takes: "[FILE]", about: "put rules that you mark into a project's AGENTS.md", options: "--mark --unmark --marked --write --check --read", more: "\
+For agents without Moult. Only what you mark goes in, and only into Moult's own
+block in the file. That file is often public.
+
+  moult agents-md --mark 7       this rule or decision may go in; asks for a code
+  moult agents-md --unmark 8     no longer; the note itself stays
+  moult agents-md --marked       what is marked, for all projects
+  moult agents-md                what would change in ./AGENTS.md; writes nothing
+  moult agents-md --write        writes it
+  moult agents-md --check        fails if the file is out of date
+  moult agents-md --read         the rest of the file beside your rules; stores nothing
+" },
     Command { name: "allow", takes: "TEXT", about: "something you allow", options: "NOTE", more: "Without a terminal it is stored as what a session says that you said.\n\n" },
     Command { name: "deny", takes: "TEXT", about: "something you forbid, or allowed once and take back", options: "NOTE", more: "Without a terminal it is stored as what a session says that you said.\n\n" },
     Command { name: "confirm", takes: "ID", about: "make a note that a session took down your own", options: "", more: "" },

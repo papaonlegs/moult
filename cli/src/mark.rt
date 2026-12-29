@@ -2,7 +2,7 @@
 //! and decisions may go into a project's AGENTS.md. Nothing here writes that file.
 
 use moult_core::show::{decimal, safe};
-use moult_core::{Draft, Kind, Note, Origin, Trust, USER, clean, full, is_current, is_expired, is_for_a_file};
+use moult_core::{Draft, Kind, Note, Origin, Published, Trust, USER, clean, full, is_current, is_expired, is_for_a_file};
 use moult_store::now;
 
 use crate::args::Args;
@@ -82,8 +82,14 @@ pub fn list(args: &Args) -> Result<(), Stop> {
         say("No note of yours is marked for AGENTS.md. moult agents-md --mark ID marks one.\n");
         return Ok(());
     }
+    say(lines(marked.as_slice()).as_str());
+    Ok(())
+}
+
+pub fn lines(marked: &[Published]) -> String {
+    let mut out = String::new();
     for one in marked.iter() {
-        let mut out = String::from("#");
+        out.push_str("#");
         out.push_str(decimal(one.id()).as_str());
         out.push_str(" ");
         out.push_str(one.kind().name());
@@ -92,9 +98,8 @@ pub fn list(args: &Args) -> Result<(), Stop> {
         out.push_str("\n  ");
         out.push_str(safe(one.text(), false).as_str());
         out.push_str("\n");
-        say(out.as_str());
     }
-    Ok(())
+    out
 }
 
 /// What a purge of this note, as it was before, has to say, or nothing.

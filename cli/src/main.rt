@@ -2,11 +2,14 @@
 
 #![targets("x86_64-linux")]
 
+mod agents;
 mod args;
+mod block;
 mod guard;
 mod far;
 mod feedback;
 mod help;
+mod mark;
 mod project;
 mod remote;
 mod sample;
@@ -690,6 +693,7 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
         }
         other => other,
     };
+    let marked = mark::after_purge(&note);
     let gone = match piece {
         Some(secret) => {
             let mut question = text;
@@ -761,6 +765,7 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
         out.push_str("\n");
         say(out.as_str());
     }
+    say(marked);
     tell_of_server(folder(&args)?.as_str());
     match half {
         Some(why) => Err(Stop::Failed(why)),
@@ -1489,6 +1494,12 @@ fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
     };
     let mut out = notes.summary().map_err(failed)?.line();
     out.push_str("\n");
+    // The marks came with it, and no code was typed for each of them.
+    let marked = notes.marked(now()).map_err(failed)?;
+    if !marked.is_empty() {
+        out.push_str("Marked in it for AGENTS.md, so moult agents-md --write puts them into a file:\n");
+        out.push_str(mark::lines(marked.as_slice()).as_str());
+    }
     // What was put back may itself be a copy of a store that was cut.
     if let Some(line) = cut_line(dir.as_str()) {
         out.push_str(line.as_str());
@@ -1947,6 +1958,7 @@ fn run() -> Result<(), Stop> {
         "withdraw" => change(rest, Act::Withdraw),
         "rule" => decree(rest, Kind::Rule, false, "Moult will keep this as your rule, for every session:"),
         "guard" => guard::guard(rest),
+        "agents-md" => agents::agents_md(rest),
         "allow" => decree(rest, Kind::Permission, false, "Moult will keep this as something you allow:"),
         "deny" => decree(rest, Kind::Permission, true, "Moult will keep this as something you forbid:"),
         "confirm" => confirm(rest),
