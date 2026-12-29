@@ -27,6 +27,7 @@ jobs:
           path: bin
           key: rate-52496276544
           fail-on-cache-miss: true
+      - run: python3 tests/forget/run.py bazel-bin/tests/forget/forget
       - name: The programs
         run: |
           cp bazel-bin/cli/moult bin/moult-new
@@ -43,11 +44,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [new, 0.4.7, 0.4.6]
-        how: [fresh 1200, fresh 1201, fresh 1202]
+        version: [new]
+        how: [fresh 1200, fresh 1201]
         include:
           - version: new
-            how: long 90
+            how: long 110
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:

@@ -19,6 +19,7 @@ mod archive;
 mod carry;
 pub mod credentials;
 mod damage;
+pub mod clearing;
 mod hooks;
 mod given;
 pub mod host;

@@ -1,0 +1,54 @@
+//! Plants what a purge has to write over, and clears it as `moult serve` does. A thread
+//! fills pages of every size with one byte and ends; of every fourth size a piece stays in
+//! use, so that no block of the heap can go back to the system whole. Then another thread
+//! clears: `forget all`, or `forget sizes` with only the first half, which is known to
+//! leave something. After each step it says so and waits for a line; run.py looks.
+
+#![targets("x86_64-linux")]
+
+use std::io::BufRead;
+
+use moult_store::clearing::{forget_free, over_each_size, sizes};
+
+const TEXT: u8 = 0x5C;
+
+/// Gives back the pieces that stay in use.
+#[unconfined]
+fn planted() -> Vec<Vec<u8>> {
+    let mut stay: Vec<Vec<u8>> = Vec::new();
+    let mut text: Vec<Vec<u8>> = Vec::new();
+    for (at, size) in sizes().iter().enumerate() {
+        if at % 4 == 3 {
+            stay.push(vec![1; *size]);
+            continue;
+        }
+        // About one page: the shortest one of its kind.
+        let page: usize = if *size <= 8192 { 60_928 } else { 519_680 };
+        let mut taken: usize = *size;
+        while taken <= page {
+            text.push(vec![TEXT; *size]);
+            taken = taken.saturating_add(*size);
+        }
+    }
+    drop(std::hint::black_box(text));
+    stay
+}
+
+#[unconfined]
+fn step(what: &str) {
+    println!("{}", what);
+    let mut line = String::new();
+    let _ = std::io::stdin().lock().read_line(&mut line);
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let all = std::env::args().nth(1).is_none_or(|part| part != "sizes");
+    let stay = std::thread::spawn(planted).join();
+    step("planted");
+    for _ in 0..3 {
+        std::thread::spawn(move || if all { forget_free() } else { over_each_size() }).join();
+    }
+    step("cleared");
+    if std::hint::black_box(stay).is_empty() { 1 } else { 0 }
+}
