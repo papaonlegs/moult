@@ -69,8 +69,8 @@ def main():
         def step(command, at, env=env):
             return hook("PreToolUse", at, {"tool_use_id": "t", "tool_name": "Bash", "tool_input": {"command": command}}, env)
 
-        typed(env, mill, "rule", 'Say "sluice",\tnot \\gate.', "--scope", "mill")
-        typed(env, mill, "rule", "Ask before you flash the sluice.", "--scope", "mill")
+        typed(env, mill, "rule", 'Say "sluice",\tnot \\gate.', "--scope", "project:mill")
+        typed(env, mill, "rule", "Ask before you flash the sluice.", "--scope", "project:mill")
         typed(env, mill, "guard", "2", "--command", "sluice flash")
         typed(env, mill, "rule", "Keep the log.")
 
@@ -99,7 +99,7 @@ def main():
 
         # At a prompt it is told what changed, once.
         assert hook("UserPromptSubmit", mill) is None
-        typed(env, mill, "rule", "Oil the wheel.", "--scope", "mill")
+        typed(env, mill, "rule", "Oil the wheel.", "--scope", "project:mill")
         assert "Oil the wheel." in hook("UserPromptSubmit", mill)["additional_context"]
         assert hook("UserPromptSubmit", mill) is None
         groups += 1
