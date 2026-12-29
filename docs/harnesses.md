@@ -101,8 +101,8 @@ Before a task and after a compaction, call moult_context with what you are about
 |---|---|---|
 | Claude Code | 2.1.358 | in a session |
 | Codex CLI | 0.179.0 | in a session |
-| Hermes Agent | 1.0.7 | connects to the server; its own test of hooks takes the text |
-| OpenCode | 1.19.6 | connects to the server |
+| Hermes Agent | 1.0.7 | in a session, with a build of 28 December 2026 (59f64e32) |
+| OpenCode | 1.19.6 | in a session: the tools and the line in `AGENTS.md`; it has no start hook |
 | Cursor's CLI | 2026.12.23 | it reads them, and calls the server ready; the hook not tried |
 | GitHub Copilot CLI | 1.0.129 | in a session: the tools with their entry, the start hook with the plugin |
 | Antigravity CLI | 1.6.4 | it reads them; the hook not tried |
