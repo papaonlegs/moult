@@ -6,6 +6,7 @@
 
 #![targets("x86_64-linux")]
 
+mod block_cases;
 mod carry_cases;
 mod exchange_cases;
 mod codex_cases;
@@ -92,6 +93,7 @@ fn main() -> u8 {
     core_cases::near_without_spaces(&mut t);
     core_cases::display(&mut t);
     core_cases::entry(&mut t);
+    block_cases::all(&mut t);
     store_cases::all(&mut t, base.as_str());
     forget_cases::all(&mut t, base.as_str());
     carry_cases::all(&mut t, base.as_str());

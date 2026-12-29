@@ -1,0 +1,627 @@
+//! Moult's own block in a project's AGENTS.md: the rules that the user marked,
+//! for programs that don't have Moult.
+//!
+//! The file is somebody's. Nothing in it changes but the block, and where it
+//! isn't plain where the block begins and ends, nothing is written. A rule is
+//! free text, and other agents obey what stands in that file, so a text that
+//! could pass for something else than one item of the list is refused.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::secret::cleaned;
+use crate::show::safe;
+
+ghost { from native.List use drop, take };
+
+/// The two marks. Each stands alone on its line.
+pub const BEGINS: &str = "<!-- moult:begin (written by moult agents-md; edit outside of it) -->";
+pub const ENDS: &str = "<!-- moult:end -->";
+const BOM: &str = "\u{feff}";
+
+/// Why the block can't be written. The numbers are those of lines, from 1.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub enum Broken {
+    /// The block begins and never ends.
+    NoEnd(u64),
+    /// It ends and never began.
+    NoBegin(u64),
+    /// The end stands before the beginning.
+    Order(u64, u64),
+    /// A mark that was there already.
+    Twice(u64),
+    /// Nearly a mark.
+    Changed(u64),
+    /// A mark in a code block or a comment that begins at the second line.
+    InCode(u64, u64),
+    InComment(u64, u64),
+    /// The file ends in a code block or a comment, and the block would be in it.
+    OpenCode(u64),
+    OpenComment(u64),
+    /// The text of the note with this id can't stand in the file.
+    Text(u64, Unfit),
+    /// What was written wouldn't be read as it was meant.
+    Unsure,
+}
+
+/// Why a text can't stand in the file.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Unfit {
+    Empty,
+    Secret,
+    Hidden,
+    Comment,
+    Code,
+    Heading,
+    Ruler,
+    Tag,
+    Definition,
+}
+
+impl Unfit {
+    fn message(self) -> &'static str {
+        match self {
+            Unfit::Empty => "is empty",
+            Unfit::Secret => "holds something that looks like a password or a key",
+            Unfit::Hidden => "holds a character that can't be seen or that moves what is around it",
+            Unfit::Comment => "holds <!, <? or -->, which begin or end a part that isn't shown",
+            Unfit::Code => "holds ``` or ~~~, which begin a code block",
+            Unfit::Heading => "has a line that begins with #, like a heading",
+            Unfit::Ruler => "has a line of nothing but -, =, * or _, like a heading's or a dividing line",
+            Unfit::Tag => "has a line that begins with an HTML tag",
+            Unfit::Definition => "has a line like [name]: address, which isn't shown",
+        }
+    }
+}
+
+impl Broken {
+    /// For the user, without the name of the file.
+    pub fn message(&self) -> String {
+        match self {
+            Broken::NoEnd(line) => format!("Moult's block begins at line {} and has no end. Put the line {} where it ends, or take out the line that begins it", line, ENDS),
+            Broken::NoBegin(line) => format!("Moult's block ends at line {} and has no beginning. Take out that line and what is left of the block", line),
+            Broken::Order(end, begin) => format!("the end of Moult's block, at line {}, stands before its beginning, at line {}. Take out both lines and what is left of the block", end, begin),
+            Broken::Twice(line) => format!("the mark at line {} is there a second time, so it isn't plain which block is Moult's. Leave one block, with one line that begins it and one that ends it", line),
+            Broken::Changed(line) => format!("line {} looks like a mark of Moult's block and isn't exactly one. Spaces around it and words beside it count. Mend it or take it out", line),
+            Broken::InCode(line, since) => format!("the mark at line {} stands in a code block that begins at line {}, so it isn't plain whether it is Moult's block or an example", line, since),
+            Broken::InComment(line, since) => format!("the mark at line {} stands in a comment that begins at line {}", line, since),
+            Broken::OpenCode(line) => format!("the code block that begins at line {} has no end, and Moult's block would become a part of it. End it first", line),
+            Broken::OpenComment(line) => format!("the comment that begins at line {} has no end, and Moult's block would become a part of it. End it first", line),
+            Broken::Text(id, why) => format!("note #{} can't go into the file: its text {}. Say it in other words, or take the mark off that note", id, why.message()),
+            Broken::Unsure => String::from("the block wouldn't be read back as it was written"),
+        }
+    }
+}
+
+/// A line without its end.
+fn bare(line: &str) -> &str {
+    let line = line.strip_suffix("\n").unwrap_or(line);
+    line.strip_suffix("\r").unwrap_or(line)
+}
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Begin,
+    End,
+    Changed,
+}
+
+fn mark_in(line: &str) -> Option<Mark> {
+    if line == BEGINS {
+        return Some(Mark::Begin);
+    }
+    if line == ENDS {
+        return Some(Mark::End);
+    }
+    if !line.contains("<!--") {
+        return None;
+    }
+    let mut tight = String::new();
+    for c in line.chars() {
+        if !c.is_whitespace() {
+            tight.push(c.to_ascii_lowercase());
+        }
+    }
+    if tight.contains("<!--moult:") { Some(Mark::Changed) } else { None }
+}
+
+/// Whether what follows the sign of a list item makes it one.
+fn is_item(rest: &str) -> bool {
+    rest.is_empty() || rest.starts_with(" ") || rest.starts_with("\t")
+}
+
+/// What follows the sign of a list item or a quote at the front, if there is one.
+fn inside(line: &str) -> Option<&str> {
+    if let Some(rest) = line.strip_prefix(">") {
+        return Some(rest);
+    }
+    for sign in ["-", "*", "+"] {
+        if let Some(rest) = line.strip_prefix(sign) {
+            return if is_item(rest) { Some(rest) } else { None };
+        }
+    }
+    let mut digits: usize = 0;
+    for c in line.chars() {
+        if !c.is_ascii_digit() || digits > 9 {
+            break;
+        }
+        digits = digits.saturating_add(1);
+    }
+    if digits == 0 {
+        return None;
+    }
+    let rest = line.get(digits..line.len())?;
+    let rest = rest.strip_prefix(".").or(rest.strip_prefix(")"))?;
+    if is_item(rest) { Some(rest) } else { None }
+}
+
+/// The line without the signs of the lists and quotes that it stands in.
+fn unnested(line: &str) -> &str {
+    let mut rest = line.trim_start();
+    for _ in 0..line.len() {
+        match inside(rest) {
+            Some(more) => rest = more.trim_start(),
+            None => break,
+        }
+    }
+    rest
+}
+
+/// How many of a character a text begins with.
+fn run_of(text: &str, c: char) -> usize {
+    text.len().saturating_sub(text.trim_start_matches(c).len())
+}
+
+/// Where a walk through the lines is: in a code block, in a comment or in neither.
+#[derive(Drop)]
+struct Walk {
+    /// The character of its fence, how many of them, and the line it begins at.
+    code: Option<(char, usize, u64)>,
+    comment: Option<u64>,
+}
+
+impl Walk {
+    fn step(&mut self, line: &str, number: u64) {
+        if let Some((c, count, _)) = self.code {
+            let rest = line.trim_start_matches(|c: char| c == '>' || c.is_whitespace());
+            if run_of(rest, c) >= count && rest.trim_start_matches(c).trim().is_empty() {
+                self.code = None;
+            }
+            return;
+        }
+        if self.comment.is_some() {
+            if line.contains("-->") {
+                self.comment = None;
+            }
+            return;
+        }
+        let rest = unnested(line);
+        if let Some(rest) = rest.strip_prefix("<!--") {
+            if !rest.contains("-->") {
+                self.comment = Some(number);
+            }
+            return;
+        }
+        for c in ['`', '~'] {
+            let count = run_of(rest, c);
+            if count >= 3 && (c == '~' || !rest.trim_start_matches(c).contains(c)) {
+                self.code = Some((c, count, number));
+            }
+        }
+    }
+
+    /// Why nothing can be put behind the last line.
+    fn open(&self) -> Option<Broken> {
+        match (self.code, self.comment) {
+            (Some((_, _, line)), _) => Some(Broken::OpenCode(line)),
+            (None, Some(line)) => Some(Broken::OpenComment(line)),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Where the block is, or where it would go.
+#[derive(Drop)]
+struct Cut {
+    /// The bytes that it takes. Without a block both are the end of the file.
+    from: usize,
+    to: usize,
+    /// The lines of its marks.
+    lines: Option<(u64, u64)>,
+    /// A line break before it belongs to it: the file had none at its end.
+    leads: bool,
+    /// Its last line has a line break.
+    ends: bool,
+    /// Why nothing can be put there.
+    open: Option<Broken>,
+}
+
+fn cut(file: &str) -> Result<Cut, Broken> {
+    // The kind of a mark, its line, and where that line starts and ends.
+    let mut marks: Vec<(Mark, u64, usize, usize)> = Vec::new();
+    let mut walk = Walk { code: None, comment: None };
+    let mut number: u64 = 0;
+    let mut end: usize = 0;
+    for part in file.split_inclusive('\n') {
+        number = number.saturating_add(1);
+        let mut start = end;
+        end = end.saturating_add(part.len());
+        let mut line = bare(part);
+        if number == 1 {
+            if let Some(rest) = line.strip_prefix(BOM) {
+                line = rest;
+                start = BOM.len();
+            }
+        }
+        match mark_in(line) {
+            None => walk.step(line, number),
+            Some(Mark::Changed) => return Err(Broken::Changed(number)),
+            Some(mark) => {
+                if let Some((_, _, since)) = walk.code {
+                    return Err(Broken::InCode(number, since));
+                }
+                if let Some(since) = walk.comment {
+                    return Err(Broken::InComment(number, since));
+                }
+                for (other, _, _, _) in marks.iter() {
+                    if *other == mark {
+                        return Err(Broken::Twice(number));
+                    }
+                }
+                marks.push((mark, number, start, end));
+            }
+        }
+    }
+    match marks.as_slice() {
+        [] => {
+            let leads = !file.is_empty() && file != BOM && !file.ends_with("\n");
+            Ok(Cut { from: file.len(), to: file.len(), lines: None, leads, ends: !leads, open: walk.open() })
+        }
+        [(Mark::Begin, first, start, _), (_, last, _, end)] => {
+            let ends = file.get(..*end).is_some_and(|text| text.ends_with("\n"));
+            let front = file.get(..*start).unwrap_or("");
+            let less = if ends { 0 } else if front.ends_with("\r\n") { 2 } else if front.ends_with("\n") { 1 } else { 0 };
+            Ok(Cut { from: start.saturating_sub(less), to: *end, lines: Some((*first, *last)), leads: less > 0, ends, open: None })
+        }
+        [(Mark::Begin, line, _, _)] => Err(Broken::NoEnd(*line)),
+        [(_, line, _, _)] => Err(Broken::NoBegin(*line)),
+        [(_, end, _, _), (_, begin, _, _), ..] => Err(Broken::Order(*end, *begin)),
+    }
+}
+
+/// Whether the line break at this place is of the two characters.
+fn is_long(text: &str, at: usize) -> bool {
+    text.get(..at).is_some_and(|front| front.ends_with("\r"))
+}
+
+/// The line break that the block gets: that of the line before it, or else of the
+/// one behind it, or else its own, where the one that leads to it doesn't count.
+fn line_break(before: &str, old: &str, after: &str) -> &'static str {
+    let old = old.trim_start();
+    let long = match (before.rfind('\n'), after.find('\n'), old.find('\n')) {
+        (Some(at), _, _) => is_long(before, at),
+        (None, Some(at), _) => is_long(after, at),
+        (None, None, Some(at)) => is_long(old, at),
+        (None, None, None) => false,
+    };
+    if long { "\r\n" } else { "\n" }
+}
+
+/// Whether a line begins like an HTML tag. An address in <> doesn't.
+fn is_tag(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("<") else {
+        return false;
+    };
+    let rest = rest.strip_prefix("/").unwrap_or(rest);
+    if !rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    let rest = rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '-');
+    rest.is_empty() || rest.starts_with(">") || rest.starts_with("/") || rest.starts_with(|c: char| c.is_whitespace())
+}
+
+/// Whether a line has nothing but signs that draw a line, or none but quotes.
+fn is_ruler(line: &str) -> bool {
+    !line.trim().is_empty() && line.chars().all(|c| c == '-' || c == '=' || c == '*' || c == '_' || c == '>' || c.is_whitespace())
+}
+
+/// Why a line of a text can't stand in the file.
+fn unfit(line: &str) -> Option<Unfit> {
+    if safe(line, true).as_str() != line {
+        return Some(Unfit::Hidden);
+    }
+    let rest = unnested(line);
+    if rest.starts_with("#") {
+        return Some(Unfit::Heading);
+    }
+    // Both, as a - alone is a list item and may be a heading's line too.
+    if is_ruler(line) || is_ruler(rest) {
+        return Some(Unfit::Ruler);
+    }
+    if is_tag(rest) {
+        return Some(Unfit::Tag);
+    }
+    if rest.starts_with("[") && rest.contains("]:") {
+        return Some(Unfit::Definition);
+    }
+    None
+}
+
+/// Adds a text as one item of the list. Every line after the first is indented, so
+/// that it stays in the item.
+fn push_item(out: &mut String, text: &str, line_break: &str) -> Result<(), Unfit> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(Unfit::Empty);
+    }
+    if cleaned(text).as_str() != text {
+        return Err(Unfit::Secret);
+    }
+    if text.contains("<!") || text.contains("<?") || text.contains("-->") {
+        return Err(Unfit::Comment);
+    }
+    if text.contains("```") || text.contains("~~~") {
+        return Err(Unfit::Code);
+    }
+    let mut first = true;
+    for line in text.split('\n') {
+        let line = line.strip_suffix("\r").unwrap_or(line);
+        if let Some(why) = unfit(line) {
+            return Err(why);
+        }
+        let line = line.trim_end();
+        if first {
+            out.push_str("- ");
+        } else if !line.is_empty() {
+            out.push_str("  ");
+        }
+        first = false;
+        out.push_str(line);
+        out.push_str(line_break);
+    }
+    Ok(())
+}
+
+/// A file with the block in it.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Placed {
+    /// The first bytes of the file, so many, stay as they are.
+    pub from: usize,
+    /// So do all from this one on.
+    pub to: usize,
+    /// What stands between them, and what will.
+    pub old: String,
+    pub block: String,
+    pub text: String,
+}
+
+/// The file with something else between two places in it, or `None` if there is no
+/// such place.
+fn placed(file: &str, from: usize, to: usize, block: String) -> Option<Placed>
+    ensures { specs.WhenSome result (λ it. it.text ≡ (take it.from file.now ++ it.block) ++ drop it.to file.now) }
+    ensures old { specs.WhenSome result (λ it. it.old ≡ take (it.to - it.from) (drop it.from file.now)) }
+    ensures order { specs.WhenSome result (λ it. it.from ≤ it.to) }
+{
+    if from > to {
+        return None;
+    }
+    let (before, rest) = file.split_at_checked(from)?;
+    let (between, _) = rest.split_at_checked(to - from)?;
+    let (_, after) = file.split_at_checked(to)?;
+    let mut old = String::new();
+    old.push_str(between);
+    let mut text = String::new();
+    text.push_str(before);
+    text.push_str(block.as_str());
+    text.push_str(after);
+    Some(Placed { from, to, old, block, text })
+}
+
+/// The file with these notes in Moult's block, each with its id. Without notes the
+/// block is taken out. What is before and behind the block are the file's own
+/// bytes, whatever is in it.
+pub fn put_block(file: &str, lines: &[(u64, String)]) -> Result<Placed, Broken>
+    ensures { specs.WhenOk result (λ it. it.text ≡ (take it.from file.now ++ it.block) ++ drop it.to file.now) }
+    ensures old { specs.WhenOk result (λ it. it.old ≡ take (it.to - it.from) (drop it.from file.now)) }
+    ensures order { specs.WhenOk result (λ it. it.from ≤ it.to) }
+{
+    let at = cut(file)?;
+    let mut block = String::new();
+    if !lines.is_empty() {
+        if let Some(why) = &at.open {
+            return Err(why.clone());
+        }
+        let old = file.get(at.from..at.to).unwrap_or("");
+        let line_break = line_break(file.get(..at.from).unwrap_or(""), old, file.get(at.to..).unwrap_or(""));
+        if at.leads {
+            // Behind a CR alone a LF would make one line break of the two.
+            block.push_str(if file.get(..at.from).is_some_and(|front| front.ends_with("\r")) { "\r\n" } else { line_break });
+        }
+        block.push_str(BEGINS);
+        block.push_str(line_break);
+        for (id, text) in lines.iter() {
+            if let Err(why) = push_item(&mut block, text.as_str(), line_break) {
+                return Err(Broken::Text(*id, why));
+            }
+        }
+        block.push_str(ENDS);
+        if at.ends {
+            block.push_str(line_break);
+        }
+    }
+    let Some(out) = placed(file, at.from, at.to, block) else {
+        return Err(Broken::Unsure);
+    };
+    // Read once more: the block has to be found again, and as long as it is. So
+    // nothing in a note can end it early, whatever the checks above let through.
+    let good = match cut(out.text.as_str()) {
+        Ok(again) => again.lines.is_some() != lines.is_empty() && (lines.is_empty() || again.from == out.from && again.to == out.from.saturating_add(out.block.len())),
+        Err(_) => false,
+    };
+    if good { Ok(out) } else { Err(Broken::Unsure) }
+}
+
+/// The lines of a file outside of the block, with their numbers. If the block is
+/// damaged, that is all of them.
+pub fn outside(file: &str) -> Vec<(u64, &str)> {
+    let (first, last) = match cut(file) {
+        Ok(at) => at.lines.unwrap_or((0, 0)),
+        Err(_) => (0, 0),
+    };
+    let mut out: Vec<(u64, &str)> = Vec::new();
+    let mut number: u64 = 0;
+    for part in file.split_inclusive('\n') {
+        number = number.saturating_add(1);
+        if number < first || number > last {
+            out.push((number, bare(part)));
+        }
+    }
+    out
+}
+
+/// Lines and rules of fewer words aren't compared.
+pub const LEAST_WORDS: usize = 3;
+/// So many times a word of the file is held against a line of a rule, at most.
+const MOST_WORK: usize = 50_000_000;
+
+/// A line of the file that reads like a line of a rule.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Near {
+    pub line: u64,
+    pub text: String,
+    /// The rule, and the line of it that is meant.
+    pub id: u64,
+    pub rule: String,
+    /// The same words in the same order.
+    pub same: bool,
+}
+
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Nearly {
+    pub lines: Vec<Near>,
+    /// From this line of the file on nothing was compared, as it was too much.
+    pub stopped: Option<u64>,
+}
+
+/// The words of a line in small letters, without what stands between them.
+fn words_of(line: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut word = String::new();
+    for c in line.to_lowercase().as_str().chars() {
+        if c.is_alphanumeric() {
+            word.push(c);
+        } else if c != '\'' && c != '\u{2019}' && !word.is_empty() {
+            out.push(word);
+            word = String::new();
+        }
+    }
+    if !word.is_empty() {
+        out.push(word);
+    }
+    out
+}
+
+fn different(words: &Vec<String>) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    for word in words.iter() {
+        out.insert(word.clone());
+    }
+    out
+}
+
+/// A line of a rule, ready to be compared.
+#[derive(Drop)]
+struct Piece {
+    id: u64,
+    text: String,
+    words: Vec<String>,
+    /// How many different words it has.
+    count: usize,
+}
+
+/// The lines outside of the block that read like a line of a rule. Two lines are
+/// alike if at least 7 in 10 of their words are in both, counted over the two
+/// together and each word once. For each line of the file that is the rule that is
+/// most alike. This sees words and no meaning: it finds "always" in place of
+/// "never", and no contradiction in other words.
+pub fn near(file: &str, rules: &[(u64, String)]) -> Nearly {
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut having: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (id, text) in rules.iter() {
+        for line in text.as_str().split('\n') {
+            let words = words_of(line);
+            if words.len() < LEAST_WORDS {
+                continue;
+            }
+            let all = different(&words);
+            for word in all.iter() {
+                match having.get_mut(word) {
+                    Some(list) => list.push(pieces.len()),
+                    None => {
+                        having.insert(word.clone(), vec![pieces.len()]);
+                    }
+                }
+            }
+            pieces.push(Piece { id: *id, text: String::from(line.trim()), words, count: all.len() });
+        }
+    }
+    let mut out = Nearly { lines: Vec::new(), stopped: None };
+    // How many words of the line at hand each piece has.
+    let mut both: Vec<usize> = vec![0; pieces.len()];
+    let mut work: usize = 0;
+    for (number, line) in outside(file).iter() {
+        let words = words_of(*line);
+        if words.len() < LEAST_WORDS {
+            continue;
+        }
+        let all = different(&words);
+        let mut met: Vec<usize> = Vec::new();
+        for word in all.iter() {
+            let Some(list) = having.get(word) else {
+                continue;
+            };
+            work = work.saturating_add(list.len());
+            if work > MOST_WORK {
+                out.stopped = Some(*number);
+                return out;
+            }
+            for &at in list.iter() {
+                if let Some(count) = both.get_mut(at) {
+                    if *count == 0 {
+                        met.push(at);
+                    }
+                    *count = count.saturating_add(1);
+                }
+            }
+        }
+        let mut best: Option<(bool, usize, usize)> = None;
+        for &at in met.iter() {
+            let shared = both.get(at).copied().unwrap_or(0);
+            if let Some(count) = both.get_mut(at) {
+                *count = 0;
+            }
+            let Some(piece) = pieces.get(at) else {
+                continue;
+            };
+            let together = all.len().saturating_add(piece.count);
+            if shared.saturating_mul(20) < together.saturating_mul(7) {
+                continue;
+            }
+            let share = shared.saturating_mul(2000).checked_div(together).unwrap_or(0);
+            let same = share == 1000 && piece.words == words;
+            let better = match best {
+                Some((is_same, most, other)) => (same && !is_same) || (same == is_same && (share > most || (share == most && at < other))),
+                None => true,
+            };
+            if better {
+                best = Some((same, share, at));
+            }
+        }
+        let Some((same, _, at)) = best else {
+            continue;
+        };
+        if let Some(piece) = pieces.get(at) {
+            out.lines.push(Near { line: *number, text: String::from(line.trim()), id: piece.id, rule: piece.text.clone(), same });
+        }
+    }
+    out
+}
