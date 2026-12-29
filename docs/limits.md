@@ -108,17 +108,22 @@ What Moult doesn't do, and what is known to be wrong with it.
   store's folder it doesn't touch what a restore put aside (`replaced-...`) or
   notes that were refused after a repair (`queue/*.refused`); it names them.
 - After a purge or a restore, `moult serve` lets go of the old text and writes over
-  the memory it freed, also when nobody calls. **A copy can still stay in the memory
-  of a server that keeps running, until it ends.** It is shown to nobody, but whoever
-  may read the server's memory could find it. To be sure, start the server again after
-  a purge. Measured with 0.4.6 on 29 December 2026, on GitHub's machines with the
-  processors kept busy and nobody calling. In 355 fresh servers, 4 of 1,420 purges and
-  restores had a copy after 8 seconds and none after 35. In 16 servers with about 440
-  each, 14 kept nothing for longer than 35 seconds and one did once. In the last one a
-  copy stayed after 21 of 107 plain purges, because the clearing kept missing the same
-  few places. Don't take these numbers as a promise. What the system wrote to its swap
-  space is out of reach. A session's own `moult` may have the text in its memory until
-  it ends.
+  the memory it freed, also when nobody calls. **Nothing guarantees that no copy stays
+  in the memory of a server that keeps running, until it ends.** It would be shown to
+  nobody, but whoever may read the server's memory could find it. To be sure, start the
+  server again after a purge. What the clearing doesn't reach: free pieces between
+  others that are in use, and up to 3,584 bytes at the end of some large pages of
+  memory. If the system has no more memory to give, the clearing stops early. What
+  the system wrote to its swap space is out of reach too. A session's own `moult` may
+  have the text in its memory until it ends.
+- How often a copy stayed was measured on 29 December 2026, on GitHub's machines with
+  the processors kept busy and nobody calling. With the clearing of 0.4.7, none of 880
+  purges and restores in 220 fresh servers had a copy after 8 seconds, and none of 1,760
+  in 4 servers with 440 each. With 0.4.6, 4 of 1,420 in 355 fresh servers had one after
+  8 seconds and none after 35. Of 16 servers of 0.4.6 with about 440 each, one kept a
+  copy after 21 of 107 plain purges, because its clearing kept missing the same few
+  places, one kept a copy once, and 14 kept none for longer than 35 seconds. Four
+  servers are few: don't take these numbers as a promise.
 - A purge can't finish while a month's file of the archive is damaged. The text
   is then out of the store, its log and every file that can be read, and
   `moult purge` names the file that can't. `moult doctor --into NEW_FOLDER`

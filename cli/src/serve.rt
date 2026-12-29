@@ -37,11 +37,6 @@ const TURN: u64 = 250;
 const LOOK: u64 = 1000;
 const LOOKS: u32 = 30;
 
-/// The largest piece that shares a block with others, and how many bytes are written
-/// over in pieces of each size.
-const LARGEST: usize = 256 * 1024;
-const OF_EACH: usize = 192 * 1024;
-
 const MOST_AT_ONCE: usize = 64;
 const ENDING: u32 = 160;
 
@@ -123,28 +118,6 @@ fn forget_stacks() {
     }
 }
 
-/// Gives freed memory back to the system. The heap keeps an empty block of 2 MB for
-/// later, and those in which something is still in use, with what was in them. It has
-/// pages of their own for each size. So this takes pieces of every size and writes over
-/// them.
-#[unconfined]
-fn forget_free() {
-    std::alloc::release_kept();
-    let mut over: Vec<Vec<u8>> = Vec::new();
-    let mut size: usize = 16;
-    while size <= LARGEST {
-        let mut taken: usize = 0;
-        while taken < OF_EACH || taken < size.saturating_mul(2) {
-            over.push(vec![0xA5; size]);
-            taken = taken.saturating_add(size);
-        }
-        // The heap's sizes: steps of 16 up to 1,024, then four in each doubling.
-        size = size.saturating_add(if size < 1024 { 16 } else { size.saturating_add(1).checked_next_power_of_two().unwrap_or(LARGEST) / 8 });
-    }
-    drop(std::hint::black_box(over));
-    std::alloc::release_kept();
-}
-
 impl Door {
     /// The open store, if it's free soon. Whoever has it may be waiting for another
     /// program, five seconds and more. The others don't wait behind it: each opens the
@@ -216,7 +189,7 @@ impl Door {
                 }
                 answered = count;
                 forget_stacks();
-                forget_free();
+                moult_store::clearing::forget_free();
             }
         }
         // Nobody looks any more, so from now on each request reads the store for itself.
