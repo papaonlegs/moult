@@ -5,7 +5,7 @@ here=$(cd "$(dirname "$0")/../.." && pwd); logs=$(mktemp -d); moult=$(realpath "
 sha256sum "$moult"; nproc; uname -r
 for ((c = 0; c < $(nproc); c += 2)); do
     for k in 1 2; do
-        taskset -c "$c-$((c + 1))" python3 -B "$here/tests/hosts/rate.py" "$moult" "$2" "$3" >"$logs/$c.$k" 2>&1 </dev/null & pids+=($!)
+        taskset -c "$c-$((c + 1))" timeout -s ABRT 2700 python3 -X faulthandler -B "$here/tests/hosts/rate.py" "$moult" "$2" "$3" >"$logs/$c.$k" 2>&1 </dev/null & pids+=($!)
     done
     taskset -c "$c-$((c + 1))" timeout 3000 sh -c 'while :; do :; done' &
 done

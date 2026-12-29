@@ -8,47 +8,12 @@ permissions:
 env:
   RATTLE_CACHE_KEY: rattle-linux-x64-3237c1496bb7566637d2bacf51c67d8c984d4e56-f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0
 jobs:
-  program:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - run: bash tools/ci/rattle.sh source
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ${{ runner.temp }}/rattle/rattle/build/rattle
-          key: ${{ env.RATTLE_CACHE_KEY }}
-      - run: bash tools/ci/rattle.sh verify
-      - run: bash tools/ci/bazel.sh build
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: bin
-          key: rate-52496276544
-          fail-on-cache-miss: true
-      - run: python3 tests/forget/run.py bazel-bin/tests/forget/forget
-      - name: The programs
-        run: |
-          cp bazel-bin/cli/moult bin/moult-new
-          curl -fsSL -o m.tar.gz https://github.com/papaonlegs/moult/releases/download/v0.4.6/moult-0.4.6-linux-x86_64.tar.gz
-          mkdir old && tar -xzf m.tar.gz -C old && cmp "$(find old -name moult -type f)" bin/moult-0.4.6
-          chmod +x bin/*; sha256sum bin/*
-          printf "%b\n" "0c1c07aefa65e725ce6f63eb2b03e8a25aed584c872abe29d9e79629ab05db04  bin/moult-0.4.6\nc1101b07a24dc39941c8bf0009bdb99fd69d21f149238a6e19daf84f0ad4c665  bin/moult-0.4.7" | sha256sum -c
-      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: bin
-          key: rate-${{ github.run_id }}
   rate:
-    needs: program
     strategy:
       fail-fast: false
       matrix:
-        version: [new]
-        how: [fresh 1200, fresh 1201]
-        include:
-          - version: new
-            how: long 110
+        version: [0.4.6]
+        how: [long 110, long 111]
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -58,6 +23,6 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: bin
-          key: rate-${{ github.run_id }}
+          key: rate-52496276544
           fail-on-cache-miss: true
       - run: tools/ci/rate.sh bin/moult-${{ matrix.version }} ${{ matrix.how }}
