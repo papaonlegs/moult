@@ -141,10 +141,14 @@ struct Place {
 
 #[unconfined]
 fn place() -> Option<Place> {
-    let start = match variable("CLAUDE_PROJECT_DIR") {
+    place_of(match variable("CLAUDE_PROJECT_DIR") {
         Some(path) => canonical(path.as_str())?,
         None => String::from(std::env::current_dir().ok()?.to_str()?),
-    };
+    })
+}
+
+#[unconfined]
+fn place_of(start: String) -> Option<Place> {
     let mut at = start.as_str();
     for _ in 0..64 {
         if let Some(git) = git_dir(at) {
@@ -213,6 +217,22 @@ pub fn choose(dir: &str, auto: bool, wait: Duration) -> Result<Choice, Stop> {
         return Ok(Choice::none());
     }
     let Some(place) = place() else { return Ok(Choice::none()); };
+    placed(dir, &registry, place, wait)
+}
+
+/// The project of a folder, and of nothing else: neither of the variables that a
+/// program may have set, nor of the folder where the user is.
+#[unconfined]
+pub fn of_folder(dir: &str, folder: &str, wait: Duration) -> Result<Choice, Stop> {
+    let registry = Registry::read(dir).map_err(failed)?;
+    let Some(place) = canonical(folder).and_then(place_of) else {
+        return Err(Stop::Failed(format!("there is no folder {}", moult_core::show::safe(folder, false))));
+    };
+    placed(dir, &registry, place, wait)
+}
+
+#[unconfined]
+fn placed(dir: &str, registry: &Registry, place: Place, wait: Duration) -> Result<Choice, Stop> {
     if let Some(key) = local(dir, place.path.as_str()) {
         if let Some(name) = registry.folder(key.as_str()) {
             return Ok(registry.named(name.as_str()));

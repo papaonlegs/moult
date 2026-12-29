@@ -57,6 +57,19 @@ find_note 'silver spoon' 'The silver spoon is under the blue bowl.'
 "$program" setup codex --undo --yes
 CHECK
 
-# What the released program changes, a session of this one is told.
+# Guards that the user switched on in the released program, up to this one and back.
 chmod +x "$work/released"
-MOULT_OLD=$work/released python3 "$root/tests/given/run.py" "$candidate" Cases.test_old_writer Cases.test_old_writer_leaves_guards
+python3 "$root/tests/hosts/guards_updown.py" "$candidate" "$work/released"
+
+# The last release that knows no guards, whatever is the latest one.
+curl -fsSL "$repo/releases/download/v0.4.8/moult-0.4.8-linux-x86_64.tar.gz" -o "$work/unguarded.tar.gz"
+printf '%s  %s\n' 8244378d216b9c5154e2c44c08fc8827780dec133d302b9be2260ae42e3b114d "$work/unguarded.tar.gz" | sha256sum --check
+tar -xzOf "$work/unguarded.tar.gz" moult > "$work/unguarded"
+
+# What an older program changes, a session of this one is told. A skipped case is a fault here.
+chmod +x "$work/released" "$work/unguarded"
+test "$("$work/unguarded" --version)" = "moult 0.4.8"
+MOULT_OLD=$work/released MOULT_UNGUARDED=$work/unguarded python3 "$root/tests/given/run.py" "$candidate" \
+    Cases.test_old_writer Cases.test_old_writer_leaves_guards Cases.test_writer_without_guards 2>&1 | tee "$work/cases"
+grep -q '^Ran 3 tests' "$work/cases"
+if grep -q skipped "$work/cases"; then echo "a case was skipped" >&2; exit 1; fi

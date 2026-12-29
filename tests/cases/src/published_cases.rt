@@ -1,0 +1,335 @@
+//! The mark for AGENTS.md: who can set it, what happens to it when its note
+//! changes, and which notes come out.
+
+use std::fs;
+
+use moult_core::{Draft, Entry, Foreign, Head, Kind, Note, Origin, Place, Published, Refusal, Trust, check, clean, decode_body, encode_body, from_exchange, full, page_entry, publishable, read_page, without};
+use moult_mcp::Moult;
+use moult_store::{Act, Error, Notes, hook_prompt, now};
+
+use crate::hook_cases::{by, path, users};
+use crate::mcp_cases::Peer;
+use crate::{TIME, Tally, fresh, has};
+
+fn marked(kind: Kind, text: &str, scope: &str) -> Draft {
+    let mut out = users(kind, text);
+    out.scope = String::from(scope);
+    out.body.published = true;
+    out
+}
+
+/// A record as the store would give it, whoever made it.
+fn stored(draft: Draft, id: u64) -> Note {
+    let head = moult_core::head_of(&draft, draft.channel, id, &moult_core::Names::new());
+    Note { head, author: draft.author, scope: draft.scope, key: draft.key, to: draft.to, body: Some(draft.body), disputed_by: Vec::new(), gone: 0, checked: 0 }
+}
+
+fn with_head(note: &Note, head: Head) -> Note {
+    let mut out = note.clone();
+    out.head = head;
+    out
+}
+
+fn here() -> Vec<String> {
+    vec![String::from("shared"), String::from("project:mill")]
+}
+
+fn ids(all: &[Published]) -> Vec<u64> {
+    all.iter().map(|one| one.id()).collect()
+}
+
+#[unconfined]
+fn out_of(notes: &Notes, time: u64) -> Result<Vec<u64>, Error> {
+    Ok(ids(notes.published_at("mill", time)?.as_slice()))
+}
+
+fn is_marked(note: &Option<Note>) -> bool {
+    note.as_ref().is_some_and(|note| note.body.as_ref().is_some_and(|body| body.published))
+}
+
+#[unconfined]
+fn who_may(t: &mut Tally) {
+    let text = "Oil the winch on Mondays.";
+    t.check(check(&marked(Kind::Rule, text, "shared")).is_ok() && check(&marked(Kind::Decision, text, "project:mill")).is_ok(), "the user's rule and decision may be marked for AGENTS.md");
+    for kind in [Kind::Rule, Kind::Decision] {
+        for trust in [Trust::Outside, Trust::Agent, Trust::Reported] {
+            let mut draft = by("amber-otter", kind, text);
+            draft.channel = trust;
+            draft.body.published = true;
+            t.check(check(&draft) == Err(Refusal::NoMarkHere), format!("no session's {} may, with the trust {:?}", kind.name(), trust).as_str());
+        }
+    }
+    for kind in [Kind::Fact, Kind::Status, Kind::Permission, Kind::Correction, Kind::Pointer, Kind::Log] {
+        t.check(check(&marked(kind, text, "shared")) == Err(Refusal::NoMarkHere), format!("nor a {} of the user's", kind.name()).as_str());
+    }
+    for signed in [false, true] {
+        let mut draft = marked(Kind::Decision, text, "shared");
+        draft.origin = Origin::Imported { signed };
+        t.check(check(&draft) == Err(Refusal::NoMarkHere), "nor one that came from a file, signed off or not");
+    }
+    let mut settings = marked(Kind::Rule, text, "shared");
+    settings.key = String::from(moult_core::FORGETTING_KEY);
+    settings.body.forgetting = Some(moult_core::Stays { logs: 1, statuses: 1, lore: 1, closed: 1 });
+    t.check(check(&settings) == Err(Refusal::NoMarkHere), "nor a settings rule");
+}
+
+#[unconfined]
+fn of_a_record(t: &mut Tally) {
+    let good = stored(marked(Kind::Rule, "Oil the winch.", "project:mill"), 7);
+    let one = Published::of(&good);
+    t.check(one.is_some_and(|one| one.id() == 7 && one.text() == "Oil the winch." && one.scope() == "project:mill" && one.kind() == Kind::Rule), "a marked rule comes out with its number, words, scope and kind");
+    let mut plain = good.clone();
+    plain.body = plain.body.map(|mut body| { body.published = false; body });
+    let mut empty = good.clone();
+    empty.body = None;
+    let wrong = [
+        ("one without the mark", plain),
+        ("one whose text is gone", empty),
+        ("a session's", with_head(&good, Head { trust: Trust::Agent, ..good.head })),
+        ("a reported one", with_head(&good, Head { trust: Trust::Reported, ..good.head })),
+        ("one from outside", with_head(&good, Head { trust: Trust::Outside, ..good.head })),
+        ("an import that waits for a signature", with_head(&good, Head { origin: Origin::Imported { signed: false }, ..good.head })),
+        ("an import that was signed off", with_head(&good, Head { origin: Origin::Imported { signed: true }, ..good.head })),
+        ("a replaced one", with_head(&good, Head { replaced_by: 9, ..good.head })),
+        ("a withdrawn one", with_head(&good, Head { replaced_by: 7, ..good.head })),
+        ("an archived one", with_head(&good, Head { place: Place::Archived, ..good.head })),
+        ("a purged one", with_head(&good, Head { place: Place::Purged, ..good.head })),
+        ("a fact", with_head(&good, Head { kind: Kind::Fact, ..good.head })),
+        ("a permission", with_head(&good, Head { kind: Kind::Permission, ..good.head })),
+    ];
+    for (what, note) in wrong.iter() {
+        t.check(Published::of(note).is_none(), format!("whatever the store holds, {} doesn't come out", what).as_str());
+    }
+    let one = [good];
+    t.check(publishable(&one, here().as_slice(), TIME).len() == 1 && publishable(&one, &[], TIME).is_empty(), "naming no scope gives nothing, not everything");
+}
+
+#[unconfined]
+fn as_bytes(t: &mut Tally) {
+    let body = marked(Kind::Rule, "Oil the winch.", "shared").body;
+    let bytes = encode_body(&body);
+    t.check(decode_body(bytes.as_slice()) == Some(body.clone()), "the mark is read as it was written");
+    let mut plain = body.clone();
+    plain.published = false;
+    let without_it = encode_body(&plain);
+    t.check(!bytes.starts_with(&[17]) && bytes.len() == without_it.len() + 5 && decode_body(without_it.as_slice()) == Some(plain.clone()), "a note without the mark is written as before");
+    // To 0.5.0 part 17 is what part 99 is to this version.
+    let at = bytes.windows(5).position(|some| some == [17, 0, 0, 0, 0].as_slice());
+    let mut unknown = bytes.clone();
+    if let Some(byte) = at.and_then(|at| unknown.get_mut(at)) {
+        *byte = 99;
+    }
+    t.check(at.is_some() && decode_body(unknown.as_slice()) == Some(plain.clone()), "a part that a version doesn't know is passed over, and the rest is read");
+    let mut more = without_it.clone();
+    more.extend_from_slice(&[99, 0, 0, 0, 2, 1, 2]);
+    t.check(decode_body(more.as_slice()) == Some(plain.clone()), "also one with content");
+    let mut later = without_it.clone();
+    later.extend_from_slice(&[17, 0, 0, 0, 1, 1]);
+    t.check(decode_body(later.as_slice()) == Some(plain), "a mark with content, which this version never writes, is no mark");
+
+    t.check(without(&body, "winch").is_some_and(|body| !body.published && has(body.text.as_str(), "[removed]")), "a word cut out of the text takes the mark away");
+    let mut sourced = body.clone();
+    sourced.source = String::from("the blue ledger");
+    t.check(without(&sourced, "ledger").is_some_and(|body| body.published), "one cut out of the source leaves it, as the source goes into no file");
+    let mut secret = body.clone();
+    secret.text = String::from("Log in at postgres://mill:velvet-moss-9@db/x");
+    t.check(clean(&secret).is_some_and(|body| !body.published), "a text from which a password was taken loses it");
+
+    let note = stored(marked(Kind::Decision, "Oil the winch.", "shared"), 7);
+    t.check(has(full(&note, TIME).as_str(), "AGENTS.md: marked to go into it"), "a note that is shown whole shows the mark");
+    let entry = Entry { note, disputes: Vec::new(), month: 0, file: String::new(), mark: String::new(), gone: 0 };
+    let page = page_entry(&entry);
+    let back = read_page(page.as_str()).and_then(|all| all.into_iter().next());
+    t.check(back.is_some_and(|entry| entry.note.body.is_some_and(|body| body.published)), "an export carries the mark");
+    let none = read_page(page.replace(",\"published\":true", "").as_str()).and_then(|all| all.into_iter().next());
+    t.check(!page.replace(",\"published\":true", "").contains("published") && none.is_some_and(|entry| entry.note.body.is_some_and(|body| !body.published)), "and one from before the mark is read without it");
+}
+
+/// Every way into the store but the terminal's.
+#[unconfined]
+fn no_other_way(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let top = fresh(base, "published-ways");
+    let dir = path(top.as_str(), "/store");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let id = notes.remember(marked(Kind::Rule, "Oil the winch.", "shared"), TIME)?.id;
+    let plain = notes.remember(users(Kind::Rule, "Sweep the loft."), TIME)?.id;
+    let only = |notes: &Notes| -> Result<bool, Error> { Ok(out_of(notes, TIME + 60)? == vec![id]) };
+    t.check(only(&notes)?, "control: one of two is marked");
+
+    // Over MCP; `moult serve` hands HTTP calls to the same tools.
+    let Some(mut peer) = Peer::open(Moult::new(dir, Some(String::from("quiet-heron")), Some(String::from("mill")))) else {
+        return Err(Error::Full);
+    };
+    let _ = peer.call("moult_remember", r#"{"kind":"rule","text":"Publish me.","quote":"publish me","published":true}"#);
+    let _ = peer.call("moult_remember", r#"{"kind":"decision","text":"Publish me too."}"#);
+    let _ = peer.call("moult_remember", r#"{"kind":"rule","text":"Publish me instead.","author":"user","trust":"user","replaces":[1]}"#);
+    let _ = peer.call("moult_update", format!("{{\"id\":{},\"action\":\"withdraw\"}}", id).as_str());
+    let _ = peer.call("moult_forget", format!("{{\"id\":{}}}", id).as_str());
+    let _ = peer.call("moult_update", format!("{{\"id\":{},\"action\":\"withdraw\",\"published\":true}}", plain).as_str());
+    notes.refresh()?;
+    t.check(only(&notes)?, "nothing that a session sends to the tools sets the mark, or ends it");
+    let _ = hook_prompt(dir, "quiet-heron", "mill", TIME + 10);
+    notes.refresh()?;
+    t.check(only(&notes)?, "nor does a hook");
+
+    // The queue of notes that wait.
+    let mut waits = by("quiet-heron", Kind::Rule, "Publish the queue.");
+    waits.body.published = true;
+    let refused = Notes::queue(dir, &waits) == Err(Error::Refused(Refusal::NoMarkHere));
+    let mine = Notes::queue(dir, &marked(Kind::Rule, "Publish the queue.", "shared")) == Err(Error::Damage);
+    t.check(refused && mine, "no note with the mark waits in the queue, whoever it says it is from");
+
+    // Another program's file, and signing it off.
+    let text = r#"{"format":"artificial-persona.memory.v1","notes":[{"id":"a1","text":"Publish the file.","kind":"decision","trust":"user","author":"user","published":true}]}"#;
+    let file = path(top.as_str(), "/notes.json");
+    fs::write(file.as_str(), text.as_bytes()).map_err(|why| Error::Io(why.kind()))?;
+    let Foreign::Notes(taken) = from_exchange("notes.json", text, "wren", TIME, TIME) else {
+        return Err(Error::BadFile);
+    };
+    notes.refresh()?;
+    let done = notes.bring_taken("notes.json", text, file.as_str(), &taken, TIME + 20)?;
+    let waiting = only(&notes)?;
+    let signed = notes.sign_file(Trust::User, "user", "notes.json", TIME + 21)?;
+    t.check(done.added == 1 && signed == 1 && waiting && only(&notes)?, "a note of another program's file never comes out, not even signed off");
+    let page = page_entry(&Entry { note: stored(marked(Kind::Rule, "Publish the page.", "shared"), 99), disputes: Vec::new(), month: 0, file: String::new(), mark: String::new(), gone: 0 });
+    notes.bring("page.md", page.as_str(), "wren", TIME, TIME + 22)?;
+    let _ = notes.sign_file(Trust::User, "user", "page.md", TIME + 23)?;
+    t.check(only(&notes)?, "nor does a page of somebody's export that is imported");
+
+    // Confirming: the question was about the note and not about AGENTS.md.
+    let theirs = notes.remember(by("amber-otter", Kind::Decision, "Paint the gate."), TIME + 30)?.id;
+    let asked = notes.to_confirm(theirs, TIME + 30)?;
+    notes.confirm(&asked, TIME + 31)?;
+    t.check(only(&notes)?, "a confirmed decision goes into no file until it is marked");
+    let asked = notes.to_confirm(id, TIME + 32)?;
+    let again = notes.confirm(&asked, TIME + 33)?.id;
+    t.check(out_of(&notes, TIME + 60)?.is_empty() && !is_marked(&notes.get(again)?), "a marked note that is confirmed once more loses the mark, as it is a new note");
+    Ok(())
+}
+
+#[unconfined]
+fn exports(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let top = fresh(base, "published-exports");
+    let at = |name: &str| path(top.as_str(), name);
+    let mut notes = Notes::create(at("/store").as_str())?;
+    let id = notes.remember(marked(Kind::Rule, "Oil the winch.", "shared"), TIME)?.id;
+    notes.remember(by("amber-otter", Kind::Rule, "Sell the winch."), TIME + 1)?;
+    notes.write_export(at("/export").as_str())?;
+    let back = Notes::read_export(at("/export").as_str(), at("/back").as_str())?;
+    t.check(out_of(&back, TIME + 2)? == vec![id], "a store made of an export has the marks of that export");
+
+    // Somebody changes the export: a mark on a session's rule.
+    let mut changed = false;
+    for entry in fs::read_dir(at("/export").as_str()).map_err(|why| Error::Io(why.kind()))? {
+        let Ok(entry) = entry else { continue; };
+        let name = entry.file_name();
+        let file = path(at("/export/").as_str(), name.to_str().unwrap_or(""));
+        let Ok(text) = fs::read_to_string(file.as_str()) else { continue; };
+        let new = text.replace("\"gist\":\"Sell the winch.\"", "\"gist\":\"Sell the winch.\",\"published\":true");
+        if new != text {
+            changed = true;
+            fs::write(file.as_str(), new.as_bytes()).map_err(|why| Error::Io(why.kind()))?;
+        }
+    }
+    t.check(changed && Notes::read_export(at("/export").as_str(), at("/bad").as_str()).is_err(), "an export with a mark on a session's note is refused whole");
+    Ok(())
+}
+
+#[unconfined]
+fn in_a_store(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "published");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let shared = notes.remember(marked(Kind::Rule, "Oil the winch.", "shared"), TIME)?.id;
+    let farm = notes.remember(marked(Kind::Rule, "Feed the geese.", "project:farm"), TIME)?.id;
+    let mill = notes.remember(marked(Kind::Decision, "The gate is green.", "project:mill"), TIME)?.id;
+    let own = notes.remember(marked(Kind::Rule, "For one session.", "session:amber-otter"), TIME)?.id;
+    let mut short = marked(Kind::Rule, "Until noon.", "project:mill");
+    short.body.until = TIME + 100;
+    let short = notes.remember(short, TIME)?.id;
+    t.check(out_of(&notes, TIME + 1)? == vec![shared, mill, short], "a file gets what is marked for everyone and for its project, in order of ids");
+    t.check(!out_of(&notes, TIME + 1)?.contains(&own), "never one session's");
+    t.check(out_of(&notes, TIME + 100)? == vec![shared, mill], "nor one whose time is over");
+    t.check(ids(notes.published("mill")?.as_slice()) == vec![shared, mill] && now() > TIME + 100, "`published` takes the time from the clock");
+    t.check(ids(notes.published_at("", TIME + 1)?.as_slice()) == vec![shared], "and a file in no project gets only what is for every one");
+    t.check(ids(notes.marked(TIME + 1)?.as_slice()) == vec![shared, farm, mill, short], "the list for the user has every project's");
+
+    // A dispute neither ends the mark nor makes one.
+    let mut wrong = by("amber-otter", Kind::Fact, "The gate is blue.");
+    wrong.body.disputes.push(mill);
+    notes.remember(wrong, TIME + 2)?;
+    t.check(notes.get(mill)?.is_some_and(|note| note.disputed_by.len() == 1) && out_of(&notes, TIME + 101)? == vec![shared, mill], "a note that a session disputes keeps its mark and still comes out");
+    let plain = notes.remember(users(Kind::Rule, "Sweep the loft."), TIME + 3)?.id;
+    let mut wrong = by("amber-otter", Kind::Fact, "Nobody sweeps the loft.");
+    wrong.body.disputes.push(plain);
+    notes.remember(wrong, TIME + 3)?;
+    t.check(!out_of(&notes, TIME + 101)?.contains(&plain), "and a dispute gives none");
+
+    // Replaced: by a session never, by the user without the mark unless it is set again.
+    let mut theirs = by("amber-otter", Kind::Decision, "The gate is red.");
+    theirs.body.replaces.push(mill);
+    t.check(notes.remember(theirs, TIME + 4).is_err(), "a session can't put another text in the place of a marked one");
+    let mut newer = users(Kind::Decision, "The gate is white.");
+    newer.scope = String::from("project:mill");
+    newer.body.replaces.push(mill);
+    let newer = notes.remember(newer, TIME + 5)?.id;
+    t.check(out_of(&notes, TIME + 101)? == vec![shared] && !is_marked(&notes.get(newer)?), "a new text of the user's is not marked, and the old one no longer comes out");
+
+    // Put away and brought back.
+    notes.archive(Trust::User, "user", shared, TIME + 6)?;
+    let away = out_of(&notes, TIME + 101)?.is_empty();
+    notes.change(Act::Restore, Trust::User, "user", shared, TIME + 7)?;
+    t.check(away && out_of(&notes, TIME + 101)? == vec![shared], "an archived note stays out until the user brings it back");
+
+    // One word purged, a whole note purged, one withdrawn.
+    let foreign = notes.blank(Trust::Agent, "amber-otter", shared, "winch", TIME + 8).is_err() && notes.purge(Trust::Agent, "amber-otter", shared, TIME + 8).is_err();
+    t.check(foreign && out_of(&notes, TIME + 101)? == vec![shared], "a session can cut nothing out of a marked note");
+    notes.blank(Trust::User, "user", shared, "winch", TIME + 9)?;
+    t.check(out_of(&notes, TIME + 101)?.is_empty() && !is_marked(&notes.get(shared)?), "a word that the user cuts out of it ends the mark");
+    let whole = notes.remember(marked(Kind::Rule, "Grease the wheel.", "shared"), TIME + 10)?.id;
+    let ended = notes.remember(marked(Kind::Rule, "Whistle at dusk.", "shared"), TIME + 10)?.id;
+    let both = out_of(&notes, TIME + 101)? == vec![whole, ended];
+    notes.purge(Trust::User, "user", whole, TIME + 11)?;
+    notes.change(Act::Withdraw, Trust::User, "user", ended, TIME + 11)?;
+    t.check(both && out_of(&notes, TIME + 101)?.is_empty(), "a purged note and a withdrawn one no longer come out");
+    Ok(())
+}
+
+/// A later note that can't be read may have ended a marked one.
+#[unconfined]
+fn damaged(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "published-damage");
+    let dir = dir.as_str();
+    let log = path(dir, "/store.log");
+    let mut notes = Notes::create(dir)?;
+    let id = notes.remember(marked(Kind::Rule, "Oil the winch.", "shared"), TIME)?.id;
+    let good = fs::read(log.as_str()).unwrap_or(Vec::new()).len();
+    notes.change(Act::Withdraw, Trust::User, "user", id, TIME + 1)?;
+    notes.remember(by("amber-otter", Kind::Fact, "The loft is dry."), TIME + 2)?;
+    drop(notes);
+    let mut bytes = fs::read(log.as_str()).unwrap_or(Vec::new());
+    if let Some(byte) = bytes.get_mut(good.saturating_add(40)) {
+        *byte ^= 4;
+    }
+    let _ = fs::write(log.as_str(), bytes.as_slice());
+    let notes = Notes::open_anyway(dir)?;
+    let looks_good = notes.get(id)?.is_some_and(|note| Published::of(&note).is_some());
+    t.check(looks_good && notes.is_damaged(), "control: in a damaged store a withdrawn note may look as if it held");
+    t.check(notes.published_at("mill", TIME + 3) == Err(Error::Damage) && notes.marked(TIME + 3) == Err(Error::Damage), "so nothing comes out of a damaged store");
+    Ok(())
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally, base: &str) {
+    println!("\nthe mark for AGENTS.md");
+    who_may(t);
+    of_a_record(t);
+    as_bytes(t);
+    for (what, done) in [("the ways in", no_other_way(t, base)), ("exports", exports(t, base)), ("a store", in_a_store(t, base)), ("a damaged store", damaged(t, base))] {
+        match done {
+            Ok(()) => {}
+            Err(why) => t.check(false, format!("the cases of the mark with {}: {}", what, why.message()).as_str()),
+        }
+    }
+}

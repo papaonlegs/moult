@@ -1,7 +1,8 @@
 """Exercise the CLI, MCP protocol and hook payloads without a model.
 
 Usage: python3 tests/given/run.py MOULT [unittest options or test names]
-Set MOULT_OLD to the verified Linux release binary for the compatibility case.
+Set MOULT_OLD to the verified Linux binary of the latest release, and MOULT_UNGUARDED
+to that of 0.4.8, which knows no guards, for the cases with an older program.
 """
 import concurrent.futures
 import hashlib
@@ -116,6 +117,23 @@ class Cases(unittest.TestCase):
         self.hook("b", "start", source="compact")
         self.run_moult("a", "withdraw", "2")
         self.assertIn("#2 withdrawn.", self.hook("b"))
+
+    def test_changed_twice_while_idle(self):
+        """Who comes back after two changes is led to the newest, not to the one between."""
+        for way in ("prompt", "tool"):
+            key, old = f"flash/{way}", self.put("a", f"Flash the {way} sluice with amber.", "--key", f"flash/{way}")
+            self.assertIn("amber", self.run_moult("b", "get", str(old)))
+            self.hook("b")
+            middle = self.put("a", f"Flash the {way} sluice with birch.", "--key", key)
+            new = self.put("a", f"Flash the {way} sluice with cedar.", "--key", key)
+            told = self.hook("b") if way == "prompt" else self.mcp("b", "get", now=key)
+            self.assertIn(f"#{old} replaced by #{new}.", told)
+            self.assertNotIn(f"#{middle}", told.splitlines()[0])
+            self.assertNotIn("birch", told)
+            for answer in (self.run_moult("b", "now", key), self.mcp("b", "get", now=key), self.mcp("b", "search", query=f"flash {way} sluice")):
+                self.assertIn("cedar", answer)
+                self.assertNotIn("birch", answer)
+                self.assertNotIn("with amber", answer)
 
     def test_open_promises_of_one_session(self):
         for session, gate in (("a", "oak"), ("a", "elm"), ("a", "ash"), ("b", "fir")):
@@ -373,24 +391,43 @@ class Cases(unittest.TestCase):
         said = self.hook("b", "tool", *more, tool_name="Bash", cwd="/", tool_input={"command": "sluice flash"})
         return json.loads(said)["hookSpecificOutput"].get("permissionDecision") if said else None
 
-    @unittest.skipUnless(os.environ.get("MOULT_OLD"), "no verified release binary")
-    def test_old_writer_leaves_guards(self):
-        """A session that began before an upgrade still writes with the older program."""
+    def guarded_and_written(self, program):
+        """A guard, and then a note by the older program of a session from before an upgrade."""
         self.asked("a", "rule", "Ask me before you flash the sluice.")
         self.asked("a", "guard", "1", "--command", "sluice flash")
         self.assertEqual(self.flashes("claude"), "ask")
-        self.put("a", "The green balloon.", program=os.environ["MOULT_OLD"])
+        self.put("a", "The green balloon.", program=program)
         self.assertEqual(self.flashes("claude"), "ask")
         self.assertEqual(self.flashes("codex"), "deny")
         self.assertIn("sluice flash", self.run_moult("a", "guard"))
-        # A list that isn't whole is no proof that there is no guard.
         listed = Path(str(self.store) + ".guards") / "list"
-        for text in ("", listed.read_text().split("\n")[0] + "\n"):
+        return listed, ("", listed.read_text().split("\n")[0] + "\n")
+
+    @unittest.skipUnless(os.environ.get("MOULT_UNGUARDED"), "no verified binary of 0.4.8")
+    def test_writer_without_guards(self):
+        """It leaves the guards out of the file of the rules, so only the list has them."""
+        listed, broken = self.guarded_and_written(os.environ["MOULT_UNGUARDED"])
+        # A list that isn't whole is no proof that there is no guard.
+        for text in broken:
             listed.write_text(text)
             said = self.hook("b", "tool", "claude", tool_name="Bash", cwd="/", tool_input={"command": "sluice flash"})
             self.assertIn("can't be read", said)
         listed.unlink()
         self.assertIn("can't be read", self.hook("b", "tool", "claude", tool_name="Bash", cwd="/", tool_input={"command": "ls"}))
+        self.put("a", "The grey balloon.")
+        self.assertEqual(self.flashes("claude"), "ask")
+
+    @unittest.skipUnless(os.environ.get("MOULT_OLD"), "no verified release binary")
+    def test_old_writer_leaves_guards(self):
+        """From 0.5.0 on it writes them there too, so the step is guarded without the list."""
+        listed, broken = self.guarded_and_written(os.environ["MOULT_OLD"])
+        for text in broken:
+            listed.write_text(text)
+            self.assertEqual(self.flashes("claude"), "ask")
+            self.assertEqual(self.flashes("codex"), "deny")
+        listed.unlink()
+        self.assertEqual(self.flashes("claude"), "ask")
+        self.assertEqual(self.flashes("codex"), "deny")
         self.put("a", "The grey balloon.")
         self.assertEqual(self.flashes("claude"), "ask")
 

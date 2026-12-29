@@ -30,13 +30,49 @@ if [ "$count" -lt 1000 ]; then
     exit 1
 fi
 
+# Between the functions stand jump tables, which are numbers and no code, and now and
+# then one reads like an instruction. A place counts as such a table only if the
+# program itself uses it so: `cmp $N` and `ja`, then `lea TABLE`, `movslq
+# (TABLE,INDEX,4)` and `jmp *`. The table is then N+1 numbers of four bytes.
+tables=$(awk '
+    function value(hex,    i, out) {
+        out = 0
+        for (i = 1; i <= length(hex); i++) out = out * 16 + index("0123456789abcdef", substr(hex, i, 1)) - 1
+        return out
+    }
+    $2 == "cmp" && match($3, /^\$0x[0-9a-f]+,/) { most = substr($3, 4, RLENGTH - 4); compared = NR; next }
+    $2 == "ja" && compared == NR - 1 { bound = most; bounded = NR; next }
+    $2 == "lea" && /\(%rip\),%r[a-z0-9]+ +# [0-9a-f]+ / && bounded && NR - bounded <= 6 {
+        base = $3; sub(/.*,/, "", base); at = $5; last = bound; loaded = NR; bounded = 0; next
+    }
+    $2 == "movslq" && loaded && NR - loaded <= 3 && index($3, "(" base ",") == 1 && $3 ~ /,4\),/ { indexed = NR; loaded = 0; next }
+    $2 == "jmp" && indexed && NR - indexed <= 3 && $3 ~ /^\*%r/ { print value(at), value(at) + 4 * (value(last) + 1); indexed = 0; next }
+    $2 ~ /^(j|call|ret)/ { bounded = 0; loaded = 0; indexed = 0 }
+' "$listing")
+
+# Leaves out the lines that begin inside of such a table.
+code_only() {
+    local line at from to
+    while IFS= read -r line; do
+        at=$((16#$(sed -E 's/^ *([0-9a-f]+):.*/\1/' <<<"$line")))
+        while read -r from to; do
+            if [ -n "$from" ] && [ "$at" -ge "$from" ] && [ "$at" -lt "$to" ]; then
+                echo "gate: note: a number in a jump table, no instruction: $line" >&2
+                continue 2
+            fi
+        done <<<"$tables"
+        printf '%s\n' "$line"
+    done
+}
+
 failed=0
 scan() { # name, pattern over an instruction
-    local found
-    found=$(grep -E '^ *[0-9a-f]+:' "$listing" | grep -cE "$2")
+    local lines found
+    lines=$(grep -E '^ *[0-9a-f]+:' "$listing" | grep -E "$2" | code_only)
+    found=$(grep -c . <<<"$lines")
     if [ "$found" -gt 0 ]; then
         echo "gate: FAIL: $found $1 instructions, such as:" >&2
-        grep -E '^ *[0-9a-f]+:' "$listing" | grep -E "$2" | head -3 >&2
+        head -3 <<<"$lines" >&2
         failed=1
     else
         echo "gate: ok: no $1 in $count instructions"

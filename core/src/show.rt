@@ -504,6 +504,9 @@ pub fn full(note: &Note, now: u64) -> String {
                 Some(guard) => push_named(&mut inside, "guard: ", guard.line().as_str()),
                 None => {}
             }
+            if body.published {
+                push_named(&mut inside, "AGENTS.md: ", "marked to go into it");
+            }
             let attribution = if head.kind == Kind::Rule && head.trust.is_user() { "the user: " } else { "the user, as quoted: " };
             // An identical quote can label the whole body, with its line breaks.
             if !body.quote.is_empty() && body.quote == body.text {

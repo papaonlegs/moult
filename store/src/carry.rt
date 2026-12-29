@@ -16,6 +16,7 @@ use rattle_store::{Batch, State, Store, Value, Writer, key1};
 use crate::archive;
 use crate::damage::names_with;
 use crate::projects;
+use crate::rules;
 use crate::{
     ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, Texts, clock_in, head_at, put_check,
     imports, imports_from, int, int_in, is_searched, misfit, month_in, now, patience, put, put_import, private_folder, refusal, schema,
@@ -131,14 +132,14 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
     if high.is_some() { None } else { Some(out) }
 }
 
-fn joined(dir: &str, name: &str) -> String {
+pub(crate) fn joined(dir: &str, name: &str) -> String {
     let mut out = String::from(dir);
     out.push_str("/");
     out.push_str(name);
     out
 }
 
-fn page_name(number: usize) -> String {
+pub(crate) fn page_name(number: usize) -> String {
     let mut out = String::from("notes-");
     out.push_str(format!("{:06}", number).as_str());
     out.push_str(".md");
@@ -811,7 +812,8 @@ impl Notes {
             let mark = joined(aside.as_str(), MOVING);
             fs::write(mark.as_str(), b"").map_err(io_error)?;
             sync_dir(aside.as_str()).map_err(io_error)?;
-            swap(dir, aside.as_str(), &["store.log", "rules", "store.snap", "archive"])?;
+            // Whether notes are missing goes with the store that lacks them.
+            swap(dir, aside.as_str(), &["store.log", "rules", "store.snap", "archive", rules::CUT])?;
             // A backup from before 0.4.0 has no list of projects, and then the
             // one that is here still says which note is of which.
             if fs::metadata(joined(ready, projects::FILE).as_str()).is_ok() {
@@ -829,7 +831,9 @@ impl Notes {
             }
             sync_dir(aside.as_str()).map_err(io_error)?;
         }
-        swap(ready, dir, &["archive", projects::FILE, "store.snap", "rules", "store.log"])
+        // One that stood there without a store.
+        rules::forget_cut(dir);
+        swap(ready, dir, &[rules::CUT, "archive", projects::FILE, "store.snap", "rules", "store.log"])
     }
 }
 

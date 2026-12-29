@@ -9,6 +9,7 @@
 #![targets("x86_64-linux")]
 #![total]
 
+pub mod block;
 pub mod bring;
 pub mod brief;
 pub mod bytes;
@@ -26,6 +27,7 @@ pub mod hook;
 pub mod moves;
 pub mod names;
 pub mod page;
+pub mod published;
 pub mod record;
 pub mod run;
 pub mod secret;
@@ -42,15 +44,16 @@ pub use draft::{Draft, Note, channel_of, check, head_of};
 pub use exchange::{EXCHANGE, Foreign, Given, MOST_NOTES, Taken, from_exchange, to_exchange};
 pub use forget::{CLOSED_STAYS, FORGETTING_KEY, LOG_STAYS, LORE_STAYS, NEVER, STATUS_STAYS, Stays, covers, forget, goes_early, may_leave, old, plan, protected};
 pub use frame::{FENCE, push_framed};
-pub use guard::{Call, Form, Guard, Named, Standing, answer, at_home, call_of, catches, form_of, is_stop, may_catch, may_guard, reason, standing};
+pub use guard::{Call, Form, Guard, Named, Standing, answer, at_home, call_of, catches, form_of, is_stop, may_catch, may_guard, only_stops, reason, standing};
 pub use head::{
     Head, Name, Origin, Place, Trust, Writer, closes, current, is_current, is_here, is_knowledge, is_lore, is_obligation,
     is_restriction, knowledge, obligations,
 };
-pub use hook::{HOOK_BUDGET, HOOK_CAP, IDS_ON_A_LINE, Label, Own, Part, Words, call_text, fires, hook, hook_parts, news, news_parts, open_items, print, shown_at_start, shown_in_news, tool_answer, users_ids};
+pub use hook::{HOOK_BUDGET, HOOK_CAP, IDS_ON_A_LINE, Label, Own, Part, Words, call_text, cwd_of, fires, hook, hook_parts, news, news_parts, open_items, print, shown_at_start, shown_in_news, tool_answer, users_ids};
 pub use moves::{accept, archive, close, purge, restore, sign, withdraw};
 pub use names::Names;
 pub use page::{Cover, Entry, page_cover, page_entry, page_heading, read_cover, read_page};
+pub use published::{Published, is_for_a_file, may_publish, publishable};
 pub use record::{
     Body, KINDS, Kind, MAX_ALSO, MAX_GIST_CHARS, MAX_LINE_BYTES, MAX_LINKS, MAX_NAME_BYTES, MAX_QUOTE_BYTES, MAX_TEXT_BYTES,
     REMOVED, Refusal, SAID_UNKNOWN, USER, gist_of, is_name, without,

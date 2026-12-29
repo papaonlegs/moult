@@ -31,6 +31,9 @@ one() {
 mapfile -t suites <<'SUITES'
 http python3 tests/hosts/http.py
 ends python3 tests/hosts/ends.py
+swapped python3 tests/hosts/swapped.py
+plugin python3 tests/hosts/plugin.py
+agents-md python3 tests/hosts/agents_md.py
 rules python3 tests/hosts/rules.py
 standing python3 tests/hosts/standing.py
 facts python3 tests/hosts/facts.py
@@ -44,6 +47,7 @@ given python3 tests/given/run.py
 feedback bash tests/feedback/run.sh
 install bash tests/install/run.sh
 gate bash tools/gate.sh
+gate-itself bash tests/gate/run.sh
 SUITES
 for suite in "${suites[@]}"; do
     read -r name command <<< "$suite"

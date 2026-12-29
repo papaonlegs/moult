@@ -13,7 +13,7 @@ use coilson::{Json, read, write};
 use crate::brief::in_reach;
 use crate::draft::{Draft, Note};
 use crate::head::is_current;
-use crate::hook::Words;
+use crate::hook::{Words, profile_of};
 use crate::record::{Body, Kind, MAX_LINE_BYTES, is_line};
 use crate::show::{decimal, is_expired, push_safe};
 
@@ -168,8 +168,11 @@ pub struct Call {
     /// The plain commands in it, each as its words.
     pub commands: Vec<Vec<String>>,
     pub paths: Vec<Named>,
-    /// Some of it was nested too deep, or named too much, to be looked at whole.
+    /// Some of it was nested too deep, named too much, or was of a wrong shape, so it
+    /// wasn't looked at whole.
     pub partly: bool,
+    /// It only looks at files, by its tool's name or because the program says so.
+    pub looks: bool,
 }
 
 /// One plain command of a text.
@@ -517,36 +520,16 @@ fn add_texts(out: &mut Vec<String>, json: Option<&Json>) {
     }
 }
 
-/// The call that a program tells its hook about, or `None` if this isn't one. `home` is
-/// the user's folder on the machine where the program runs, or empty if it isn't known.
-pub fn call_of(input: &str, home: &str) -> Option<Call> {
-    let json = read(input.as_bytes())?;
-    let tool = match json.get("tool_name") {
-        Some(Json::String(name)) => name.clone(),
-        _ => return None,
-    };
-    let folder = match json.get("cwd") {
-        Some(Json::String(folder)) => folder.clone(),
-        _ => String::new(),
-    };
-    let folder = folder.as_str();
-    let mut call = Call { tool, commands: Vec::new(), paths: Vec::new(), partly: false };
-    let Some(given) = json.get("tool_input") else {
-        return Some(call);
-    };
-    // Codex says in `cwd` already where a command runs. Another program may say it here.
-    let folder = match given.get("workdir") {
-        Some(Json::String(there)) => whole(folder, home, there.as_str()),
-        _ => String::from(folder),
-    };
-    let folder = folder.as_str();
+/// Adds what these arguments name in the fields that programs use for a command or a
+/// file.
+fn add_fields(call: &mut Call, given: &Json, folder: &str, home: &str) {
     for name in ["command", "cmd"] {
         match given.get(name) {
             Some(Json::String(text)) => {
                 if call.tool.as_str() == "apply_patch" {
-                    add_patch(&mut call, text.as_str(), folder, home);
+                    add_patch(call, text.as_str(), folder, home);
                 } else {
-                    add_commands(&mut call, text.as_str(), folder, home);
+                    add_commands(call, text.as_str(), folder, home);
                 }
             }
             Some(Json::Array(_)) => {
@@ -555,10 +538,10 @@ pub fn call_of(input: &str, home: &str) -> Option<Call> {
                 add_texts(&mut words, given.get(name));
                 for word in words.iter() {
                     if word.contains(' ') {
-                        add_commands(&mut call, word.as_str(), folder, home);
+                        add_commands(call, word.as_str(), folder, home);
                     }
                 }
-                add_words(&mut call, &mut BTreeSet::new(), words.as_slice(), folder, home);
+                add_words(call, &mut BTreeSet::new(), words.as_slice(), folder, home);
                 call.commands.push(words);
             }
             _ => {}
@@ -571,6 +554,143 @@ pub fn call_of(input: &str, home: &str) -> Option<Call> {
     for file in files.iter() {
         call.paths.push(Named::new(whole(folder, home, file.as_str()), true));
     }
+}
+
+/// The folder that these arguments say a command runs in, or else `folder`.
+fn works_in(given: &Json, folder: &str, home: &str) -> String {
+    match given.get("workdir") {
+        Some(Json::String(there)) => whole(folder, home, there.as_str()),
+        _ => String::from(folder),
+    }
+}
+
+/// Adds the file that a field of a profile names. Gives whether there is one.
+fn add_file(call: &mut Call, json: &Json, name: &str, folder: &str, home: &str) -> bool {
+    match json.get(name) {
+        Some(Json::String(path)) => {
+            if path.is_empty() {
+                return false;
+            }
+            call.paths.push(Named::new(whole(folder, home, path.as_str()), true));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Adds the files that a `file.modify` profile names, as many as can be read. Gives
+/// whether all could.
+fn add_operations(call: &mut Call, input: &Json, folder: &str, home: &str) -> bool {
+    let Some(Json::Array(all)) = input.get("operations") else {
+        return false;
+    };
+    let mut good = !all.is_empty();
+    for one in all.iter() {
+        let path = add_file(call, one, "path", folder, home);
+        let from = add_file(call, one, "from", folder, home);
+        let to = add_file(call, one, "to", folder, home);
+        let fits = match one.get("kind") {
+            Some(Json::String(kind)) => match kind.as_str() {
+                "edit" | "write" | "delete" => path,
+                "move" => from && to,
+                _ => false,
+            },
+            _ => false,
+        };
+        good = good && fits;
+    }
+    good
+}
+
+/// Adds what `tool_profile` says of the call, the view that Agent Plugins 1.1.0 has
+/// beside the program's own fields. It only ever adds to those. `cwd` is where the
+/// agent works, and `folder` where the program says that this call does.
+fn add_profile(call: &mut Call, json: &Json, cwd: &str, folder: &str, home: &str) {
+    let Some((name, input)) = profile_of(json) else {
+        return;
+    };
+    let given = json.get("tool_input");
+    let good = match name {
+        "shell" => {
+            call.looks = false;
+            match input.and_then(|input| input.get("command")) {
+                Some(Json::String(text)) => {
+                    // Most often it is the same command once more.
+                    let same = call.tool.as_str() != "apply_patch" && ["command", "cmd"].iter().any(|name| match given.and_then(|given| given.get(*name)) {
+                        Some(Json::String(own)) => own == text,
+                        _ => false,
+                    });
+                    if !same {
+                        add_commands(call, text.as_str(), folder, home);
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+        "file.modify" => {
+            call.looks = false;
+            input.is_some_and(|input| add_operations(call, input, folder, home))
+        }
+        "file.read" => {
+            // Where the program's own fields name something, that counts as before.
+            let alone = call.commands.is_empty() && call.paths.is_empty() && !call.partly;
+            let good = input.is_some_and(|input| add_file(call, input, "path", folder, home));
+            if good && alone {
+                call.looks = true;
+            }
+            good
+        }
+        "mcp" => {
+            // A server's tool may have the name of one that only looks.
+            call.looks = false;
+            let arguments = input.and_then(|input| input.get("arguments"));
+            let named = match input.and_then(|input| input.get("name")) {
+                Some(Json::String(_)) => true,
+                _ => false,
+            };
+            match arguments {
+                Some(Json::Object(_)) => {
+                    if arguments != given {
+                        if let Some(arguments) = arguments {
+                            let folder = works_in(arguments, cwd, home);
+                            add_fields(call, arguments, folder.as_str(), home);
+                        }
+                    }
+                    named
+                }
+                _ => false,
+            }
+        }
+        // Another name, of the format or not, says nothing that a guard looks at.
+        _ => true,
+    };
+    if !good {
+        call.partly = true;
+    }
+}
+
+/// The call that a program tells its hook about, or `None` if this isn't one. `home` is
+/// the user's folder on the machine where the program runs, or empty if it isn't known.
+pub fn call_of(input: &str, home: &str) -> Option<Call> {
+    let json = read(input.as_bytes())?;
+    let tool = match json.get("tool_name") {
+        Some(Json::String(name)) => name.clone(),
+        _ => return None,
+    };
+    let cwd = match json.get("cwd") {
+        Some(Json::String(folder)) => folder.clone(),
+        _ => String::new(),
+    };
+    let looks = only_looks(tool.as_str());
+    let mut call = Call { tool, commands: Vec::new(), paths: Vec::new(), partly: false, looks };
+    let mut folder = cwd.clone();
+    if let Some(given) = json.get("tool_input") {
+        // Codex says in `cwd` already where a command runs. Another program may say it here.
+        folder = works_in(given, cwd.as_str(), home);
+        add_fields(&mut call, given, folder.as_str(), home);
+    }
+    add_profile(&mut call, &json, cwd.as_str(), folder.as_str(), home);
     Some(call)
 }
 
@@ -662,7 +782,7 @@ pub fn catches(guard: &Guard, call: &Call) -> bool {
         }
     }
     if !guard.path.is_empty() {
-        if guard.tool.is_empty() && only_looks(call.tool.as_str()) {
+        if guard.tool.is_empty() && call.looks {
             return false;
         }
         let wanted = compared(guard.path.trim());
@@ -678,7 +798,7 @@ pub fn may_catch(guard: &Guard, call: &Call, paths: bool) -> bool {
     if !guard.is_fit() || !guard.tool.is_empty() && !tool_fits(guard.tool.trim(), call.tool.as_str()) {
         return false;
     }
-    if !guard.path.is_empty() && (guard.tool.is_empty() && only_looks(call.tool.as_str()) || !call.partly && call.paths.is_empty()) {
+    if !guard.path.is_empty() && (guard.tool.is_empty() && call.looks || !call.partly && call.paths.is_empty()) {
         return false;
     }
     if !guard.command.is_empty() && !call.partly {
@@ -767,6 +887,32 @@ pub fn answer(decision: Option<(bool, &str)>, beside: &str) -> String {
     }
     let mut out: Vec<(String, Json)> = Vec::new();
     out.push((String::from("hookSpecificOutput"), Json::Object(inside)));
+    match String::from_utf8(write(&Json::Object(out))) {
+        Ok(text) => text,
+        Err(_) => String::new(),
+    }
+}
+
+/// The same answer in the form of Agent Plugins 1.1.0, which knows only a stop.
+/// It has no text beside a call, so what stands there is left out, and a call that
+/// nothing stops gets no answer.
+pub fn only_stops(answer: &str) -> String {
+    let Some(json) = read(answer.as_bytes()) else {
+        return String::new();
+    };
+    let Some(inside) = json.get("hookSpecificOutput") else {
+        return String::new();
+    };
+    if inside.get("permissionDecision").is_none() {
+        return String::new();
+    }
+    let why = match inside.get("permissionDecisionReason") {
+        Some(Json::String(why)) if !why.is_empty() => why.as_str(),
+        _ => "Moult: the user guards this step, and it hasn't run. Ask the user.",
+    };
+    let mut out: Vec<(String, Json)> = Vec::new();
+    out.push((String::from("decision"), Json::String(String::from("deny"))));
+    out.push((String::from("reason"), Json::String(String::from(why))));
     match String::from_utf8(write(&Json::Object(out))) {
         Ok(text) => text,
         Err(_) => String::new(),

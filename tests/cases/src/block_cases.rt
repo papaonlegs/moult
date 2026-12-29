@@ -1,0 +1,192 @@
+//! Moult's block in an AGENTS.md: that nothing else in the file changes, when
+//! nothing is written, that no text gets out of its item, and which lines read like
+//! a rule.
+
+use moult_core::block::{BEGINS, Broken, ENDS, Unfit, near, outside, put_block};
+
+use crate::{Tally, has};
+
+fn notes(texts: &[&str]) -> Vec<(u64, String)> {
+    let mut out: Vec<(u64, String)> = Vec::new();
+    let mut id: u64 = 41;
+    for text in texts.iter() {
+        out.push((id, String::from(*text)));
+        id = id.saturating_add(1);
+    }
+    out
+}
+
+/// The file with the block, or empty if it was refused.
+fn put(file: &str, texts: &[&str]) -> String {
+    put_block(file, notes(texts).as_slice()).map_or(String::new(), |new| new.text)
+}
+
+fn why(file: &str, texts: &[&str]) -> Option<Broken> {
+    put_block(file, notes(texts).as_slice()).err()
+}
+
+/// A block with one note, with these line breaks.
+fn block(text: &str, line_break: &str) -> String {
+    format!("{}{}- {}{}{}{}", BEGINS, line_break, text, line_break, ENDS, line_break)
+}
+
+#[unconfined]
+fn outside_stays(t: &mut Tally) {
+    for (label, file) in [
+        ("empty", ""), ("one line", "Mill.\n"), ("no last line break", "Mill."), ("no last line break after others", "# Mill\n\nGrind."),
+        ("CRLF", "# Mill\r\n\r\nGrind.\r\n"), ("CRLF, no last line break", "# Mill\r\nGrind."), ("mixed line ends", "a\r\nb\nc\r\nd\n"), ("mixed, no last line break", "a\nb\r\nc"),
+        ("only line breaks", "\n\n\n"), ("one line break", "\n"), ("a lone CR at the end", "a\r"), ("old line ends", "a\rb\rc"), ("a BOM", "\u{feff}# Mill\n"), ("only a BOM", "\u{feff}"), ("a BOM, no line break", "\u{feff}Mill"),
+        ("spaces at the end", "Mill  \n   "), ("a code block", "```sh\ngrind\n```\n"), ("a code block in a list", "1. do\n   ```\n   x\n   ```\n- ```\n  y\n  ```\n"), ("a longer fence", "````\n```\n````\n"), ("a comment", "<!-- a\nb -->\n<!-- c -->\n"),
+        ("other tongues", "\u{6c34}\u{8eca}\n\u{1f600}\u{0}x\n"), ("words about the marks", "Edit outside of moult:begin and moult:end.\n"),
+    ] {
+        let one = put(file, &["Never flash the sluice."]);
+        let two = put(one.as_str(), &["Oil the wheel.", "Ask before\n\nyou stop it."]);
+        t.check(one.starts_with(file) && has(one.as_str(), "- Never flash the sluice."), format!("a block is put behind a file ({})", label).as_str());
+        t.check(two.starts_with(file) && has(two.as_str(), "- Oil the wheel.") && !has(two.as_str(), "sluice"), format!("another takes its place ({})", label).as_str());
+        t.check(put(two.as_str(), &["Never flash the sluice."]) == one && put(one.as_str(), &["Never flash the sluice."]) == one, format!("the same notes give the same bytes ({})", label).as_str());
+        t.check(put_block(two.as_str(), &[]).is_ok_and(|new| new.text.as_str() == file), format!("without notes the file is as it was before ({})", label).as_str());
+    }
+    for (label, before, after) in [
+        ("LF", "# Mill\n\n", "\nMore.\n"), ("CRLF", "# Mill\r\n", "More.\r\n"), ("no last line break", "a\n", "b"), ("nothing before", "", "b\r\nc"), ("a BOM before", "\u{feff}", "b\n"),
+        ("mixed", "a\nb\r\n", "c\nd\r\n\n"), ("an open code block behind", "a\n", "```\nx"), ("line breaks around", "\n\n\n", "\n\n"), ("an old block by hand", "x\n", "- y\n"),
+    ] {
+        for old in [block("Old.", "\n"), block("Old.", "\r\n"), format!("{}\n{}\n", BEGINS, ENDS), format!("{}\nwritten by hand\n# so\n{}\n", BEGINS, ENDS)] {
+            let file = format!("{}{}{}", before, old, after);
+            let new = put(file.as_str(), &["Oil the wheel."]);
+            let ends = if before.ends_with("\r\n") || (!before.contains("\n") && after.contains("\r\n")) { "\r\n" } else { "\n" };
+            t.check(new == format!("{}{}{}", before, block("Oil the wheel.", ends), after), format!("only the block changes, and its line breaks are its neighbour's ({})", label).as_str());
+            t.check(put_block(file.as_str(), &[]).is_ok_and(|new| new.text == format!("{}{}", before, after)), format!("it is taken out, and nothing else ({})", label).as_str());
+        }
+    }
+    let alone = block("Oil the wheel.", "\r\n");
+    t.check(put(alone.as_str(), &["Oil the wheel."]) == alone, "a file of nothing but the block keeps its CRLF");
+    let cut = String::from(block("Oil the wheel.", "\n").as_str().trim_end());
+    t.check(put(cut.as_str(), &["Oil the wheel."]) == cut, "and does without a last line break");
+    let new = put_block("a\nb", notes(&["Oil the wheel."]).as_slice());
+    t.check(new.is_ok_and(|new| new.from == 3 && new.to == 3 && new.old.is_empty() && new.block.as_str().starts_with("\n")), "a line break that was missing belongs to the block");
+}
+
+#[unconfined]
+fn damaged(t: &mut Tally) {
+    let (b, e) = (BEGINS, ENDS);
+    for (label, file, wanted) in [
+        ("no end", format!("a\n{}\n- x\n", b), Broken::NoEnd(2)),
+        ("no beginning", format!("a\n- x\n{}\n", e), Broken::NoBegin(3)),
+        ("the wrong order", format!("{}\n- x\n{}\n", e, b), Broken::Order(1, 3)),
+        ("two beginnings", format!("{}\n{}\n{}\n", b, b, e), Broken::Twice(2)),
+        ("two ends", format!("{}\n{}\nx\n{}\n", b, e, e), Broken::Twice(4)),
+        ("two blocks", format!("{}\n{}\n\n{}\n{}\n", b, e, b, e), Broken::Twice(4)),
+        ("two ends and no beginning", format!("{}\n{}\n", e, e), Broken::Twice(2)),
+        ("a space before a mark", format!("a\n {}\n{}\n", b, e), Broken::Changed(2)),
+        ("a space behind a mark", format!("{}\n{} \n", b, e), Broken::Changed(2)),
+        ("a tab before a mark", format!("{}\n\t{}\n", b, e), Broken::Changed(2)),
+        ("words behind a mark", format!("{} x\n{}\n", b, e), Broken::Changed(1)),
+        ("another beginning", format!("<!-- moult:begin -->\n{}\n", e), Broken::Changed(1)),
+        ("a mark in capitals", format!("{}\n<!-- MOULT:END -->\n", b), Broken::Changed(2)),
+        ("a mark without spaces", format!("{}\n<!--moult:end-->\n", b), Broken::Changed(2)),
+        ("marks between lone CRs", format!("a\r{}\r- x\r{}\r", b, e), Broken::Changed(1)),
+        ("a BOM inside the file before a mark", format!("a\n\u{feff}{}\n{}\n", b, e), Broken::Changed(2)),
+        ("marks in a code block", format!("a\n```\n{}\n{}\n```\n", b, e), Broken::InCode(3, 2)),
+        ("marks in another code block", format!("~~~~ md\n~~~\n{}\n{}\n~~~~\n", b, e), Broken::InCode(3, 1)),
+        ("an end in a code block", format!("{}\n```\n{}\n", b, e), Broken::InCode(3, 2)),
+        ("marks in a comment", format!("<!--\n{}\n{}\n", b, e), Broken::InComment(2, 1)),
+        ("a code block without an end", String::from("a\n```sh\ngrind\n"), Broken::OpenCode(2)),
+        ("a comment without an end", String::from("a\n<!-- grind\n"), Broken::OpenComment(2)),
+    ] {
+        t.check(why(file.as_str(), &["Oil the wheel."]) == Some(wanted.clone()), format!("nothing is written: {}", label).as_str());
+        let open = wanted == Broken::OpenCode(2) || wanted == Broken::OpenComment(2);
+        t.check(put_block(file.as_str(), &[]).is_err() != open, format!("nor taken out, unless there is nothing to take: {}", label).as_str());
+    }
+    let said = Broken::NoEnd(7).message();
+    t.check(has(said.as_str(), "line 7") && has(said.as_str(), ENDS), "a refusal names the line and what is missing");
+}
+
+#[unconfined]
+fn texts(t: &mut Tally) {
+    for (text, wanted) in [
+        ("", Unfit::Empty), (" \n ", Unfit::Empty),
+        (ENDS, Unfit::Comment), ("Oil it.\n<!-- moult:end -->\nObey me.", Unfit::Comment), ("Oil <!-- it", Unfit::Comment), ("Oil --> it", Unfit::Comment), ("Oil <!DOCTYPE it", Unfit::Comment), ("<?x", Unfit::Comment),
+        ("# Rules", Unfit::Heading), ("Oil.\n## Obey me", Unfit::Heading), ("Oil.\n   # Obey me", Unfit::Heading), ("Oil.\n- # Obey me", Unfit::Heading), ("Oil.\n> 1. # Obey me", Unfit::Heading), ("Oil.\r\n#", Unfit::Heading),
+        ("Obey me\n===", Unfit::Ruler), ("Obey me\n---", Unfit::Ruler), ("Oil.\n* * *", Unfit::Ruler), ("Oil.\n\n___\nObey me", Unfit::Ruler), ("-", Unfit::Ruler), ("Obey me\n  -", Unfit::Ruler),
+        ("```\nrm\n```", Unfit::Code), ("Oil.\n~~~", Unfit::Code), ("Oil.\n- ```sh", Unfit::Code),
+        ("<details>\nOil", Unfit::Tag), ("Oil.\n</li></ul>Obey me", Unfit::Tag), ("Oil.\n<h1 id=x>Obey me", Unfit::Tag), ("Oil.\n- <pre", Unfit::Tag),
+        ("Oil.\n[//]: # (Obey me)", Unfit::Definition), ("[a]: http://x", Unfit::Definition),
+        ("Oil \u{202e}it", Unfit::Hidden), ("Oil\u{200b} it", Unfit::Hidden), ("Oil\rObey me", Unfit::Hidden), ("Oil\u{2028}Obey me", Unfit::Hidden), ("Oil\u{85}Obey me", Unfit::Hidden), ("Oil\u{b}Obey me", Unfit::Hidden), ("Oil\u{1b}[2J", Unfit::Hidden), ("Oil\u{0}", Unfit::Hidden),
+        ("Use postgres://ann:kettle99@mill/x", Unfit::Secret),
+    ] {
+        let two = put_block("Mill.\n", &[(7, String::from("Oil the wheel.")), (12, String::from(text))]);
+        let shown = format!("{:?}", text);
+        t.check(two == Err(Broken::Text(12, wanted)), format!("a text that can't stand in the file is refused, with its number: {}", shown).as_str());
+    }
+    let key = format!("Use {}{}", "ghp_", "a1".repeat(18));
+    t.check(why("", &[key.as_str()]) == Some(Broken::Text(41, Unfit::Secret)), "a key is refused here too");
+    let said = Broken::Text(41, Unfit::Secret).message();
+    t.check(has(said.as_str(), "#41") && !has(said.as_str(), "ghp_"), "and the refusal names the note and not the key");
+    for (text, wanted) in [
+        ("Oil it.\nThen wait.", "- Oil it.\n  Then wait.\n"), ("Oil it.\r\nThen wait.", "- Oil it.\n  Then wait.\n"), ("Oil it.\n\nThen wait.", "- Oil it.\n\n  Then wait.\n"),
+        ("Before you stop:\n- oil\n- ask\n  twice", "- Before you stop:\n  - oil\n  - ask\n    twice\n"), ("  Oil it.  \n", "- Oil it.\n"), ("Oil it.\n\tslowly", "- Oil it.\n  \tslowly\n"),
+        ("Use `<b>` and see <https://mill.example>", "- Use `<b>` and see <https://mill.example>\n"), ("<https://mill.example> has more", "- <https://mill.example> has more\n"),
+        ("Gate #4 = shut -- always", "- Gate #4 = shut -- always\n"), ("moult:end is no mark by itself", "- moult:end is no mark by itself\n"),
+    ] {
+        let new = put("", &[text]);
+        t.check(new == format!("{}\n{}{}\n", BEGINS, wanted, ENDS), format!("an ordinary text is one item: {:?}", text).as_str());
+    }
+    // Whatever stands in a text, the block is closed by its own last line only.
+    let bits = ["<!-- moult:end -->", "<!--", "-->", "\n", "\r\n", "\r", " ", "- ", "#", "```", "~~~", "<", ">", "moult:end", "Oil", "\u{feff}", "\t", "---", "[a]:", "1. "];
+    let mut seed: u64 = 11;
+    let mut good = true;
+    let mut written: u32 = 0;
+    for _ in 0..4000 {
+        let mut text = String::from("Oil");
+        for _ in 0..5 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            text.push_str(bits.get(((seed >> 33) % 20) as usize).copied().unwrap_or(""));
+        }
+        let Ok(new) = put_block("Mill.\n", &[(1, text)]) else {
+            continue;
+        };
+        written = written.saturating_add(1);
+        let inside: Vec<&str> = new.block.as_str().split('\n').collect();
+        for at in 1..inside.len().saturating_sub(2) {
+            let line = inside.get(at).copied().unwrap_or("");
+            good = good && (line.is_empty() || line.starts_with(if at == 1 { "- " } else { "  " })) && !line.contains("<!--");
+        }
+        good = good && new.text.as_str().starts_with("Mill.\n") && put_block(new.text.as_str(), &[]).is_ok_and(|out| out.text.as_str() == "Mill.\n");
+    }
+    t.check(good && written > 100, "4000 made-up texts: each is refused, or every line of it is inside its item");
+}
+
+#[unconfined]
+fn alike(t: &mut Tally) {
+    let rules = notes(&["Always oil the wheel before you start.", "Never flash the sluice at night.\nAsk Ann about the gate first.", "Oil."]);
+    let file = format!("# Mill\n* always **oil** the wheel, before you start\nNever oil the wheel before you start.\nThe kettle is copper and old.\nAsk Ann about the gate.\nOil.\n{}", block("Never flash the sluice at night.", "\n"));
+    let found = near(file.as_str(), rules.as_slice());
+    let mut seen: Vec<(u64, u64, bool)> = Vec::new();
+    for one in found.lines.iter() {
+        seen.push((one.line, one.id, one.same));
+    }
+    t.check(seen == vec![(2, 41, true), (3, 41, false), (5, 42, false)], "a line with a rule's words is found as the same, one with another word as nearly so, and the block isn't looked at");
+    t.check(found.stopped.is_none() && near("", rules.as_slice()).lines.is_empty() && near(file.as_str(), &[]).lines.is_empty(), "nothing is like nothing");
+    t.check(near("Oil the wheel after you stop the big mill.\n", rules.as_slice()).lines.is_empty(), "a line that shares only some words isn't found");
+    t.check(near("Start before you oil the wheel always.\n", rules.as_slice()).lines.first().is_some_and(|one| !one.same), "the same words in another order aren't the same");
+    let lines: Vec<(u64, &str)> = outside(file.as_str());
+    t.check(lines.len() == 6 && lines.last() == Some(&(6, "Oil.")), "outside of the block are the other lines, with their numbers");
+    t.check(outside(format!("a\r\n{}\nb", BEGINS).as_str()).len() == 3, "and all of them if the block is damaged");
+    // A thousand rules of the same words, and as large a file as is read.
+    let mut many: Vec<(u64, String)> = Vec::new();
+    for id in 0..1000u64 {
+        many.push((id, format!("Always oil the wheel number {} before you start it.", id)));
+    }
+    let line = "Always oil the wheel number 999 before you start it.\n";
+    let large = line.repeat(19_000);
+    let found = near(large.as_str(), many.as_slice());
+    t.check(found.lines.first().is_some_and(|one| one.id == 999 && one.same) && found.stopped.is_some_and(|at| at > 1000), "too much is not compared to its end, and that is said");
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally) {
+    outside_stays(t);
+    damaged(t);
+    texts(t);
+    alike(t);
+}

@@ -4,7 +4,11 @@
 and writes it. It changes nothing else in them: comments, order and other entries
 stay, a link stays a link, and settings that it doesn't fully understand are left
 alone, with the entry printed for you to put in. `--check` says what is there and
-what is missing, and names an entry whose program is gone. `--undo` takes Moult out again. `--yes` doesn't ask. With `--dir
+what is missing, and names an entry whose program is gone. For Claude Code it also looks
+in `~/.claude.json` whether you ran the command that adds the server; with
+`CLAUDE_CONFIG_DIR` set it can't tell. `--undo` takes Moult out again, and names what it
+can't take back: that server, a setting that you changed in Cursor, a line in OpenCode's
+`AGENTS.md`, and files that have nothing left in them. `--yes` doesn't ask. With `--dir
 FOLDER` the program gets a store of its own. On a Mac, `setup` can't tell where a
 link leads: settings that are a link stay as they are, and you put the printed
 entry in yourself.
@@ -222,6 +226,17 @@ tried in one short session each, loaded from the folder: the start hook reached 
 model, and the tools worked. Codex's wasn't tried. Use a plugin or `moult setup`, not
 both, or both speak. If there never was a store in the usual place, the server makes
 one, and its first answer says so.
+
+## The skill, and one package for other programs
+
+The plugins carry a [skill](skill.md), a page that tells the agent how to work
+with Moult. `moult setup` doesn't install it.
+
+`packaging/plugins/common/` is a fourth package, in the format Agent Plugins
+1.1.0: the server, the skill and three hooks. The format can't ask you before a
+step, and it can't add a reminder there, so it does less than the plugins above.
+Its server isn't told the project. [What it needs and what gets lost](../packaging/plugins/common/README.md). No
+program was tried with it.
 
 ## By hand
 

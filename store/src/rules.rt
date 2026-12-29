@@ -33,6 +33,8 @@ const FORM: &str = "moult rules 2";
 /// a Moult that knows nothing of it reads the other one to its end.
 const AT: &str = "rules.at";
 const DAMAGED: &str = "damaged";
+/// Says that the log was once found shorter than Moult had left it.
+pub(crate) const CUT: &str = "store.cut";
 const SEEN: &str = "seen";
 /// How the key of a session's own status begins. Its name follows.
 pub(crate) const OWN: &str = "session/";
@@ -195,6 +197,59 @@ pub(crate) fn state_of(dir: &str, rules: &[u8]) -> Option<String> {
     let head = read_first(joined(dir, "store.snap").as_str()).ok()??;
     let log = fs::metadata(joined(dir, "store.log").as_str()).ok()?.len();
     Some(format!("{:08x} {} {:08x}\n", crc32c(head.as_slice()), log, crc32c(rules)))
+}
+
+/// The snapshot and the length of the log in such a mark.
+fn parts_of(mark: &str) -> Option<(&str, u64)> {
+    let mut parts = mark.split(' ');
+    let snapshot = parts.next()?;
+    Some((snapshot, parts.next()?.parse::<u64>().ok()?))
+}
+
+/// The log only grows behind one snapshot, and each write is on the disk before
+/// its length is written down. So if it is shorter now, something other than Moult
+/// cut it, or put an older one there, and what was stored since is gone. It reads
+/// like a crash in the middle of a write, and the next writer makes the mark anew,
+/// so this is written down where it stays: how long the log was, how long it is,
+/// and when that was seen.
+#[unconfined]
+pub(crate) fn watch_length(dir: &str) {
+    let Ok(mark) = fs::read_to_string(joined(dir, AT).as_str()) else { return; };
+    // Looked at twice, because a new snapshot may take the place just now, and the
+    // log behind it begins again.
+    let (Some(now), Some(then)) = (state_of(dir, &[]), state_of(dir, &[])) else { return; };
+    let (Some((was, length)), Some((is, left)), Some((still, _))) = (parts_of(mark.as_str()), parts_of(now.as_str()), parts_of(then.as_str())) else { return; };
+    if was != is || is != still || left >= length || cut(dir).is_some() {
+        return;
+    }
+    let _ = fs::write(joined(dir, CUT).as_str(), format!("{} {} {}\n", length, left, crate::now()).as_bytes());
+}
+
+/// What `watch_length` found: how long the log was, how long it was then, and when.
+#[unconfined]
+pub fn cut(dir: &str) -> Option<(u64, u64, u64)> {
+    let text = fs::read_to_string(joined(dir, CUT).as_str()).ok()?;
+    let mut numbers = text.trim_end().split(' ').map(|part| part.parse::<u64>().unwrap_or(0));
+    Some((numbers.next().unwrap_or(0), numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)))
+}
+
+/// A copy of a store that was cut lacks the same notes, and says so too.
+#[unconfined]
+pub(crate) fn pass_cut(from: &str, to: &str) -> Result<(), Error> {
+    match fs::read(joined(from, CUT).as_str()) {
+        Ok(text) => {
+            fs::write(joined(to, CUT).as_str(), text.as_slice()).map_err(io_error)?;
+            sync_dir(to).map_err(io_error)
+        }
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(why) => Err(io_error(why)),
+    }
+}
+
+/// Another store takes the place of the one that was cut.
+#[unconfined]
+pub(crate) fn forget_cut(dir: &str) {
+    let _ = fs::remove_file(joined(dir, CUT).as_str());
 }
 
 /// Writes down which state the rules are from. Whoever calls this holds the

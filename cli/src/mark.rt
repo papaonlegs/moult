@@ -1,0 +1,108 @@
+//! `moult agents-md --mark`, `--unmark` and `--marked`: which of the user's rules
+//! and decisions may go into a project's AGENTS.md. Nothing here writes that file.
+
+use moult_core::show::{decimal, safe};
+use moult_core::{Draft, Kind, Note, Origin, Published, Trust, USER, clean, full, is_current, is_expired, is_for_a_file};
+use moult_store::now;
+
+use crate::args::Args;
+use crate::terminal::{Consent, ask};
+use crate::{Stop, failed, open, say, store_in};
+
+const PUBLIC: &str = "Every agent that works there reads this file, and it is often public. Only the text goes in, not who said it, the source or the quote. What once stood in a file or in git is out of Moult's reach.\n";
+const STAYS: &str = "It leaves the file with the next moult agents-md --write. What is in git, or was copied, stays there.\n";
+const PURGED: &str = "This note was marked for AGENTS.md. If it was written there, the text is still in that file and in its git history, and Moult can't reach either. moult agents-md --write takes it out of the file; git is for you to clean.\n";
+
+/// Whose file a note goes into.
+fn where_to(scope: &str) -> String {
+    if scope == "shared" {
+        return String::from("This note is for every project, so it may go into the AGENTS.md of EVERY project, not only of the one here.\n");
+    }
+    let mut out = String::from("It may go into the AGENTS.md of the project ");
+    out.push_str(safe(scope.strip_prefix("project:").unwrap_or(scope), false).as_str());
+    out.push_str(", and of no other.\n");
+    out
+}
+
+/// Sets the mark on a note, or ends it, once the user at a terminal agreed.
+#[unconfined]
+pub fn mark(args: &Args, id: u64, on: bool) -> Result<(), Stop> {
+    let notes = open(args)?;
+    let Some(note) = notes.get(id).map_err(failed)? else {
+        return Err(failed(moult_store::Error::NoSuchNote(id)));
+    };
+    let is_kind = note.head.kind == Kind::Rule || note.head.kind == Kind::Decision;
+    let stands = is_kind && note.head.trust.is_user() && note.head.origin == Origin::Written && is_current(&note.head) && !note.is_forgetting();
+    let Some(mut body) = note.body.clone().filter(|_| stands) else {
+        return Err(Stop::Failed(String::from("only a rule or a decision of your own that holds can be marked; moult rule makes a rule, and moult confirm makes a note yours that a session took down")));
+    };
+    if body.published == on {
+        return Err(Stop::Failed(String::from(if on { "this note is marked already" } else { "this note isn't marked" })));
+    }
+    if on && is_expired(&note.body, now()) {
+        return Err(Stop::Failed(String::from("the time of this note is over, so it can't be marked")));
+    }
+    if on && !is_for_a_file(note.scope.as_str()) {
+        return Err(Stop::Failed(String::from("only a note for every project or for one project can be marked")));
+    }
+    if on && clean(&body).is_some() {
+        return Err(Stop::Failed(String::from("something in this note looks like a password or a key, so it can't be marked")));
+    }
+    let mut shown = full(&note, now());
+    shown.push_str("\n");
+    if on {
+        shown.push_str(where_to(note.scope.as_str()).as_str());
+        shown.push_str(PUBLIC);
+    } else {
+        shown.push_str(STAYS);
+    }
+    body.published = on;
+    body.replaces = vec![id];
+    body.disputes = Vec::new();
+    body.run = 0;
+    body.retry = Vec::new();
+    let question = if on { "Moult may write the text of this note into AGENTS.md, under a new number:" } else { "This note will still hold, but it no longer goes into AGENTS.md:" };
+    match ask(question, shown.as_str()) {
+        Consent::Given => {}
+        Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
+        Consent::NobodyThere => return Err(Stop::Failed(String::from("only the user at a terminal can mark a note for AGENTS.md or end the mark"))),
+    }
+    let mut draft = Draft::new(note.head.kind, USER, now(), body);
+    draft.channel = Trust::User;
+    draft.scope = note.scope.clone();
+    draft.key = note.key.clone();
+    store_in(notes, draft, &[note])
+}
+
+/// Every note that is marked, of all projects.
+#[unconfined]
+pub fn list(args: &Args) -> Result<(), Stop> {
+    let marked = open(args)?.marked(now()).map_err(failed)?;
+    if marked.is_empty() {
+        say("No note of yours is marked for AGENTS.md. moult agents-md --mark ID marks one.\n");
+        return Ok(());
+    }
+    say(lines(marked.as_slice()).as_str());
+    Ok(())
+}
+
+pub fn lines(marked: &[Published]) -> String {
+    let mut out = String::new();
+    for one in marked.iter() {
+        out.push_str("#");
+        out.push_str(decimal(one.id()).as_str());
+        out.push_str(" ");
+        out.push_str(one.kind().name());
+        out.push_str(", ");
+        out.push_str(safe(one.scope(), false).as_str());
+        out.push_str("\n  ");
+        out.push_str(safe(one.text(), false).as_str());
+        out.push_str("\n");
+    }
+    out
+}
+
+/// What a purge of this note, as it was before, has to say, or nothing.
+pub fn after_purge(note: &Note) -> &'static str {
+    if note.body.as_ref().is_some_and(|body| body.published) { PURGED } else { "" }
+}

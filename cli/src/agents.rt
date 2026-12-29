@@ -1,0 +1,97 @@
+//! `moult agents-md`: the user's marked rules and decisions in a project's
+//! AGENTS.md. `mark` sets the marks, `block` knows the file; this brings the notes
+//! of the right project to the right file.
+
+use moult_store::projects::Registry;
+use moult_store::{now, rules_in};
+
+use crate::args::{Args, number};
+use crate::block::Told;
+use crate::{Stop, block, cut_line, failed, folder, is_yes, mark, open, project, say, usage};
+
+const TAKES: &str = "moult agents-md [FILE], with --write, --check or --read; or --mark ID, --unmark ID or --marked";
+
+#[unconfined]
+pub fn agents_md(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir", "--project", "--mark", "--unmark", "--marked", "--write", "--check", "--read"]).map_err(Stop::Usage)?;
+    let mut asked: u32 = 0;
+    for name in ["--mark", "--unmark", "--marked", "--write", "--check", "--read"] {
+        if args.option(name).is_some() {
+            asked = asked.saturating_add(1);
+        }
+    }
+    if asked > 1 || args.rest.len() > 1 {
+        return Err(usage(TAKES));
+    }
+    for (name, on) in [("--mark", true), ("--unmark", false)] {
+        if let Some(id) = args.option(name) {
+            let Some(id) = number(id.strip_prefix("#").unwrap_or(id)).filter(|_| args.rest.is_empty()) else {
+                return Err(usage(TAKES));
+            };
+            return mark::mark(&args, id, on);
+        }
+    }
+    if is_yes(&args, "--marked")? {
+        return if args.rest.is_empty() { mark::list(&args) } else { Err(usage(TAKES)) };
+    }
+    let path = args.only().unwrap_or("AGENTS.md");
+    let dir = folder(&args)?;
+    let of = project_of(&args, dir.as_str(), path)?;
+    let told = if is_yes(&args, "--read")? {
+        block::read(path, rules_in(dir.as_str(), of.as_str(), now()).map_err(failed)?.as_slice())
+    } else {
+        kept(&args, path, of.as_str())?
+    };
+    if told.code == 0 {
+        say(told.text.as_str());
+        return Ok(());
+    }
+    Err(Stop::Failed(String::from(told.text.as_str().trim_end())))
+}
+
+/// The project that the file is in, or nothing if it is in none. Neither where the
+/// user is nor what a program's variables say counts: the file may be public, and
+/// another project's notes would stand in it.
+#[unconfined]
+fn project_of(args: &Args, dir: &str, path: &str) -> Result<String, Stop> {
+    let choice = match args.option("--project") {
+        Some(name) => Registry::read(dir).map_err(failed)?.named(name),
+        None => project::of_folder(dir, match path.rsplit_once('/') {
+            Some(("", _)) => "/",
+            Some((above, _)) => above,
+            None => ".",
+        }, project::for_a_command())?,
+    };
+    Ok(choice.scope.unwrap_or(String::new()))
+}
+
+/// Shows, writes or checks the block.
+#[unconfined]
+fn kept(args: &Args, path: &str, of: &str) -> Result<Told, Stop> {
+    // Opening the store is what finds that it was cut.
+    let notes = open(args)?;
+    // What is missing from such a store may have ended one of the marks.
+    if let Some(line) = cut_line(folder(args)?.as_str()) {
+        return Err(Stop::Failed(format!("{}\nSo it isn't certain what is marked, and the file was left as it is", line.as_str().trim_end())));
+    }
+    let mut lines: Vec<(u64, String)> = Vec::new();
+    for one in notes.published(of).map_err(failed)?.iter() {
+        lines.push((one.id(), String::from(one.text())));
+    }
+    let others = notes.marked(now()).map_err(failed)?.iter().filter(|one| !lines.iter().any(|(id, _)| *id == one.id())).count();
+    if is_yes(args, "--check")? {
+        return Ok(block::check(path, lines.as_slice()));
+    }
+    let mut told = if is_yes(args, "--write")? { block::write(path, lines.as_slice()) } else { block::show(path, lines.as_slice()) };
+    if told.code == 0 {
+        told.text.push_str(if of.is_empty() {
+            String::from("The file counts for no project, so it gets only the notes for every project.\n")
+        } else {
+            format!("The file counts as one of the project {}, and gets its notes and those for every project.\n", moult_core::show::safe(of, false))
+        }.as_str());
+    }
+    if told.code == 0 && others > 0 {
+        told.text.push_str(format!("Marked for other projects, so not for this file: {}. moult agents-md --marked lists all.\n", others).as_str());
+    }
+    Ok(told)
+}

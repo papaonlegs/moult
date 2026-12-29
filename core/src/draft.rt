@@ -3,6 +3,7 @@
 use crate::decide::find;
 use crate::forget::FORGETTING_KEY;
 use crate::guard::may_guard;
+use crate::published::may_publish;
 use crate::head::{Head, Origin, Place, Trust};
 use crate::names::Names;
 use crate::secret::cleaned;
@@ -81,6 +82,7 @@ fn takes_key(kind: Kind) -> bool {
 /// Whether a draft meets the limits. Who may write it is for `decide` to say.
 pub fn check(draft: &Draft) -> Result<(), Refusal>
     ensures { specs.WhenOk result (λ _. specs.OnlyUsersGuard draft.now) }
+    ensures marked { specs.WhenOk result (λ _. specs.OnlyUsersMark draft.now) }
 {
     check_body(&draft.body, draft.kind)?;
     if draft.body.said > draft.recorded {
@@ -110,6 +112,9 @@ pub fn check(draft: &Draft) -> Result<(), Refusal>
     }
     if !may_guard(draft) {
         return Err(Refusal::NoGuardHere);
+    }
+    if !may_publish(draft) {
+        return Err(Refusal::NoMarkHere);
     }
     for name in [&draft.author, &draft.scope, &draft.key, &draft.to].iter() {
         if cleaned(name.as_str()) != **name {

@@ -2,11 +2,14 @@
 
 #![targets("x86_64-linux")]
 
+mod agents;
 mod args;
+mod block;
 mod guard;
 mod far;
 mod feedback;
 mod help;
+mod mark;
 mod project;
 mod remote;
 mod sample;
@@ -25,11 +28,11 @@ use args::{Args, number};
 use moult_mcp::{TOOLS_SIZE, VERSION};
 use moult_core::hook::fresh_session;
 use moult_core::show::{date, decimal, safe};
-use moult_core::{Body, Draft, form_of, EXCHANGE, FORGETTING_KEY, Foreign, Given, Kind, MOST_NOTES, Taken, Line, NEVER, Note, Stays, Trust, USER, age, board, from_exchange, full, line, no_state, poor_fit, said_from};
+use moult_core::{Body, Draft, cwd_of, form_of, only_stops, EXCHANGE, FORGETTING_KEY, Foreign, Given, Kind, MOST_NOTES, Taken, Line, NEVER, Note, Stays, Trust, USER, age, board, from_exchange, full, line, no_state, poor_fit, said_from};
 use moult_store::projects::{Choice, History, Registry};
 use moult_store::runs::mark_name;
 use moult_store::{
-    Act, Ask, Brought, Error, Notes, Told, UNPLACED, all_seen, busy, has_guards, look_soon, now, read_rules, reset_given, session_compact, session_prompt, session_start, start_size, was_told_in,
+    Act, Ask, Brought, Error, Notes, Told, UNPLACED, all_seen, busy, has_guards, look_soon, marked_in, now, read_rules, reset_given, session_compact, session_prompt, session_start, start_size, was_told_in,
 };
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, session_name, under, usual_store};
@@ -690,6 +693,7 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
         }
         other => other,
     };
+    let marked = mark::after_purge(&note);
     let gone = match piece {
         Some(secret) => {
             let mut question = text;
@@ -761,6 +765,7 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
         out.push_str("\n");
         say(out.as_str());
     }
+    say(marked);
     tell_of_server(folder(&args)?.as_str());
     match half {
         Some(why) => Err(Stop::Failed(why)),
@@ -1042,6 +1047,11 @@ fn error_of<T: Drop>(result: Result<T, Error>) -> Option<String> {
     }
 }
 
+/// Fails if notes are missing, so that a script hears of it too.
+fn missing(lost: Option<String>) -> Result<(), Stop> {
+    if lost.is_some() { Err(Stop::Failed(String::from("notes are missing"))) } else { Ok(()) }
+}
+
 #[unconfined]
 fn doctor(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir", "--into"]).map_err(Stop::Usage)?;
@@ -1063,13 +1073,17 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
             Err(why) => (None, Some(why.message())),
         };
         notes.republish().map_err(failed)?;
-        let mut out = String::from("The store is whole: ");
+        let lost = cut_line(dir.as_str());
+        let mut out = String::from(if lost.is_some() { "What is there can be read to its end: " } else { "The store is whole: " });
         out.push_str(notes.summary().map_err(failed)?.line().as_str());
         out.push_str(".\n");
         if Registry::read(dir.as_str()).is_err() {
             out.push_str("THE LIST OF PROJECTS CAN'T BE READ. It is the file `projects` in the store's folder, and says which notes are of which project of the same name. Put back the one of the last backup. Without it Moult makes a new one, and two projects of one name may change places.\n");
         }
         out.push_str(guard::examined(dir.as_str())?.as_str());
+        if let Some(line) = &lost {
+            out.push_str(line.as_str());
+        }
         match stuck {
             Some(why) => {
                 out.push_str("NOTES THAT WAIT in the folder `queue` could not all be stored: ");
@@ -1081,7 +1095,7 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
         let Some(done) = done else {
             out.push_str(feedback::DOCTOR_HINT);
             say(out.as_str());
-            return Ok(());
+            return missing(lost);
         };
         if done.stored > 0 || done.refused > 0 {
             out.push_str("Notes that waited for this: ");
@@ -1100,7 +1114,7 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
             out.push_str(feedback::DOCTOR_HINT);
         }
         say(out.as_str());
-        return Ok(());
+        return missing(lost);
     }
     let mut out = match lacking {
         Some(why) => {
@@ -1158,8 +1172,13 @@ fn export(given: Vec<String>) -> Result<(), Stop> {
     }
     let mut out = String::from(decimal(open(&args)?.write_export(to).map_err(failed)?).as_str());
     out.push_str(" notes\n");
+    // An export has no place for it, so whoever makes one has to hear it now.
+    let lost = cut_line(folder(&args)?.as_str());
+    if let Some(line) = &lost {
+        out.push_str(line.as_str());
+    }
     say(out.as_str());
-    Ok(())
+    missing(lost)
 }
 
 /// Said before there is a store, and after the whole folder was lost: a hook can't
@@ -1200,6 +1219,25 @@ fn is_unplaced(args: &Args) -> bool {
     args.option("--as") == Some("hermes") && args.option("--project").is_none() && variable("MOULT_SESSION").is_none() && variable("MOULT_PROJECT").is_none()
 }
 
+/// A plugin in the format Agent Plugins 1.1.0, for whatever program loads it.
+const PLUGIN: &str = "plugin";
+
+/// Such a program starts the plugin's processes in the plugin's own folder, which
+/// says nothing of the project. Only the user can name one then; the name of a
+/// session names none.
+#[unconfined]
+fn is_plugin(args: &Args) -> bool {
+    args.option("--as") == Some(PLUGIN) && args.option("--project").is_none() && variable("MOULT_PROJECT").is_none()
+}
+
+/// The project of the folder where the agent works, as a hook of such a plugin is
+/// told, or nothing if it isn't told one that is there.
+#[unconfined]
+fn told_project(dir: &str, input: &str) -> Option<Choice> {
+    let path = cwd_of(input).filter(|path| path.starts_with("/"))?;
+    project::of_folder(dir, path.as_str(), project::for_a_hook()).ok()
+}
+
 /// The hooks of Claude Code. It gives the call on standard input, which only
 /// `tool` needs. None of them fails, because then nobody would see its text, and
 /// with exit code 2 Claude Code would even stop the prompt or the call.
@@ -1215,6 +1253,11 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     }
     let program = args.option("--as").unwrap_or("");
     let which = args.only().unwrap_or("");
+    let mut input = String::new();
+    let mut is_lost = false;
+    if program == PLUGIN && !is_typed() {
+        let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input);
+    }
     let Ok(dir) = folder(&args) else {
         // What is printed before a tool call isn't text for the session.
         if args.only() != Some("tool") {
@@ -1239,25 +1282,34 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     // Whatever goes wrong with names, the rules are given: a session that hears
     // only of a fault would go on as if there were none.
     let mut unsure = false;
-    let (session, choice) = who_is(&args, dir.as_str(), project::for_a_hook()).unwrap_or_else(|_| {
-        unsure = true;
-        plainly(program, args.option("--project"))
-    });
+    let (session, choice) = if is_plugin(&args) {
+        match told_project(dir.as_str(), input.as_str()) {
+            Some(choice) => (variable("MOULT_SESSION").or_else(|| choice.name.as_ref().map(|name| session_name(program, name.as_str()))), choice),
+            None => {
+                is_lost = true;
+                plainly(program, None)
+            }
+        }
+    } else {
+        who_is(&args, dir.as_str(), project::for_a_hook()).unwrap_or_else(|_| {
+            unsure = true;
+            plainly(program, args.option("--project"))
+        })
+    };
     let mut session = session.unwrap_or(String::new());
     let mut project = choice.scope.unwrap_or(String::new());
-    let is_unplaced = is_unplaced(&args);
+    let is_unplaced = is_unplaced(&args) || is_lost;
     if is_unplaced {
         // A wrong project would bring wrong rules, so none is claimed.
         unsure = false;
         session = String::from(UNPLACED);
         project = String::new();
     }
-    let mut input = String::new();
     // Only the programs that say so give the start a word of input. Another one
     // might never close it, and the session would wait here for its rules.
     let says_why = ["", "claude", "codex", "gemini", "copilot"].contains(&program);
     let has_input = program == "claude" || program == "hermes" && which == "prompt" || which == "start" && says_why;
-    if which == "tool" || has_input && !is_typed() {
+    if program != PLUGIN && (which == "tool" || has_input && !is_typed()) {
         let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input);
     }
     let run = match session::claim(dir.as_str(), program, Some(input.as_str()), session.as_str(), project.as_str(), false) {
@@ -1276,7 +1328,7 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
         reset_given(dir.as_str(), mark_name(session.as_str(), run).as_str());
     }
     // One program serves all conversations of Hermes, so each needs a mark of its own.
-    let talk = if program == "hermes" { moult_mcp::hook_session(input.as_str()).unwrap_or(String::new()) } else { String::new() };
+    let talk = if program == "hermes" || program == PLUGIN { moult_mcp::hook_session(input.as_str()).unwrap_or(String::new()) } else { String::new() };
     let talk = talk.as_str();
     let (dir, session, project) = (dir.as_str(), session.as_str(), project.as_str());
     let mut out = match args.only() {
@@ -1289,7 +1341,11 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
             // The look may leave the program in another folder.
             let dir = absolute(dir);
             let looked = look_soon(dir.as_str(), session, project, input.as_str(), home.as_str(), form_of(program), now());
-            say(looked.text.as_str());
+            if program == PLUGIN {
+                say(only_stops(looked.text.as_str()).as_str());
+            } else {
+                say(looked.text.as_str());
+            }
             looked.is_given();
             return Ok(());
         }
@@ -1327,6 +1383,10 @@ fn status(given: Vec<String>) -> Result<(), Stop> {
     let mut notes = open(&args)?;
     notes.republish().map_err(failed)?;
     let mut out = notes.summary().map_err(failed)?.line();
+    if let Some(line) = cut_line(dir.as_str()) {
+        out.push_str("\n\n");
+        out.push_str(line.trim_end());
+    }
     out.push_str("\n\nWritten with your authority, latest first:\n");
     let mut listed: usize = 0;
     let mut all: usize = 0;
@@ -1421,6 +1481,16 @@ fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
     let mut question = String::from(from);
     question.push_str("\ninto ");
     question.push_str(dir.as_str());
+    // The marks come with it, and this code is the only yes to them.
+    match marked_in(from, now()) {
+        Ok(marked) => {
+            if !marked.is_empty() {
+                question.push_str("\n\nMarked in it for AGENTS.md, so moult agents-md --write puts them into a file:\n");
+                question.push_str(mark::lines(marked.as_slice()).trim_end());
+            }
+        }
+        Err(_) => question.push_str("\n\nWhich notes in it are marked for AGENTS.md can't be read."),
+    }
     match ask("Every note, rule and permission of the store is replaced by what is in:", question.as_str()) {
         Consent::Given => {}
         Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
@@ -1436,6 +1506,10 @@ fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
     };
     let mut out = notes.summary().map_err(failed)?.line();
     out.push_str("\n");
+    // What was put back may itself be a copy of a store that was cut.
+    if let Some(line) = cut_line(dir.as_str()) {
+        out.push_str(line.as_str());
+    }
     for name in put_aside(dir.as_str()) {
         if !before.contains(&name) {
             out.push_str("The store that was there is kept whole, with every text it held, in ");
@@ -1707,6 +1781,18 @@ fn get(given: Vec<String>) -> Result<(), Stop> {
     }
 }
 
+/// What to tell the user if something other than Moult cut the log.
+#[unconfined]
+fn cut_line(dir: &str) -> Option<String> {
+    let (was, left, when) = moult_store::cut(dir)?;
+    let mut out = String::from("NOTES ARE MISSING. On ");
+    out.push_str(date(when).as_str());
+    out.push_str(format!(" the file store.log was {} bytes long, and Moult had left {}. Something else cut it or put an older one there, and what was stored in between is gone. `moult restore FOLDER` puts a backup in its place. If you know why and that is all right, delete the file ", left, was).as_str());
+    out.push_str(under(dir, "store.cut").as_str());
+    out.push_str(", and this ends. A copy of such a store has that file too.\n");
+    Some(out)
+}
+
 #[unconfined]
 fn check(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
@@ -1717,8 +1803,11 @@ fn check(given: Vec<String>) -> Result<(), Stop> {
     let mut out = summary.line();
     out.push_str("\n");
     say(out.as_str());
-    match misfit {
-        Some(id) => Err(failed(Error::Mixed(id))),
+    if let Some(id) = misfit {
+        return Err(failed(Error::Mixed(id)));
+    }
+    match cut_line(folder(&args)?.as_str()) {
+        Some(line) => Err(Stop::Failed(String::from(line.trim_end()))),
         None => Ok(()),
     }
 }
@@ -1738,11 +1827,17 @@ fn backup(given: Vec<String>) -> Result<(), Stop> {
         return Err(Stop::Failed(String::from("the copy isn't the same as the store; don't use it")));
     }
     let mut out = copy.line();
+    let lost = cut_line(to);
+    if let Some(line) = &lost {
+        out.push_str("\n");
+        out.push_str(line.as_str());
+        out.push_str("The copy lacks the same notes. Keep the backups from before.");
+    }
     out.push_str("\nRead back and the same as the store. To put it in the store's place: moult restore ");
     out.push_str(safe(to, false).as_str());
     out.push_str("\n");
     say(out.as_str());
-    Ok(())
+    missing(lost)
 }
 
 #[unconfined]
@@ -1757,11 +1852,11 @@ fn mcp(given: Vec<String>) -> Result<(), Stop> {
         complain("a new, empty store for your notes was made in");
         complain(dir.as_str());
     }
-    let unplaced = is_unplaced(&args);
-    let nowhere = unplaced && !project::is_placed();
+    let unplaced = is_unplaced(&args) || is_plugin(&args);
+    let nowhere = is_plugin(&args) || unplaced && !project::is_placed();
     // Without a project of its own it needs no list of them.
     let (mut session, project) = if nowhere {
-        plainly("hermes", None)
+        plainly(args.option("--as").unwrap_or(""), None)
     } else {
         who_is(&args, dir.as_str(), project::for_a_command())?
     };
@@ -1869,6 +1964,7 @@ fn run() -> Result<(), Stop> {
         "withdraw" => change(rest, Act::Withdraw),
         "rule" => decree(rest, Kind::Rule, false, "Moult will keep this as your rule, for every session:"),
         "guard" => guard::guard(rest),
+        "agents-md" => agents::agents_md(rest),
         "allow" => decree(rest, Kind::Permission, false, "Moult will keep this as something you allow:"),
         "deny" => decree(rest, Kind::Permission, true, "Moult will keep this as something you forbid:"),
         "confirm" => confirm(rest),

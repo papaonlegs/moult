@@ -1,0 +1,126 @@
+//! What the user marked for AGENTS.md, read from the store.
+
+use std::fs;
+
+use moult_core::{Head, Kind, Note, Published, is_current, is_expired, publishable, read_cover, read_page};
+
+use crate::hooks::{apply_history, scopes_of};
+use crate::projects::History;
+use crate::{Error, Notes, io_error, now, read_rules};
+
+/// The scopes of a file in this project, with those of the projects that were joined
+/// to it, or that it was told apart from.
+fn scopes_with(history: &History, project: &str) -> Vec<String> {
+    let mut out = scopes_of("", project);
+    history.add_scopes(&mut out);
+    out
+}
+
+fn may_have_mark(head: &Head) -> bool {
+    head.trust.is_user() && (head.kind == Kind::Rule || head.kind == Kind::Decision)
+}
+
+impl Notes {
+    /// What may go into the AGENTS.md of a project, in order of ids: the notes for
+    /// every project and those that hold in this one, as its sessions are given them.
+    /// Refused if the store is damaged: a later note that can't be read may have
+    /// ended one of these. Refused too if the list of projects can't be read.
+    #[unconfined]
+    pub fn published(&self, project: &str) -> Result<Vec<Published>, Error> {
+        self.published_at(project, now())
+    }
+
+    /// The same as of a given time.
+    #[unconfined]
+    pub fn published_at(&self, project: &str, now: u64) -> Result<Vec<Published>, Error> {
+        let history = History::read(self.dir.as_str(), project)?;
+        // One that was replaced in another project may still hold in this one, but its
+        // mark doesn't: the user may have ended just that, and couldn't end it here.
+        let mut notes = self.with_mark()?;
+        apply_history(&history, &mut notes);
+        Ok(publishable(notes.as_slice(), scopes_with(&history, project).as_slice(), now))
+    }
+
+    /// Every note that has the mark and holds, of all projects, to be shown to the
+    /// user. A file gets only what `published` gives.
+    #[unconfined]
+    pub fn marked(&self, now: u64) -> Result<Vec<Published>, Error> {
+        Ok(each_marked(self.with_mark()?.as_slice(), now))
+    }
+
+    /// The user's own rules and decisions that weren't replaced or withdrawn.
+    #[unconfined]
+    fn with_mark(&self) -> Result<Vec<Note>, Error> {
+        if self.damaged {
+            return Err(Error::Damage);
+        }
+        let mut out: Vec<Note> = Vec::new();
+        for head in self.view.heads.iter() {
+            if may_have_mark(head) && is_current(head) {
+                out.push(self.view.note(self.store.state(), head)?);
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The marked ones of these notes, whatever project they are of.
+fn each_marked(notes: &[Note], now: u64) -> Vec<Published> {
+    let mut scopes: Vec<String> = Vec::new();
+    for note in notes.iter() {
+        if !scopes.contains(&note.scope) {
+            scopes.push(note.scope.clone());
+        }
+    }
+    publishable(notes, scopes.as_slice(), now)
+}
+
+/// The marked notes of a backup or an export, before it is put in a store's place.
+#[unconfined]
+pub fn marked_in(from: &str, now: u64) -> Result<Vec<Published>, Error> {
+    let about = match fs::read_to_string(crate::carry::joined(from, "about.md").as_str()) {
+        Ok(about) => about,
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Notes::open(from)?.marked(now),
+        Err(why) => return Err(io_error(why)),
+    };
+    let Some(cover) = read_cover(about.as_str()) else {
+        return Err(Error::BadExport(0));
+    };
+    let mut notes: Vec<Note> = Vec::new();
+    let mut count: u64 = 0;
+    let mut number: usize = 1;
+    while count < cover.notes {
+        let page = fs::read_to_string(crate::carry::joined(from, crate::carry::page_name(number).as_str()).as_str()).map_err(io_error)?;
+        let entries = read_page(page.as_str()).unwrap_or(Vec::new());
+        if entries.is_empty() {
+            return Err(Error::BadExport(0));
+        }
+        number = number.saturating_add(1);
+        count = count.saturating_add(entries.len() as u64);
+        for entry in entries.into_iter() {
+            if may_have_mark(&entry.note.head) {
+                notes.push(entry.note);
+            }
+        }
+    }
+    Ok(each_marked(notes.as_slice(), now))
+}
+
+/// The user's own rules that hold in a project, marked or not, in order of ids.
+#[unconfined]
+pub fn rules_in(dir: &str, project: &str, now: u64) -> Result<Vec<(u64, String)>, Error> {
+    let history = History::read(dir, project)?;
+    let mut notes = read_rules(dir)?.notes;
+    apply_history(&history, &mut notes);
+    let scopes = scopes_with(&history, project);
+    let mut out: Vec<(u64, String)> = Vec::new();
+    for note in notes.iter() {
+        if note.head.kind == Kind::Rule && note.head.trust.is_user() && is_current(&note.head) && !is_expired(&note.body, now) && scopes.contains(&note.scope) {
+            if let Some(body) = &note.body {
+                out.push((note.head.id, body.text.clone()));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}

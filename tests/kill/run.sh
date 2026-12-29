@@ -31,4 +31,6 @@ echo "$killed killed, $failed stopped with an error, $ended ended by themselves"
 sort "$dir/errors" | uniq -c | head
 "$kill" check "$dir/store" "$dir"/logs/* | tail -12; good=${PIPESTATUS[0]}
 du -sh "$dir/store" | cut -f1
+# A crash isn't somebody who cut the log.
+if [ -e "$dir/store/store.cut" ]; then echo "called cut after a crash: $(cat "$dir/store/store.cut")"; good=1; fi
 [ "$good" = 0 ] && [ "$failed" = 0 ] && [ "$killed" -gt 0 ] && echo PASS || { echo FAIL; exit 1; }

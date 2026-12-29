@@ -152,6 +152,8 @@ too, and usually nothing. A rule that has no room is named by its number, and
 `moult status` says then that the session wasn't given all of them. Before a tool
 call that fits a rule's trigger, it is given that rule, unless its time is over; a
 rule with a [guard](guards.md) can have you asked first or stop the step.
+How far that goes differs from program to program, and with Hermes a change is told to one
+conversation only: [what each can do](harnesses.md#what-each-one-can-do), [limits](limits.md).
 The hooks read one small file. If a writer was stopped before it wrote that file
 anew, they notice, and read the store.
 
@@ -163,6 +165,9 @@ goes. The text that you bring has to be the file's own of that moment: if the fi
 changed, or another process brought it meanwhile, the import is refused and can be
 run again. `moult export` writes everything as Markdown that `moult restore` reads
 back.
+
+**For agents without Moult** you can mark rules and decisions that `moult agents-md`
+writes into a project's [AGENTS.md](agents-md.md).
 
 **From and for another program.** `moult import FILE.json` also takes a file in the
 format `artificial-persona.memory.v1`, and first only shows what would come in and

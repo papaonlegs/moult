@@ -1,5 +1,17 @@
-"""Plant one change at a time and require a regression to fail for each."""
+"""Plant one fault at a time, build the program with it, and require a suite to fail.
+
+    tests/hosts/mutations.py [NUMBER...]     those faults, or all
+    tests/hosts/mutations.py --part 2/6      every sixth one, from the second on
+    tests/hosts/mutations.py --look          only whether each still fits the source
+
+It changes files of the source and puts them back, so use a copy of your own. A suite
+has to pass first without any fault: one that always fails would catch everything.
+Where a proof is named instead of a suite, the build has to fail at that proof.
+BUILD is the command that builds //cli:moult, if it isn't `bazel build`.
+"""
+import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
@@ -12,6 +24,13 @@ RULES = ["python3", "tests/hosts/rules.py"]
 REMOTE = ["python3", "tests/hosts/remote.py"]
 HTTP = ["python3", "tests/hosts/http.py"]
 GIVEN = ["python3", "tests/given/run.py"]
+SWAPPED = ["python3", "tests/hosts/swapped.py"]
+AGENTS_MD = ["python3", "tests/hosts/agents_md.py"]
+PLUGIN = ["python3", "tests/hosts/plugin.py"]
+SETUP = ["bash", "tests/setup/run.sh"]
+TERMINAL = ["bash", "tests/terminal/run.sh"]
+# A fault that the build itself has to refuse, at the proof that is named beside this.
+PROOF = "proof"
 BINARY = "bazel-bin/cli/moult"
 
 MUTATIONS = [
@@ -127,40 +146,135 @@ MUTATIONS = [
      "        opened.watch(self.marks().as_str());\n", "", HTTP),
     ("callers wait behind the one who waits", "cli/src/serve.rt",
      "start.elapsed() >= Duration::from_millis(TURN)", "start.elapsed() >= Duration::from_secs(TURN)", HTTP),
+    ("a link in the place of the credentials is followed", "store/src/credentials.rt",
+     "if is_same(&info, &after) && is_regular(&info, owner, private) && is_regular(&after, owner, private) {",
+     "if is_regular(&info, owner, private) && after.uid() == owner {", SWAPPED),
+    ("a log that somebody cut passes for whole", "store/src/rules.rt",
+     "was != is || is != still || left >= length", "was != is || is != still || left < length", TERMINAL),
+    ("a backup of a cut store passes for whole", "store/src/lib.rt",
+     "        rules::pass_cut(self.dir.as_str(), dir)?;\n", "", TERMINAL),
+    ("setup takes another store's server for this one", "setup/src/programs.rt",
+     "call_of(found).is_some_and(|there| Some(there) == call_of(own.server(\"claude\", \"\").as_str()))",
+     "call_of(found).is_some()", SETUP),
+    ("an agent's note may have the mark", "core/src/published.rt",
+     "    if !draft.channel.is_user() {\n        return false;\n    }\n", "", (PROOF, "published-may_publish")),
+    ("a file gets another project's notes", "core/src/published.rt",
+     "&& in_reach(note, scopes) &&", "&& (in_reach(note, scopes) || !scopes.is_empty()) &&", AGENTS_MD),
+    ("a confirmed note keeps the mark", "store/src/lib.rt",
+     "        // The mark for AGENTS.md is set by a question of its own.\n        body.published = false;\n", "", AGENTS_MD),
+    ("an imported page brings a mark", "core/src/bring.rt",
+     "    body.source = source_of(file, piece);\n", "    body.source = source_of(file, piece);\n    body.published = piece.text.contains(\"\\\"published\\\":true\");\n", AGENTS_MD),
+    ("a block without an end reaches to the end of the file", "core/src/block.rt",
+     "[(Mark::Begin, line, _, _)] => Err(Broken::NoEnd(*line)),",
+     "[(Mark::Begin, line, start, _)] => Ok(Cut { from: *start, to: file.len(), lines: Some((*line, *line)), leads: false, ends: true, open: None }),", AGENTS_MD),
+    ("a link in the place of AGENTS.md is followed", "cli/src/block.rt",
+     "let about = match fs::symlink_metadata(path) {", "let about = match fs::metadata(path) {", AGENTS_MD),
+    ("AGENTS.md isn't read again before it is replaced", "cli/src/block.rt",
+     "if read_file(path)? != *was {", "if false {", AGENTS_MD),
+    ("AGENTS.md gets the notes of the folder where the user is", "cli/src/project.rt",
+     '    let Some(place) = canonical(folder).and_then(place_of) else {', '    let Some(place) = place() else {', AGENTS_MD),
+    ("MOULT_PROJECT decides whose notes go into a file", "cli/src/project.rt",
+     '    let Some(place) = canonical(folder).and_then(place_of) else {', '    if let Some(name) = variable("MOULT_PROJECT") {\n        return Ok(registry.named(name.as_str()));\n    }\n    let Some(place) = canonical(folder).and_then(place_of) else {', AGENTS_MD),
+    ("a file lacks the notes of a project that was joined to its own", "store/src/published.rt",
+     '    history.add_scopes(&mut out);\n', '', AGENTS_MD),
+    ("a mark that the user ended goes on in a project that was told apart", "store/src/published.rt",
+     "            if may_have_mark(head) && is_current(head) {", "            if may_have_mark(head) {", AGENTS_MD),
+    ("no project's guard acts for a hook that isn't told its folder", "store/src/guards.rt",
+     '    if session == UNPLACED {\n', '    if session == UNPLACED && session.is_empty() {\n', PLUGIN),
+    ("a session's name lets the common package take its own folder for the project", "cli/src/main.rt",
+     'args.option("--as") == Some(PLUGIN) && args.option("--project").is_none() &&', 'args.option("--as") == Some(PLUGIN) && args.option("--project").is_none() && variable("MOULT_SESSION").is_none() &&', PLUGIN),
+    ("the common package's hook doesn't say that a guard stops", "cli/src/main.rt",
+     "say(only_stops(looked.text.as_str()).as_str());", "say(only_stops(\"\").as_str());", PLUGIN),
+    ("a store that was cut writes AGENTS.md all the same", "cli/src/agents.rt",
+     "if let Some(line) = cut_line(folder(args)?.as_str()) {", "if let Some(line) = cut_line(folder(args)?.as_str()).filter(|_| false) {", AGENTS_MD),
 ]
 
 
+def build():
+    command = shlex.split(os.environ.get("BUILD", "bazel build --jobs=2"))
+    return subprocess.run([*command, "//cli:moult"], capture_output=True, text=True)
+
+
+def fails(test):
+    """What the suite says if it fails, and nothing if it passes."""
+    try:
+        result = subprocess.run([*test, BINARY], capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return "it didn't end within ten minutes"
+    # Which checks failed, where a suite says so, comes last.
+    lines = (result.stdout + result.stderr).splitlines()
+    lines += [line for line in lines if line.startswith("FAIL ")][:5]
+    return "\n".join(lines)[-3000:] or "it failed without a word" if result.returncode else ""
+
+
+def misfits():
+    """Faults whose text isn't in the source exactly once any more: a rebuild of the
+    code would switch them off without a word."""
+    return [f"{number}: {label}: {Path(filename).read_text().count(old)} times in {filename}"
+            for number, (label, filename, old, new, _) in enumerate(MUTATIONS, 1)
+            if Path(filename).read_text().count(old) != 1 or old == new]
+
+
+def chosen(words):
+    everything = list(range(1, len(MUTATIONS) + 1))
+    if words[:1] == ["--part"]:
+        which, parts = map(int, words[1].split("/"))
+        assert 1 <= which <= parts
+        return everything[which - 1::parts]
+    return [int(word) for word in words] or everything
+
+
 def main():
-    numbers = [int(word) for word in sys.argv[1:]] or range(1, len(MUTATIONS) + 1)
+    wrong = misfits()
+    if wrong:
+        raise SystemExit("Faults that no longer fit the source:\n" + "\n".join(wrong))
+    if sys.argv[1:] == ["--look"]:
+        print(f"{len(MUTATIONS)} faults fit the source")
+        return
+    numbers = chosen(sys.argv[1:])
+    assert numbers, "nothing to do"
+    built = build()
+    if built.returncode:
+        raise SystemExit(f"The program doesn't build without a fault either:\n{built.stdout}{built.stderr}")
+    for test in {tuple(MUTATIONS[number - 1][4]) for number in numbers}:
+        if test[0] == PROOF:
+            continue
+        said = fails(test)
+        if said:
+            raise SystemExit(f"{test[-1]} fails without any fault:\n{said}")
+        print(f"{test[-1]} passes without a fault", flush=True)
     failed = []
     for number in numbers:
         label, filename, old, new, test = MUTATIONS[number - 1]
         path = Path(filename)
         intact = path.read_bytes()
-        source = intact.decode()
-        if source.count(old) != 1:
-            raise SystemExit(f"Mutation {number} no longer matches {filename}")
         try:
-            path.write_text(source.replace(old, new))
-            print(f"{number}: {label}", flush=True)
-            built = subprocess.run(["bazel", "build", "--jobs=2", "//cli:moult"],
-                                   capture_output=True, text=True)
+            path.write_text(intact.decode().replace(old, new))
+            built = build()
+            if test[0] == PROOF:
+                # No other fault of the build counts, and neither does a program.
+                refusal = f"error: `{test[1]}` has goals that its tactic doesn't prove"
+                if built.returncode and refusal in built.stdout + built.stderr:
+                    print(f"{number}: CAUGHT by the proof {test[1]} ({label})", flush=True)
+                    continue
             if built.returncode:
-                print(f"{number}: BUILD FAILED ({label})", flush=True)
-                print(built.stdout, built.stderr, sep="", flush=True)
+                print(f"{number}: BUILD FAILED ({label})\n{built.stdout}{built.stderr}", flush=True)
                 failed.append(number)
                 continue
-            result = subprocess.run([*test, BINARY], capture_output=True, text=True, timeout=150)
-            if result.returncode == 0:
-                failed.append(number)
-                print(f"{number}: SURVIVED ({label})", flush=True)
+            said = "" if test[0] == PROOF else fails(test)
+            if said:
+                lines = said.strip().splitlines()
+                named = [line for line in lines if line.startswith("FAIL ")]
+                why = "; ".join(dict.fromkeys(named)) or lines[-1]
+                print(f"{number}: CAUGHT by {test[-1]} ({label}): {why[:400]}", flush=True)
             else:
-                print(f"{number}: CAUGHT ({label})", flush=True)
-                print(result.stdout, result.stderr, sep="", flush=True)
+                print(f"{number}: SURVIVED ({label})", flush=True)
+                failed.append(number)
         finally:
             path.write_bytes(intact)
+    print(f"{len(numbers) - len(failed)} of {len(numbers)} faults caught")
     if failed:
-        raise SystemExit(f"Unverified mutations: {failed}")
+        raise SystemExit(f"Not caught: {failed}")
 
 
 if __name__ == "__main__":

@@ -202,6 +202,20 @@ check "and waits for a sign-off" says "1 waiting" "$moult" files
 "$moult" deny "No boats at night." --quote "no boats, please" >/dev/null 2>&1 </dev/null
 check "a refusal that a session reports has the user's words" says "as quoted: no boats, please" "$moult" get "$("$moult" search "boats night" | grep -o '^#[0-9]*' | head -1 | tr -d '#')"
 check "doctor finds a whole store" says "The store is whole" "$moult" doctor
+# Something else cuts the end off the log. The rest reads like a whole store.
+cut_one="$dir/cut-store"
+(export MOULT_DIR=$cut_one; "$moult" init; for n in 1 2 3 4 5 6; do "$moult" remember --kind fact "Kettle $n is in the cellar."; done
+ python3 -I -c 'import os, sys; os.truncate(sys.argv[1], os.path.getsize(sys.argv[1]) // 2)' "$cut_one/store.log") >/dev/null 2>&1
+for one in doctor check; do
+    check "$one says that notes are missing from a log that was cut" bash -c "! MOULT_DIR='$cut_one' '$moult' $one >'$dir/cut-says' 2>&1 && grep -q 'NOTES ARE MISSING.*store.cut' '$dir/cut-says' && ! grep -q 'is whole' '$dir/cut-says'"
+done
+check "status says so too, also after a new note" bash -c "export MOULT_DIR='$cut_one'; '$moult' remember --kind fact 'A much longer note about the kettles, the cellar and the stairs that lead there.' && '$moult' status | grep -q 'NOTES ARE MISSING'"
+check "a backup of it is made, says so and fails" bash -c "! MOULT_DIR='$cut_one' '$moult' backup '$dir/cut-copy' >'$dir/cut-says' 2>&1 && grep -q 'NOTES ARE MISSING' '$dir/cut-says' && ! MOULT_DIR='$dir/cut-copy' '$moult' check"
+check "so does an export" bash -c "! MOULT_DIR='$cut_one' '$moult' export '$dir/cut-pages' >'$dir/cut-says' 2>&1 && grep -q 'NOTES ARE MISSING' '$dir/cut-says' && test -e '$dir/cut-pages/about.md'"
+(export MOULT_DIR=$dir/cut-new; "$moult" init >/dev/null 2>&1; at_terminal right "$moult" restore "$dir/cut-copy"; cp "$dir/out" "$dir/cut-says")
+check "a restore from such a backup says it" grep -q "NOTES ARE MISSING" "$dir/cut-says"
+check "and it stays said" bash -c "! MOULT_DIR='$dir/cut-new' '$moult' doctor >/dev/null 2>&1"
+check "and it ends when the user takes the file away" bash -c "rm '$cut_one/store.cut' && MOULT_DIR='$cut_one' '$moult' doctor | grep -q 'The store is whole'"
 # Hooks whose settings are incomplete must not stop a session's prompts and calls.
 silent() { env -u MOULT_DIR -u HOME -u XDG_DATA_HOME "$moult" hook "$1" </dev/null; }
 check "a hook that isn't told which store says so and doesn't fail" bash -c "env -u MOULT_DIR -u HOME -u XDG_DATA_HOME '$moult' hook prompt | grep -q MOULT_DIR"
@@ -397,4 +411,89 @@ export MOULT_DIR=$dir/guarded
 mv "$dir/guarded" "$dir/guarded-away"
 check "with the store away the session is told" bash -c "printf '%s' '$flash' | '$moult' hook tool --as claude | grep -q \"CAN'T BE READ\""
 mv "$dir/guarded-away" "$dir/guarded"
+
+# The mark for AGENTS.md: only the user at a terminal sets or ends it.
+export MOULT_DIR=$dir/marks
+"$moult" init >/dev/null
+at_terminal right "$moult" rule "'Oil the copper winch.'"
+listed() { "$moult" agents-md --marked | grep -q "^#$1 "; }
+nolist() { "$moult" agents-md --marked | grep -q "^No note"; }
+"$moult" agents-md --mark 1 </dev/null >/dev/null 2>&1
+check "a shell can't mark a rule for AGENTS.md" nolist
+at_terminal wrong "$moult" agents-md --mark 1
+check "a wrong code can't either" nolist
+at_terminal right "$moult" agents-md --mark 1
+check "the user can" listed 2
+check "the user sees the text before the code" grep -q "Oil the copper winch" "$dir/out"
+check "and that a shared note goes into every project's file" grep -q "EVERY project" "$dir/out"
+check "moult get shows the mark" has 2 "AGENTS.md: marked"
+"$moult" agents-md --unmark 2 </dev/null >/dev/null 2>&1
+check "a shell can't end the mark" listed 2
+"$moult" remember --kind fact --disputes 2 "Nobody oils it." >/dev/null
+check "nor does a dispute" listed 2
+at_terminal right "$moult" guard 2 --command "'winch turn'"
+check "a guard set on it keeps the mark" listed 4
+check "and the user saw the mark beside the question" grep -q "AGENTS.md: marked" "$dir/out"
+at_terminal right "$moult" agents-md --unmark 4
+check "the user can end the mark" nolist
+check "the rule and its guard stay" has 5 'guard: asks before the command "winch turn"'
+at_terminal right "$moult" agents-md --mark 5
+at_terminal right "$moult" purge 6 --text copper
+check "a purge of one word says what Moult can't reach" grep -q "git history" "$dir/out"
+check "and ends the mark" nolist
+"$moult" remember --kind fact "The loft is dry." >/dev/null
+check "a session's note can't be marked" bash -c "'$moult' agents-md --mark 7 2>&1 </dev/null | grep -q 'only a rule or a decision of your own'"
+"$moult" remember --kind decision --key gate "The gate is green." >/dev/null
+at_terminal right "$moult" confirm 8
+check "a confirmed decision isn't marked by that" nolist
+at_terminal right "$moult" agents-md --mark 9
+check "but the user can mark it, and it keeps its key" bash -c "'$moult' agents-md --marked | grep -q '^#10 decision' && '$moult' get 10 | grep -q 'key: gate'"
+at_terminal right "$moult" purge 10
+check "a purge of the whole note says it too" grep -q "git history" "$dir/out"
+
+# What is marked goes into the file of its own project, and nowhere else.
+export MOULT_DIR=$dir/files
+"$moult" init >/dev/null
+for name in mill dam; do mkdir -p "$dir/work/$name"; git init -q "$dir/work/$name"; done
+inside() { (cd "$dir/work/$1" && shift && "$@"); }
+says_in() { local at=$1 what=$2; shift 2; inside "$at" "$@" 2>&1 | grep -q -- "$what"; }
+file=$dir/work/mill/AGENTS.md
+printf '# Mill\r\n\r\nAlways oil the winch before noon.\r\n' >"$file"; cp "$file" "$dir/file-before"; chmod 640 "$file"
+at_terminal right "$moult" rule --scope project:mill "'Never oil the winch before noon.'"
+at_terminal right "$moult" rule --scope project:dam "'The dam opens at six.'"
+at_terminal right "$moult" rule "'Speak softly.'"
+at_terminal right "$moult" rule "'This one is not marked.'"
+check "with nothing marked nothing is written" says_in mill "no note is marked" "$moult" agents-md --write
+for id in 1 2 3; do at_terminal right "$moult" agents-md --mark $id; done
+check "it shows what would change" says_in mill "Never oil the winch" "$moult" agents-md
+check "and writes nothing by that" cmp -s "$file" "$dir/file-before"
+check "and which project the file is of" says_in mill "one of the project mill," "$moult" agents-md
+check "--check fails before it is written" bash -c "cd '$dir/work/mill' && ! '$moult' agents-md --check >/dev/null 2>&1"
+check "--write says what changed" says_in mill "written" "$moult" agents-md --write
+check "the file has this project's and everyone's" bash -c "grep -q 'Never oil' '$file' && grep -q 'Speak softly' '$file'"
+check "and neither the other project's nor an unmarked one" bash -c "! grep -q 'dam opens\|not marked' '$file'"
+check "what stood there is as it was" bash -c "head -c \$(wc -c <'$dir/file-before') '$file' | cmp -s - '$dir/file-before'"
+check "the rights stay" test "$(stat -c %a "$file" 2>/dev/null || stat -f %Lp "$file")" = 640
+check "--check passes then" inside mill "$moult" agents-md --check
+cp "$file" "$dir/file-first"; inside mill "$moult" agents-md --write >/dev/null
+check "a second --write changes nothing" cmp -s "$file" "$dir/file-first"
+check "it says that others are for other projects" says_in mill "for other projects, so not for this file: 1" "$moult" agents-md
+(cd "$dir/work/mill" && "$moult" agents-md ../dam/AGENTS.md --write >/dev/null)
+check "a file elsewhere gets its own project's" bash -c "grep -q 'dam opens' '$dir/work/dam/AGENTS.md' && ! grep -q 'Never oil' '$dir/work/dam/AGENTS.md'"
+check "--read finds the line that reads nearly like a rule" says_in mill "line 3 reads nearly like #" "$moult" agents-md --read
+check "with rules that aren't marked too" says_in mill "This one is not marked" "$moult" agents-md --read
+check "and without another project's" bash -c "cd '$dir/work/mill' && ! '$moult' agents-md --read | grep -q 'dam opens'"
+at_terminal right "$moult" purge 5
+check "after a purge --check fails" bash -c "cd '$dir/work/mill' && ! '$moult' agents-md --check >/dev/null 2>&1"
+inside mill "$moult" agents-md --write >/dev/null
+check "and --write takes the text out" bash -c "! grep -q 'Never oil' '$file' && grep -q 'Speak softly' '$file'"
+"$moult" backup "$dir/files-copy" >/dev/null
+(export MOULT_DIR=$dir/files-new; "$moult" init >/dev/null; at_terminal right "$moult" restore "$dir/files-copy")
+check "a restore says what is marked in it, before the code" bash -c "grep -B99 'to agree' '$dir/out' | grep -q 'Marked in it for AGENTS.md' && grep -q 'Speak softly' '$dir/out'"
+at_terminal right "$moult" agents-md --unmark 7
+inside mill "$moult" agents-md --write >/dev/null
+check "with no mark left the block goes, and the file is as it was" cmp -s "$file" "$dir/file-before"
+ln -s "$file" "$dir/work/mill/LINK.md"
+check "a link isn't written through" says_in mill "is a link" "$moult" agents-md LINK.md --write
+check "two wishes at once are refused" says_in mill "agents-md \[FILE\]" "$moult" agents-md --write --check
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi

@@ -21,6 +21,10 @@ the store as source logs.
 
 ## Install
 
+It runs on Linux on x86-64 and, as an experiment, on Macs with Apple silicon. Keep
+passwords out of it: it knows only some shapes of them, and any others stay in the
+store as text ([limits](docs/limits.md)).
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/papaonlegs/moult/main/install.sh | sh
 ```
@@ -40,14 +44,14 @@ moult setup              # which programs are here
 moult setup claude       # shows what it would change, and asks
 ```
 
-It ends with what is left for you to do, such as one command for Claude Code or
-`/hooks` in Codex. Then start a new session and ask it: "What does Moult know?"
+It ends with what is left for you to do by hand, such as one command for Claude Code
+or `/hooks` in Codex. Then start a new session and ask it: "What does Moult know?"
 
 It knows `claude`, `codex`, `copilot`, `gemini`, `antigravity`, `cursor`,
 `hermes` and `opencode`; for any other program that takes MCP servers, `moult
 setup any` prints the entry. (MCP is how such programs are given tools.) `--check`
-says what is there, `--undo` takes it out again, but for that one command, and
-leaves your notes. What each program can do, and which of them we tried:
+says what is there, for Claude Code also whether you ran that command. `--undo` takes
+it out again, names what you have to take back yourself, and leaves your notes. What each program can do, and which of them we tried:
 [docs/harnesses.md](docs/harnesses.md).
 
 ## Tested with
@@ -108,6 +112,7 @@ All of them, and the faults that we know of: [docs/limits.md](docs/limits.md).
 
 - [How it works](docs/notes.md): notes, what is true now, age, trust, forgetting
 - [Guards](docs/guards.md): a rule that stops a step, or asks you first
+- [AGENTS.md](docs/agents-md.md): rules that you mark, for agents without Moult
 - [Your program](docs/harnesses.md): what `moult setup` writes, and by hand
 - [Moult over SSH](docs/remote.md), and [over HTTP](docs/http.md)
 - [What is proved, tested and assumed](docs/proofs.md)
