@@ -33,7 +33,7 @@ pub mod show;
 pub mod state;
 
 pub use bring::{Piece, brought, known_by, pieces};
-pub use brief::{CLASSES, CONTEXT_LEAST, Chosen, Class, IDS_NAMED, Item, choose, class_of, context, counts_line};
+pub use brief::{CLASSES, CONTEXT_LEAST, Chosen, Class, IDS_NAMED, Item, choose, class_of, context, counts_line, left_out};
 pub use bytes::{decode_body, decode_head, encode_body, encode_head};
 pub use clock::Clock;
 pub use decide::{Answer, Why, decide, find, may_change};

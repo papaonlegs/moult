@@ -119,10 +119,173 @@ fn corrected_summary(t: &mut Tally, base: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Eighty notes of a busy day don't hide what the next agent needs.
+#[unconfined]
+fn busy_day(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "busy-day");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let time = now();
+    let long_ago = time.saturating_sub(9 * DAY);
+    let mut put = |author: &str, kind: Kind, text: &str| -> Result<u64, Error> {
+        // What was left behind is nine days old, the sacks are from today.
+        let mut one = Draft::new(kind, author, if author == "sly-fox" { time } else { long_ago }, Body::new(text));
+        if author == "user" { one.channel = Trust::User; }
+        Ok(notes.remember(one, time)?.id)
+    };
+    let _ = put("user", Kind::Rule, "Never open the sluice at night.")?;
+    let _ = put("brisk-otter", Kind::Fact, "The sluice jams at the ninth tooth of its winch.")?;
+    let _ = put("brisk-otter", Kind::Promise, "Grease the north bearing before Sunday.")?;
+    let _ = put("brisk-otter", Kind::Question, "Who has the key of the grain loft?")?;
+    let _ = put("brisk-otter", Kind::Summary, "Week at the mill: the roof is done, the stairs are not.")?;
+    let _ = put("calm-heron", Kind::Status, "At: the stairs, third step. Next: the rail.")?;
+    for n in 0..80 {
+        let _ = put("sly-fox", Kind::Fact, format!("Sack {} of the harvest weighs what a full sack of barley weighs, and was put on the upper shelf of the loft.", n).as_str())?;
+    }
+    let mut next = peer(dir, "amber-wren")?;
+    let got = next.call("moult_context", r#"{"task":"mend the winch of the sluice"}"#);
+    let got = got.as_str();
+    t.check(has(got, "Never open the sluice at night."), "a new session has the user's rule");
+    t.check(has(got, "ninth tooth"), "and the note for its task, though eighty newer ones came after it");
+    t.check(has(got, "north bearing") && has(got, "key of the grain loft"), "and what others left open nine days ago");
+    t.check(has(got, "third step") && has(got, "the stairs are not"), "and the newest state and summary");
+    t.check(has(got, "Sack 79 ") && !has(got, "Sack 12 "), "of the rest it has the newest");
+    t.check(has(got, "70 other notes are left out. moult_search finds them."), "and it is told how many are left out, and how to find them");
+    t.check(has(next.call("moult_search", r#"{"query":"sack 12"}"#).as_str(), "Sack 12 "), "which is so");
+    let again = next.call("moult_context", r#"{"task":"mend the winch of the sluice"}"#);
+    t.check(!has(again.as_str(), "You are new here"), "the second time it isn't new any more");
+    Ok(())
+}
+
+/// More is open than a briefing has room for: none of it is lost without a word.
+#[unconfined]
+fn much_is_open(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "much-open");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let time = now();
+    for n in 0..70 {
+        let kind = if n % 2 == 0 { Kind::Question } else { Kind::Promise };
+        let _ = notes.remember(Draft::new(kind, "brisk-otter", time, Body::new(format!("Number {} looks after the hinge and the bolt of the upper gate, and the long rope beside the old winch.", n).as_str())), time)?;
+    }
+    let mut maker = peer(dir, "brisk-otter")?;
+    let _ = maker.call("moult_update", r#"{"id":3,"action":"close"}"#);
+    let mut next = peer(dir, "amber-wren")?;
+    let got = next.call("moult_context", r#"{"task":"paint the door"}"#);
+    let got = got.as_str();
+    t.check(has(got, " open promises and questions didn't fit. The oldest: #1 #2 #4 #5 #6 #7 #8 #9."), "the oldest open ones that don't fit are named, and none that is closed");
+    t.check(has(got, "All that are open: moult_search with query"), "with the search that lists all of them");
+    let first = next.call("moult_search", r#"{"query":"","kinds":["promise","question"],"limit":50}"#);
+    let first = first.as_str();
+    t.check(has(first, "Number 0 ") && has(first, "Number 50 ") && !has(first, "Number 51 ") && !has(first, "Number 2 "), "the list has the oldest first, without the closed one");
+    t.check(has(first, "the same call with after 51 goes on."), "and says how it goes on");
+    let second = next.call("moult_search", r#"{"query":"","kinds":["promise","question"],"limit":50,"after":51}"#);
+    let second = second.as_str();
+    t.check(has(second, "Number 51 ") && has(second, "Number 69 ") && !has(second, "Number 50 ") && !has(second, "goes on"), "the second call has the rest");
+    let mut calm = peer(dir, "calm-heron")?;
+    let wide = calm.call("moult_context", r#"{"task":"paint the door","budget":10000}"#);
+    t.check(!has(wide.as_str(), "didn't fit"), "with room for all of them nothing is said");
+    Ok(())
+}
+
+/// The list of what is open shows nothing from outside the session's scopes.
+#[unconfined]
+fn list_in_scope(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "list-scope");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let time = now();
+    for (scope, text) in [("shared", "Sweep the yard."), ("project:mill", "Grease the bearing."), ("project:harbour", "Paint the buoy."), ("session:brisk-otter", "Return the ladder.")] {
+        let mut one = Draft::new(Kind::Promise, "brisk-otter", time, Body::new(text));
+        one.scope = String::from(scope);
+        let _ = notes.remember(one, time)?;
+    }
+    let mut next = peer(dir, "amber-wren")?;
+    let near = next.call("moult_search", r#"{"query":"","kinds":["promise"]}"#);
+    let near = near.as_str();
+    t.check(has(near, "Sweep the yard") && has(near, "Grease the bearing"), "the list has what is shared and what is this project's");
+    t.check(!has(near, "Paint the buoy"), "but no promise of another project");
+    t.check(!has(near, "Return the ladder"), "and none that another session keeps for itself");
+    let all = next.call("moult_search", r#"{"query":"","kinds":["promise"],"everywhere":true}"#);
+    t.check(has(all.as_str(), "Paint the buoy") && has(all.as_str(), "Return the ladder"), "with everywhere it has both");
+    Ok(())
+}
+
+/// What the user wrote, what holds and what is from here comes before the many.
+#[unconfined]
+fn near_before_far(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "near-far");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let time = now();
+    let mut decision = Draft::new(Kind::Decision, "user", time.saturating_sub(DAY), Body::new("The mill gets a slate roof."));
+    decision.channel = Trust::User;
+    let _ = notes.remember(decision, time)?;
+    let _ = notes.remember(Draft::new(Kind::Status, "calm-heron", time, Body::new("At: the stairs, third step.")), time)?;
+    let mut over = Body::new("At: the scaffold stands until noon.");
+    over.until = time.saturating_sub(60);
+    let _ = notes.remember(Draft::new(Kind::Status, "calm-heron", time.saturating_sub(DAY), over), time)?;
+    for n in 0..12 {
+        let _ = notes.remember(Draft::new(Kind::Fact, "sly-fox", time, Body::new(format!("Sack {} went to the loft.", n).as_str())), time)?;
+    }
+    for n in 0..20 {
+        let kind = if n % 2 == 0 { Kind::Status } else { Kind::Fact };
+        let mut far = Draft::new(kind, "sly-fox", time.saturating_sub(300 * DAY), Body::new(format!("Faraway {} came from another mill.", n).as_str()));
+        far.channel = Trust::Outside;
+        let _ = notes.remember(far, time)?;
+    }
+    let mut next = peer(dir, "amber-wren")?;
+    let got = next.call("moult_context", r#"{"task":"paint the door"}"#);
+    let got = got.as_str();
+    t.check(has(got, "slate roof"), "a new session has the user's decision, though twelve facts are newer");
+    t.check(got.find("third step").is_some_and(|at| got.find("Faraway").is_none_or(|far| at < far)), "and the state from here before those from outside");
+    t.check(has(got, "Sack 11 ") && !has(got, "Faraway 19 "), "facts from outside take no place of those from here");
+    t.check(!has(got, "scaffold"), "a state whose time is over takes none");
+    Ok(())
+}
+
+/// Sixty open promises don't hide the log that fits the task.
+#[unconfined]
+fn log_for_the_task(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "log-task");
+    let dir = dir.as_str();
+    let mut notes = Notes::create(dir)?;
+    let time = now();
+    let _ = notes.remember(Draft::new(Kind::Log, "brisk-otter", time, Body::new("The sluice jams at the ninth tooth of its winch.")), time)?;
+    for n in 0..60 {
+        let _ = notes.remember(Draft::new(Kind::Promise, "brisk-otter", time, Body::new(format!("Number {} looks after the hinge and the bolt of the upper gate, and the long rope beside the old barn door.", n).as_str())), time)?;
+    }
+    let mut next = peer(dir, "amber-wren")?;
+    let got = next.call("moult_context", r#"{"task":"mend the winch of the sluice"}"#);
+    let got = got.as_str();
+    t.check(has(got, "ninth tooth"), "a log that fits the task is shown before sixty open promises take the room");
+    t.check(has(got, "Number 59 ") && has(got, " open promises and questions didn't fit. The oldest: #2 #3 "), "as many of those as fit are shown, and the oldest of the others named");
+    Ok(())
+}
+
+/// A doubt that was written anew again and again: only the last one still stands.
+#[unconfined]
+fn old_doubts(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "old-doubts");
+    let mut notes = Notes::create(dir.as_str())?;
+    let said = Draft { channel: Trust::User, ..Draft::new(Kind::Rule, "user", 1000, Body::new("Close the sluice at dusk.")) };
+    let said = notes.remember(said, 1000)?.id;
+    let mut last: u64 = 0;
+    for n in 0..70 {
+        let mut doubt = Draft::new(Kind::Fact, "brisk-otter", 1001, Body::new(format!("Doubt {} about the sluice.", n).as_str()));
+        doubt.key = String::from("mill/sluice");
+        doubt.body.disputes = vec![said];
+        last = notes.remember(doubt, 1001)?.id;
+    }
+    let shown = notes.get(said)?.map(|note| note.disputed_by).unwrap_or(Vec::new());
+    t.check(shown.as_slice() == [last].as_slice(), format!("the doubt that stands is shown after 69 that don't: {:?}", shown).as_str());
+    Ok(())
+}
+
 #[unconfined]
 pub fn all(t: &mut Tally, base: &str) {
     println!("\nfrom one agent to the next");
-    for case in [out_of_date, claims_too_much, corrected_summary].iter() {
+    for case in [out_of_date, claims_too_much, corrected_summary, busy_day, much_is_open, list_in_scope, near_before_far, log_for_the_task, old_doubts].iter() {
         match case(t, base) {
             Ok(()) => {}
             Err(why) => t.check(false, format!("no error: {:?}", why).as_str()),
