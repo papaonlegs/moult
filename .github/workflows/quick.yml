@@ -30,6 +30,9 @@ jobs:
       - name: Proof settings
         if: ${{ !cancelled() }}
         run: python3 tools/ci/quick.py proofs
+      - name: Planted faults still fit the source
+        if: ${{ !cancelled() }}
+        run: python3 -B tests/hosts/mutations.py --look
       - name: Compiled files
         if: ${{ !cancelled() }}
         run: python3 tools/ci/quick.py binaries

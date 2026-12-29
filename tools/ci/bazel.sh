@@ -16,8 +16,10 @@ chmod +x "$bazel_bin"
 
 case "${1:-}" in
     build|test) ;;
-    *) echo 'usage: bazel.sh build|test' >&2; exit 2 ;;
+    *) echo 'usage: bazel.sh build|test [TARGET...]' >&2; exit 2 ;;
 esac
+targets=("${@:2}")
+((${#targets[@]})) || targets=(//...)
 
 # Ignore the project's local-development RC, which sets a different registry.
 # Also reject the old host if an archive declaration tries to use it.
@@ -34,4 +36,4 @@ exec "$bazel_bin" --nosystem_rc --nohome_rc --noworkspace_rc "$1" \
     --downloader_config="$downloader" \
     --override_module="rattle=$RUNNER_TEMP/rattle/rattle" \
     --incompatible_strict_action_env --define=checked=off --test_output=errors --jobs=2 \
-    -- //...
+    -- "${targets[@]}"
