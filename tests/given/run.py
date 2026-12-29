@@ -117,6 +117,23 @@ class Cases(unittest.TestCase):
         self.run_moult("a", "withdraw", "2")
         self.assertIn("#2 withdrawn.", self.hook("b"))
 
+    def test_changed_twice_while_idle(self):
+        """Who comes back after two changes is led to the newest, not to the one between."""
+        for way in ("prompt", "tool"):
+            key, old = f"flash/{way}", self.put("a", f"Flash the {way} sluice with amber.", "--key", f"flash/{way}")
+            self.assertIn("amber", self.run_moult("b", "get", str(old)))
+            self.hook("b")
+            middle = self.put("a", f"Flash the {way} sluice with birch.", "--key", key)
+            new = self.put("a", f"Flash the {way} sluice with cedar.", "--key", key)
+            told = self.hook("b") if way == "prompt" else self.mcp("b", "get", now=key)
+            self.assertIn(f"#{old} replaced by #{new}.", told)
+            self.assertNotIn(f"#{middle}", told.splitlines()[0])
+            self.assertNotIn("birch", told)
+            for answer in (self.run_moult("b", "now", key), self.mcp("b", "get", now=key), self.mcp("b", "search", query=f"flash {way} sluice")):
+                self.assertIn("cedar", answer)
+                self.assertNotIn("birch", answer)
+                self.assertNotIn("with amber", answer)
+
     def test_open_promises_of_one_session(self):
         for session, gate in (("a", "oak"), ("a", "elm"), ("a", "ash"), ("b", "fir")):
             self.run_moult(session, "remember", "--kind", "promise", f"I will oil the {gate} gate.")

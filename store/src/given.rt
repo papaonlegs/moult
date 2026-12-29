@@ -394,6 +394,22 @@ pub(crate) fn questions(dir: &str, session: &str, ids: &[u64], room: usize) -> S
     out
 }
 
+/// The note that took this one's place in the end, as far as these changes tell: who
+/// comes back after two changes isn't sent to the one between.
+fn newest(changes: &[Change], id: u64, holding: &[u64]) -> u64 {
+    let mut last = id;
+    for _ in 0..changes.len() {
+        if holding.contains(&last) {
+            break;
+        }
+        match changes.iter().find(|change| change.id == last && change.kind == "replaced") {
+            Some(next) => last = next.by,
+            None => break,
+        }
+    }
+    last
+}
+
 /// For whom news is: which of the user's rules hold for it depends on its project.
 #[derive(Drop)]
 pub struct Reader<'a> {
@@ -422,8 +438,9 @@ pub(crate) fn notice(dir: &str, session: &str, changes: &[Change], room: usize, 
         }
     }
     // One that was replaced in another project only still holds here.
+    let mut holding: Vec<u64> = Vec::new();
     if fresh.iter().any(|change| change.kind == "replaced") {
-        let holding = crate::hooks::holding(dir, who);
+        holding = crate::hooks::holding(dir, who);
         fresh.retain(|change| change.kind != "replaced" || !holding.contains(&change.id));
     }
     if fresh.is_empty() {
@@ -440,7 +457,9 @@ pub(crate) fn notice(dir: &str, session: &str, changes: &[Change], room: usize, 
             out.push_str(", ");
         }
         out.push_str(format!("#{} {}", change.id, change.kind).as_str());
-        if change.kind == "replaced" || change.kind == "disputed" {
+        if change.kind == "replaced" {
+            out.push_str(format!(" by #{}", newest(changes, change.by, holding.as_slice())).as_str());
+        } else if change.kind == "disputed" {
             out.push_str(format!(" by #{}", change.by).as_str());
         }
     }
