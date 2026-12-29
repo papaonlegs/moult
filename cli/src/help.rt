@@ -91,8 +91,10 @@ summary, rule, permission.
 
 It finds words, not meanings: try another word if one finds nothing.
 " },
-    Command { name: "list", takes: "", about: "the newest notes", options: "--limit --archived --author --kind --from --everywhere", more: "  --limit, --kind, --author, --archived, --everywhere as for search
+    Command { name: "list", takes: "", about: "the newest notes", options: "--limit --archived --author --kind --from --open --everywhere", more: "  --limit, --kind, --author, --archived, --everywhere as for search
   --from TEXT     those whose source has it, such as an imported file's name
+  --open          only promises not yet kept and questions not yet answered,
+                  the oldest first
 " },
     Command { name: "get", takes: "ID", about: "one note, whole", options: "", more: "" },
     Command { name: "now", takes: "[KEY]", about: "what is true now under a key, and all below it", options: "--everywhere", more: "  moult now                every key
