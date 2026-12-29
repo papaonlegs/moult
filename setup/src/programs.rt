@@ -2,7 +2,7 @@
 //! documentation as of 27 December 2026; `docs/harnesses.md` says where, and
 //! which of them were tried. Pure.
 
-use crate::calls::{behind, call, commands, is_same, speaks};
+use crate::calls::{behind, call, call as call_of, commands, is_same, speaks};
 use crate::jsonc;
 use crate::http::Far;
 use crate::remote::{Remote, local_failure, ssh_args};
@@ -648,7 +648,8 @@ pub fn claude_server(text: &str, call: &Call) -> Server {
     let own = Invocation { program: call.program.as_str(), store: call.store.as_deref(), project: None, remote: None, far: None };
     match jsonc::value_at(text, &["mcpServers", "moult"]) {
         None => Server::Absent,
-        Some(found) if is_moults(found, own.server("claude", ",\n      \"type\": \"stdio\"").as_str()) => Server::Same,
+        // Word for word: another program or another store isn't this one.
+        Some(found) if call_of(found).is_some_and(|there| Some(there) == call_of(own.server("claude", "").as_str())) => Server::Same,
         Some(_) => Server::Other,
     }
 }
