@@ -101,6 +101,7 @@ pub fn all(t: &mut Tally, base: &str) {
     let tool_bytes = list.as_str().find(r#""tools":"#).and_then(|at| list.as_str().get(at..)).map_or(0, |tools| tools.len().saturating_sub(2));
     t.check(listed.is_some() && instructions > 0 && tool_bytes > 0 && instructions.saturating_add(tool_bytes) <= 4000,
         format!("tools/list and server instructions use at most 4000 bytes ({} now)", instructions.saturating_add(tool_bytes)).as_str());
+    t.check(instructions.saturating_add(tool_bytes) == moult_mcp::TOOLS_SIZE, "and `moult status` names just that size");
     let list = list.as_str();
     t.check(
         has(list, r#""name":"moult_remember""#) && has(list, r#""name":"moult_search""#) && has(list, r#""name":"moult_get""#) && has(list, r#""name":"moult_update""#) && has(list, r#""name":"moult_forget""#) && has(list, r#""name":"moult_context""#),

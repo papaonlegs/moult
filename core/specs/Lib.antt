@@ -618,6 +618,25 @@ abbrev pub PlainImport : Draft → Type 0
 PlainImport draft =
     (draft.channel ≡ Agent) × (draft.kind ≡ Log) × (draft.origin ≡ Imported false)
 
+abbrev pub foreign_kind : Kind → Bool
+foreign_kind Rule = false
+foreign_kind Permission = false
+foreign_kind Promise = false
+foreign_kind Question = false
+foreign_kind Correction = false
+foreign_kind Decision = true
+foreign_kind Fact = true
+foreign_kind Pointer = false
+foreign_kind Status = true
+foreign_kind Log = false
+foreign_kind Summary = false
+
+-- Somebody else's note from another program's store. It is never the user's word,
+-- never a rule or a permission, and never signed off.
+abbrev pub ForeignImport : Draft → Type 0
+ForeignImport draft =
+    (draft.channel ≡ Outside) × (draft.origin ≡ Imported false) × (foreign_kind draft.kind ≡ true)
+
 -- ---- What fits into a briefing
 --
 -- `choose` is given items, each with a class and a size in bytes, and a budget. It promises:

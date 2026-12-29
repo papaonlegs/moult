@@ -145,12 +145,19 @@ It goes from the store and its archive. Backups, exports and transcripts made
 before still have it.
 " },
     Command { name: "", takes: "", about: "Files", options: "", more: "" },
-    Command { name: "import", takes: "FILES", about: "make notes of Markdown files, or of what is new there", options: "--author --under", more: "  --author S      whose notes they are
+    Command { name: "import", takes: "FILES", about: "make notes of Markdown files, or of what is new there", options: "--author --under --apply", more: "  --author S      whose notes they are
   --under DIR     name the files from there
+  --apply yes     store what is in a file of another program's store
+
+A JSON file in the format artificial-persona.memory.v1 is taken too. Without
+--apply yes it only shows what would come in and what wouldn't.
 " },
     Command { name: "files", takes: "", about: "the imported files, and what waits for sign-off", options: "", more: "" },
     Command { name: "sign", takes: "FILE", about: "its imported notes may be forgotten in time", options: "", more: "" },
-    Command { name: "export", takes: "FOLDER", about: "write every note as Markdown into a new folder", options: "", more: "" },
+    Command { name: "export", takes: "FOLDER", about: "write every note as Markdown into a new folder", options: "--format", more: "  --format artificial-persona.memory.v1
+                  one new file for another program's store instead. It takes
+                  shared facts, decisions and statuses, and says what stays out
+" },
     Command { name: "backup", takes: "FOLDER", about: "write a copy of the store into a new folder", options: "", more: "" },
     Command { name: "", takes: "", about: "Look after it", options: "", more: "" },
     Command { name: "doctor", takes: "", about: "is the store whole, and what to do if not", options: "--into", more: "  --into FOLDER   save what can be read of a damaged store there

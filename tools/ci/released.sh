@@ -8,7 +8,12 @@ trap 'rm -rf "$work"' EXIT
 
 # The address that "latest" leads to names the release. GitHub's API would refuse
 # many runners: they share addresses, and it allows few requests without a login.
-latest=$(curl -fsS -o /dev/null -w '%{redirect_url}' "$repo/releases/latest")
+# RELEASE names one that isn't the latest yet, to try it before it is.
+if [[ -n ${RELEASE:-} ]]; then
+    latest=$repo/releases/tag/$RELEASE
+else
+    latest=$(curl -fsS -o /dev/null -w '%{redirect_url}' "$repo/releases/latest")
+fi
 tag=${latest##*/}
 [[ $latest == "$repo/releases/tag/$tag" && $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
     echo "unexpected address of the latest release: $latest" >&2; exit 1; }

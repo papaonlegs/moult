@@ -7,10 +7,12 @@
 #![targets("x86_64-linux")]
 
 mod carry_cases;
+mod exchange_cases;
 mod codex_cases;
 mod core_cases;
 mod damage_cases;
 mod forget_cases;
+mod handover_cases;
 mod hook_cases;
 mod hostile_cases;
 mod mcp_cases;
@@ -86,11 +88,13 @@ fn main() -> u8 {
     core_cases::limits(&mut t);
     core_cases::finding(&mut t);
     core_cases::finding_without_spaces(&mut t);
+    core_cases::near_without_spaces(&mut t);
     core_cases::display(&mut t);
     core_cases::entry(&mut t);
     store_cases::all(&mut t, base.as_str());
     forget_cases::all(&mut t, base.as_str());
     carry_cases::all(&mut t, base.as_str());
+    exchange_cases::all(&mut t, base.as_str());
     damage_cases::all(&mut t, base.as_str());
     hook_cases::all(&mut t, base.as_str());
     mcp_cases::all(&mut t, base.as_str());
@@ -101,6 +105,7 @@ fn main() -> u8 {
     review_cases::all(&mut t, base.as_str());
     trial_cases::all(&mut t, base.as_str());
     now_cases::all(&mut t, base.as_str());
+    handover_cases::all(&mut t, base.as_str());
     codex_cases::all(&mut t, base.as_str());
     said_cases::all(&mut t, base.as_str());
     setup_cases::all(&mut t);

@@ -95,14 +95,26 @@ that the program always reads (`AGENTS.md`, or the program's own):
 Before a task and after a compaction, call moult_context with what you are about to do.
 ```
 
+## How much text a session gets
+
+`moult status` says it for the project you are in: how many bytes a new session is
+given at its start, and how many the descriptions of the tools take.
+
+- **Tools:** always the same, less than 4,000 bytes. A test keeps it so.
+- **Start:** a line when the store is empty. Your rules, permissions and open items
+  make it longer: at most 6,000 bytes of them, and 10,000 with warnings and the
+  session's own status. What doesn't fit is given as numbers to look up.
+- **While working:** what the agent searches or asks for, and with a prompt what is
+  new or changed among your rules.
+
 ## What we tried
 
 | | version | tried how far |
 |---|---|---|
 | Claude Code | 2.1.358 | in a session |
 | Codex CLI | 0.179.0 | in a session |
-| Hermes Agent | 1.0.7 | connects to the server; its own test of hooks takes the text |
-| OpenCode | 1.19.6 | connects to the server |
+| Hermes Agent | 1.0.7 | in a session, with a build of 28 December 2026 (59f64e32) |
+| OpenCode | 1.19.6 | in a session: the tools and the line in `AGENTS.md`; it has no start hook |
 | Cursor's CLI | 2026.12.23 | it reads them, and calls the server ready; the hook not tried |
 | GitHub Copilot CLI | 1.0.129 | in a session: the tools with their entry, the start hook with the plugin |
 | Antigravity CLI | 1.6.4 | it reads them; the hook not tried |

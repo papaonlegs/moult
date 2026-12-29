@@ -265,6 +265,10 @@ impl Finder {
             let own = trigrams(want.text.as_str());
             let mut near: Vec<(u32, &str)> = Vec::new();
             for &word in known.iter() {
+                // One character of a longer run, as of Japanese, is no word to offer.
+                if !word.is_ascii() && word.chars().count() == 1 {
+                    continue;
+                }
                 let alike = likeness(&own, &trigrams(word));
                 if alike >= NEAR {
                     near.push((alike, word));

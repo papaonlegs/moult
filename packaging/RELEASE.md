@@ -63,10 +63,12 @@ installer and the formula link.
    --latest`. Test the public install command and `brew` on each target. The switch
    should start the workflow Released Moult; if it doesn't, run it by hand.
 
-5. **MCP Registry, as `papaonlegs`.** Once the bundle URL is public, run
-   `mcp-publisher login github` and `mcp-publisher publish "$out/server.json"`.
-   Verify that the Registry lists `io.github.papaonlegs/moult` at `$V`.
-   A GitHub Actions job in the owner's repository can publish without a
-   personal login or PAT. Give the job `id-token: write` and run
-   `mcp-publisher login github-oidc` followed by the same publish command.
+5. **MCP Registry.** Making the release the latest one starts the workflow MCP
+   Registry. It compares the public bundle with `SHA256SUMS`, fills the checksum
+   into the tag's `server.json` and publishes that by GitHub's own sign-in, without
+   a login or a stored key. If it doesn't start, run it by hand from `main`; a
+   version that is listed already is left alone. Verify that the Registry lists
+   `io.github.papaonlegs/moult` at `$V`.
+   Without the workflow: `mcp-publisher login github`, as `papaonlegs`, and
+   `mcp-publisher publish "$out/server.json"`.
    [Publisher CLI reference](https://github.com/modelcontextprotocol/registry/blob/main/docs/reference/cli/commands.md)

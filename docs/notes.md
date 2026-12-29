@@ -130,6 +130,13 @@ kept as used up, with your words, and no hook or briefing brings it back.
 
 **Six tools** for sessions: `moult_context` (a briefing within a budget),
 `moult_search`, `moult_get`, `moult_remember`, `moult_update`, `moult_forget`.
+The briefing gives a session that never looked before, as far as there is room, the
+notes that fit its task, the ten newest that you wrote, the newest summary, the ten
+newest states, all that is open and ten other notes, however old they are. What came
+from outside stands behind what sessions wrote here. It says how many it leaves out.
+Later it gives what is new since then. If open promises or questions don't
+fit, it names the oldest of them. `moult_search` with an empty `query` and
+`"kinds":["promise","question"]` lists all that are open, oldest first.
 Stored text is shown between fences that it can't close, as data. One call of
 `moult_remember` stores up to 20 notes, the further ones in `more`; one that is
 refused doesn't keep the others out, and the answer names it. Only if the first
@@ -154,6 +161,22 @@ goes. The text that you bring has to be the file's own of that moment: if the fi
 changed, or another process brought it meanwhile, the import is refused and can be
 run again. `moult export` writes everything as Markdown that `moult restore` reads
 back.
+
+**From and for another program.** `moult import FILE.json` also takes a file in the
+format `artificial-persona.memory.v1`, and first only shows what would come in and
+what wouldn't, how many are new, and how many from before are no longer in the file;
+`--apply yes` stores it and prints the same list. A list of such notes without the
+name of the format is taken too. Such notes are text from outside that nobody
+has signed off, whatever the file says of them: never your word, never a rule or a
+permission. They replace nothing: a key from there becomes a word to search for. If
+you bring a newer file of the same name, only what changed comes in, and a note that
+is no longer in the file is marked. So is one that has expired there since, or that
+Moult would refuse now. A note whose end can't be read comes in without one, and is
+counted. `moult export --format
+artificial-persona.memory.v1 FILE.json` writes the shared facts, decisions and
+statuses that hold into one new file. It lists what stays out, such as your rules, and
+what gets lost, such as whose word a note is. The format was read from that
+program's open local edition; its hosted service wasn't tried.
 
 **Damage.** A store that is missing or can't be read is an error, never an empty
 one. Sessions can go on reading what stands before the damage, with a warning on

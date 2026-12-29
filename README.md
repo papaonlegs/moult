@@ -50,6 +50,22 @@ says what is there, `--undo` takes it out again, but for that one command, and
 leaves your notes. What each program can do, and which of them we tried:
 [docs/harnesses.md](docs/harnesses.md).
 
+## Tested with
+
+- **Programs:** Claude Code, Codex, GitHub Copilot, OpenCode, Hermes Agent
+- **Models:** Claude Sonnet 5.6, GPT-6.2 Sol, DeepSeek V4.1 Flash, Hy4.1 Flash,
+  MiMo V2.6 Flash, MAI-Code-2-Flash
+
+Tested by us in a short session each, every model in one program only. The names and
+the badge belong to their owners, who haven't endorsed Moult.
+
+<a href="https://opencode.ai">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/opencode-works-with-a-dark-20.svg">
+    <img alt="Works with OpenCode" src="docs/images/opencode-works-with-a-light-20.svg" height="20">
+  </picture>
+</a>
+
 ## The commands to begin with
 
 ```sh

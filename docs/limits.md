@@ -23,7 +23,7 @@ What Moult doesn't do, and what is known to be wrong with it.
   its own backup, that number can be another note's. If storing them was stopped
   half way, the store can't be read any more and an export is put in its place,
   they are stored a second time, also one that was purged since; a backup is
-  right. A fact that more than 64 notes ever disputed may show no dispute. If two
+  right. If two
   sessions import the same file, only you can sign it off. Two large imports at
   once can pass the limit of 4 MB together. A paragraph that moved within its file
   keeps the line where it first stood as its source. `moult doctor --into` finds
