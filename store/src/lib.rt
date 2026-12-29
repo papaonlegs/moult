@@ -2427,6 +2427,7 @@ impl Notes {
             archive::add(dir, month, texts)?;
         }
         projects::copy_list(self.dir.as_str(), dir)?;
+        rules::pass_cut(self.dir.as_str(), dir)?;
         rules::publish(dir, self.store.state(), &self.view);
         Ok(out)
     }

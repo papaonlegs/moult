@@ -553,6 +553,7 @@ impl Notes {
         self.store.copy_to(dir, patience()).map_err(refusal)?;
         archive::add_all(dir, readable, gone.as_slice())?;
         crate::projects::copy_list(self.dir.as_str(), dir)?;
+        rules::pass_cut(self.dir.as_str(), dir)?;
         let (purged, lost) = {
             let mut saved = Notes::open(dir)?;
             let purged = saved.take_out(purged_at.iter().map(|(id, _)| *id).collect::<Vec<u64>>().as_slice())?;

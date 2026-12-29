@@ -180,8 +180,17 @@ fn cut_short(t: &mut Tally, base: &str) -> Result<(), Error> {
     }
     drop(Notes::open(dir)?);
     t.check(cut(dir) == seen, "it stays written down when the log has grown past its old length");
+    // A copy of it lacks the same notes.
+    let (late, other) = (fresh(base, "damage-cut-late"), fresh(base, "damage-cut-other"));
+    drop(Notes::open(dir)?.copy_to(late.as_str())?);
+    t.check(cut(late.as_str()) == seen, "a backup of a store that was cut says so too");
+    drop(Notes::create(other.as_str())?);
+    drop(Notes::put_back(late.as_str(), other.as_str(), TIME + 60)?);
+    t.check(cut(other.as_str()) == seen, "and so does the store that it is put back into");
     drop(Notes::put_back(copy, dir, TIME + 60)?);
-    t.check(cut(dir).is_none(), "until a backup is in its place");
+    t.check(cut(dir).is_none(), "until a whole backup is in its place");
+    let aside = fs::read_dir(dir).map_err(io)?.filter_map(|entry| entry.ok()?.file_name().to_str().map(String::from)).find(|name| name.starts_with("replaced-"));
+    t.check(aside.is_some_and(|name| cut(path(dir, format!("/{}", name).as_str()).as_str()) == seen), "and the mark went aside with the store that lacks them");
     // A purge makes a new snapshot and empties the log, and that is Moult's own doing.
     let mut own = Notes::open(dir)?;
     let mut last = 0;

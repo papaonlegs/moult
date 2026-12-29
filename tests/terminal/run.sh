@@ -210,6 +210,11 @@ for one in doctor check; do
     check "$one says that notes are missing from a log that was cut" bash -c "! MOULT_DIR='$cut_one' '$moult' $one >'$dir/cut-says' 2>&1 && grep -q 'NOTES ARE MISSING.*store.cut' '$dir/cut-says' && ! grep -q 'is whole' '$dir/cut-says'"
 done
 check "status says so too, also after a new note" bash -c "export MOULT_DIR='$cut_one'; '$moult' remember --kind fact 'A much longer note about the kettles, the cellar and the stairs that lead there.' && '$moult' status | grep -q 'NOTES ARE MISSING'"
+check "a backup of it is made, says so and fails" bash -c "! MOULT_DIR='$cut_one' '$moult' backup '$dir/cut-copy' >'$dir/cut-says' 2>&1 && grep -q 'NOTES ARE MISSING' '$dir/cut-says' && ! MOULT_DIR='$dir/cut-copy' '$moult' check"
+check "so does an export" bash -c "! MOULT_DIR='$cut_one' '$moult' export '$dir/cut-pages' >'$dir/cut-says' 2>&1 && grep -q 'NOTES ARE MISSING' '$dir/cut-says' && test -e '$dir/cut-pages/about.md'"
+(export MOULT_DIR=$dir/cut-new; "$moult" init >/dev/null 2>&1; at_terminal right "$moult" restore "$dir/cut-copy"; cp "$dir/out" "$dir/cut-says")
+check "a restore from such a backup says it" grep -q "NOTES ARE MISSING" "$dir/cut-says"
+check "and it stays said" bash -c "! MOULT_DIR='$dir/cut-new' '$moult' doctor >/dev/null 2>&1"
 check "and it ends when the user takes the file away" bash -c "rm '$cut_one/store.cut' && MOULT_DIR='$cut_one' '$moult' doctor | grep -q 'The store is whole'"
 # Hooks whose settings are incomplete must not stop a session's prompts and calls.
 silent() { env -u MOULT_DIR -u HOME -u XDG_DATA_HOME "$moult" hook "$1" </dev/null; }

@@ -34,7 +34,7 @@ const FORM: &str = "moult rules 2";
 const AT: &str = "rules.at";
 const DAMAGED: &str = "damaged";
 /// Says that the log was once found shorter than Moult had left it.
-const CUT: &str = "store.cut";
+pub(crate) const CUT: &str = "store.cut";
 const SEEN: &str = "seen";
 /// How the key of a session's own status begins. Its name follows.
 pub(crate) const OWN: &str = "session/";
@@ -232,7 +232,20 @@ pub fn cut(dir: &str) -> Option<(u64, u64, u64)> {
     Some((numbers.next().unwrap_or(0), numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)))
 }
 
-/// Another store has taken the place of the one that was cut.
+/// A copy of a store that was cut lacks the same notes, and says so too.
+#[unconfined]
+pub(crate) fn pass_cut(from: &str, to: &str) -> Result<(), Error> {
+    match fs::read(joined(from, CUT).as_str()) {
+        Ok(text) => {
+            fs::write(joined(to, CUT).as_str(), text.as_slice()).map_err(io_error)?;
+            sync_dir(to).map_err(io_error)
+        }
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(why) => Err(io_error(why)),
+    }
+}
+
+/// Another store takes the place of the one that was cut.
 #[unconfined]
 pub(crate) fn forget_cut(dir: &str) {
     let _ = fs::remove_file(joined(dir, CUT).as_str());
