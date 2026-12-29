@@ -450,4 +450,49 @@ at_terminal right "$moult" agents-md --mark 9
 check "but the user can mark it, and it keeps its key" bash -c "'$moult' agents-md --marked | grep -q '^#10 decision' && '$moult' get 10 | grep -q 'key: gate'"
 at_terminal right "$moult" purge 10
 check "a purge of the whole note says it too" grep -q "git history" "$dir/out"
+
+# What is marked goes into the file of its own project, and nowhere else.
+export MOULT_DIR=$dir/files
+"$moult" init >/dev/null
+for name in mill dam; do mkdir -p "$dir/work/$name"; git init -q "$dir/work/$name"; done
+inside() { (cd "$dir/work/$1" && shift && "$@"); }
+says_in() { local at=$1 what=$2; shift 2; inside "$at" "$@" 2>&1 | grep -q -- "$what"; }
+file=$dir/work/mill/AGENTS.md
+printf '# Mill\r\n\r\nAlways oil the winch before noon.\r\n' >"$file"; cp "$file" "$dir/file-before"; chmod 640 "$file"
+at_terminal right "$moult" rule --scope project:mill "'Never oil the winch before noon.'"
+at_terminal right "$moult" rule --scope project:dam "'The dam opens at six.'"
+at_terminal right "$moult" rule "'Speak softly.'"
+at_terminal right "$moult" rule "'This one is not marked.'"
+check "with nothing marked nothing is written" says_in mill "no note is marked" "$moult" agents-md --write
+for id in 1 2 3; do at_terminal right "$moult" agents-md --mark $id; done
+check "it shows what would change" says_in mill "Never oil the winch" "$moult" agents-md
+check "and writes nothing by that" cmp -s "$file" "$dir/file-before"
+check "--check fails before it is written" bash -c "cd '$dir/work/mill' && ! '$moult' agents-md --check >/dev/null 2>&1"
+check "--write says what changed" says_in mill "written" "$moult" agents-md --write
+check "the file has this project's and everyone's" bash -c "grep -q 'Never oil' '$file' && grep -q 'Speak softly' '$file'"
+check "and neither the other project's nor an unmarked one" bash -c "! grep -q 'dam opens\|not marked' '$file'"
+check "what stood there is as it was" cmp -s -n "$(stat -c %s "$dir/file-before" 2>/dev/null || stat -f %z "$dir/file-before")" "$file" "$dir/file-before"
+check "the rights stay" test "$(stat -c %a "$file" 2>/dev/null || stat -f %Lp "$file")" = 640
+check "--check passes then" inside mill "$moult" agents-md --check
+cp "$file" "$dir/file-first"; inside mill "$moult" agents-md --write >/dev/null
+check "a second --write changes nothing" cmp -s "$file" "$dir/file-first"
+check "it says that others are for other projects" says_in mill "for other projects, so not for this file: 1" "$moult" agents-md
+(cd "$dir/work/mill" && "$moult" agents-md ../dam/AGENTS.md --write >/dev/null)
+check "a file elsewhere gets its own project's" bash -c "grep -q 'dam opens' '$dir/work/dam/AGENTS.md' && ! grep -q 'Never oil' '$dir/work/dam/AGENTS.md'"
+check "--read finds the line that reads nearly like a rule" says_in mill "line 3 reads nearly like #" "$moult" agents-md --read
+check "with rules that aren't marked too" says_in mill "This one is not marked" "$moult" agents-md --read
+check "and without another project's" bash -c "cd '$dir/work/mill' && ! '$moult' agents-md --read | grep -q 'dam opens'"
+at_terminal right "$moult" purge 5
+check "after a purge --check fails" bash -c "cd '$dir/work/mill' && ! '$moult' agents-md --check >/dev/null 2>&1"
+inside mill "$moult" agents-md --write >/dev/null
+check "and --write takes the text out" bash -c "! grep -q 'Never oil' '$file' && grep -q 'Speak softly' '$file'"
+"$moult" backup "$dir/files-copy" >/dev/null
+(export MOULT_DIR=$dir/files-new; "$moult" init >/dev/null; at_terminal right "$moult" restore "$dir/files-copy")
+check "a restore says what is marked in it" bash -c "grep -q 'Marked in it for AGENTS.md' '$dir/out' && grep -q 'Speak softly' '$dir/out'"
+at_terminal right "$moult" agents-md --unmark 7
+inside mill "$moult" agents-md --write >/dev/null
+check "with no mark left the block goes, and the file is as it was" cmp -s "$file" "$dir/file-before"
+ln -s "$file" "$dir/work/mill/LINK.md"
+check "a link isn't written through" says_in mill "is a link" "$moult" agents-md LINK.md --write
+check "two wishes at once are refused" says_in mill "agents-md \[FILE\]" "$moult" agents-md --write --check
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi
