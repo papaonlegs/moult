@@ -13,7 +13,8 @@ trap 'rm -rf "$logs"' EXIT
 one() {
     local name=$1 began=$SECONDS
     shift
-    if timeout -k 10 900 "$@" "$moult" >"$logs/$name" 2>&1; then
+    if timeout -k 10 900 "$@" "$moult" </dev/null >"$logs/$name" 2>&1; then
+        touch "$logs/$name.ok"
         echo "ok   $name, $((SECONDS - began)) s: $(tail -n 1 "$logs/$name" | cut -c1-160)"
     else
         echo "FAIL $name, exit $?"
@@ -23,15 +24,11 @@ one() {
         echo '-- the whole output'
         head -c 400000 "$logs/$name"
         echo '::endgroup::'
-        touch "$logs/failed"
     fi
 }
 
-while read -r name command; do
-    while (($(jobs -rp | wc -l) >= 3)); do wait -n; done
-    # shellcheck disable=SC2086
-    one "$name" $command &
-done <<'SUITES'
+# Read as a whole first, so that no suite can take lines from the list.
+mapfile -t suites <<'SUITES'
 http python3 tests/hosts/http.py
 rules python3 tests/hosts/rules.py
 facts python3 tests/hosts/facts.py
@@ -46,5 +43,14 @@ feedback bash tests/feedback/run.sh
 install bash tests/install/run.sh
 gate bash tools/gate.sh
 SUITES
+for suite in "${suites[@]}"; do
+    read -r name command <<< "$suite"
+    while (($(jobs -rp | wc -l) >= 3)); do wait -n; done
+    # shellcheck disable=SC2086
+    one "$name" $command &
+done
 wait
-[[ ! -e $logs/failed ]] && echo PASS
+# A suite that never ran is a fault too.
+passed=$(find "$logs" -name '*.ok' | wc -l)
+echo "$passed of ${#suites[@]} suites passed"
+((${#suites[@]} > 0 && passed == ${#suites[@]})) && echo PASS
