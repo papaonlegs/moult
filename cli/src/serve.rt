@@ -484,7 +484,10 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
     let busy = Arc::new(AtomicU64::new(0));
     let ended = Arc::new(AtomicBool::new(false));
     // Those that keep running say so to a purge, which can't clear their memory for certain.
-    let _held = if ends { None } else { credentials::hold_serving(store.as_str()) };
+    let held = if ends { None } else { credentials::hold_serving(store.as_str()) };
+    if held.is_none() && !ends {
+        complain("`moult purge` and `moult restore` can't tell that this server runs, because it couldn't take its file `serving` beside the credentials. Start it again after a purge");
+    }
     if ends {
         let (stopper, says) = (server.stopper(), ended.clone());
         let known = Known::read(store.as_str()).map_err(|why| Stop::Failed(format!("a purge can't be told from other writing, because the store couldn't be read whole: {}", why.message())))?;

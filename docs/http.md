@@ -90,11 +90,12 @@ connections, and only the credential tells them apart.
 
 ## Ending after a purge
 
-A server that keeps running usually clears a purged text from its memory within half
-a minute, but nothing guarantees that ([limits](limits.md)). `moult purge` and `moult
-restore` tell you when one is running. With `--end-after-purge` the server answers the
-requests that are under way, for at most 20 seconds, and ends. Its memory goes with it. It is
-off unless you ask for it.
+A server that keeps running usually clears a purged text from its memory within half a
+minute, but nothing guarantees that ([limits](limits.md)). `moult purge` and `moult
+restore` tell you when one is running. They can't see a server that Moult 0.4.7 or older
+started, so start a running `moult serve` again after an upgrade. With
+`--end-after-purge` the server answers the requests that are under way, for at most 20
+seconds, and ends. Its memory goes with it. It is off unless you ask for it.
 
 **Moult doesn't start itself again.** Without a service manager the server stays
 down, and the agents are told that Moult can't be reached. With systemd, a user

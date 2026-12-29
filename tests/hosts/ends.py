@@ -133,6 +133,16 @@ def says(moult, room, key, copy):
     finally:
         it.end()
     assert "is running on this store" not in purge_says(moult, note(moult, "None runs."))
+    # A server that can't take the file by which a purge knows it says so, and serves.
+    serving = Path(os.environ["MOULT_DIR"] + "-http") / "serving"
+    assert serving.is_file() and "serving" not in it.complaints(), it.complaints()
+    serving.unlink()
+    serving.mkdir()
+    it = http.Serving(moult)
+    assert it.ask("/hook/claude/start", b"", key)[0] == 200
+    it.end()
+    assert "can't tell that this server runs" in it.complaints(), it.complaints()
+    serving.rmdir()
     del os.environ["INVOCATION_ID"]
     it = http.Serving(moult, "--end-after-purge")
     it.end()
