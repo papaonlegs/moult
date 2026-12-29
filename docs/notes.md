@@ -155,6 +155,18 @@ changed, or another process brought it meanwhile, the import is refused and can 
 run again. `moult export` writes everything as Markdown that `moult restore` reads
 back.
 
+**From and for another program.** `moult import FILE.json` also takes a file in the
+format `artificial-persona.memory.v1`, and first only shows what would come in and
+what wouldn't; `--apply yes` stores it. Such notes are text from outside that nobody
+has signed off, whatever the file says of them: never your word, never a rule or a
+permission. They replace nothing: a key from there becomes a word to search for. If
+you bring a newer file of the same name, only what changed comes in, and a note that
+is no longer in the file is marked. `moult export --format
+artificial-persona.memory.v1 FILE.json` writes the shared facts, decisions and
+statuses that hold into one new file. It lists what stays out, such as your rules, and
+what gets lost, such as whose word a note is. The format was read from that
+program's open local edition; its hosted service wasn't tried.
+
 **Damage.** A store that is missing or can't be read is an error, never an empty
 one. Sessions can go on reading what stands before the damage, with a warning on
 top. New notes from their tools wait on disk for the repair; every other change

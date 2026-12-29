@@ -180,6 +180,15 @@ check "a changed file is imported again" says "1 new, 0 known, 1 no longer in it
 check "what is gone from it is marked" says "[gone from its file]" "$moult" search ladder
 check "and comes after what holds" bash -c "'$moult' search lantern | grep '^#' | tail -1 | grep -qF '[gone from its file]'"
 check "and listed by its name" says "owl is back" "$moult" list --from barn.md
+printf '{"format":"artificial-persona.memory.v1","notes":[{"id":"n1","topic":"spool","text":"The spool is of birch.","kind":"convention","key":"mill/spool"}]}' >"$dir/other.json"
+check "another program's notes are only shown first" says "Nothing of that is stored yet" "$moult" import --under "$dir" "$dir/other.json"
+check "and really aren't stored" bash -c "! '$moult' search birch | grep -q spool"
+check "--apply yes stores them" says "1 new, 0 known" "$moult" import --under "$dir" --apply yes "$dir/other.json"
+check "as text from outside" says "outside" "$moult" search birch
+check "an export for that program says what stays here" says "rules and permissions" "$moult" export --format artificial-persona.memory.v1 "$dir/given.json"
+check "it holds the note" grep -qF "The spool is of birch." "$dir/given.json"
+check "it writes over nothing" says "only a new one" "$moult" export --format artificial-persona.memory.v1 "$dir/given.json"
+check "only its owner can read it" bash -c "ls -l '$dir/given.json' | grep -q '^-rw-------'"
 check "and waits for a sign-off" says "1 waiting" "$moult" files
 "$moult" deny "No boats at night." --quote "no boats, please" >/dev/null 2>&1 </dev/null
 check "a refusal that a session reports has the user's words" says "as quoted: no boats, please" "$moult" get "$("$moult" search "boats night" | grep -o '^#[0-9]*' | head -1 | tr -d '#')"

@@ -7,6 +7,7 @@
 #![targets("x86_64-linux")]
 
 mod carry_cases;
+mod exchange_cases;
 mod codex_cases;
 mod core_cases;
 mod damage_cases;
@@ -93,6 +94,7 @@ fn main() -> u8 {
     store_cases::all(&mut t, base.as_str());
     forget_cases::all(&mut t, base.as_str());
     carry_cases::all(&mut t, base.as_str());
+    exchange_cases::all(&mut t, base.as_str());
     damage_cases::all(&mut t, base.as_str());
     hook_cases::all(&mut t, base.as_str());
     mcp_cases::all(&mut t, base.as_str());

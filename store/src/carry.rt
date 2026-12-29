@@ -7,7 +7,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
-use moult_core::{Cover, Draft, Entry, Head, Origin, Place, Trust, brought, check, known_by, page_cover, page_entry, page_heading, pieces, read_cover, read_page};
+use moult_core::{Cover, Draft, Entry, Given, Head, Note, Origin, Place, Taken, Trust, brought, check, known_by, page_cover, page_entry, page_heading, pieces, read_cover, read_page, to_exchange};
 use moult_core::show::decimal;
 use rattle_crypto::{hmac_sha256, sha256};
 use rattle_journal::{scratch_name, sync_dir, write_atomically};
@@ -18,7 +18,7 @@ use crate::damage::names_with;
 use crate::projects;
 use crate::{
     ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, Texts, clock_in, head_at, put_check,
-    imports, imports_from, int, int_in, misfit, month_in, now, patience, put, put_import, private_folder, refusal, schema,
+    imports, imports_from, int, int_in, is_searched, misfit, month_in, now, patience, put, put_import, private_folder, refusal, schema,
 };
 use moult_core::{decode_body, encode_body, encode_head};
 
@@ -278,6 +278,43 @@ impl Notes {
         let kept = self.keep(drafts, Some(&arrival), None, &[], None, false, now)?;
         let added = kept.saved.len() as u64;
         Ok(Brought { added, known: all.saturating_sub(added), gone: kept.gone })
+    }
+
+    /// Makes notes of those of another program's store that didn't come from this
+    /// file before. `text` was read from `path` after a `refresh` of these notes.
+    #[unconfined]
+    pub fn bring_taken(&mut self, file: &str, text: &str, path: &str, taken: &Taken, now: u64) -> Result<Brought, Error> {
+        if !is_file_name(file) {
+            return Err(Error::BadFile);
+        }
+        let salt = salt(self.store.state())?;
+        let before = imports_from(self.store.state(), self.view.names.number(file))?;
+        let mut drafts: Vec<Draft> = Vec::new();
+        let mut arrival = Arrival { file: String::from(file), marks: Vec::new(), before, source: Some((path, text)) };
+        for (mark, draft) in taken.drafts.iter() {
+            arrival.marks.push(hmac_sha256(salt.as_slice(), mark.as_slice()).to_vec());
+            drafts.push(draft.clone());
+        }
+        let all = drafts.len() as u64;
+        if self.live_bytes()?.saturating_add(text.len() as u64) > LIVE_BYTES && !Self::has_all(&arrival) {
+            return Err(Error::TooMuch);
+        }
+        let kept = self.keep(drafts, Some(&arrival), None, &[], None, false, now)?;
+        let added = kept.saved.len() as u64;
+        Ok(Brought { added, known: all.saturating_sub(added), gone: kept.gone })
+    }
+
+    /// The notes for a file of another program's store, and what stays behind.
+    #[unconfined]
+    pub fn given_out(&self, now: u64) -> Result<Given, Error> {
+        let state = self.store.state();
+        let mut notes: Vec<Note> = Vec::new();
+        for head in self.view.heads.iter() {
+            if is_searched(head) {
+                notes.push(self.view.note(state, head)?);
+            }
+        }
+        Ok(to_exchange(notes.as_slice(), now))
     }
 
     /// Whether nothing in an arrival is new.

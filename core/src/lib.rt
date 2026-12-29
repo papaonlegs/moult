@@ -16,6 +16,7 @@ pub mod clock;
 pub mod decide;
 pub mod draft;
 pub mod entry;
+pub mod exchange;
 pub mod feedback;
 pub mod forget;
 pub mod frame;
@@ -37,6 +38,7 @@ pub use bytes::{decode_body, decode_head, encode_body, encode_head};
 pub use clock::Clock;
 pub use decide::{Answer, Why, decide, find, may_change};
 pub use draft::{Draft, Note, channel_of, check, head_of};
+pub use exchange::{EXCHANGE, Foreign, Given, MOST_NOTES, Taken, from_exchange, to_exchange};
 pub use forget::{CLOSED_STAYS, FORGETTING_KEY, LOG_STAYS, LORE_STAYS, NEVER, STATUS_STAYS, Stays, covers, forget, goes_early, may_leave, old, plan, protected};
 pub use frame::{FENCE, push_framed};
 pub use head::{

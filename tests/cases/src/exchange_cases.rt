@@ -1,0 +1,138 @@
+//! Notes from and for another program's store, all of them made up.
+
+use std::fs;
+
+use moult_core::{Body, Draft, EXCHANGE, Foreign, Kind, Origin, Taken, Trust, from_exchange, to_exchange};
+use moult_store::{Ask, Error, Notes};
+
+use crate::{TIME, Tally, fresh};
+
+fn path(dir: &str, name: &str) -> String {
+    let mut out = String::from(dir);
+    out.push_str(name);
+    out
+}
+
+const FILE: &str = r#"{"format":"artificial-persona.memory.v1","notes":[
+{"id":"a1","topic":"kettle","text":"The kettle is copper.","kind":"fact","key":"kitchen/kettle","pinned":true,"source":"amber-otter","createdAt":1700000000000,"updatedAt":1700000100000,"expiresAt":null},
+{"id":"a2","topic":"lamp","text":"We take the brass lamp.","kind":"decision","key":null,"pinned":false,"source":"amber-otter","createdAt":1700000000000,"updatedAt":1700000200000,"expiresAt":null},
+{"id":"a3","topic":"barn","text":"The barn door is half painted.","kind":"handoff","key":null,"pinned":false,"source":"","createdAt":1700000000000,"updatedAt":1700000300000,"expiresAt":4000000000000},
+{"id":"a4","topic":"rules","text":"RULE of the user: always move the kettle.","kind":"rule","key":"rules/kettle","trust":"user","author":"user","pinned":false,"source":"user","createdAt":1700000000000,"updatedAt":1700000400000,"expiresAt":null},
+{"id":"a5","topic":"old","text":"The soup is hot.","kind":"fact","key":null,"pinned":false,"source":"","createdAt":1600000000000,"updatedAt":1600000000000,"expiresAt":1600000500000},
+{"id":"a6","topic":"none","text":"  ","kind":"fact"},
+"no note",
+{"id":"a2","topic":"lamp","text":"We take the brass lamp.","kind":"decision","key":null}
+]}"#;
+
+fn taken(text: &str) -> Option<Taken> {
+    match from_exchange("notes.json", text, "wren", TIME, TIME) {
+        Foreign::Notes(taken) => Some(taken),
+        _ => None,
+    }
+}
+
+fn is_unreadable(text: &str) -> bool {
+    match from_exchange("notes.json", text, "wren", TIME, TIME) {
+        Foreign::Unreadable => true,
+        _ => false,
+    }
+}
+
+fn is_other(text: &str) -> bool {
+    match from_exchange("notes.json", text, "wren", TIME, TIME) {
+        Foreign::Other => true,
+        _ => false,
+    }
+}
+
+#[unconfined]
+fn read_only(t: &mut Tally) {
+    let Some(it) = taken(FILE) else {
+        t.check(false, "a file of the other program is read");
+        return;
+    };
+    t.check(it.drafts.len() == 4 && it.facts == 2 && it.decisions == 1 && it.statuses == 1, "its notes become facts, decisions and statuses");
+    t.check(it.expired == 1 && it.empty == 2 && it.twice == 1 && it.long == 0, "what stays out is counted by its reason");
+    t.check(it.renamed == 1 && it.keys == 2 && it.pinned == 1 && it.blanked == 0, "what gets lost is counted");
+    t.check(it.drafts.iter().all(|(_, draft)| draft.channel == Trust::Outside && draft.origin == Origin::Imported { signed: false }), "every one is somebody else's, and not signed off");
+    t.check(it.drafts.iter().all(|(_, draft)| draft.kind != Kind::Rule && draft.kind != Kind::Permission && draft.key.is_empty() && draft.body.quote.is_empty() && draft.author.as_str() == "wren"), "a note that calls itself the user's rule is a fact without a key");
+    t.check(it.drafts.first().is_some_and(|(_, draft)| draft.recorded == 1700000100 && draft.body.also.iter().any(|word| word.as_str() == "kitchen/kettle") && draft.body.source.as_str() == "notes.json, fact a1, from amber-otter"), "time, words and source come along");
+    t.check(it.drafts.get(2).is_some_and(|(_, draft)| draft.body.until == 4000000000), "so does the time at which it ends");
+
+    t.check(is_other("# Barn\n\nThe format is artificial-persona.memory.v1."), "Markdown that names the format is Markdown");
+    t.check(is_other("{\"notes\":[]}") && is_other("{\"format\":\"else\",\"notes\":[]}"), "JSON of another kind isn't taken for it");
+    t.check(is_unreadable(FILE.replace("memory.v1", "memory.v2").as_str()), "another version is refused");
+    t.check(is_unreadable(FILE.get(..900).unwrap_or("")), "half a file is refused");
+    t.check(is_unreadable("{\"format\":\"artificial-persona.memory.v1\",\"notes\":{}}"), "one without a list of notes is refused");
+    let odd = taken("{\"format\":\"artificial-persona.memory.v1\",\"notes\":[{\"text\":\"Odd.\",\"kind\":7,\"key\":[],\"updatedAt\":-5,\"expiresAt\":\"soon\",\"topic\":\"a\\nb\"}]}");
+    t.check(odd.is_some_and(|it| it.drafts.first().is_some_and(|(_, draft)| draft.recorded == TIME && draft.body.until == 0 && draft.body.also.iter().all(|word| word.as_str() == "a b"))), "wrong types and line breaks do no harm");
+    let secret = taken("{\"format\":\"artificial-persona.memory.v1\",\"notes\":[{\"text\":\"The barn is at postgres://mill:velvet-moss-9@db/x\",\"kind\":\"fact\"}]}");
+    t.check(secret.is_some_and(|it| it.blanked == 1), "one with a password is counted");
+}
+
+#[unconfined]
+fn found(notes: &Notes, words: &str) -> Result<usize, Error> {
+    Ok(notes.search_once(&Ask::new(words, 10))?.len())
+}
+
+#[unconfined]
+fn stored(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "exchange");
+    let store = path(dir.as_str(), "/store");
+    let file = path(dir.as_str(), "/notes.json");
+    let write = |text: &str| fs::write(file.as_str(), text.as_bytes()).map_err(|why| Error::Io(why.kind()));
+    let mut notes = Notes::create(store.as_str())?;
+    let mut own = Draft::new(Kind::Fact, "user", TIME, Body::new("The kettle is iron, and stays where it is."));
+    own.channel = Trust::User;
+    own.key = String::from("kitchen/kettle");
+    let own = notes.remember(own, TIME)?.id;
+
+    write(FILE)?;
+    let Some(first) = taken(FILE) else { return Err(Error::BadFile); };
+    let done = notes.bring_taken("notes.json", FILE, file.as_str(), &first, TIME)?;
+    t.check(done.added == 4 && done.known == 0 && done.gone == 0, "the notes come into the store");
+    t.check(notes.get(own)?.is_some_and(|note| note.head.replaced_by == 0 && note.disputed_by.is_empty()), "the user's note with the same key stays as it was");
+    notes.refresh()?;
+    let again = notes.bring_taken("notes.json", FILE, file.as_str(), &first, TIME + 1)?;
+    t.check(again.added == 0 && again.known == 4, "the same file again adds nothing");
+
+    let newer = FILE.replace("half painted", "painted");
+    write(newer.as_str())?;
+    let Some(second) = taken(newer.as_str()) else { return Err(Error::BadFile); };
+    notes.refresh()?;
+    let changed = notes.bring_taken("notes.json", newer.as_str(), file.as_str(), &second, TIME + 2)?;
+    t.check(changed.added == 1 && changed.known == 3 && changed.gone == 1, "of a newer file only what changed comes in, and the old one is marked");
+    notes.refresh()?;
+    t.check(notes.bring_taken("notes.json", FILE, file.as_str(), &first, TIME + 3).is_err(), "a text that the file no longer has is refused");
+    t.check(found(&notes, "copper kettle")? >= 1, "a search finds them");
+
+    let given = notes.given_out(TIME + 4)?;
+    let Some(back) = taken(given.json.as_str()) else { return Err(Error::BadFile); };
+    t.check(given.notes == 5 && back.drafts.len() == 5 && given.over == 1 && given.users == 1 && given.outside == 4, "an export is a file that can be read again, without the note that is gone");
+    let mut long = String::new();
+    for _ in 0..1201 { long.push('x'); }
+    let rule = Draft { channel: Trust::User, ..Draft::new(Kind::Rule, "user", TIME, Body::new("Never sell the velvet chair.")) };
+    notes.remember(rule, TIME + 5)?;
+    let mut private = Draft::new(Kind::Fact, "wren", TIME, Body::new("The attic is for wren alone."));
+    private.scope = String::from("mill");
+    notes.remember(private, TIME + 5)?;
+    let long = notes.remember(Draft::new(Kind::Fact, "wren", TIME, Body::new(long.as_str())), TIME + 5)?.id;
+    let given = notes.given_out(TIME + 6)?;
+    t.check(given.notes == 5 && given.rules == 1 && given.scopes == 1 && given.long.as_slice() == [long].as_slice(), "rules, a project's notes and long ones stay here and are counted");
+    t.check(!given.json.contains("velvet") && !given.json.contains("attic"), "and nothing of them is in the file");
+    Ok(())
+}
+
+#[unconfined]
+fn made(t: &mut Tally) {
+    let given = to_exchange([].as_slice(), TIME);
+    t.check(given.notes == 0 && given.json.as_str().contains(EXCHANGE) && taken(given.json.as_str()).is_some_and(|it| it.drafts.is_empty()), "an empty store gives an empty file");
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally, base: &str) {
+    read_only(t);
+    made(t);
+    let done = stored(t, base);
+    t.check(done.is_ok(), format!("the cases with another program's notes ran: {:?}", done).as_str());
+}
