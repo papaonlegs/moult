@@ -46,7 +46,7 @@ pub fn guard(given: Vec<String>) -> Result<(), Stop> {
     let Some(mut body) = note.body.clone().filter(|_| stands) else {
         return Err(Stop::Failed(String::from("only a rule of your own that holds can have a guard; moult rule makes one, and moult confirm makes one yours that a session took down")));
     };
-    let guard = Guard { stops: is_yes(&args, "--stop")?, strict: is_yes(&args, "--strict")?, tool: part("--tool"), command: part("--command"), path: part("--path") };
+    let guard = Guard { stops: is_yes(&args, "--stop")?, strict: is_yes(&args, "--strict")?, tool: part("--tool"), command: part("--command"), path: moult_core::at_home(home().as_str(), part("--path").as_str()) };
     if !off && !guard.is_fit() {
         return Err(usage("each of --command, --tool and --path is one line that says something, and a path has no .."));
     }
@@ -81,7 +81,18 @@ pub fn guard(given: Vec<String>) -> Result<(), Stop> {
     let mut draft = Draft::new(Kind::Rule, USER, now(), body);
     draft.channel = Trust::User;
     draft.scope = note.scope.clone();
-    store_in(notes, draft, &[note])
+    store_in(notes, draft, &[note])?;
+    let dir = folder(&args)?;
+    if !off && !moult_store::is_listed(dir.as_str()) {
+        say(format!("The guard works, but the list for the time when the store can't be read is missing: {} can't be written. Until it can, nobody is told then that a step wasn't checked, and --strict stops nothing. moult doctor tries it again.\n", moult_store::guards_folder(dir.as_str())).as_str());
+    }
+    Ok(())
+}
+
+/// The user's own folder, for a path with `~`.
+#[unconfined]
+fn home() -> String {
+    std::env::var("HOME").unwrap_or(String::new())
 }
 
 /// The guards of the store with how often each acted, or nothing if there is none.
@@ -159,7 +170,7 @@ fn tried(args: &Args, command: &str, path: &str, tool: &str) -> Result<(), Stop>
     let (_, choice) = who_is(args, dir.as_str(), project::for_a_hook())?;
     let guards: Vec<Standing> = moult_store::guards_for(dir.as_str(), "", choice.scope.as_deref().unwrap_or(""), time).map_err(failed)?;
     let all = all_guards(dir.as_str(), time).map_err(failed)?.len();
-    let caught = caught(guards.as_slice(), input.as_str()).unwrap_or(Vec::new());
+    let caught = caught(guards.as_slice(), input.as_str(), home().as_str()).unwrap_or(Vec::new());
     let mut out = String::new();
     if caught.is_empty() {
         out.push_str("No guard catches this.");

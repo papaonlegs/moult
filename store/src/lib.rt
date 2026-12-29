@@ -31,7 +31,7 @@ pub mod runs;
 pub use carry::{Brought, LIVE_BYTES, Source};
 pub use damage::{Replayed, Salvaged};
 pub use given::{Reader, changed_notice, mark_answer, mark_given, reset_given};
-pub use guards::{Acted, Looked, acted, all_guards, caught, folder as guards_folder, guards_for, has_guards, look, try_all};
+pub use guards::{Acted, Looked, acted, all_guards, caught, folder as guards_folder, guards_for, has_guards, is_listed, look, look_soon, try_all};
 pub use hooks::{Told, UNPLACED, hook_compact, hook_prompt, hook_start, hook_tool, labelled, reach_all, scopes_of, tool_words, session_compact, session_prompt, session_start, start_size, was_told, was_told_in};
 pub use rules::{Rules, Seen, all_seen, has_looked, last_look, mark_look, mark_seen, seen};
 

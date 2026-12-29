@@ -375,6 +375,29 @@ class Cases(unittest.TestCase):
         self.put("a", "The grey balloon.")
         self.assertEqual(self.flashes("claude"), "ask")
 
+    def test_guard_answers_in_time(self):
+        """A disk that doesn't answer: a pipe that nobody writes to stands in for it."""
+        self.asked("a", "rule", "Ask me before you touch the weir.")
+        self.asked("a", "guard", "1", "--path", str(Path(os.environ.get("HOME", "/")) / "weir"))
+        said = self.hook("b", "tool", "claude", tool_name="Bash", cwd="/", tool_input={"command": "rm ~/weir/gate"})
+        self.assertIn('"permissionDecision":"ask"', said.replace(" ", ""))
+        listed = Path(str(self.store) + ".guards") / "list"
+        listed.unlink()
+        os.mkfifo(listed)
+        began = time.monotonic()
+        said = json.loads(self.hook("b", "tool", "claude", tool_name="Bash", cwd="/", tool_input={"command": "ls"}))
+        self.assertLess(time.monotonic() - began, 12)
+        self.assertIn("didn't answer in time", said["hookSpecificOutput"]["additionalContext"])
+
+    def test_guard_without_its_list(self):
+        """The folder beside the store can't be made: the user hears it at once."""
+        self.asked("a", "rule", "Ask me before you flash the sluice.")
+        beside = Path(str(self.store) + ".guards")
+        beside.write_text("in the way")
+        out = self.asked("a", "guard", "1", "--command", "sluice flash")
+        self.assertIn("list for the time when the store can't be read is missing", " ".join(str(out).split()))
+        self.assertEqual(self.flashes("claude"), "ask")
+
     def test_damage(self):
         self.put("a", "A toy trail.", "--key", "trail")
         self.run_moult("b", "get", "1")

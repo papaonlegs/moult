@@ -29,7 +29,7 @@ use moult_core::{Body, Draft, form_of, EXCHANGE, FORGETTING_KEY, Foreign, Given,
 use moult_store::projects::{Choice, History, Registry};
 use moult_store::runs::mark_name;
 use moult_store::{
-    Act, Ask, Brought, Error, Notes, Told, UNPLACED, all_seen, busy, has_guards, look, now, read_rules, reset_given, session_compact, session_prompt, session_start, start_size, was_told_in,
+    Act, Ask, Brought, Error, Notes, Told, UNPLACED, all_seen, busy, has_guards, look_soon, now, read_rules, reset_given, session_compact, session_prompt, session_start, start_size, was_told_in,
 };
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, session_name, under, usual_store};
@@ -1261,7 +1261,8 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
         Some("compact") => session_compact(dir, session, project, run, now()),
         Some("prompt") => session_prompt(dir, session, project, run, talk, now()),
         Some("tool") => {
-            let looked = look(dir, session, project, input.as_str(), form_of(program), now());
+            let home = variable("HOME").unwrap_or(String::new());
+            let looked = look_soon(dir, session, project, input.as_str(), home.as_str(), form_of(program), now());
             say(looked.text.as_str());
             looked.is_given();
             return Ok(());

@@ -13,7 +13,7 @@ use moult_setup::spoken::{is_first, spoken};
 use moult_store::credentials::{self, Credential, Grant};
 use moult_store::host::real_folder;
 use moult_store::projects::Registry;
-use moult_store::{Notes, look, now, session_compact, session_prompt, session_start, tool_words};
+use moult_store::{Notes, look_soon, now, session_compact, session_prompt, session_start, tool_words};
 
 use crate::args::Args;
 use crate::terminal::{Consent, ask};
@@ -262,7 +262,8 @@ pub struct Caller<'a> {
 #[unconfined]
 pub fn hook_text(who: &Caller<'_>, program: &str, event: &str, input: &str) -> Option<String> {
     if event == "tool" {
-        let looked = look(who.store, who.name, who.project, input, form_of(program), now());
+        // Whose folder `~` is there isn't told.
+        let looked = look_soon(who.store, who.name, who.project, input, "", form_of(program), now());
         let text = looked.text.clone();
         looked.is_given();
         return Some(text);

@@ -172,16 +172,37 @@ pub struct Call {
     pub partly: bool,
 }
 
-/// A command's text taken apart: its plain commands, and what stood in quotes and
-/// may be a command itself.
+/// One plain command of a text.
+#[derive(Drop)]
+struct Plain {
+    words: Vec<String>,
+    /// The files that it writes to with `>`.
+    written: Vec<String>,
+    /// The files that it reads with `<`, or the word that ends a text.
+    read: Vec<String>,
+    /// What stood in quotes and may be a command itself.
+    inside: Vec<String>,
+    /// How many brackets were closed before it, and then opened.
+    closed: usize,
+    opened: usize,
+}
+
+impl Plain {
+    fn new() -> Plain {
+        Plain { words: Vec::new(), written: Vec::new(), read: Vec::new(), inside: Vec::new(), closed: 0, opened: 0 }
+    }
+}
+
+/// A command's text that is being taken apart.
 #[derive(Drop)]
 struct Split {
-    commands: Vec<Vec<String>>,
-    inside: Vec<String>,
-    words: Vec<String>,
+    done: Vec<Plain>,
+    now: Plain,
     word: String,
     begun: bool,
     quoted: bool,
+    /// The next word is the file of this `<` or `>`.
+    into: char,
 }
 
 impl Split {
@@ -189,33 +210,65 @@ impl Split {
         if self.begun {
             let word = self.word.clone();
             if self.quoted && word.contains(|c: char| [' ', '\n', '\t', ';', '&', '|', '(', '`'].contains(&c)) {
-                self.inside.push(word.clone());
+                self.now.inside.push(word.clone());
             }
-            self.words.push(word);
+            if self.into == '>' {
+                // `>&1` is no file, and `>&-` none either.
+                if !is_number(word.as_str()) && word.as_str() != "-" {
+                    self.now.written.push(word);
+                }
+            } else if self.into == '<' {
+                self.now.read.push(word);
+            } else {
+                self.now.words.push(word);
+            }
+            self.into = ' ';
         }
         self.word = String::new();
         self.begun = false;
         self.quoted = false;
     }
 
+    /// At a `<` or `>`. A number right before it isn't a word of the command.
+    fn turn(&mut self, c: char) {
+        if self.begun && !self.quoted && is_number(self.word.as_str()) {
+            self.word = String::new();
+            self.begun = false;
+        }
+        self.end_word();
+        self.into = c;
+    }
+
     fn end_command(&mut self) {
         self.end_word();
-        if !self.words.is_empty() {
-            self.commands.push(self.words.clone());
+        self.into = ' ';
+        if !(self.now.words.is_empty() && self.now.written.is_empty() && self.now.read.is_empty()) {
+            self.done.push(std::mem::replace(&mut self.now, Plain::new()));
         }
-        self.words = Vec::new();
     }
+}
+
+fn is_number(word: &str) -> bool {
+    !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Takes a command apart about as a shell does. Nothing is filled in: a variable
 /// or an alias stays the word that it is.
-fn split(text: &str) -> Split {
-    let mut out = Split { commands: Vec::new(), inside: Vec::new(), words: Vec::new(), word: String::new(), begun: false, quoted: false };
+fn split(text: &str) -> Vec<Plain> {
+    let mut out = Split { done: Vec::new(), now: Plain::new(), word: String::new(), begun: false, quoted: false, into: ' ' };
     let mut quote = ' ';
     let mut escaped = false;
     let mut comment = false;
+    // After a `&` the next letter says whether it ends the command or is a `&>`.
+    let mut and = false;
     let mut before = ' ';
     for c in text.chars() {
+        if and {
+            and = false;
+            if c != '>' {
+                out.end_command();
+            }
+        }
         if comment {
             if c == '\n' {
                 comment = false;
@@ -228,6 +281,8 @@ fn split(text: &str) -> Split {
                 out.begun = true;
             }
             escaped = false;
+            before = ' ';
+            continue;
         } else if quote == '\'' {
             if c == '\'' { quote = ' ' } else { out.word.push(c) }
         } else if c == '\\' {
@@ -238,9 +293,25 @@ fn split(text: &str) -> Split {
             quote = c;
             out.begun = true;
             out.quoted = true;
-        } else if c == ' ' || c == '\t' || c == '\r' || c == '<' || c == '>' || c == '&' && before == '>' {
+        } else if c == '<' || c == '>' {
+            out.turn(c);
+        } else if before == '>' && (c == '&' || c == '|') {
+            // `>&` and `>|` go on to their file.
+        } else if c == ' ' || c == '\t' || c == '\r' {
             out.end_word();
-        } else if [';', '&', '|', '\n', '(', ')', '`'].contains(&c) {
+        } else if c == '&' {
+            and = true;
+        } else if c == '(' {
+            out.end_command();
+            out.now.opened = out.now.opened.saturating_add(1);
+        } else if c == ')' {
+            out.end_command();
+            if out.now.opened > 0 {
+                out.now.opened = out.now.opened.saturating_sub(1);
+            } else {
+                out.now.closed = out.now.closed.saturating_add(1);
+            }
+        } else if [';', '|', '\n', '`'].contains(&c) {
             out.end_command();
         } else if c == '#' && !out.begun {
             comment = true;
@@ -251,7 +322,7 @@ fn split(text: &str) -> Split {
         before = c;
     }
     out.end_command();
-    out
+    out.done
 }
 
 /// The parts of a path, without empty ones and `.`; each `..` takes one away.
@@ -267,14 +338,32 @@ fn parts(path: &str) -> Vec<String> {
     out
 }
 
+/// A path with the user's own folder in place of `~` or `$HOME` at its front. If that
+/// folder isn't known, the path stays as it is.
+pub fn at_home(home: &str, path: &str) -> String {
+    if !home.is_empty() {
+        for front in ["~", "$HOME", "${HOME}"] {
+            if let Some(rest) = path.strip_prefix(front) {
+                if rest.is_empty() || rest.starts_with("/") {
+                    let mut out = String::from(home);
+                    out.push_str(rest);
+                    return out;
+                }
+            }
+        }
+    }
+    String::from(path)
+}
+
 /// A path from this folder, whole and without `..`.
-fn whole(folder: &str, path: &str) -> String {
+fn whole(folder: &str, home: &str, path: &str) -> String {
+    let path = at_home(home, path);
     let mut from = String::new();
     if !path.starts_with("/") && !path.starts_with("~") {
         from.push_str(folder);
         from.push_str("/");
     }
-    from.push_str(path);
+    from.push_str(path.as_str());
     let mut out = String::new();
     for part in parts(from.as_str()).iter() {
         out.push_str("/");
@@ -283,43 +372,114 @@ fn whole(folder: &str, path: &str) -> String {
     out
 }
 
+/// Adds what a word of a command may name. The first word is a program, so without
+/// a stroke it is no path.
+fn add_word(call: &mut Call, known: &mut BTreeSet<String>, word: &str, first: bool, here: &str, home: &str) {
+    let word = match word.split_once('=') {
+        Some((_, path)) => path,
+        None => word,
+    };
+    let sure = word.contains('/') || word == "~";
+    if word.is_empty() || word.starts_with("-") || first && !sure || known.contains(word) {
+        return;
+    }
+    let _ = known.insert(String::from(word));
+    call.paths.push(Named::new(whole(here, home, word), sure));
+}
+
+/// Adds what the words of one plain command may name. `-C` is followed for programs
+/// that take a folder with it.
+fn add_words(call: &mut Call, known: &mut BTreeSet<String>, words: &[String], here: &str, home: &str) {
+    if !words.iter().any(|word| word.as_str() == "-C") || !words.iter().any(|word| ["git", "make", "tar"].contains(&word.as_str())) {
+        let mut first = true;
+        for word in words {
+            add_word(call, known, word.as_str(), first, here, home);
+            first = false;
+        }
+        return;
+    }
+    let mut there = String::from(here);
+    let mut moves = false;
+    let mut first = true;
+    for word in words {
+        add_word(call, known, word.as_str(), first, there.as_str(), home);
+        if moves {
+            there = whole(there.as_str(), home, word.as_str());
+            *known = BTreeSet::new();
+        }
+        moves = word.as_str() == "-C";
+        first = false;
+    }
+    if there.as_str() != here {
+        *known = BTreeSet::new();
+    }
+}
+
+/// The folder that a command goes to, if it goes to another one.
+fn goes_to(words: &[String], here: &str, back: &str, home: &str) -> Option<String> {
+    let name = words.first()?.as_str();
+    if name == "popd" {
+        return Some(String::from(back));
+    }
+    if name != "cd" && name != "pushd" {
+        return None;
+    }
+    match words.iter().skip(1).find(|word| word.as_str() == "-" || !word.starts_with("-")) {
+        Some(to) => Some(if to.as_str() == "-" { String::from(back) } else { whole(here, home, to.as_str()) }),
+        None => if name == "pushd" { Some(String::from(back)) } else if home.is_empty() { None } else { Some(whole("", home, home)) },
+    }
+}
+
 /// Adds the plain commands of a text, those in quotes too, and the paths that
-/// they may name. `cd` is followed.
-fn add_commands(call: &mut Call, text: &str, folder: &str) {
-    let mut here = String::from(folder);
-    // A long text names the same word again and again.
-    let mut known: BTreeSet<String> = BTreeSet::new();
-    let mut left: Vec<String> = vec![String::from(text)];
+/// they may name. `cd` is followed, in brackets up to their end.
+fn add_commands(call: &mut Call, text: &str, folder: &str, home: &str) {
+    let mut left: Vec<(String, String)> = vec![(String::from(text), String::from(folder))];
     for _ in 0..DEEP {
-        let mut inside: Vec<String> = Vec::new();
-        for text in left.iter() {
-            let found = split(text.as_str());
-            for words in found.commands.iter() {
-                let mut first = true;
-                for word in words.iter() {
-                    let word = match word.split_once('=') {
-                        Some((_, path)) => path,
-                        None => word.as_str(),
+        let mut inside: Vec<(String, String)> = Vec::new();
+        for (text, folder) in left.iter() {
+            let mut here = folder.clone();
+            let mut back = folder.clone();
+            // The folders to go back to where a bracket ends.
+            let mut outside: Vec<String> = Vec::new();
+            // A long text names the same word again and again.
+            let mut known: BTreeSet<String> = BTreeSet::new();
+            let mut written: BTreeSet<String> = BTreeSet::new();
+            for plain in split(text.as_str()).iter() {
+                for _ in 0..plain.closed {
+                    let Some(folder) = outside.pop() else {
+                        break;
                     };
-                    if !first && !word.is_empty() && !word.starts_with("-") && !known.contains(word) {
-                        let _ = known.insert(String::from(word));
-                        call.paths.push(Named::new(whole(here.as_str(), word), word.contains('/')));
-                    }
-                    first = false;
-                }
-                if words.len() == 2 && words.first().is_some_and(|word| word.as_str() == "cd") {
-                    match words.get(1) {
-                        Some(to) => {
-                            here = whole(here.as_str(), to.as_str());
-                            known = BTreeSet::new();
-                        }
-                        None => {}
+                    if folder != here {
+                        here = folder;
+                        known = BTreeSet::new();
+                        written = BTreeSet::new();
                     }
                 }
-                call.commands.push(words.clone());
-            }
-            for text in found.inside.iter() {
-                inside.push(text.clone());
+                for _ in 0..plain.opened {
+                    outside.push(here.clone());
+                }
+                add_words(call, &mut known, plain.words.as_slice(), here.as_str(), home);
+                for file in plain.read.iter() {
+                    add_word(call, &mut known, file.as_str(), false, here.as_str(), home);
+                }
+                for file in plain.written.iter() {
+                    if !file.is_empty() && !written.contains(file) {
+                        let _ = written.insert(file.clone());
+                        call.paths.push(Named::new(whole(here.as_str(), home, file.as_str()), true));
+                    }
+                }
+                for text in plain.inside.iter() {
+                    inside.push((text.clone(), here.clone()));
+                }
+                if let Some(to) = goes_to(plain.words.as_slice(), here.as_str(), back.as_str(), home) {
+                    back = here;
+                    here = to;
+                    known = BTreeSet::new();
+                    written = BTreeSet::new();
+                }
+                if !plain.words.is_empty() {
+                    call.commands.push(plain.words.clone());
+                }
             }
         }
         left = inside;
@@ -330,11 +490,11 @@ fn add_commands(call: &mut Call, text: &str, folder: &str) {
 }
 
 /// The files that a patch of Codex names.
-fn add_patch(call: &mut Call, patch: &str, folder: &str) {
+fn add_patch(call: &mut Call, patch: &str, folder: &str, home: &str) {
     for line in patch.split('\n') {
         for front in ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: "] {
             match line.strip_prefix(front) {
-                Some(path) => call.paths.push(Named::new(whole(folder, path.trim()), true)),
+                Some(path) => call.paths.push(Named::new(whole(folder, home, path.trim()), true)),
                 None => {}
             }
         }
@@ -356,8 +516,9 @@ fn add_texts(out: &mut Vec<String>, json: Option<&Json>) {
     }
 }
 
-/// The call that a program tells its hook about, or `None` if this isn't one.
-pub fn call_of(input: &str) -> Option<Call> {
+/// The call that a program tells its hook about, or `None` if this isn't one. `home` is
+/// the user's folder on the machine where the program runs, or empty if it isn't known.
+pub fn call_of(input: &str, home: &str) -> Option<Call> {
     let json = read(input.as_bytes())?;
     let tool = match json.get("tool_name") {
         Some(Json::String(name)) => name.clone(),
@@ -372,13 +533,19 @@ pub fn call_of(input: &str) -> Option<Call> {
     let Some(given) = json.get("tool_input") else {
         return Some(call);
     };
+    // Codex says in `cwd` already where a command runs. Another program may say it here.
+    let folder = match given.get("workdir") {
+        Some(Json::String(there)) => whole(folder, home, there.as_str()),
+        _ => String::from(folder),
+    };
+    let folder = folder.as_str();
     for name in ["command", "cmd"] {
         match given.get(name) {
             Some(Json::String(text)) => {
                 if call.tool.as_str() == "apply_patch" {
-                    add_patch(&mut call, text.as_str(), folder);
+                    add_patch(&mut call, text.as_str(), folder, home);
                 } else {
-                    add_commands(&mut call, text.as_str(), folder);
+                    add_commands(&mut call, text.as_str(), folder, home);
                 }
             }
             Some(Json::Array(_)) => {
@@ -387,9 +554,10 @@ pub fn call_of(input: &str) -> Option<Call> {
                 add_texts(&mut words, given.get(name));
                 for word in words.iter() {
                     if word.contains(' ') {
-                        add_commands(&mut call, word.as_str(), folder);
+                        add_commands(&mut call, word.as_str(), folder, home);
                     }
                 }
+                add_words(&mut call, &mut BTreeSet::new(), words.as_slice(), folder, home);
                 call.commands.push(words);
             }
             _ => {}
@@ -400,7 +568,7 @@ pub fn call_of(input: &str) -> Option<Call> {
         add_texts(&mut files, given.get(name));
     }
     for file in files.iter() {
-        call.paths.push(Named::new(whole(folder, file.as_str()), true));
+        call.paths.push(Named::new(whole(folder, home, file.as_str()), true));
     }
     Some(call)
 }

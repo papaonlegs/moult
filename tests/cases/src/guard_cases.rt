@@ -23,7 +23,7 @@ fn edit(tool: &str, path: &str) -> String {
 }
 
 fn hits(guard: &Guard, input: &str) -> bool {
-    call_of(input).is_some_and(|call| catches(guard, &call))
+    call_of(input, "/home/ann").is_some_and(|call| catches(guard, &call))
 }
 
 fn guarded(text: &str, guard: Guard) -> Draft {
@@ -63,13 +63,60 @@ fn matching(t: &mut Tally) {
     }
     t.check(!hits(&folder, shell("rm -rf infra/test").as_str()), "and not one that names another");
     t.check(hits(&guard("", "", "/etc/mill"), edit("Write", "/etc/mill/a").as_str()) && !hits(&guard("", "", "/etc/mill"), edit("Write", "/home/etc/mill/a").as_str()), "a path from the root is meant from the root");
+    ordinary(t);
     let patch = "{\"tool_name\":\"apply_patch\",\"cwd\":\"/home/ann/mill\",\"tool_input\":{\"command\":\"*** Begin Patch\\n*** Update File: a.txt\\n*** Move to: infra/prod/a.txt\\n@@\\n-sluice flash\\n+x\\n*** End Patch\"}}";
     t.check(hits(&folder, patch) && !hits(&flash, patch), "a patch is caught by its files, and its lines are no commands");
     t.check(hits(&guard("mcp__mail__*", "", ""), "{\"tool_name\":\"mcp__mail__send\"}") && !hits(&guard("mcp__mail__*", "", ""), "{\"tool_name\":\"mcp__post__send\"}") && !hits(&guard("Edit", "", ""), edit("MultiEdit", "x").as_str()), "a tool is caught by its name, or by how it begins");
     t.check(!hits(&guard("Edit", "", "infra"), edit("Write", "infra/x").as_str()) && hits(&guard("Edit", "", "infra"), edit("Edit", "infra/x").as_str()), "of several parts all have to fit");
-    t.check(call_of("not json").is_none() && call_of("{}").is_none(), "what isn't a call is none");
+    t.check(call_of("not json", "").is_none() && call_of("{}", "").is_none(), "what isn't a call is none");
     let long = "'\"\\`$(".repeat(60000);
     t.check(!hits(&flash, shell(long.as_str()).as_str()), "a long and broken command is read to its end");
+}
+
+/// Ways to name a file that people and agents use every day, in the mill of ann.
+#[unconfined]
+fn ordinary(t: &mut Tally) {
+    let keys = guard("", "", "/home/ann/.ssh");
+    for command in ["rm -rf ~/.ssh", "rm -rf ~/.ssh/id", "cp x $HOME/.ssh/id", "cp x \"${HOME}/.ssh/id\"", "cd && rm .ssh/id", "cd ~ && rm .ssh/id", "echo x >> ~/.ssh/config", "rm -rf /home/ann/.ssh", "cp --to=~/.ssh x"] {
+        t.check(hits(&keys, shell(command).as_str()), format!("a guard in the user's own folder catches: {}", command).as_str());
+    }
+    for command in ["rm -rf ~/.sshd", "rm ~ann/x", "ls ~", "echo $HOMER/.ssh", "cd ~/mill && rm x"] {
+        t.check(!hits(&keys, shell(command).as_str()), format!("and not: {}", command).as_str());
+    }
+    let far = call_of(shell("rm -rf ~/.ssh").as_str(), "").is_some_and(|call| !catches(&keys, &call) && catches(&guard("", "", ".ssh"), &call));
+    t.check(far, "if the user's folder isn't known, a guard on a path from the root misses it, and one on the name alone doesn't");
+
+    let gate = guard("", "", "/home/ann/mill/infra/prod/gate.tf");
+    let folder = guard("", "", "infra/prod");
+    for command in [
+        "infra/prod/gate.tf", "./infra/prod/gate.tf --now", "> infra/prod/gate.tf", "echo x &> infra/prod/gate.tf", "echo x &>> infra/prod/gate.tf", "echo x >| infra/prod/gate.tf", "make 2> infra/prod/gate.tf", "make >&infra/prod/gate.tf", "tee < x > infra/prod/gate.tf",
+        "cd infra/prod && > gate.tf", "cd infra/prod && echo x &>./gate.tf", "cd infra/prod 2>/dev/null && rm ./gate.tf", "cd infra/prod >/dev/null 2>&1; rm ./gate.tf", "cd -- infra/prod && rm ./gate.tf", "cd -P infra/prod && rm ./gate.tf", "pushd infra/prod && rm ./gate.tf",
+        "cd infra; cd prod; rm ./gate.tf", "cd web; cd - && rm infra/prod/gate.tf", "pushd web; popd; rm infra/prod/gate.tf", "(cd web && make) && rm infra/prod/gate.tf", "x=$(cd web; ls) && rm infra/prod/gate.tf", "(cd infra; (cd prod; rm ./gate.tf))",
+        "(cd infra/prod && bash -c 'rm ./gate.tf') && ls", "git -C infra/prod rm ./gate.tf", "git -C infra -C prod checkout ./gate.tf", "make -C infra/prod ./gate.tf", "(cd web); (cd infra/prod; rm ./gate.tf)",
+    ] {
+        t.check(hits(&gate, shell(command).as_str()), format!("a guard on a file catches: {}", command).as_str());
+        t.check(hits(&folder, shell(command).as_str()), format!("and one on its folder: {}", command).as_str());
+    }
+    for command in [
+        "make", "gate.tf", "make > web/gate.tf", "make 2>&1", "make >&2", "make 2>&-", "cd web && rm infra/prod/gate.tf.old", "cd infra/prod; cd - && rm ./gate.tf", "(cd infra/prod && ls) && rm ./gate.tf", "(cd infra/prod); (rm ./gate.tf)",
+        "cd /tmp && rm infra/prod/gate.tf", "git -C web rm ./gate.tf", "git -C infra/prod status && rm ./gate.tf", "grep -C 3 word web/gate.tf", "f() { rm ./gate.tf; }",
+    ] {
+        t.check(!hits(&gate, shell(command).as_str()), format!("and lets go on: {}", command).as_str());
+    }
+    t.check(!hits(&guard("", "", "/home/ann/mill/web"), shell("cat <<EOF && ls\nx\nEOF").as_str()) && !hits(&guard("", "", "/home/ann/mill/web"), shell("cd web && make 2>&1").as_str().replace("cd web", "cd weir").as_str()), "the word that ends a text and the number of an output are no files");
+    // Written in docs/guards.md as what a guard doesn't see.
+    for command in ["rm -rf infra", "rm -rf infra/*", "rm -rf ."] {
+        t.check(!hits(&gate, shell(command).as_str()), format!("a folder above isn't caught, as the guide says: {}", command).as_str());
+    }
+    t.check(hits(&gate, "{\"tool_name\":\"shell\",\"cwd\":\"/home/ann/mill\",\"tool_input\":{\"command\":[\"rm\",\"./gate.tf\"],\"workdir\":\"infra/prod\"}}"), "a command that comes word by word, in a folder of its own");
+    t.check(hits(&gate, "{\"tool_name\":\"Bash\",\"cwd\":\"/home/ann/mill/infra/prod\",\"tool_input\":{\"command\":\"rm ./gate.tf\"}}"), "and one from Codex, which says that folder in cwd");
+    let flash = guard("", "sluice flash", "");
+    for command in ["sluice &> out flash", "sluice &>out flash", "sluice <in flash", "> out sluice flash", "sluice 2>/dev/null flash", "ls& sluice flash", "ls &&sluice flash", "ls & sluice flash &"] {
+        t.check(hits(&flash, shell(command).as_str()), format!("words around a file of output are still one command: {}", command).as_str());
+    }
+    for command in ["sluice > flash", "sluice & flash", "sluice &>x & flash"] {
+        t.check(!hits(&flash, shell(command).as_str()), format!("and not: {}", command).as_str());
+    }
 }
 
 fn body_with(guard: Guard) -> Body {
@@ -149,23 +196,23 @@ fn in_a_store(t: &mut Tally, base: &str) -> Result<(), Error> {
     let flash = shell("sluice flash --all");
     let flash = flash.as_str();
     notes.remember(users(Kind::Rule, "Be kind to the geese."), TIME)?;
-    let plain = look(dir, "amber-otter", "", flash, Form::Asks, TIME);
+    let plain = look(dir, "amber-otter", "", flash, "/home/ann", Form::Asks, TIME);
     t.check(plain.text.is_empty() && fs::metadata(guards_folder(dir).as_str()).is_err(), "without a guard nothing is said and nothing lies beside the store");
     plain.is_given();
 
     let id = notes.remember(guarded("Ask me before you flash the sluice.", guard("", "sluice flash", "")), TIME + 1)?.id;
-    let asked = look(dir, "amber-otter", "", flash, Form::Asks, TIME + 2);
+    let asked = look(dir, "amber-otter", "", flash, "/home/ann", Form::Asks, TIME + 2);
     t.check(has(asked.text.as_str(), "\"permissionDecision\":\"ask\"") && has(asked.text.as_str(), "Ask me before you flash the sluice."), "a guarded step is asked about, in the user's words");
     asked.is_given();
-    let codex = look(dir, "amber-otter", "", flash, Form::Stops, TIME + 2);
+    let codex = look(dir, "amber-otter", "", flash, "/home/ann", Form::Stops, TIME + 2);
     t.check(has(codex.text.as_str(), "\"permissionDecision\":\"deny\"") && has(codex.text.as_str(), "Ask the user"), "and stopped in a program that can't ask");
     codex.is_given();
-    let other = look(dir, "amber-otter", "", shell("sluice open").as_str(), Form::Asks, TIME + 2);
+    let other = look(dir, "amber-otter", "", shell("sluice open").as_str(), "/home/ann", Form::Asks, TIME + 2);
     t.check(other.text.is_empty(), "another step goes on without a word");
     other.is_given();
     t.check(acted(dir).iter().map(|line| line.what.as_str()).collect::<Vec<&str>>() == vec!["asked", "stopped"], "it is written down what was asked and stopped");
     t.check(has(tool_words(dir, "amber-otter", "", flash, TIME + 2).as_str(), "Ask me before you flash"), "over HTTP the rule comes as a reminder");
-    let broken = look(dir, "amber-otter", "", "not json", Form::Asks, TIME + 2);
+    let broken = look(dir, "amber-otter", "", "not json", "/home/ann", Form::Asks, TIME + 2);
     t.check(has(broken.text.as_str(), "wasn't checked") && !has(broken.text.as_str(), "permissionDecision"), "a call that can't be read goes on, and the session is told");
     broken.is_given();
     t.check(try_all(dir, TIME + 2)?.is_empty(), "doctor finds that the guard answers");
@@ -178,7 +225,7 @@ fn in_a_store(t: &mut Tally, base: &str) -> Result<(), Error> {
     wrong.body.disputes.push(id);
     notes.remember(wrong, TIME + 3)?;
     let shut = notes.change(Act::Withdraw, Trust::Agent, "amber-otter", id, TIME + 3).is_err() && notes.change(Act::Close, Trust::Agent, "amber-otter", id, TIME + 3).is_err();
-    let still = look(dir, "amber-otter", "", flash, Form::Asks, TIME + 4);
+    let still = look(dir, "amber-otter", "", flash, "/home/ann", Form::Asks, TIME + 4);
     t.check(replaced && shut && has(still.text.as_str(), "\"ask\""), "a session can't replace, close or end the rule, and a dispute doesn't lift its guard");
     still.is_given();
 
@@ -198,7 +245,7 @@ fn in_a_store(t: &mut Tally, base: &str) -> Result<(), Error> {
     notes.remember(there, TIME + 7)?;
     let gate = shell("gate open");
     let at = |project: &str, time: u64| {
-        let looked = look(dir, "amber-otter", project, gate.as_str(), Form::Asks, time);
+        let looked = look(dir, "amber-otter", project, gate.as_str(), "/home/ann", Form::Asks, time);
         let out = has(looked.text.as_str(), "\"ask\"");
         looked.is_given();
         out
@@ -213,7 +260,7 @@ fn in_a_store(t: &mut Tally, base: &str) -> Result<(), Error> {
     notes.remember(guarded("Ask before the water.", guard("", "", real.as_str())), TIME + 9)?;
     notes.remember(guarded("Ask before the way.", guard("", "", format!("{}/way/deep", top).as_str())), TIME + 9)?;
     let changed = |path: &str| {
-        let looked = look(dir, "amber-otter", "", edit("Write", path).as_str(), Form::Asks, TIME + 10);
+        let looked = look(dir, "amber-otter", "", edit("Write", path).as_str(), "/home/ann", Form::Asks, TIME + 10);
         let out = looked.text.clone();
         looked.is_given();
         out
@@ -221,20 +268,20 @@ fn in_a_store(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(has(changed(format!("{}/new.txt", link).as_str()).as_str(), "Ask before the water."), "a file behind a link is the file that it leads to, also one that isn't there yet");
     t.check(has(changed(format!("{}/deep/a", real).as_str()).as_str(), "Ask before the way."), "and a guard on a link holds for what it leads to");
     let word = format!("{{\"tool_name\":\"Bash\",\"cwd\":\"{}\",\"tool_input\":{{\"command\":\"rm -rf water\"}}}}", top);
-    let looked = look(dir, "amber-otter", "", word.as_str(), Form::Asks, TIME + 10);
+    let looked = look(dir, "amber-otter", "", word.as_str(), "/home/ann", Form::Asks, TIME + 10);
     t.check(has(looked.text.as_str(), "Ask before the water."), "a bare word of a command counts if there is such a file");
     looked.is_given();
 
     // A look that didn't come to its end.
     let mark = format!("{}/look-{}-1-1", guards_folder(dir), TIME + 10);
     let _ = fs::write(mark.as_str(), "".as_bytes());
-    let soon = look(dir, "amber-otter", "", shell("ls").as_str(), Form::Asks, TIME + 12);
+    let soon = look(dir, "amber-otter", "", shell("ls").as_str(), "/home/ann", Form::Asks, TIME + 12);
     let quiet = soon.text.is_empty();
     soon.is_given();
-    let later = look(dir, "amber-otter", "", shell("ls").as_str(), Form::Asks, TIME + 40);
+    let later = look(dir, "amber-otter", "", shell("ls").as_str(), "/home/ann", Form::Asks, TIME + 40);
     t.check(quiet && has(later.text.as_str(), "didn't come to its end") && !has(later.text.as_str(), "permissionDecision"), "a check that was cut off is told of by the next, once it can't be running any more");
     later.is_given();
-    let after = look(dir, "amber-otter", "", shell("ls").as_str(), Form::Asks, TIME + 41);
+    let after = look(dir, "amber-otter", "", shell("ls").as_str(), "/home/ann", Form::Asks, TIME + 41);
     t.check(after.text.is_empty(), "once");
     after.is_given();
     let left = fs::read_dir(guards_folder(dir).as_str()).map(|all| all.filter(|entry| entry.as_ref().is_ok_and(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with("look-")))).count());
@@ -243,10 +290,10 @@ fn in_a_store(t: &mut Tally, base: &str) -> Result<(), Error> {
     // More than a hook looks at in its time.
     let folder = notes.remember(guarded("Ask before a change of the weir.", guard("", "", "weir")), TIME + 45)?.id;
     let many: Vec<String> = (0..300).map(|n| format!("gate/{}", n)).collect();
-    let long = look(dir, "amber-otter", "", shell(format!("ls {}", many.join(" ")).as_str()).as_str(), Form::Asks, TIME + 46);
+    let long = look(dir, "amber-otter", "", shell(format!("ls {}", many.join(" ")).as_str()).as_str(), "/home/ann", Form::Asks, TIME + 46);
     t.check(has(long.text.as_str(), "too long") && !has(long.text.as_str(), "permissionDecision"), "a step with more paths than are followed goes on, and the session is told");
     long.is_given();
-    let long = look(dir, "amber-otter", "", shell(format!("ls {} weir/a", many.join(" ")).as_str()).as_str(), Form::Asks, TIME + 46);
+    let long = look(dir, "amber-otter", "", shell(format!("ls {} weir/a", many.join(" ")).as_str()).as_str(), "/home/ann", Form::Asks, TIME + 46);
     t.check(has(long.text.as_str(), "\"ask\""), "a guarded path behind them is still caught");
     long.is_given();
     notes.change(Act::Withdraw, Trust::User, "user", folder, TIME + 47)?;
@@ -256,41 +303,41 @@ fn in_a_store(t: &mut Tally, base: &str) -> Result<(), Error> {
     let strict = notes.remember(guarded("Ask before the copper drain.", strict), TIME + 50)?.id;
     let list = fs::read_to_string(format!("{}/list", guards_folder(dir)).as_str()).unwrap_or(String::new());
     t.check(has(list.as_str(), "sluice drain") && !has(list.as_str(), "copper"), "the list beside the store has the patterns and not the rules' words");
-    let long = look(dir, "amber-otter", "", shell(format!("ls {}", many.join(" ")).as_str()).as_str(), Form::Asks, TIME + 51);
+    let long = look(dir, "amber-otter", "", shell(format!("ls {}", many.join(" ")).as_str()).as_str(), "/home/ann", Form::Asks, TIME + 51);
     t.check(has(long.text.as_str(), "too long") && !has(long.text.as_str(), "permissionDecision"), "many paths don't make a strict guard of a command stop a step");
     long.is_given();
     let mut deep = String::from("sluice drain");
     for _ in 0..7 {
         deep = format!("bash -c \"{}\"", deep.replace("\\", "\\\\").replace("\"", "\\\""));
     }
-    let hidden = look(dir, "amber-otter", "", shell(deep.as_str()).as_str(), Form::Asks, TIME + 51);
+    let hidden = look(dir, "amber-otter", "", shell(deep.as_str()).as_str(), "/home/ann", Form::Asks, TIME + 51);
     t.check(has(hidden.text.as_str(), "\"deny\"") && has(hidden.text.as_str(), format!("#{}", strict).as_str()) && has(hidden.text.as_str(), "too long"), "what is nested too deep is stopped by a strict guard, and the session is told of the others");
     hidden.is_given();
     drop(notes);
     let away = format!("{}/away", top);
     fs::rename(dir, away.as_str()).map_err(|why| Error::Io(why.kind()))?;
-    let open = look(dir, "amber-otter", "", flash, Form::Asks, TIME + 60);
+    let open = look(dir, "amber-otter", "", flash, "/home/ann", Form::Asks, TIME + 60);
     t.check(has(open.text.as_str(), "CAN'T BE READ") && has(open.text.as_str(), format!("#{}", id).as_str()) && !has(open.text.as_str(), "permissionDecision"), "with the store away the step goes on, and the session is told which guard wasn't asked");
     open.is_given();
-    let shut = look(dir, "amber-otter", "", shell("sluice drain").as_str(), Form::Asks, TIME + 60);
+    let shut = look(dir, "amber-otter", "", shell("sluice drain").as_str(), "/home/ann", Form::Asks, TIME + 60);
     t.check(has(shut.text.as_str(), "\"deny\"") && has(shut.text.as_str(), format!("#{}", strict).as_str()), "a strict guard stops it then");
     shut.is_given();
-    let free = look(dir, "amber-otter", "", shell("ls").as_str(), Form::Asks, TIME + 60);
+    let free = look(dir, "amber-otter", "", shell("ls").as_str(), "/home/ann", Form::Asks, TIME + 60);
     t.check(free.text.is_empty(), "and what no guard catches goes on without a word");
     free.is_given();
     let _ = fs::write(format!("{}/list", guards_folder(dir)).as_str(), "{".as_bytes());
-    let blind = look(dir, "amber-otter", "", flash, Form::Asks, TIME + 61);
+    let blind = look(dir, "amber-otter", "", flash, "/home/ann", Form::Asks, TIME + 61);
     t.check(has(blind.text.as_str(), "neither the store nor the list"), "with the list broken too, that is said");
     blind.is_given();
     fs::rename(away.as_str(), dir).map_err(|why| Error::Io(why.kind()))?;
-    let still = look(dir, "amber-otter", "", flash, Form::Asks, TIME + 62);
+    let still = look(dir, "amber-otter", "", flash, "/home/ann", Form::Asks, TIME + 62);
     t.check(has(still.text.as_str(), "\"ask\"") && !has(still.text.as_str(), "MOULT:"), "with the store there, a broken list changes nothing");
     still.is_given();
 
     // The end of the rule is the end of its guard.
     let mut notes = Notes::open(dir)?;
     notes.change(Act::Withdraw, Trust::User, "user", id, TIME + 70)?;
-    let over = look(dir, "amber-otter", "", flash, Form::Asks, TIME + 71);
+    let over = look(dir, "amber-otter", "", flash, "/home/ann", Form::Asks, TIME + 71);
     t.check(over.text.is_empty(), "when the user ends the rule, its guard ends");
     over.is_given();
     let _ = hook_prompt(dir, "amber-otter", "", TIME + 72);
@@ -299,7 +346,7 @@ fn in_a_store(t: &mut Tally, base: &str) -> Result<(), Error> {
     }
     t.check(!has_guards(dir), "and with the last one the list says that there is none");
     let _ = fs::remove_file(format!("{}/list", guards_folder(dir)).as_str());
-    let lost = look(dir, "amber-otter", "", flash, Form::Asks, TIME + 73);
+    let lost = look(dir, "amber-otter", "", flash, "/home/ann", Form::Asks, TIME + 73);
     t.check(has(lost.text.as_str(), "the list of them can't be read") && !has(lost.text.as_str(), "permissionDecision"), "a list that is gone is told of, because an older Moult may have written the rules without their guards");
     lost.is_given();
     let _ = note(Kind::Fact, "x");

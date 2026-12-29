@@ -651,7 +651,7 @@ pub fn tool_words(dir: &str, session: &str, project: &str, input: &str, now: u64
 /// come too whose guard catches the call.
 #[unconfined]
 pub(crate) fn words_for(dir: &str, mut rules: Rules, session: &str, project: &str, input: &str, guards: bool, now: u64) -> String {
-    let caught = if guards { caught(guards_in(dir, &rules, session, project, now).as_slice(), input).unwrap_or(Vec::new()) } else { Vec::new() };
+    let caught = if guards { caught(guards_in(dir, &rules, session, project, now).as_slice(), input, "").unwrap_or(Vec::new()) } else { Vec::new() };
     let Some(call) = call_text(input) else {
         return String::new();
     };

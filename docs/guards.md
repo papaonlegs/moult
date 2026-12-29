@@ -30,7 +30,8 @@ rule as the reason. With `--stop` the step is stopped instead.
 In Codex, after your yes, run the step yourself or end the guard for that time: an
 agent that tries again is stopped again. Codex has to trust the hook once (`/hooks`).
 
-From another machine it works the same over SSH, but links there aren't followed.
+From another machine it works the same over SSH, but links there aren't followed, and
+Moult isn't told whose folder `~` is there: give the path without it, like `--path .ssh`.
 Over HTTP it is only a reminder, because a program never obeys what a server
 elsewhere answers.
 
@@ -46,21 +47,30 @@ Plain matching, no model. If you give more than one, all have to fit.
   in quotes that reads like the command is caught as well.
 - `--path infra/prod`: this file or folder and all below it, wherever it stands; from
   the root if it begins with `/`. It catches the tools that change files, patches,
-  and commands that name the path. Tools that only read go on, unless `--tool` names
-  one. `..` and links are followed.
+  and commands that name the path: also as the program that is run, behind `>`, with
+  `~` or `$HOME` in front, and after `cd`, `pushd` or `git -C`. Tools that only read go
+  on, unless `--tool` names one; a command that reads the path is caught, because Moult
+  can't tell. `..` and links are followed.
 - `--tool "mcp__mail__*"`: a tool by its name, or by how it begins.
 
-It doesn't see an alias, a variable, a script that is run, `rm -r -f` for `rm -rf`, or
-what is typed into a shell that is open already.
+**It doesn't see a command on a folder above.** With `--path infra/prod`, `rm -rf infra`
+and `rm -rf infra/*` run without a question and take `infra/prod` with them. If that
+matters, guard the folder above too, or the command: `--command "rm -rf"`.
+
+It doesn't see an alias, another variable than `$HOME`, what a script does that is run,
+`rm -r -f` for `rm -rf`, or what is typed into a shell that is open already.
 
 ## If Moult can't look
 
 The step goes on and the session is told that nobody was asked. With `--strict` it is
 stopped. For that a folder lies beside the store, `store.guards`, from the first
 guard on. It has the patterns and numbers of the guards, not your rules' words, and
-the times at which they acted, not the commands.
+the times at which they acted, not the commands. If you renamed the project, only guards
+under its present name are known then.
 
-If a check was cut off half way, the next one tells the session. A step with more than 200
+The check ends by itself after eight seconds at the most, and the session is told that
+it wasn't done; for the files that a step names it takes two, and then `--strict` stops
+the step. If a check was cut off half way, the next one tells the session. A step with more than 200
 different paths, or with quotes in quotes more than four deep, may not be checked
 whole; that is told too. A hook that never started leaves no trace, so nobody can tell
 of that. `moult doctor` tries each guard with a made-up call.
