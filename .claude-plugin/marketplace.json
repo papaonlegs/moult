@@ -7,7 +7,7 @@
     {
       "name": "moult",
       "source": "./packaging/plugins/claude",
-      "description": "Notes shared by agents on one machine."
+      "description": "Notes shared by AI agents, on one machine or several."
     }
   ]
 }
