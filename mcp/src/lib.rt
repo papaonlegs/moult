@@ -31,14 +31,15 @@ const MOST_AT_ONCE: usize = 20;
 const NEWEST: usize = 10;
 
 /// To a session that is new here everything is news. All of it would take the room of the
-/// hits for its task, so it's given: the hits, all that is open, the newest summary, the
-/// newest states and the newest of the rest. Says how many notes are left out. `all` has
+/// hits for its task, so it's given in this order: the hits, the newest summary, the
+/// newest states, all that is open and the newest of the rest. Says how many notes are left out. `all` has
 /// the newest first, and what isn't news stays as it is.
 fn for_newcomer(all: Vec<Note>, hits: &[Note], me: &str, scopes: &[String], since: u64) -> (Vec<Note>, u64) {
     let mut out: Vec<Note> = Vec::new();
     let mut open: Vec<Note> = Vec::new();
     let mut states: Vec<Note> = Vec::new();
     let mut rest: Vec<Note> = Vec::new();
+    let mut newest: Vec<Note> = Vec::new();
     let mut summary = false;
     let mut left: u64 = 0;
     for note in all {
@@ -48,7 +49,7 @@ fn for_newcomer(all: Vec<Note>, hits: &[Note], me: &str, scopes: &[String], sinc
             open.push(note);
         } else if note.head.kind == Kind::Summary && !summary {
             summary = true;
-            open.push(note);
+            newest.push(note);
         } else if note.head.kind == Kind::Status && states.len() < NEWEST {
             states.push(note);
         } else if note.head.kind != Kind::Status && rest.len() < NEWEST {
@@ -57,8 +58,9 @@ fn for_newcomer(all: Vec<Note>, hits: &[Note], me: &str, scopes: &[String], sinc
             left = left.saturating_add(1);
         }
     }
-    out.append(&mut open);
+    out.append(&mut newest);
     out.append(&mut states);
+    out.append(&mut open);
     out.append(&mut rest);
     (out, left)
 }
@@ -515,8 +517,9 @@ impl Moult {
         ask.history = history.clone();
         let (mut notes, mut out) = self.readable()?;
         let marks = mark_name(session.as_str(), self.run());
-        let since = last_look(self.dir.as_str(), marks.as_str(), time);
         let new_here = !has_looked(self.dir.as_str(), marks.as_str());
+        // After a long weekend the last state and what is open are still news to it.
+        let since = if new_here { 0 } else { last_look(self.dir.as_str(), marks.as_str(), time) };
         let hits = if ask.query.is_empty() { Vec::new() } else { notes.search(&ask).map_err(|why| why.message())? };
         let mut hits = hits;
         hits.retain(|note| !is_spent(note, time));
@@ -547,7 +550,7 @@ impl Moult {
         let text = context(all.as_slice(), hits.as_slice(), session.as_str(), scopes.as_slice(), since, time, budget);
         out.push_str(text.as_str());
         if older > 0 {
-            out.push_str(format!("You are new here, so {} older notes of others are left out of the news. moult_search finds them.\n", older).as_str());
+            out.push_str(format!("You are new here: the news begins with what fits your task, and leaves out {} older notes of others. moult_search finds them.\n", older).as_str());
         }
         out.push_str(history.label(all.as_slice(), text.as_str()).as_str());
         out.push_str(history.label(hits.as_slice(), text.as_str()).as_str());
