@@ -130,6 +130,9 @@ kept as used up, with your words, and no hook or briefing brings it back.
 
 **Six tools** for sessions: `moult_context` (a briefing within a budget),
 `moult_search`, `moult_get`, `moult_remember`, `moult_update`, `moult_forget`.
+The briefing gives a session that never looked before the notes that fit its task, all
+that others left open, the newest summary, their ten newest states and ten of their
+other newest notes, and says how many it leaves out. Later it gives what is new since.
 Stored text is shown between fences that it can't close, as data. One call of
 `moult_remember` stores up to 20 notes, the further ones in `more`; one that is
 refused doesn't keep the others out, and the answer names it. Only if the first
