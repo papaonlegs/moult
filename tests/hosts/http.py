@@ -427,8 +427,8 @@ def in_turn(moult, it, one, two, room):
             wrong, text = it.tool(key, name, arguments)
             assert wrong is True and f"#{note}: this record is another session's" in text, (name, note, text)
     assert "ochre" in found(two, "reel ochre") and "teal" in found(one, "bobbin teal")
-    assert it.tool(one, "moult_update", dict(id=hers, action="withdraw"))[0] is False
     # What one does itself is news to the other only.
+    assert it.tool(one, "moult_update", dict(id=hers, action="withdraw")) == (False, f"Withdrawn: #{hers}")
     assert f"#{hers} withdrawn" not in found(one, "bobbin teal") and f"#{hers} withdrawn" in found(two, "bobbin teal")
     passed("callers who take turns keep their own names and can't touch each other's notes")
     # The name alone isn't enough: a new credential of an old name is somebody else.
