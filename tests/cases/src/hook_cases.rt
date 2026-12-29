@@ -222,13 +222,14 @@ fn briefing(t: &mut Tally, base: &str) -> Result<(), Error> {
     let first = peer.call("moult_context", "{\"task\":\"raise the old buoy\"}");
     let first = first.as_str();
     t.check(has(first, "gate olive.") && has(first, "Oil the hinges."), "a briefing has the user's rules and what the session promised");
-    t.check(has(first, "News") && has(first, "The ferry is late.") && has(first, "Best hits") && has(first, "The old buoy sank."), "and the news, and what fits the task");
+    t.check(has(first, "News") && has(first, "The ferry is late.") && has(first, "The old buoy sank.") && first.find("The old buoy sank.") < first.find("The ferry is late."), "and the news, which begins with what fits the task, as the session is new here");
     t.check(last_look(dir, "amber-otter", time) > time.saturating_sub(60), "then it is written down that the session has looked");
     let none = peer.call("moult_context", "{}");
     t.check(!has(none.as_str(), "error") && !has(none.as_str(), "buoy"), "without a task it leaves out the hits");
     let _ = mark_look(dir, "amber-otter", time.saturating_add(100));
     let second = peer.call("moult_context", "{\"task\":\"raise the old buoy\"}");
     t.check(!has(second.as_str(), "ferry") && has(second.as_str(), "gate olive."), "news comes once, rules every time");
+    t.check(has(second.as_str(), "Best hits") && has(second.as_str(), "The old buoy sank."), "from then on what fits the task has a place of its own");
     let small = peer.call("moult_context", "{\"task\":\"buoy\",\"budget\":200}");
     t.check(small.len() < 900 && has(small.as_str(), "shown/all"), "a small budget is kept, and what is left out is counted");
     t.check(has(peer.call("moult_context", "{\"budget\":10}").as_str(), "error"), "a budget that nothing fits is refused");

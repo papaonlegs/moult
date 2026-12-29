@@ -11,6 +11,7 @@ mod codex_cases;
 mod core_cases;
 mod damage_cases;
 mod forget_cases;
+mod handover_cases;
 mod hook_cases;
 mod hostile_cases;
 mod mcp_cases;
@@ -101,6 +102,7 @@ fn main() -> u8 {
     review_cases::all(&mut t, base.as_str());
     trial_cases::all(&mut t, base.as_str());
     now_cases::all(&mut t, base.as_str());
+    handover_cases::all(&mut t, base.as_str());
     codex_cases::all(&mut t, base.as_str());
     said_cases::all(&mut t, base.as_str());
     setup_cases::all(&mut t);
