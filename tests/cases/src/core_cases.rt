@@ -312,6 +312,23 @@ pub fn finding(t: &mut Tally) {
     t.check(finder.search("lamps", 9, &among).contains(&9), "control: under its own it is found");
 }
 
+/// Of text without spaces, no single character is offered as a word like the asked one.
+#[unconfined]
+pub fn near_without_spaces(t: &mut Tally) {
+    println!("\nnear without spaces");
+    let mut finder = Finder::new();
+    let mut body = Body::new("金属の話と金魚");
+    body.gist = String::from("a note");
+    let _ = finder.add(1, &body, "", false);
+    let near = finder.nearest("金曜");
+    t.check(near.iter().all(|word| word.chars().count() > 1), format!("only words of two characters are near: {:?}", near).as_str());
+    let mut plain = Finder::new();
+    let mut body = Body::new("The kettle is copper.");
+    body.gist = String::from("a note");
+    let _ = plain.add(1, &body, "", false);
+    t.check(plain.nearest("kettles kettel").iter().any(|word| word.as_str() == "kettl"), "a known word spelled nearly the same is offered, without its ending");
+}
+
 /// Text in scripts without spaces, the same with an index for any query and
 /// with one for this query alone.
 #[unconfined]

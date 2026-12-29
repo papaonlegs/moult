@@ -19,14 +19,14 @@ use std::io::{self, Read, Write};
 use std::time::Duration;
 
 use args::{Args, number};
-use moult_mcp::VERSION;
+use moult_mcp::{TOOLS_SIZE, VERSION};
 use moult_core::hook::fresh_session;
 use moult_core::show::{date, decimal, safe};
 use moult_core::{Body, Draft, FORGETTING_KEY, Kind, Line, NEVER, Note, Stays, Trust, USER, age, board, full, line, no_state, poor_fit, said_from};
 use moult_store::projects::{Choice, History, Registry};
 use moult_store::runs::mark_name;
 use moult_store::{
-    Act, Ask, Brought, Error, Notes, Told, UNPLACED, all_seen, hook_tool, busy, now, read_rules, reset_given, session_compact, session_prompt, session_start, was_told_in,
+    Act, Ask, Brought, Error, Notes, Told, UNPLACED, all_seen, hook_tool, busy, now, read_rules, reset_given, session_compact, session_prompt, session_start, start_size, was_told_in,
 };
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, session_name, under, usual_store};
@@ -1206,6 +1206,12 @@ fn status(given: Vec<String>) -> Result<(), Stop> {
         out.push_str(" ago\n");
         push_ids(&mut out, "  of these it was given only the number, for want of room:", &left);
     }
+    let project = who_is(&args, dir.as_str(), project::for_a_hook()).map(|(_, choice)| choice.scope.unwrap_or(String::new())).unwrap_or(String::new());
+    out.push_str("\nWhat Moult adds to a new session here: about ");
+    out.push_str(decimal(start_size(&rules, dir.as_str(), project.as_str(), time) as u64).as_str());
+    out.push_str(" bytes at its start, and ");
+    out.push_str(decimal(TOOLS_SIZE as u64).as_str());
+    out.push_str(" that describe the tools\n");
     let mut waiting: u64 = 0;
     for source in notes.sources().map_err(failed)? {
         waiting = waiting.saturating_add(source.waiting);

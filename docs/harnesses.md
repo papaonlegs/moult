@@ -95,6 +95,18 @@ that the program always reads (`AGENTS.md`, or the program's own):
 Before a task and after a compaction, call moult_context with what you are about to do.
 ```
 
+## How much text a session gets
+
+`moult status` says it for the project you are in: how many bytes a new session is
+given at its start, and how many the descriptions of the tools take.
+
+- **Tools:** always the same, less than 4,000 bytes. A test keeps it so.
+- **Start:** a line when the store is empty. Your rules, permissions and open items
+  make it longer: at most 6,000 bytes of them, and 10,000 with warnings and the
+  session's own status. What doesn't fit is given as numbers to look up.
+- **While working:** what the agent searches or asks for, and with a prompt what is
+  new or changed among your rules.
+
 ## What we tried
 
 | | version | tried how far |

@@ -136,3 +136,6 @@ jobs:
       - name: Upgrade and return to the latest release
         if: ${{ !cancelled() && steps.prove.outcome == 'success' }}
         run: bash tools/ci/upgrade.sh ./bazel-bin/cli/moult
+      - name: Alone in an empty folder
+        if: ${{ !cancelled() && steps.prove.outcome == 'success' }}
+        run: bash tools/ci/bare.sh ./bazel-bin/cli/moult

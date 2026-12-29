@@ -6,6 +6,8 @@
 # It needs bash and `script` (on macOS `expect`), which gives a command a
 # terminal of its own.
 set -u
+# `script` would wait for an input that stays open.
+exec </dev/null
 moult=$(realpath "${1:?which program?}")
 dir=$(mktemp -d) || exit 2
 trap 'rm -rf "$dir"' EXIT
@@ -146,10 +148,13 @@ at_terminal right "$moult" confirm "$well"
 well=$("$moult" now well/depth | grep -o '^#[0-9]*' | tr -d '#')
 check "control: a session can't vouch for the user's note" bash -c "! '$moult' checked '#$well' </dev/null 2>/dev/null"
 at_terminal right "$moult" checked "'#$well'"
-check "the user can" has "$well" "checked 0s ago"
+# A slow machine may need some seconds.
+check "the user can" bash -c "'$moult' get '$well' | grep -q 'checked [0-9]s ago'"
 check "and refuses a key that nobody has" bash -c "! '$moult' checked pr/mill/8 2>/dev/null"
 check "a refused note says only why" bash -c "! '$moult' rule 'Knock.' --key gate 2>&1 </dev/null | grep -q 'stored as reported'"
 check "status names what was written as the user" says "Pushing to main" "$moult" status
+start=$(env MOULT_SESSION=new-session "$moult" hook start | wc -c)
+check "status says how much a new session gets ($start bytes)" says "new session here: about $start bytes at its start" "$moult" status
 check "a hook gives the user's words" says "Pushing to main" "$moult" hook start
 check "status says who was told" says "quiet-heron: yes" "$moult" status
 at_terminal right "$moult" rule "--trigger" "\"git push\"" "\"Ask before a push.\""
