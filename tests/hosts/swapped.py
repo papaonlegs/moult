@@ -47,12 +47,44 @@ def second_name(listed, text):
     os.link(listed, listed.with_name("elsewhere"))
 
 
+def one_look(moult):
+    """The server looks twice, so its second look hides a fault in the first. `moult
+    remote list` opens the list once: what it shows is what it took."""
+    with tempfile.TemporaryDirectory() as room:
+        room = Path(room)
+        for name in [name for name in os.environ if name.startswith("MOULT")]:
+            del os.environ[name]
+        os.environ.update(MOULT_DIR=str(room / "s"), HOME=str(room))
+        subprocess.run([moult, "init"], check=True, capture_output=True)
+        add(moult, "mill-agent")
+        listed, log = room / "s-http" / "moult-credentials", room / "log"
+        text = listed.read_bytes()
+        assert text.count(b"mill-agent") == 1
+        others = text.replace(b"mill-agent", b"evil-agent")
+        for change, wanted, what in ((fresh, "evil-agent", "one look: a new list is taken"),
+                                     (link, "unexpected owner, mode or links", "one look: a link isn't followed")):
+            fresh(listed, text)
+            log.unlink(missing_ok=True)
+            asked = subprocess.Popen(["strace", "-f", "-qq", "-o", str(log), "-P", str(listed), "-e", "trace=openat",
+                                      "-e", f"inject=openat:delay_enter={int(HELD * 1e6)}", moult, "remote", "list"],
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            time.sleep(HELD / 2)
+            assert asked.poll() is None, "it was over before the list was replaced"
+            change(listed, others)
+            said = asked.communicate(timeout=15)[0]
+            assert wanted in said and "mill-agent" not in said, (what, said)
+            assert change is fresh or "evil-agent" not in said, (what, said)
+            assert log.read_text().count("openat(") == 1, "it opened the list more than once, so this shows less than it says"
+            print("ok  ", what)
+
+
 def main(moult):
     if sys.platform != "linux" or not shutil.which("strace"):
         if os.environ.get("GITHUB_ACTIONS"):
             sys.exit("FAIL: strace isn't here")
         print("SKIPPED: it needs Linux and strace")
         return
+    one_look(moult)
     cases = [("enter", fresh, 200, "a new list, put there before it was opened, is taken"),
              ("exit", fresh, 200, "a list that was replaced after it was opened is still read"),
              ("enter", link, 503, "a link, put there before it was opened, is refused"),
@@ -96,7 +128,7 @@ def main(moult):
                 for one in child:
                     os.kill(int(one), 15)
                 it.process.wait(10)
-    print(f"PASS: {len(cases)} groups")
+    print(f"PASS: {len(cases) + 2} groups")
 
 
 if __name__ == "__main__":
