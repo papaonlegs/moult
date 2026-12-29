@@ -3,11 +3,12 @@
 //! of the right project to the right file.
 
 use moult_core::{Kind, is_current, is_expired};
+use moult_store::projects::Registry;
 use moult_store::{now, read_rules, scopes_of};
 
 use crate::args::{Args, number};
 use crate::block::Told;
-use crate::{Stop, block, cut_line, failed, folder, is_yes, mark, open, project, say, usage, who_is};
+use crate::{Stop, block, cut_line, failed, folder, is_yes, mark, open, project, say, usage};
 
 const TAKES: &str = "moult agents-md [FILE], with --write, --check or --read; or --mark ID, --unmark ID or --marked";
 
@@ -62,12 +63,15 @@ fn scopes_for(args: &Args, path: &str) -> Result<Vec<String>, Stop> {
     if std::env::set_current_dir(above).is_err() {
         return Err(Stop::Failed(format!("there is no folder {}", moult_core::show::safe(above, false))));
     }
-    let found = who_is(args, dir.as_str(), project::for_a_command());
+    // Here nobody has named a program, and still the folder says the project.
+    let found = match args.option("--project") {
+        Some(name) => Registry::read(dir.as_str()).map_err(failed).map(|registry| registry.named(name)),
+        None => project::choose(dir.as_str(), true, project::for_a_command()),
+    };
     if std::env::set_current_dir(here).is_err() {
         return Err(Stop::Failed(String::from("the folder here is gone")));
     }
-    let (_, choice) = found?;
-    Ok(scopes_of("", choice.scope.as_deref().unwrap_or("")))
+    Ok(scopes_of("", found?.scope.as_deref().unwrap_or("")))
 }
 
 /// Shows, writes or checks the block.
@@ -87,6 +91,12 @@ fn kept(args: &Args, path: &str, scopes: &[String]) -> Result<Told, Stop> {
         return Ok(block::check(path, lines.as_slice()));
     }
     let mut told = if is_yes(args, "--write")? { block::write(path, lines.as_slice()) } else { block::show(path, lines.as_slice()) };
+    if told.code == 0 {
+        told.text.push_str(match scopes.get(1) {
+            Some(scope) => format!("The file counts as one of {}, and gets its notes and those for every project.\n", moult_core::show::safe(scope.as_str(), false)),
+            None => String::from("The file counts for no project, so it gets only the notes for every project.\n"),
+        }.as_str());
+    }
     if told.code == 0 && others > 0 {
         told.text.push_str(format!("Marked for other projects, so not for this file: {}. moult agents-md --marked lists all.\n", others).as_str());
     }
