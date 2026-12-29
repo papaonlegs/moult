@@ -1,0 +1,114 @@
+//! Writing over what this process has freed. After a purge the old text may still lie in
+//! memory that was freed and is in use for nothing.
+//!
+//! The heap has blocks of 2 MB, and in each of them pages of 64 KB for pieces up to 8 KB, or
+//! of 512 KB for pieces up to 256 KB. A page serves one size, until it is empty; then it
+//! serves any. A block goes back to the system once all its pages are empty. So old text
+//! can lie:
+//!
+//! - in an empty page of a block that is still in use: `to_the_end` writes over all of it;
+//! - in a page that is in use, in a free piece or in the part that was never given out since
+//!   the page serves this size: `over_each_size` takes such pieces. The heap
+//!   gives out those of a page that an ended thread has left only once more than a
+//!   sixteenth of the page is free, and those of a page that a running thread has only to
+//!   that thread. **These may stay**;
+//! - nowhere else: a piece over 256 KB has memory of its own, which goes back to the system
+//!   when it is freed.
+
+/// The largest piece that shares a block with others, and how many bytes are written over
+/// in pieces of each size: two large pages.
+const LARGEST: usize = 256 * 1024;
+const OF_EACH: usize = 1024 * 1024;
+
+/// The sizes that write over an empty page to its end. The first page of a block is 4,608
+/// bytes shorter and the last one 16. In a page of 64 KB, 512 fits without a rest but for
+/// the last, and there 240 does. In one of 512 KB no single size fits everywhere: of the
+/// first page 3,584 bytes at the end are out of reach of every size, and of the last one
+/// 2,032. In a large page in use the rest behind its last piece is out of reach, less than
+/// one piece. No piece can have been there while the block had such pages. If it had small
+/// ones before, and wasn't given back in between, old text can be there and stays.
+const SMALL: [usize; 2] = [512, 240];
+const LARGE: [usize; 3] = [16_384, 12_288, 10_240];
+/// So many bytes in each of the small sizes, more than all empty pages together usually have.
+const OF_EMPTY: usize = 24 * 1024 * 1024;
+/// The largest piece in a page of 64 KB, and the length of a large page.
+const LARGEST_SMALL: usize = 8 * 1024;
+const LARGE_PAGE: usize = 512 * 1024;
+
+/// The heap's next size: steps of 16 up to 1,024, then four in each doubling.
+fn next_size(size: usize) -> usize {
+    size.saturating_add(if size < 1024 { 16 } else { size.saturating_add(1).checked_next_power_of_two().unwrap_or(LARGEST) / 8 })
+}
+
+/// Every size that shares a block with others.
+pub fn sizes() -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    let mut size: usize = 16;
+    while size <= LARGEST {
+        out.push(size);
+        size = next_size(size);
+    }
+    out
+}
+
+/// Takes so many bytes in pieces of this size and writes over them. If the system has no
+/// more memory it stops there: what isn't had can't be written over, and the server goes on.
+fn write_over(over: &mut Vec<Vec<u8>>, size: usize, bytes: usize) {
+    let mut taken: usize = 0;
+    while taken < bytes {
+        let mut piece: Vec<u8> = Vec::new();
+        if over.try_reserve(1).is_err() || piece.try_reserve_exact(size).is_err() {
+            return;
+        }
+        piece.resize(size, 0xA5);
+        over.push(piece);
+        taken = taken.saturating_add(size);
+    }
+}
+
+/// Writes over free pieces of every size, and over the part of a page in use that was
+/// never given out: what the page held before still stands there. If the pages in use of
+/// one size have more room than `OF_EACH`, the rest stays. Of empty pages it reaches only the front.
+#[unconfined]
+pub fn over_each_size() {
+    std::alloc::release_kept();
+    for size in sizes() {
+        let mut over: Vec<Vec<u8>> = Vec::new();
+        write_over(&mut over, size, OF_EACH);
+        drop(std::hint::black_box(over));
+    }
+    std::alloc::release_kept();
+}
+
+/// Writes over the empty pages to their end. The heap takes an empty large page only for a
+/// size that has none yet. So all large sizes hold one at once, and each turn the sizes
+/// move on by one page: in the end each page has had those that fill it. That reaches as
+/// many large pages as there are such sizes, 20. The small ones come last, because the
+/// heap keeps one block for later.
+#[unconfined]
+pub fn to_the_end() {
+    let large: Vec<usize> = sizes().into_iter().filter(|size| *size > LARGEST_SMALL).collect();
+    for turn in 0..large.len() {
+        let mut over: Vec<Vec<u8>> = Vec::new();
+        for size in large.iter().skip(turn).chain(large.iter().take(turn)) {
+            write_over(&mut over, *size, if LARGE.contains(size) { LARGE_PAGE.saturating_sub(*size).saturating_add(1) } else { 1 });
+        }
+        drop(std::hint::black_box(over));
+        std::alloc::release_kept();
+    }
+    for size in SMALL {
+        let mut over: Vec<Vec<u8>> = Vec::new();
+        write_over(&mut over, size, OF_EMPTY);
+        drop(std::hint::black_box(over));
+        std::alloc::release_kept();
+    }
+}
+
+/// Gives freed memory back to the system and writes over what the heap keeps of it. On a
+/// small server it takes about 0.15 seconds of one processor, and requests are answered
+/// meanwhile. At its peak the process has about 30 MB.
+#[unconfined]
+pub fn forget_free() {
+    over_each_size();
+    to_the_end();
+}

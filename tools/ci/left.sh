@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Measures how often a purged text stays in the memory of `moult serve`: on each two
 # processors two servers and a busy loop. Prints the sum, for GitHub's summary too.
-# On 29 December 2026 with 0.4.4 on GitHub's machines: of 2,472 purges and restores 14
-# had a copy after 8 seconds, and 2 kept it. More than one in a hundred is a fault.
+# What was measured stands in docs/limits.md. More than one in a hundred is a fault.
 #
 #   tools/ci/left.sh MOULT SECONDS
 set -euo pipefail
@@ -21,7 +20,10 @@ for ((c = 0; c + 1 <= last || c == 0; c += 2)); do
 done
 wait || true
 cat "$logs"/*
-cat "$logs"/* | grep '^{' | python3 -c '
+# A server without its line at the end was cut off: maybe the very one that keeps copies.
+missing=$(grep -L '^{' "$logs"/* || true)
+[ -z "$missing" ] || echo "cut off before its end: $(wc -l <<<"$missing") of $(ls "$logs" | wc -l)"
+cat "$logs"/* | { grep '^{' || true; } | python3 -c '
 import json, os, sys
 all = [json.loads(line) for line in sys.stdin]
 sum_of = {name: sum(one[name] for one in all) for name in ("runs", "broken", "purges", "after8", "stayed")}
@@ -34,3 +36,4 @@ if os.environ.get("GITHUB_STEP_SUMMARY"):
 if sum_of["purges"] < 20 or sum_of["stayed"] > max(1, sum_of["purges"] // 100):
     sys.exit("too few purges to say anything, or too many copies left")
 '
+[ -z "$missing" ]

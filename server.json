@@ -1,17 +1,17 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.papaonlegs/moult",
-  "description": "Notes shared by agents on one machine. Experimental, above all on Macs.",
+  "description": "Notes shared by AI agents, on one machine or several. Experimental, above all on Macs.",
   "repository": {
     "url": "https://github.com/papaonlegs/moult",
     "source": "github"
   },
-  "version": "0.4.6",
+  "version": "0.4.7",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/papaonlegs/moult/releases/download/v0.4.6/moult-0.4.6.mcpb",
-      "version": "0.4.6",
+      "identifier": "https://github.com/papaonlegs/moult/releases/download/v0.4.7/moult-0.4.7.mcpb",
+      "version": "0.4.7",
       "fileSha256": "@MCPB_SHA256@",
       "transport": {
         "type": "stdio"
