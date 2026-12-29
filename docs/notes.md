@@ -130,6 +130,13 @@ kept as used up, with your words, and no hook or briefing brings it back.
 
 **Six tools** for sessions: `moult_context` (a briefing within a budget),
 `moult_search`, `moult_get`, `moult_remember`, `moult_update`, `moult_forget`.
+The briefing gives a session that never looked before, as far as there is room, the
+notes that fit its task, the ten newest that you wrote, the newest summary, the ten
+newest states, all that is open and ten other notes, however old they are. What came
+from outside stands behind what sessions wrote here. It says how many it leaves out.
+Later it gives what is new since then. If open promises or questions don't
+fit, it names the oldest of them. `moult_search` with an empty `query` and
+`"kinds":["promise","question"]` lists all that are open, oldest first.
 Stored text is shown between fences that it can't close, as data. One call of
 `moult_remember` stores up to 20 notes, the further ones in `more`; one that is
 refused doesn't keep the others out, and the answer names it. Only if the first

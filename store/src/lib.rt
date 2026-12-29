@@ -31,7 +31,7 @@ pub use carry::{Brought, LIVE_BYTES, Source};
 pub use damage::{Replayed, Salvaged};
 pub use given::{Reader, changed_notice, mark_answer, mark_given, reset_given};
 pub use hooks::{Told, UNPLACED, hook_compact, hook_prompt, hook_start, hook_tool, labelled, reach_all, scopes_of, tool_words, session_compact, session_prompt, session_start, start_size, was_told, was_told_in};
-pub use rules::{Rules, Seen, all_seen, last_look, mark_look, mark_seen, seen};
+pub use rules::{Rules, Seen, all_seen, has_looked, last_look, mark_look, mark_seen, seen};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -830,21 +830,28 @@ impl View {
         if !is_current(head) {
             return Ok(out);
         }
-        for row in state.scan(DISPUTES, key1(&key).as_slice(), 64).map_err(refusal)? {
-            if int_in(&row.fields, 0) != head.id {
+        // Those that were withdrawn don't count, however many there are.
+        let mut rows = Rows { table: DISPUTES, from: key1(&key), done: false };
+        loop {
+            let next = rows.next(state)?;
+            if next.is_empty() {
                 return Ok(out);
             }
-            let by = int_in(&row.fields, 1);
-            match head_at(self.heads.as_slice(), by) {
-                Some(other) => {
-                    if is_current(&other) {
-                        out.push(by);
-                    }
+            for row in next {
+                if int_in(&row.fields, 0) != head.id || out.len() >= MAX_LINKS {
+                    return Ok(out);
                 }
-                None => {}
+                let by = int_in(&row.fields, 1);
+                match head_at(self.heads.as_slice(), by) {
+                    Some(other) => {
+                        if is_current(&other) {
+                            out.push(by);
+                        }
+                    }
+                    None => {}
+                }
             }
         }
-        Ok(out)
     }
 
     fn note(&self, state: &State, head: &Head) -> Result<Note, Error> {
@@ -2522,6 +2529,33 @@ impl Notes {
             return self.search_archive(ask);
         }
         self.found(&self.view.filled(Finder::once(ask.query.as_str()), self.store.state())?, ask)
+    }
+
+    /// The current records that fit all of `ask` but its words, the oldest first:
+    /// at most `ask.limit`, and only those with an id above `after`. A promise or
+    /// a question that is closed isn't current.
+    #[unconfined]
+    pub fn listed(&self, ask: &Ask, after: u64) -> Result<Vec<Note>, Error> {
+        let mut ids: Vec<u64> = Vec::new();
+        for head in self.view.heads.iter() {
+            let scope = self.view.names.text(head.scope);
+            if head.id > after && ask.history.allows(scope, head.id) && is_current(&ask.history.head(scope, head))
+                && (ask.scopes.is_empty() || ask.scopes.iter().any(|one| one.as_str() == scope))
+                && (ask.kinds.is_empty() || ask.kinds.contains(&head.kind))
+                && (ask.author.is_empty() || self.view.names.text(head.author) == ask.author.as_str()) {
+                ids.push(head.id);
+            }
+        }
+        ids.sort();
+        ids.truncate(ask.limit);
+        let mut out: Vec<Note> = Vec::new();
+        for id in ids.iter() {
+            if let Some(mut note) = self.get(*id)? {
+                ask.history.show(&mut note);
+                out.push(note);
+            }
+        }
+        Ok(out)
     }
 
     /// What stands under a key now, and under every key below it, in the order

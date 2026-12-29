@@ -1,9 +1,9 @@
 #!/bin/sh
 
 install_moult() (
-    version='0.4.5'
-    linux_sha256='51b8e7959c07c775b4a1c764ef3d6fa6b7585dbf7c70544e051917754fe96f72'
-    mac_sha256='db2fd30d77935676b877c155fc1dfd599d48eed8998e2ffbd86738cd0840bc0d'
+    version='0.4.6'
+    linux_sha256='b3dc1e369a0019e01a32a79901736484ecd5aff4fed5a38cf0ba1c7f73122ca8'
+    mac_sha256='9fdfd0e8188df9ab7e7faccc74ad402ea930af24a1922afe5425d06d480e523c'
 
     fail() {
         printf 'moult: %s\n' "$*" >&2

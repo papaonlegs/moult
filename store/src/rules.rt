@@ -545,6 +545,12 @@ pub fn last_look(dir: &str, session: &str, now: u64) -> u64 {
     }
 }
 
+/// Whether this session has looked before.
+#[unconfined]
+pub fn has_looked(dir: &str, session: &str) -> bool {
+    fs::metadata(mark_file(dir, session, ".looked").as_str()).is_ok()
+}
+
 #[unconfined]
 pub fn mark_look(dir: &str, session: &str, now: u64) -> Result<(), Error> {
     write_mark(dir, mark_file(dir, session, ".looked").as_str(), decimal(now).as_str())
