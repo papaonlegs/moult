@@ -24,9 +24,13 @@ esac
 downloader="$RUNNER_TEMP/moult-downloader.conf"
 printf 'block %s\n' rattle.onle.gs > "$downloader"
 
+# library.sh builds another folder with the same settings.
+helper="$PWD/tools/ci/registry-agent.sh"
+cd "${BAZEL_WORKSPACE_DIR:-.}"
+
 exec "$bazel_bin" --nosystem_rc --nohome_rc --noworkspace_rc "$1" \
     --registry="https://$registry" --registry=https://bcr.bazel.build \
-    --credential_helper="$registry=$PWD/tools/ci/registry-agent.sh" \
+    --credential_helper="$registry=$helper" \
     --downloader_config="$downloader" \
     --override_module="rattle=$RUNNER_TEMP/rattle/rattle" \
     --incompatible_strict_action_env --define=checked=off --test_output=errors --jobs=2 \

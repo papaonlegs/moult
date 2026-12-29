@@ -1,0 +1,82 @@
+name: Libraries
+
+# Proves, builds and tests the author's Rattle libraries on GitHub's machines, with the compiler that
+# build.yml has made and saved. A library's own repository can't read that cache, so they are tested from here.
+#
+#   gh workflow run libraries.yml -R papaonlegs/moult -f library=rattle-words -f commit=FULL_SHA
+#
+# A commit has to be the head of a branch of that library, or on its default branch: GitHub also serves
+# a fork's commits under the name of the repository.
+
+on:
+  workflow_dispatch:
+    inputs:
+      library:
+        description: One library, or all
+        type: choice
+        default: all
+        options: [all, rattle-args, rattle-crypto, rattle-encoder, rattle-gzip, rattle-http, rattle-journal, rattle-mcp, rattle-outline, rattle-process, rattle-search, rattle-sqlite, rattle-store, rattle-tar, rattle-time, rattle-toml, rattle-wordpiece, rattle-words]
+      commit:
+        description: Full commit of that one library; empty means its default branch
+        type: string
+        default: ''
+  schedule:
+    - cron: '41 2 * * 3'
+  pull_request:
+    paths: [.github/workflows/libraries.yml, tools/ci/library.sh]
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    name: Which libraries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      libraries: ${{ steps.list.outputs.libraries }}
+    steps:
+      - id: list
+        env:
+          LIBRARY: ${{ inputs.library || 'all' }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          all='["rattle-args","rattle-crypto","rattle-encoder","rattle-gzip","rattle-http","rattle-journal","rattle-mcp","rattle-outline","rattle-process","rattle-search","rattle-sqlite","rattle-store","rattle-tar","rattle-time","rattle-toml","rattle-wordpiece","rattle-words"]'
+          if [[ $LIBRARY == all ]]; then
+            [[ -z $COMMIT ]] || { echo '::error::A commit needs one library.'; exit 1; }
+            echo "libraries=$all" >> "$GITHUB_OUTPUT"
+          else
+            jq -ce --arg l "$LIBRARY" 'map(select(. == $l)) | select(length == 1)' <<< "$all" | sed 's/^/libraries=/' >> "$GITHUB_OUTPUT"
+          fi
+
+  library:
+    name: ${{ matrix.library }}
+    needs: list
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        library: ${{ fromJSON(needs.list.outputs.libraries) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Get pinned Rattle source
+        run: bash tools/ci/rattle.sh source
+      - name: Name of the saved compiler
+        id: key
+        run: |
+          sed -n 's/^  RATTLE_CACHE_KEY: /key=/p' .github/workflows/build.yml >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/rattle/rattle/build/rattle
+          key: ${{ steps.key.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Prove, build and test
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIBRARY: ${{ matrix.library }}
+          COMMIT: ${{ inputs.commit }}
+        run: bash tools/ci/library.sh "$LIBRARY" "$COMMIT"
