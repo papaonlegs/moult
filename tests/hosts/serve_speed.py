@@ -32,7 +32,23 @@ def peak(process):
     return int(re.search(r"VmHWM:\s+(\d+)", Path(f"/proc/{process.pid}/status").read_text())[1]) // 1024
 
 
+def eight_at_once(it, key):
+    said = []
+    many = [threading.Thread(target=lambda n=n: said.append(it.tool(key, "moult_search", dict(query=f"{WORDS[n]}{n}"))[0])) for n in range(8)]
+    begin = time.perf_counter()
+    [one.start() for one in many]
+    [one.join() for one in many]
+    assert said == [False] * 8, said
+    return (time.perf_counter() - begin) * 1000
+
+
 def measure(moult, key):
+    # A server that has read nothing yet, and then eight callers at once.
+    it = Serving(moult)
+    try:
+        cold = f"cold: eight searches at once {eight_at_once(it, key):.0f} ms, at most {peak(it.process)} MB"
+    finally:
+        it.end()
     it = Serving(moult)
     try:
         def once(name, arguments):
@@ -43,12 +59,8 @@ def measure(moult, key):
         first = once("moult_search", dict(query="alder7"))
         search = [once("moult_search", dict(query=f"{WORDS[n % 20]}{n * 31 % 997}")) for n in range(20)]
         write = [once("moult_remember", dict(kind="log", text=f"Written {time.time_ns()} {n}.")) for n in range(10)]
-        begin = time.perf_counter()
-        eight = [threading.Thread(target=once, args=("moult_search", dict(query=f"{WORDS[n]}{n}"))) for n in range(8)]
-        [one.start() for one in eight]
-        [one.join() for one in eight]
-        together = (time.perf_counter() - begin) * 1000
-        return f"first {first:.0f} ms, search {statistics.median(search):.0f} (worst {max(search):.0f}), write {statistics.median(write):.0f}, eight searches at once {together:.0f} ms, at most {peak(it.process)} MB"
+        together = eight_at_once(it, key)
+        return f"first {first:.0f} ms, search {statistics.median(search):.0f} (worst {max(search):.0f}), write {statistics.median(write):.0f}, eight searches at once {together:.0f} ms, at most {peak(it.process)} MB; {cold}"
     finally:
         it.end()
 

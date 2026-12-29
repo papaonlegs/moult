@@ -35,7 +35,7 @@ const TURN: u64 = 250;
 struct Kept {
     notes: Option<Notes>,
     since: Instant,
-    /// A request has it now.
+    /// A request took it, and nobody has come back since.
     out: bool,
 }
 
