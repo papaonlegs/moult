@@ -29,7 +29,7 @@
   <h1>Your agents forget. Moult keeps what still holds.</h1>
   <p class="lead">Claude Code, Codex and other agents write down your rules, their decisions and where the work stands. The next session finds it, even if it's a different agent. It's one program and one folder on your machine, with no server and no account.</p>
   <div class="actions">
-    <a class="button main" href="#download">Get Moult 0.4.4</a>
+    <a class="button main" href="#download">Get Moult 0.4.5</a>
     <a class="button" href="https://github.com/papaonlegs/moult">Read the code</a>
   </div>
 
@@ -64,7 +64,7 @@
 
   <section id="download">
     <h2>Download</h2>
-    <p>Version 0.4.4 has ready-made programs for 64-bit Linux (x86-64, processors since about 2013) and, as an <strong>experiment</strong>, for Macs with Apple silicon (macOS 15 or later).</p>
+    <p>Version 0.4.5 has ready-made programs for 64-bit Linux (x86-64, processors since about 2013) and, as an <strong>experiment</strong>, for Macs with Apple silicon (macOS 15 or later).</p>
     <div class="code" data-copy><span>Install it with one line</span><pre tabindex="0"><code>curl -fsSL https://raw.githubusercontent.com/papaonlegs/moult/main/install.sh \
   | sh</code></pre></div>
     <div class="code" data-copy><span>Or with Homebrew, on Linux or an Apple silicon Mac</span><pre tabindex="0"><code>brew install papaonlegs/tap/moult</code></pre></div>
@@ -79,9 +79,9 @@ moult search "cedar kettle"</code></pre></div>
     <p>Rattle itself makes no programs for Macs, so this one comes from <a href="https://github.com/xymoxy/rattle">xymoxy's unofficial fork of Rattle</a>, at commit <code>a841c50c11ee0b7308b79d8dcfe4cc46de33b1bd</code>. Moult's proofs are checked in that build too, but they stop before the machine code. The step to ARM instructions, the runtime and the calls to macOS are tested, not proved. <a href="https://github.com/papaonlegs/moult/blob/main/docs/proofs.md#the-program-for-macs">More about the proofs</a></p>
     <h3>Download by hand</h3>
     <ul class="lines">
-      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.4.4/moult-0.4.4-linux-x86_64.tar.gz">Linux, x86-64</a> (1.4 MB) <span>SHA-256 <code>f78451df08454f4c46ad78f52d527934345224b02434559b99db595d45809de3</code></span></li>
-      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.4.4/moult-0.4.4-macos-arm64.tar.gz">Mac with Apple silicon, experimental</a> (1.9 MB) <span>SHA-256 <code>0625ef6e9023a148c863622c7ffa95839060c48ae1fc06e4426d672feac0013c</code></span></li>
-      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.4.4/moult-0.4.4.mcpb">Bundle for programs that take <code>.mcpb</code></a> (9.5 MB) <span>SHA-256 <code>b8d36dfb7e7e873cea4e6e5e7670cbeae1d9a09ce9b4a09d86a87abbf7edf18e</code></span></li>
+      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.4.5/moult-0.4.5-linux-x86_64.tar.gz">Linux, x86-64</a> (1.4 MB) <span>SHA-256 <code>68f7ee497ed23ba382fbbfc56609755fbf88bc368199f194d5145adcd2034944</code></span></li>
+      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.4.5/moult-0.4.5-macos-arm64.tar.gz">Mac with Apple silicon, experimental</a> (1.9 MB) <span>SHA-256 <code>7386f849da0521d153e6eeeb7fb8580497baefe25169b1ceecd9adab0e06c6ba</code></span></li>
+      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.4.5/moult-0.4.5.mcpb">Bundle for programs that take <code>.mcpb</code></a> (9.5 MB) <span>SHA-256 <code>d3c3f1181e10e994ecc413809ce8cfc34dee4337a261b17e90cb4b521a781c14</code></span></li>
     </ul>
     <p>You can also <a href="https://github.com/papaonlegs/moult/blob/main/docs/building.md">build it yourself</a>. That needs a Rattle compiler, and building one of those takes hours.</p>
     <h3>Bring the notes you have</h3>
@@ -178,7 +178,7 @@ Reviewed, one typo mended. Next: merge.</i></code></pre></div>
 common --registry=https://bcr.bazel.build</code></pre></div>
     <p>Then the module to your <code>MODULE.bazel</code>:</p>
     <div class="code" data-copy><pre tabindex="0"><code>bazel_dep(name = "rattle")
-bazel_dep(name = "moult", version = "0.4.4")
+bazel_dep(name = "moult", version = "0.4.5")
 
 local_path_override(module_name = "rattle", path = "/path/to/rattle/rattle")</code></pre></div>
     <p>And depend on the part you need:</p>
