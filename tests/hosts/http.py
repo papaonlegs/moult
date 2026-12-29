@@ -371,6 +371,19 @@ def many(moult, it, keys):
     [worker.join() for worker in workers]
     assert not faults, (faults[:3], it.complaints())
     assert len(set(numbers)) == 100, len(set(numbers))
+    # A connection that is closing still counts for a moment, on a busy machine a longer one.
+    end = time.monotonic() + 10
+    while True:
+        closed = twelve(it)
+        if closed == 4 or time.monotonic() > end:
+            break
+        time.sleep(0.5)
+    assert closed == 4, closed
+    passed("twenty clients lose nothing, and a ninth connection from one address is closed")
+
+
+def twelve(it):
+    """How many of twelve connections that one address opens at once are closed again."""
     lines = []
     for _ in range(12):
         line = socket.create_connection((it.address, it.port), timeout=3)
@@ -386,8 +399,7 @@ def many(moult, it, keys):
         except ConnectionResetError:
             closed += 1
         line.close()
-    assert closed == 4, closed
-    passed("twenty clients lose nothing, and a ninth connection from one address is closed")
+    return closed
 
 
 def replaced_meanwhile(it, key, listed):
@@ -452,6 +464,113 @@ def in_turn(moult, it, one, two, room):
     wrong, text = it.tool(two, "moult_remember", dict(kind="fact", text="The treadle squeaks."))
     assert wrong is False and "treadle" in run(moult, "get", str(number(text))) and "treadle" in found(one, "treadle squeaks"), text
     passed("a backup that is put in the store's place counts at the next request")
+
+
+def in_memory(process, text):
+    """How often the text stands in what the process can write to."""
+    found = 0
+    with open(f"/proc/{process.pid}/mem", "rb", 0) as memory:
+        for line in Path(f"/proc/{process.pid}/maps").read_text().splitlines():
+            where, may = line.split()[:2]
+            if may.startswith("rw"):
+                begin, end = (int(part, 16) for part in where.split("-"))
+                try:
+                    memory.seek(begin)
+                    found += memory.read(end - begin).count(text.encode())
+                except (OSError, ValueError):
+                    pass
+    return found
+
+
+def left_in(process, text):
+    """Where the text stands in the process's memory, with what is around it."""
+    out = []
+    with open(f"/proc/{process.pid}/mem", "rb", 0) as memory:
+        for line in Path(f"/proc/{process.pid}/maps").read_text().splitlines():
+            where, may, *_ = parts = line.split()
+            begin, end = (int(part, 16) for part in where.split("-"))
+            if not may.startswith("rw"):
+                continue
+            try:
+                memory.seek(begin)
+                held = memory.read(end - begin)
+            except (OSError, ValueError):
+                continue
+            at = held.find(text.encode())
+            while at >= 0:
+                page = held[at & ~4095:(at & ~4095) + 4096]
+                out.append(f"{begin + at:#x} in {where} {' '.join(parts[5:])}, {page.count(0xA5)} bytes of its page "
+                           f"written over: {held[max(0, at - 80):at + len(text) + 60]!r}")
+                at = held.find(text.encode(), at + 1)
+    return out
+
+
+def leaves(process, text, what):
+    """Whether the text leaves the memory while the server looks for it, which is about half
+    a minute. If not, it says where it lies."""
+    end = time.monotonic() + 35
+    while in_memory(process, text) and time.monotonic() < end:
+        time.sleep(0.5)
+    left = left_in(process, text)
+    if left:
+        print(f"note {what}: after 35 seconds {len(left)} left", *left, sep="\n     ", flush=True)
+    return not left
+
+
+def forgotten(moult, it, one, two, room):
+    """What is purged usually leaves the memory of a server that nobody calls. About once in
+    a thousand times a piece stays (docs/limits.md), so a second one is a fault. It is never shown."""
+    copy = room / "before"
+    run(moult, "backup", str(copy))
+    for how in ("purge", "a piece", "restore"):
+        usually(lambda turn: forgets(moult, it, one, two, copy, how, turn), how)
+    passed("a text that was purged, or that a restore took away, is shown to nobody and usually leaves the server's memory though nobody calls")
+    usually(lambda turn: blind(it, one, two, turn), "no look at the store")
+    passed("a server that can't look at its store lets go of it, and answers again when it can")
+
+
+def take_away(moult, how, note, word, copy):
+    if how == "purge":
+        confirm(moult, "purge", note)
+    elif how == "a piece":
+        confirm(moult, "purge", note, "--text", word)
+    else:
+        confirm(moult, "restore", str(copy))
+
+
+def usually(gone, what):
+    """One leftover can be chance, two are a fault."""
+    if not gone(0):
+        assert gone(1) and gone(2), f"{what}: twice a copy was left in the server's memory"
+
+
+def forgets(moult, it, one, two, copy, how, turn):
+    word = f"zircon-{how[0]}{turn}-marmalade-7731"
+    wrong, text = it.tool(one, "moult_remember", dict(kind="fact", text=f"The cellar word is {word} for now."))
+    assert wrong is False, text
+    note = re.search(r"Remembered as #(\d+)", text)[1]
+    for key in (one, two, one):
+        assert word in it.tool(key, "moult_search", dict(query="cellar word"))[1]
+    assert in_memory(it.process, word) > 0, how
+    take_away(moult, how, note, word, copy)
+    gone = leaves(it.process, word, how)
+    assert word not in it.tool(two, "moult_search", dict(query="cellar word"))[1]
+    return gone
+
+
+def blind(it, one, two, turn):
+    """While it can't look, a purge may have been: it keeps no store then, and goes on afterwards."""
+    word, store = f"zircon-x{turn}-marmalade-7731", Path(os.environ["MOULT_DIR"])
+    assert it.tool(two, "moult_remember", dict(kind="fact", text=f"The cellar word is {word} for now."))[0] is False
+    assert word in it.tool(one, "moult_search", dict(query="cellar word"))[1] and in_memory(it.process, word) > 0
+    may = store.stat().st_mode & 0o777
+    store.chmod(0)
+    try:
+        gone = leaves(it.process, word, "no look at the store")
+    finally:
+        store.chmod(may)
+    assert word in it.tool(one, "moult_search", dict(query="cellar word"))[1]
+    return gone
 
 
 def held_up(it, keys):
@@ -556,6 +675,8 @@ def main(moult):
             turners = add(moult, "turner-0"), add(moult, "turner-1")
             held_up(it, turners)
             in_turn(moult, it, *turners, room)
+            fresh = add(moult, "turner-2"), add(moult, "turner-3")
+            forgotten(moult, it, *fresh, room)
             fresh = add(moult, "last-agent")
             cut_off(moult, it, fresh)
             limits(it, add(moult, "busy-agent"))

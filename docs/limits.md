@@ -85,8 +85,9 @@ What Moult doesn't do, and what is known to be wrong with it.
 - In Chinese, Japanese, Korean, Thai, Lao, Khmer and Burmese text each two neighbouring
   characters count as a word, because telling the words apart would take a dictionary.
   So a word is found inside a sentence, and now and then a pair is found that spans two
-  words. The first search after a start takes longer with such text: about 0.45 seconds
-  with 1,000 made-up Japanese notes of 300 characters.
+  words. Such text takes longer: with 4 MB of it, made up of random Japanese words, the
+  first search after a start took about 2 seconds, and `moult_context` for a task of 500
+  characters about half a second each time. The server needed 53 MB at most.
 - Each command and each session's server reads the whole store at its start;
   hooks don't, unless their file is behind it. A server makes an index at its first search and keeps it in
   memory. With 4 MB of text that is 47 MB and about a second on a small server;
@@ -105,9 +106,16 @@ What Moult doesn't do, and what is known to be wrong with it.
   pass.
 - Purging can't reach backups, exports, or old blocks of the disk. In the
   store's folder it doesn't touch what a restore put aside (`replaced-...`) or
-  notes that were refused after a repair (`queue/*.refused`); it names them. A
-  program that is running, a session's or `moult serve`, may still have the text in its
-  memory until it is called again, a server up to five minutes longer, or until it ends.
+  notes that were refused after a repair (`queue/*.refused`); it names them.
+- After a purge or a restore, `moult serve` lets go of the old text by itself, also when
+  nobody calls. That usually clears it from the server's memory within seconds, sometimes
+  within half a minute. Now and then a copy stays until the server ends, so nothing
+  guarantees it: to be sure, start the server again. Measured with 0.4.4 on busy machines
+  of GitHub's, with nobody calling: of 2,472 purges and restores 14 had a copy after 8
+  seconds, and 2 kept it. On another server it was none of 798. While many calls come
+  without a pause it can take longer. What the system wrote to its swap space is out of
+  reach. A session's own `moult` may have the text in its memory until it ends. Nobody is
+  shown it.
 - A purge can't finish while a month's file of the archive is damaged. The text
   is then out of the store, its log and every file that can be read, and
   `moult purge` names the file that can't. `moult doctor --into NEW_FOLDER`

@@ -75,3 +75,6 @@ jobs:
       - name: Full disk and stopped writer
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: tests/disk/run.sh ./bazel-bin/cli/moult ./bazel-bin/tests/kill/kill
+      - name: What a purge leaves in the server's memory
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: tools/ci/left.sh ./bazel-bin/cli/moult 480
