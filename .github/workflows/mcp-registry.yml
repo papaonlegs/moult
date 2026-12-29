@@ -51,8 +51,8 @@ jobs:
     steps:
       - name: Get mcp-publisher, a fixed version by its checksum
         env:
-          VERSION: v1.8.48
-          SHA256: 480095a6fff36b0e55ab1298098d998460af706dc290d35be22629b81abb0f7d
+          VERSION: v1.8.28
+          SHA256: 8ba42ca239ce11eea875c006dd258e7992ee0bbac2ebc8adcb3a5aeeb9493943
         run: |
           curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/$VERSION/mcp-publisher_linux_amd64.tar.gz" -o publisher.tar.gz
           printf '%s  publisher.tar.gz\n' "$SHA256" | sha256sum --check
