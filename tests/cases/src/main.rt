@@ -85,6 +85,7 @@ fn main() -> u8 {
     core_cases::records(&mut t);
     core_cases::limits(&mut t);
     core_cases::finding(&mut t);
+    core_cases::finding_without_spaces(&mut t);
     core_cases::display(&mut t);
     core_cases::entry(&mut t);
     store_cases::all(&mut t, base.as_str());

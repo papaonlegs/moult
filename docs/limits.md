@@ -82,6 +82,11 @@ What Moult doesn't do, and what is known to be wrong with it.
   Many logs that repeat the words of a question make it worse: with those, a
   question in other words mostly failed from 1,000 notes on. Other ways to rank
   were tried and didn't clearly help.
+- In Chinese, Japanese, Korean, Thai, Lao, Khmer and Burmese text each two neighbouring
+  characters count as a word, because telling the words apart would take a dictionary.
+  So a word is found inside a sentence, and now and then a pair is found that spans two
+  words. The first search after a start takes longer with such text: about 0.45 seconds
+  with 1,000 made-up Japanese notes of 300 characters.
 - Each command and each session's server reads the whole store at its start;
   hooks don't, unless their file is behind it. A server makes an index at its first search and keeps it in
   memory. With 4 MB of text that is 47 MB and about a second on a small server;

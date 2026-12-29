@@ -312,6 +312,39 @@ pub fn finding(t: &mut Tally) {
     t.check(finder.search("lamps", 9, &among).contains(&9), "control: under its own it is found");
 }
 
+/// Text in scripts without spaces, the same with an index for any query and
+/// with one for this query alone.
+#[unconfined]
+pub fn finding_without_spaces(t: &mut Tally) {
+    println!("\nfinding without spaces");
+    let texts = [
+        "会議は金曜日に開かれます。",
+        "金属の曜変と日記",
+        "发布会改到星期五下午",
+        "ประชุมวันศุกร์หน้า",
+        "회의는 금요일에 있어요",
+        "Réunion vendredi. Встреча в пятницу. Moult金曜版",
+        "水を止める",
+    ];
+    let asked = [("金曜日", "1 6"), ("星期五", "3"), ("วันศุกร์", "4"), ("금요일", "5"), ("vendredi", "6"), ("пятницу", "6"), ("moult", "6"), ("水", "7"), ("日", "2 1"), ("木曜", "")];
+    for (query, want) in asked.iter() {
+        for whole in [true, false].iter() {
+            let mut finder = if *whole { Finder::new() } else { Finder::once(*query) };
+            let mut among = Among::new();
+            let mut id: u64 = 0;
+            for &text in texts.iter() {
+                id = id.saturating_add(1);
+                let mut body = Body::new(text);
+                body.gist = String::from("a note");
+                let _ = finder.add(id, &body, "", false);
+                among.add(id);
+            }
+            let found = joined(&finder.search(*query, 9, &among));
+            t.check(found.as_str() == *want, format!("{} finds {:?}, wanted {:?}", query, found, want).as_str());
+        }
+    }
+}
+
 fn shown() -> Note {
     Note {
         head: some_head(),

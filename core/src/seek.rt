@@ -59,7 +59,10 @@ const NEAR: u32 = 350;
 fn wants(query: &str) -> Vec<Want> {
     let mut out: Vec<Want> = Vec::new();
     for term in terms(query, &Options::all()) {
-        if !term.common {
+        // A single character of a longer run, as of Japanese, says too little:
+        // its pairs are asked for.
+        let single = term.kind == Kind::Piece && term.text.chars().count() == 1;
+        if !term.common && !single {
             out.push(Want { text: term.text, required: term.kind == Kind::Word });
         }
     }
