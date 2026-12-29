@@ -68,11 +68,12 @@ fn project_of(args: &Args, dir: &str, path: &str) -> Result<String, Stop> {
 /// Shows, writes or checks the block.
 #[unconfined]
 fn kept(args: &Args, path: &str, of: &str) -> Result<Told, Stop> {
+    // Opening the store is what finds that it was cut.
+    let notes = open(args)?;
     // What is missing from such a store may have ended one of the marks.
     if let Some(line) = cut_line(folder(args)?.as_str()) {
         return Err(Stop::Failed(format!("{}\nSo it isn't certain what is marked, and the file was left as it is", line.as_str().trim_end())));
     }
-    let notes = open(args)?;
     let mut lines: Vec<(u64, String)> = Vec::new();
     for one in notes.published(of).map_err(failed)?.iter() {
         lines.push((one.id(), String::from(one.text())));
