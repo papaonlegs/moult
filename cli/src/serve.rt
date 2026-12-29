@@ -35,11 +35,12 @@ const TURN: u64 = 250;
 /// restored, and for how many looks without a call it gives freed memory back after
 /// that: a request that was under way holds its own until it ends.
 const LOOK: u64 = 1000;
-const LOOKS: u32 = 60;
+const LOOKS: u32 = 30;
 
-/// Together more than two of the blocks that the heap takes from the system.
-const PIECE: usize = 8192;
-const PIECES: u32 = 600;
+/// The largest piece that shares a block with others, and how many bytes are written
+/// over in pieces of each size.
+const LARGEST: usize = 256 * 1024;
+const OF_EACH: usize = 192 * 1024;
 
 const MOST_AT_ONCE: usize = 64;
 const ENDING: u32 = 160;
@@ -122,15 +123,23 @@ fn forget_stacks() {
     }
 }
 
-/// Gives freed memory back to the system. The heap keeps one empty block of 2 MB for
-/// the next small pieces, with what was in it. So this takes more than that, in small
-/// pieces, and writes over it.
+/// Gives freed memory back to the system. The heap keeps an empty block of 2 MB for
+/// later, and those in which something is still in use, with what was in them. It has
+/// pages of their own for each size. So this takes pieces of every size and writes over
+/// them.
 #[unconfined]
 fn forget_free() {
     std::alloc::release_kept();
     let mut over: Vec<Vec<u8>> = Vec::new();
-    for _ in 0..PIECES {
-        over.push(vec![0xA5; PIECE]);
+    let mut size: usize = 16;
+    while size <= LARGEST {
+        let mut taken: usize = 0;
+        while taken < OF_EACH || taken < size.saturating_mul(2) {
+            over.push(vec![0xA5; size]);
+            taken = taken.saturating_add(size);
+        }
+        // The heap's sizes: steps of 16 up to 1,024, then four in each doubling.
+        size = size.saturating_add(if size < 1024 { 16 } else { size.saturating_add(1).checked_next_power_of_two().unwrap_or(LARGEST) / 8 });
     }
     drop(std::hint::black_box(over));
     std::alloc::release_kept();
@@ -161,6 +170,12 @@ impl Door {
         }
     }
 
+    /// What was read before now isn't kept any more, also when a request has it.
+    #[unconfined]
+    fn renew(&self) {
+        self.kept.lock().from = Instant::now();
+    }
+
     /// Lets go of the open store, unless a request has it.
     #[unconfined]
     fn let_go(&self) -> bool {
@@ -169,7 +184,6 @@ impl Door {
             if kept.out {
                 return false;
             }
-            kept.from = Instant::now();
             kept.notes.take()
         };
         drop(old);
@@ -188,6 +202,7 @@ impl Door {
             // Where it can't look, a purge may have been: then no store is kept.
             if found != last || !found.seen {
                 last = found;
+                self.renew();
                 held = true;
                 looks = LOOKS;
             }
@@ -199,10 +214,8 @@ impl Door {
                 if count == answered {
                     looks = looks.saturating_sub(1);
                 }
-                if count != answered || looks > LOOKS - 5 {
-                    forget_stacks();
-                }
                 answered = count;
+                forget_stacks();
                 forget_free();
             }
         }

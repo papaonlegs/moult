@@ -107,11 +107,13 @@ What Moult doesn't do, and what is known to be wrong with it.
 - Purging can't reach backups, exports, or old blocks of the disk. In the
   store's folder it doesn't touch what a restore put aside (`replaced-...`) or
   notes that were refused after a repair (`queue/*.refused`); it names them.
-- After a purge or a restore, `moult serve` lets go of the old text by itself: a
-  second or two later it was gone from the server's memory, also when nobody called.
-  While many calls came at once, a copy or two stayed until they paused. What the
-  system wrote to its swap space is out of reach. A session's own `moult` may have
-  the text in its memory until it ends; nobody is shown it.
+- After a purge or a restore, `moult serve` lets go of the old text by itself within
+  seconds, also when nobody calls. That usually clears it from the server's memory, but
+  nothing guarantees it; to be sure, start the server again. In 60 tries with eight
+  callers without a pause, none was left four seconds after the last call; while they
+  went on, 5 of the 60 had a copy or two two seconds after the purge, and 2 still after
+  four. What the system wrote to its swap space is out of reach. A session's own `moult`
+  may have the text in its memory until it ends. Nobody is shown it.
 - A purge can't finish while a month's file of the archive is damaged. The text
   is then out of the store, its log and every file that can be read, and
   `moult purge` names the file that can't. `moult doctor --into NEW_FOLDER`
