@@ -28,7 +28,7 @@ pub fn spoken(program: &str, which: &str, text: &str) -> String {
     }
     let (front, back) = match program {
         "copilot" => ("{\"additionalContext\": ", "}"),
-        "cursor" => ("{\"additional_context\": ", "}"),
+        "cursor" | "plugin" => ("{\"additional_context\": ", "}"),
         "hermes" => ("{\"context\": ", "}"),
         "antigravity" => ("{\"injectSteps\": [{\"systemMessage\": {\"systemMessage\": ", "}}]}"),
         "gemini" if which == "prompt" => ("{\"hookSpecificOutput\": {\"hookEventName\": \"BeforeAgent\", \"additionalContext\": ", "}}"),

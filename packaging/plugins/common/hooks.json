@@ -3,20 +3,35 @@
   "hooks": {
     "SessionStart": [
       {
-        "command": "sh",
-        "args": ["${PLUGIN_ROOT}/scripts/moult-hook.sh", "start"]
+        "command": "moult",
+        "args": [
+          "hook",
+          "start",
+          "--as",
+          "plugin"
+        ]
       }
     ],
     "UserPromptSubmit": [
       {
-        "command": "sh",
-        "args": ["${PLUGIN_ROOT}/scripts/moult-hook.sh", "prompt"]
+        "command": "moult",
+        "args": [
+          "hook",
+          "prompt",
+          "--as",
+          "plugin"
+        ]
       }
     ],
     "PreToolUse": [
       {
-        "command": "sh",
-        "args": ["${PLUGIN_ROOT}/scripts/moult-hook.sh", "tool"]
+        "command": "moult",
+        "args": [
+          "hook",
+          "tool",
+          "--as",
+          "plugin"
+        ]
       }
     ]
   }

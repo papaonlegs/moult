@@ -646,6 +646,14 @@ pub fn fresh_session(input: &str) -> bool {
     }
 }
 
+/// The folder where the agent works, as a hook is told.
+pub fn cwd_of(input: &str) -> Option<String> {
+    match read(input.as_bytes())?.get("cwd") {
+        Some(Json::String(path)) => Some(path.clone()),
+        _ => None,
+    }
+}
+
 /// The name and the arguments of the call that Claude Code tells a hook about.
 pub fn call_text(input: &str) -> Option<String> {
     let json = read(input.as_bytes())?;

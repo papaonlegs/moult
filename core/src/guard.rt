@@ -772,3 +772,29 @@ pub fn answer(decision: Option<(bool, &str)>, beside: &str) -> String {
         Err(_) => String::new(),
     }
 }
+
+/// The same answer in the form of Agent Plugins 1.1.0, which knows only a stop.
+/// It has no text beside a call, so what stands there is left out, and a call that
+/// nothing stops gets no answer.
+pub fn only_stops(answer: &str) -> String {
+    let Some(json) = read(answer.as_bytes()) else {
+        return String::new();
+    };
+    let Some(inside) = json.get("hookSpecificOutput") else {
+        return String::new();
+    };
+    if inside.get("permissionDecision").is_none() {
+        return String::new();
+    }
+    let why = match inside.get("permissionDecisionReason") {
+        Some(Json::String(why)) if !why.is_empty() => why.as_str(),
+        _ => "Moult: the user guards this step, and it hasn't run. Ask the user.",
+    };
+    let mut out: Vec<(String, Json)> = Vec::new();
+    out.push((String::from("decision"), Json::String(String::from("deny"))));
+    out.push((String::from("reason"), Json::String(String::from(why))));
+    match String::from_utf8(write(&Json::Object(out))) {
+        Ok(text) => text,
+        Err(_) => String::new(),
+    }
+}

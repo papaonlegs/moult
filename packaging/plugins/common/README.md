@@ -9,22 +9,20 @@ speak.
 
 ## To set up
 
-1. Install Moult and put it on `PATH`. The hooks need `sh`.
-2. Make the store once, if you have none: `moult init`.
-3. Set `MOULT_SESSION` and `MOULT_PROJECT` in the environment of your program,
-   such as `agent-mill` and `mill`.
-4. Load this folder as your program's documentation says.
+1. Install Moult and put it on `PATH`.
+2. Load this folder as your program's documentation says.
 
-Step 3 is needed because the package doesn't know which program loads it, and a
-program starts a plugin's processes in the plugin's own folder. So the server and
-the hooks get no `--as`, and Moult guesses neither a name nor a project:
+A program starts a plugin's processes in the plugin's own folder. It tells a hook
+where the agent works, but not the server. So:
 
-- **Without `MOULT_SESSION`** the tools only read. Nothing can be stored.
-- **Without `MOULT_PROJECT`** the session gets shared notes and rules only. A
-  project's rules are not given, and its guards don't act.
+- **The hooks** know the project: they give its rules, and its guards act.
+- **The server** doesn't. It can store and find notes, but keeps none for the project
+  alone, and it runs under another name than the hooks. An agent's own status isn't
+  given back to it at the next start then.
 
-Whether a program hands its environment on to a plugin is up to the program. The
-names hold for every project in which that environment is used.
+To have both under one name, set `MOULT_SESSION` and `MOULT_PROJECT` in the
+environment of your program, such as `agent-mill` and `mill`. Whether a program hands
+them on is up to the program, and they hold for every project in which it is used so.
 
 ## What gets lost
 
@@ -36,6 +34,8 @@ The format knows less than our own plugins use:
   call that it fits. Nor is the session told if Moult couldn't check a step.
 - **Nothing at a compaction.** There is no event for it, so your rules are not
   given again after one, unless the program starts a new session then.
+- **Nothing if Moult isn't installed.** The hooks fail then, and whether you hear of
+  it is up to the program.
 - **A guard reads the program's own names** for a tool and its input. Where a
   program names a command or a path in a way that Moult doesn't know, the guard
   doesn't see it.

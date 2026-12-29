@@ -4,7 +4,7 @@
     "moult": {
       "type": "stdio",
       "command": "moult",
-      "args": ["mcp"]
+      "args": ["mcp", "--as", "plugin"]
     }
   }
 }
