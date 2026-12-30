@@ -18,24 +18,6 @@ tag=${latest##*/}
 [[ $latest == "$repo/releases/tag/$tag" && $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
     echo "unexpected address of the latest release: $latest" >&2; exit 1; }
 
-# While a release is going out, main or the formula already gives the next version and
-# "latest" is still the one before. Then the newer one is tried, with a warning. An
-# older one than the latest is an error, as before.
-if [[ -z ${RELEASE:-} ]]; then
-    case "${1:-}" in
-        installer) given=$(sed -n "s/^ *version='\([0-9.]*\)'$/\1/p" install.sh) ;;
-        homebrew) given=$(curl -fsSL https://raw.githubusercontent.com/papaonlegs/homebrew-tap/HEAD/Formula/moult.rb |
-            sed -n 's|^ *url .*/moult-\([0-9.]*\)-linux-x86_64.tar.gz"$|\1|p') ;;
-        *) given= ;;
-    esac
-    [[ $given =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "no version in what $1 gives: $given" >&2; exit 1; }
-    newest=$(printf '%s\n' "$given" "${tag#v}" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
-    if [[ $given != "${tag#v}" && $given == "$newest" ]]; then
-        echo "::warning::$1 already gives $given, and $tag is still the latest release"
-        tag=v$given
-    fi
-fi
-
 case "$(uname -s):$(uname -m)" in
     Linux:x86_64|Darwin:arm64) ;;
     *) echo 'Expected x86-64 Linux or Apple silicon macOS' >&2; exit 1 ;;
