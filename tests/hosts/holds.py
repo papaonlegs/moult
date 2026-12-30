@@ -4,7 +4,7 @@
 A lock that somebody holds, a link to the store, a store that was unreadable for a moment,
 an empty file of the store, and a rule of several lines.
 """
-import fcntl, json, os, shutil, subprocess, sys, tempfile, time
+import fcntl, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -37,7 +37,6 @@ def main():
             def say(*args):
                 seen, code = typed(env, *args)
                 assert code == 0, seen
-                import re
                 return re.findall(r"#(\d+)", seen.split("to agree:")[-1])[0]
 
             def step(command, **more):
@@ -189,6 +188,51 @@ def main():
         run("mcp", given="\n".join(lines) + "\n")
         kept = run("list", "--kind", "fact")
         check("a wrong end is refused and a right one taken", [f"Mark {at}" in kept for at in range(1, 6)] == [False, False, False, True, True], kept)
+
+        # A number in an export that no store reaches.
+        store, env, run, say, step = world("numbers")
+        run("remember", "--kind", "fact", "The mill has two sluices.")
+        pages = base / "pages"
+        run("export", str(pages))
+        about = (pages / "about.md").read_text()
+        for field in ("last_id", "last"):
+            changed = re.sub(rf'"{field}":\d+', f'"{field}":9223372036854775000', about)
+            assert changed != about
+            (pages / "about.md").write_text(changed)
+            done = subprocess.run([MOULT, "restore", str(pages), "--show"], env=env, capture_output=True, text=True)
+            check(f"an export with an impossible {field} is refused", done.returncode != 0, done)
+        (pages / "about.md").write_text(about)
+        done = subprocess.run([MOULT, "restore", str(pages), "--show"], env=env, capture_output=True, text=True)
+        check("control: the export as it was isn't", done.returncode == 0, done)
+
+        # A purge reaches texts, not names.
+        run("remember", "--kind", "fact", "--key", "gate/QUILLWORT", "The gate word is QUILLWORT.")
+        done = subprocess.run([MOULT, "purge", "2", "--text", "QUILLWORT"], env=env, capture_output=True, text=True)
+        check("a purge says that the key has the piece too", "stands in the note's key" in done.stderr, done)
+        run("remember", "--kind", "fact", "--key", "gate/word", "The gate is green.")
+        check("a whole purge says that the names stay", "names stay" in run("purge", "3"))
+        run("remember", "--kind", "log", "The heron flew.")
+        check("control: not of a note without any", "names stay" not in run("purge", "4"))
+
+        # A query as long as a file.
+        begun = time.time()
+        done = subprocess.run([MOULT, "search", "sluices " + " ".join(f"reed{at}" for at in range(12000))], env=env, capture_output=True, text=True, timeout=60)
+        check("a very long query is answered soon, and says that it was cut", "two sluices" in done.stdout and "only its first words" in done.stderr and time.time() - begun < 5, (time.time() - begun, done))
+
+        # A credential for another machine has the name that a session here would get.
+        store, env, run, say, step = world("names")
+        for name in ("MOULT_SESSION", "MOULT_PROJECT"):
+            del env[name]
+        loom = base / "loom"
+        loom.mkdir()
+        here = lambda session: subprocess.run([MOULT, "hook", "start", "--as", "claude"], env=env, cwd=loom, input=json.dumps({"session_id": session, "cwd": str(loom)}), capture_output=True, text=True).stdout
+        first = here("s-1")
+        seen, code = typed(env, "remote", "add", "claude-loom", "--http")
+        assert code == 0, seen
+        second = here("s-2")
+        check("control: without a credential a session has the plain name", "session/claude-loom." in first, first)
+        check("with one of that name a new session gets another", "session/claude-loom-2." in second, second)
+        check("the one that had it keeps it", "session/claude-loom." in here("s-1"))
     print("FAILED" if bad else "PASS")
     return 1 if bad else 0
 

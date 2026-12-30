@@ -267,6 +267,9 @@ MUTATIONS = [
     ("a wrong end of a note is none", "mcp/src/lib.rt", "Some(n) if n >= 0 && n < FAR => n as u64,\n                _ => return Err(String::from(UNTIL)),", "Some(n) if n >= 0 && n < FAR => n as u64,\n                _ => 0,", HOLDS),
     ("a place can look like a mark of the screen", "store/src/projects.rt", "    if !safe.is_empty() && safe.chars()", "    if safe.is_empty() || !safe.is_empty() || safe.chars()", RESTORES),
     ("a guard without a folder isn't named", "cli/src/guard.rt", "if !registry.has(name) {", "if !registry.has(name) && name.is_empty() {", LISTS),
+    ("an export's last id is believed", "core/src/page.rt", "if last_id > LAST_ID || last > LAST_TIME {", "if last_id > LAST_ID && last > LAST_TIME {", HOLDS),
+    ("a long query is looked for whole", "core/src/seek.rt", "const MOST: usize = 256;", "const MOST: usize = 1 << 30;", HOLDS),
+    ("a session takes a credential's name", "store/src/runs.rt", "if !asks.fixed && asks.remote.contains(&name) {", "if asks.fixed && asks.remote.contains(&name) {", HOLDS),
 ]
 
 
