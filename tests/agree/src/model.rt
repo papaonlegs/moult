@@ -620,6 +620,11 @@ impl Model {
 
     /// Whether a summary of the same author and scope that stands after a log names it.
     fn summed_up(&self, log: &Rec, now: u64) -> bool {
+        self.has_summary(log, now, true)
+    }
+
+    /// Whether there is one at all, or one that names it.
+    fn has_summary(&self, log: &Rec, now: u64, named: bool) -> bool {
         for other in self.recs.iter() {
             if other.kind == Kind::Summary
                 && counts(other)
@@ -628,7 +633,7 @@ impl Model {
                 && other.id > log.id
                 && other.recorded >= log.recorded
                 && other.recorded <= now
-                && other.body.as_ref().is_some_and(|body| body.covers.contains(&log.id))
+                && (!named || other.body.as_ref().is_some_and(|body| body.covers.contains(&log.id)))
             {
                 return true;
             }
@@ -698,10 +703,12 @@ impl Model {
                 }
             }
         }
-        if !why.is_empty() {
+        // By its age a session puts nothing away while the clock can't be believed. It
+        // hears that before it hears that no summary names the log.
+        let unnamed = self.rec(id).is_some_and(|rec| rec.kind == Kind::Log && rec.place == Place::Here && !protected(rec) && self.has_summary(rec, now, false));
+        if !why.is_empty() && !(unnamed && !self.sound(now)) {
             return Err(No::Denied(why));
         }
-        // By its age a session puts nothing away while the clock can't be believed.
         if who.channel != Trust::User && !self.sound(now) {
             return Err(No::Clock);
         }
