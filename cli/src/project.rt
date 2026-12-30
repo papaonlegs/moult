@@ -270,6 +270,9 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
         }
         [action, from, into] if (action.as_str() == "rename" || action.as_str() == "join") && args.option("--auto").is_none() => {
             let registry = Registry::read(dir.as_str()).map_err(failed)?;
+            if let Some(why) = registry.refuses(action.as_str(), from.as_str(), into.as_str()) {
+                return Err(Stop::Failed(why));
+            }
             let change = format!("{} project {} to {}.", action, from, into);
             if ask("Moult will change the project registry.", change.as_str()) != Consent::Given {
                 return Err(usage("change the registry at a terminal and type the code"));
