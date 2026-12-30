@@ -4,7 +4,7 @@
 A lock that somebody holds, a link to the store, a store that was unreadable for a moment,
 an empty file of the store, and a rule of several lines.
 """
-import fcntl, json, os, re, shutil, subprocess, sys, tempfile, time
+import fcntl, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -246,6 +246,20 @@ def main():
         for name in ("User", "moult"):
             done = subprocess.run([MOULT, "remote", "add", name, "--http"], env=env, capture_output=True, text=True)
             check(f"no credential gets such a name: {name}", done.returncode != 0 and "nobody takes for the user" in done.stderr, done)
+
+        # The examples of the guide, word for word.
+        guide = (Path(__file__).parents[2] / "docs" / "guards.md").read_text().split("## Examples")[1].split("\n## ")[0]
+        rows = [[re.findall(r"`([^`]+)`", cell) for cell in row.strip("|").split("|")] for row in guide.splitlines() if row.startswith("| `")]
+        check("the guide has examples", len(rows) == 5 and all(len(row) == 3 and all(row) for row in rows), rows)
+        for at, (how, caught, missed) in enumerate(rows):
+            store, env, run, say, step = world(f"example{at}")
+            typed(env, "rule", "Ask me before you do that.")
+            seen, code = typed(env, "guard", "1", *shlex.split(how[0]))
+            check(f"example: guard {how[0]}", code == 0, seen)
+            for command in caught + missed:
+                check(f"example: {command}", ("No guard catches this" in run("guard", "--try", command)) == (command in missed), run("guard", "--try", command))
+        store, env, run, say, step = world("long")
+        run("remember", "--kind", "fact", "The mill has two sluices.")
 
         # A query as long as a file.
         begun = time.time()

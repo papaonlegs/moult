@@ -19,6 +19,23 @@ moult guard 8 --off                                # the rule stays, its guard e
 When an agent is about to run `sluice flash`, its program asks you first, with your
 rule as the reason. With `--stop` the step is stopped instead.
 
+## Examples
+
+Write the rule first, then give the guard its number. Each of these catches the usual
+way and misses others, so look at the last column before you count on one.
+
+| guard | catches | runs without a word |
+|---|---|---|
+| `--command "git push"` | `git push --force`, `git -C mill push` | `gh pr merge 5`, `sh deploy.sh` |
+| `--command "terraform destroy"` | `terraform -chdir=x destroy` | `terraform apply -destroy`, `make destroy` |
+| `--path infra/prod` | `rm -rf infra/prod`, `cd infra/prod && terraform apply` | `rm -rf infra`, `terraform apply` |
+| `--command rm` | `rm -rf build`, `rm -fr build`, `rm notes.txt` | `find build -delete`, `git clean -fd` |
+| `--command "DELETE FROM"` | `psql -c 'DELETE FROM customers'` | `psql -c 'delete from customers'`, `psql -c 'TRUNCATE customers'`, `psql -f clean.sql` |
+
+Capitals count, so for SQL make a second guard in small letters. With `--command "rm -rf"`
+only that spelling is caught, not `rm -fr`. For data that must not go, a guard isn't
+enough: give the agent an account for the database that can't delete, and keep a backup.
+
 ## What each program can do
 
 | | asks you | stops the step |
