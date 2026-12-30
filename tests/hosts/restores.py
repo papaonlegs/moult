@@ -4,11 +4,12 @@ agrees; a guard whose rule was lost isn't forgotten; and sessions hear of a cut 
 
 Usage: python3 tests/hosts/restores.py MOULT
 """
-import json, os, pty, re, shutil, subprocess, sys, tempfile
+import json, os, pty, re, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 
 MOULT = os.path.abspath(sys.argv[1])
 bad = 0
+child = 0
 
 
 def check(what, good, seen=""):
@@ -19,9 +20,11 @@ def check(what, good, seen=""):
 
 def typed(env, *args, agree=True, meanwhile=None):
     """A command that wants the user's code, at a terminal. Gives what was shown and the exit code."""
+    global child
     pid, end = pty.fork()
     if pid == 0:
         os.execve(MOULT, [MOULT, *args], env)
+    child = pid
     seen, done = "", 0
     while True:
         try:
@@ -36,8 +39,15 @@ def typed(env, *args, agree=True, meanwhile=None):
             done = len(seen)
             if wait[2] and meanwhile:
                 meanwhile()
+            if meanwhile == stop:
+                break
             os.write(end, ((wait[2] or "") if agree or not wait[2] else "no").encode() + b"\n")
     return seen.replace("\r", ""), os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+
+
+def stop():
+    """The window is closed at the question."""
+    os.kill(child, signal.SIGKILL)
 
 
 def main():
@@ -105,6 +115,17 @@ def main():
         check("a folder that changes while the user reads isn't read again", code == 0 and "The heron may go" not in run("hook", "start").split("word for word")[-1].split("Reported")[0] or "permission user" not in run("list", "--kind", "permission"), run("list", "--kind", "permission"))
         check("and the guard is still there", '"deny"' in step("sluice flash"))
         check("nothing is left of what was made ready", not list(store.glob("restoring-*")), list(store.iterdir()))
+        # A window that is closed at the question leaves a whole copy.
+        left = lambda: sorted(path.name for path in store.glob("restoring-*"))
+        for what, clears in (("the next look at a restore", lambda: run("restore", str(other), "--show", code=None)), ("doctor", lambda: run("doctor"))):
+            typed(env, "restore", str(other), meanwhile=stop)
+            check("control: the copy is left", any(name.endswith(".guards") for name in left()), left())
+            clears()
+            check(f"{what} takes it away", left() == [], left())
+        during = []
+        typed(env, "restore", str(other), agree=False, meanwhile=lambda: (run("doctor"), during.extend(left())))
+        check("one that still asks keeps its own", len(during) >= 3, during)
+        check("until it ends", left() == [], left())
         # The list of projects comes along as well.
         joined = base / "joined"
         shutil.copytree(other, joined)
@@ -126,6 +147,11 @@ def main():
         check("a guard that goes is shown, whatever the text says", "COMES" in shown and "GOES" in shown and "stay as they are" not in shown, shown)
         goes = shown.split("GOES")[-1]
         check("and which line has it can be seen", re.search(r"rule, shared \[its guard [^\]]*\]: Ask before you flash the sluice\.$", goes, re.M), shown)
+        # A place that looks like the mark.
+        odd = lambda text: re.sub(r'"scope":"shared"(?=[^\n]*"guard")', lambda _: '"scope":' + json.dumps("shared " + mark), text)
+        shown = spoiled("place", lambda text: re.sub(r',?"guard":\{[^}]*\}', "", odd(text)))
+        comes, goes = shown.split("COMES")[-1].split("GOES")[0], shown.split("GOES")[-1]
+        check("a place can't look like a guard", 'rule, "shared [its guard' in comes and "NO SESSION READS THIS PLACE" in comes and "rule, shared [its guard" in goes, shown)
         # Whose earlier notes a project of the same name reads.
         listing = f"moult projects 1\nproject\t{'a' * 64}\tmill\tmill\tmill\t0\nproject\t{'b' * 64}\tmill\tmill-2\tmill-2\t1\n"
         for name, old, new in (("split", "mill-2\t1\n", "mill-2\t900000000\n"), ("base", "\tmill\tmill-2\tmill-2", "\tdam\tmill-2\tmill-2"), ("folder", "b" * 64, "b" * 60 + "cccc")):
@@ -213,6 +239,21 @@ def main():
             run("remember", "--kind", "log", f"The heron flew {at} times.")
         check("control: the number is another note's now", "The heron flew" in run("get", guard), run("get", guard))
         check("the lost guard is still told", "HAD A GUARD ON THIS STEP" in step("sluice flush --all"), step("sluice flush --all"))
+
+        # The copy is from between the rule and its guard, and the number goes to another
+        # rule of the user's.
+        store, env, run, say, step = world("between")
+        rule = say("rule", "Ask before you flush the sluice.")
+        shutil.copytree(store, base / "from-between")
+        time.sleep(1.1)
+        guard = say("guard", rule, "--command", "sluice flush", "--stop", "--strict")
+        check("control: the guard stops the step", '"deny"' in step("sluice flush --all"))
+        shutil.rmtree(store)
+        shutil.copytree(base / "from-between", store)
+        time.sleep(1.1)
+        check("control: the user's next rule gets the guard's number", say("rule", "Oil the wheel.") == guard)
+        check("the lost guard is told then too", "HAD A GUARD ON THIS STEP" in step("sluice flush --all"), step("sluice flush --all"))
+        check("and the other rule doesn't get it", "sluice flush" not in run("get", guard), run("get", guard))
 
         # An older copy of the log is put back.
         store, env, run, say, step = world("cut")

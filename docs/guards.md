@@ -83,11 +83,13 @@ Plain matching, no model. If you give more than one, all have to fit.
   can't tell. `..` and links are followed; on a Mac only links to folders, not to a file.
   A path with a pattern or a variable in it, such as `infra/pro*` or `infra/$ENV`, isn't
   filled in. If it may lead there, the session is told that the step couldn't be checked
-  whole, and `--strict` stops it. That goes for `rm .env*` too. Two forms run without a
-  word: a `*` alone, as in `rm -rf *` in the folder above, and a choice in brackets, as
-  in `infra/@(prod|x)`.
-  An inline script with very many braces can't be checked whole either, so with
-  `--strict` a guard on a path can stop that too.
+  whole, and `--strict` stops it. That goes for `rm .env*` and `rm .env$X` too. These
+  run without a word: a `*` alone, as in `rm -rf *` in the folder above, `.*`, a choice
+  in brackets, as in `infra/@(prod|x)`, and a choice in quotes that the program itself
+  fills in, as in `rg -g 'infra/{prod,x}/**'`.
+  A pattern in quotes counts as well, because `git` and `find` fill it in themselves. So
+  a strict guard on `prod` also stops `grep -r "pro*" src`. Braces in quotes are left as
+  they are, but not after `eval`; so are those in a script given to Python or Node.
 - `--tool "mcp__mail__*"`: a tool by its name, or by how it begins.
 
 **It doesn't see a command on a folder above.** With `--path infra/prod`, `rm -rf infra`
@@ -121,7 +123,9 @@ of that. `moult doctor` tries each guard with a made-up call.
 
 Only you, with a code at a terminal. A guard is part of your rule: a session can't
 make, widen, loosen or end one, an import can't bring one, and a session's doubt about
-the rule changes nothing. If you end the rule, or its time is over, the guard ends.
+the rule changes nothing. If you end or replace the rule, or its time is over, the guard
+ends; Moult says so before the code. `moult guard` also names a guard whose project no
+folder has any more, such as after a new list of projects.
 A purge of a word that stands in the guard ends the guard too, and the rule stays.
 
 If the store loses a rule that had a guard, by damage or because an older copy was put

@@ -8,7 +8,7 @@ use moult_core::show::{date, decimal, safe};
 use moult_core::{Guard, Kind, Note, Place, is_current, is_expired};
 
 use crate::guards;
-use crate::projects::Registry;
+use crate::projects::{Registry, quoted};
 use crate::rules;
 use crate::{Error, Notes};
 
@@ -59,9 +59,12 @@ fn own(note: &Note, now: u64) -> Option<Own> {
     }
     let what = if note.is_forgetting() { "setting" } else if body.denies { "refusal" } else { note.head.kind.name() };
     // The marks stand before the text: behind it, a text could bring its own.
-    let mut said = format!("{}, {}", what, safe(note.scope.as_str(), false));
+    let mut said = format!("{}, {}", what, quoted(note.scope.as_str()));
+    if note.scope != "shared" && !["project:", "session:"].iter().any(|front| note.scope.strip_prefix(front).is_some_and(|name| !name.is_empty())) {
+        said.push_str(" [NO SESSION READS THIS PLACE]");
+    }
     if !body.trigger.is_empty() {
-        said.push_str(format!(" [told before: {}]", safe(body.trigger.as_str(), false)).as_str());
+        said.push_str(format!(" [told before: {}]", quoted(body.trigger.as_str())).as_str());
     }
     if body.until != 0 {
         said.push_str(format!(" [until {}]", date(body.until)).as_str());
@@ -117,7 +120,7 @@ pub fn compared(old: &str, new: &str, now: u64) -> Result<Changes, Error> {
     for one in guards::listed_guards(old, now) {
         let has = |all: &[Own]| all.iter().any(|own| own.id == one.id && own.guard.as_ref() == Some(&one.guard));
         if !has(there.as_slice()) && !has(coming.as_slice()) {
-            let said = format!("a rule that can't be read here, {} [its guard {}]", safe(one.scope.as_str(), false), one.guard.line());
+            let said = format!("a rule that can't be read here, {} [its guard {}]", quoted(one.scope.as_str()), one.guard.line());
             there.push(Own { id: one.id, said, fields: Vec::new(), guard: Some(one.guard.clone()), weighty: true });
         }
     }

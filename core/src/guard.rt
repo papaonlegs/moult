@@ -15,7 +15,7 @@ use crate::draft::{Draft, Note};
 use crate::head::is_current;
 use crate::hook::{Words, folder_in, profile_of};
 use crate::record::{Body, Kind, MAX_LINE_BYTES, is_line};
-use crate::show::{decimal, is_expired, push_safe};
+use crate::show::{decimal, is_expired, push_entry, push_safe};
 
 /// So deep a command inside a command in quotes is looked at.
 const DEEP: usize = 5;
@@ -202,6 +202,12 @@ struct Plain {
     read: Vec<String>,
     /// What stood in quotes and may be a command itself.
     inside: Vec<String>,
+    /// The words whose braces all stood in quotes, where no shell fills them in.
+    still: BTreeSet<String>,
+    /// The words with a brace outside of quotes.
+    filled: BTreeSet<String>,
+    /// `eval` is among its words: a shell reads the others once more, without the quotes.
+    again: bool,
     /// How many brackets were closed before it, and then opened.
     closed: usize,
     opened: usize,
@@ -209,7 +215,12 @@ struct Plain {
 
 impl Plain {
     fn new() -> Plain {
-        Plain { words: Vec::new(), written: Vec::new(), read: Vec::new(), inside: Vec::new(), closed: 0, opened: 0 }
+        Plain { words: Vec::new(), written: Vec::new(), read: Vec::new(), inside: Vec::new(), still: BTreeSet::new(), filled: BTreeSet::new(), again: false, closed: 0, opened: 0 }
+    }
+
+    /// Whether no shell fills in the braces of this word of it.
+    fn is_still(&self, word: &String) -> bool {
+        !self.again && self.still.contains(word) && !self.filled.contains(word)
     }
 }
 
@@ -221,6 +232,9 @@ struct Split {
     word: String,
     begun: bool,
     quoted: bool,
+    /// A brace in this word stood in quotes, or one stood outside of them.
+    shut: bool,
+    open: bool,
     /// The next word is the file of this `<` or `>`.
     into: char,
 }
@@ -232,6 +246,11 @@ impl Split {
             if self.quoted && word.contains(|c: char| [' ', '\n', '\t', ';', '&', '|', '(', '`'].contains(&c)) {
                 self.now.inside.push(word.clone());
             }
+            if self.open {
+                let _ = self.now.filled.insert(word.clone());
+            } else if self.shut {
+                let _ = self.now.still.insert(word.clone());
+            }
             if self.into == '>' {
                 // `>&1` is no file, and `>&-` none either.
                 if !is_number(word.as_str()) && word.as_str() != "-" {
@@ -240,6 +259,7 @@ impl Split {
             } else if self.into == '<' {
                 self.now.read.push(word);
             } else {
+                self.now.again = self.now.again || word.as_str() == "eval";
                 self.now.words.push(word);
             }
             self.into = ' ';
@@ -247,6 +267,17 @@ impl Split {
         self.word = String::new();
         self.begun = false;
         self.quoted = false;
+        self.shut = false;
+        self.open = false;
+    }
+
+    /// Adds a letter that stood in quotes, or behind a `\`.
+    fn push_quoted(&mut self, c: char) {
+        if c == '{' {
+            // `"${NAME}"` is filled in within quotes too.
+            if self.word.ends_with("$") { self.open = true } else { self.shut = true }
+        }
+        self.word.push(c);
     }
 
     /// At a `<` or `>`. A number right before it isn't a word of the command.
@@ -275,12 +306,13 @@ fn is_number(word: &str) -> bool {
 /// Takes a command apart about as a shell does. Nothing is filled in: a variable
 /// or an alias stays the word that it is.
 fn split(text: &str) -> Vec<Plain> {
-    let mut out = Split { done: Vec::new(), now: Plain::new(), word: String::new(), begun: false, quoted: false, into: ' ' };
+    let mut out = Split { done: Vec::new(), now: Plain::new(), word: String::new(), begun: false, quoted: false, shut: false, open: false, into: ' ' };
     let mut quote = ' ';
     let mut escaped = false;
     let mut comment = false;
     // After a `&` the next letter says whether it ends the command or is a `&>`.
     let mut and = false;
+    let mut ticked = false;
     let mut before = ' ';
     for c in text.chars() {
         if and {
@@ -297,18 +329,18 @@ fn split(text: &str) -> Vec<Plain> {
         } else if escaped {
             // A line that goes on in the next one is one line.
             if c != '\n' {
-                out.word.push(c);
+                out.push_quoted(c);
                 out.begun = true;
             }
             escaped = false;
             before = ' ';
             continue;
         } else if quote == '\'' {
-            if c == '\'' { quote = ' ' } else { out.word.push(c) }
+            if c == '\'' { quote = ' ' } else { out.push_quoted(c) }
         } else if c == '\\' {
             escaped = true;
         } else if quote == '"' {
-            if c == '"' { quote = ' ' } else { out.word.push(c) }
+            if c == '"' { quote = ' ' } else { out.push_quoted(c) }
         } else if c == '\'' || c == '"' {
             quote = c;
             out.begun = true;
@@ -332,14 +364,18 @@ fn split(text: &str) -> Vec<Plain> {
                 out.now.closed = out.now.closed.saturating_add(1);
             }
         } else if [';', '|', '\n', '`'].contains(&c) {
-            // What stands behind it fills in the rest of a path.
-            if c == '`' && out.word.ends_with("/") {
-                out.word.push('$');
+            // What stands behind the first of two fills in the rest of a word.
+            if c == '`' {
+                ticked = !ticked;
+                if ticked && out.begun || out.word.ends_with("/") {
+                    out.word.push('$');
+                }
             }
             out.end_command();
         } else if c == '#' && !out.begun {
             comment = true;
         } else {
+            out.open = out.open || c == '{';
             out.word.push(c);
             out.begun = true;
         }
@@ -347,6 +383,12 @@ fn split(text: &str) -> Vec<Plain> {
     }
     out.end_command();
     out.done
+}
+
+/// Whether a program takes a text in its own language, where braces are no shell's.
+fn is_language(program: &str) -> bool {
+    let name = program.rsplit('/').next().unwrap_or("").trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    ["python", "node", "ruby", "perl", "php", "deno", "bun", "jq", "awk", "gawk", "mawk"].contains(&name)
 }
 
 /// The parts of a path, without empty ones and `.`; each `..` takes one away.
@@ -398,18 +440,22 @@ fn whole(folder: &str, home: &str, path: &str) -> String {
 
 /// Adds what a word of a command may name. The first word is a program, so without
 /// a stroke it is no path.
-fn add_word(call: &mut Call, known: &mut BTreeSet<String>, word: &str, first: bool, here: &str, home: &str) {
+fn add_word(call: &mut Call, known: &mut BTreeSet<String>, word: &str, still: bool, first: bool, here: &str, home: &str) {
     let word = match word.split_once('=') {
         Some((_, path)) => path,
         None => word,
     };
     let sure = word.contains('/') || word == "~";
-    if word.is_empty() || word.starts_with("-") || first && !sure || known.contains(word) {
+    let mut seen = String::from(word);
+    if still {
+        seen.push(END);
+    }
+    if word.is_empty() || word.starts_with("-") || first && !sure || known.contains(&seen) {
         return;
     }
-    let _ = known.insert(String::from(word));
+    let _ = known.insert(seen);
     let path = whole(here, home, word);
-    add_unsure(call, path.as_str(), word, here, home);
+    add_unsure(call, path.as_str(), word, still, here, home);
     call.paths.push(Named::new(path, sure));
 }
 
@@ -431,6 +477,30 @@ fn is_filled_in(part: &str) -> bool {
     }
     // `$(` ends the word where it stands, because what is in it is a command of its own.
     before == '$'
+}
+
+/// Stands behind the name of a variable that was in braces.
+const END: char = '\u{1}';
+
+/// A name with a `*` in place of each variable. `None` if nothing of the name is left.
+fn around(part: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut named = false;
+    let mut says = false;
+    for c in part.chars() {
+        if named && (c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let ends = named && c == END;
+        named = c == '$';
+        if named {
+            out.push('*');
+        } else if !ends {
+            says = says || c.is_alphanumeric();
+            out.push(c);
+        }
+    }
+    if says { Some(out) } else { None }
 }
 
 /// The words that a shell makes of `a{b,c}d`. What it makes of a range is anything. `None`
@@ -459,7 +529,7 @@ fn ways(word: &str, room: &mut usize) -> Option<Vec<String>> {
             continue;
         };
         if before.ends_with("$") {
-            left.push(format!("{}v{}", before, rest));
+            left.push(format!("{}v{}{}", before, END, rest));
         } else if inside.contains(',') {
             let names = inside.split(',').count();
             if names.saturating_add(left.len()).saturating_add(out.len()) > WAYS {
@@ -482,12 +552,14 @@ fn is_json(word: &str) -> bool {
     (word.starts_with("{\"") || word.starts_with("[")) && (word.ends_with("}") || word.ends_with("]")) && word.contains("\":")
 }
 
-/// Notes a path that a shell fills in: the word itself, or a folder that `cd` went to.
-fn add_unsure(call: &mut Call, path: &str, word: &str, here: &str, home: &str) {
+/// Notes a path that a shell fills in: the word itself, or a folder that `cd` went to. The
+/// braces of a word that is `still` stay as they are.
+fn add_unsure(call: &mut Call, path: &str, word: &str, still: bool, here: &str, home: &str) {
     if !path.contains(|c: char| ['*', '?', '[', '{', '$'].contains(&c)) {
         return;
     }
-    let Some(filled) = ways(path, &mut call.room) else {
+    let made = if still && !here.contains('{') { Some(vec![String::from(path)]) } else { ways(path, &mut call.room) };
+    let Some(filled) = made else {
         if !is_json(word) && !call.unsure.contains(&Unsure::Any) {
             call.unsure.push(Unsure::Any);
         }
@@ -501,6 +573,13 @@ fn add_unsure(call: &mut Call, path: &str, word: &str, here: &str, home: &str) {
                 let behind: Vec<String> = all.iter().skip(at.saturating_add(1)).cloned().collect();
                 if !behind.is_empty() {
                     call.unsure.push(Unsure::Back(compared(behind.join("/").as_str())));
+                } else if let Some(name) = all.last().and_then(|last| around(last.as_str())) {
+                    let front = all.get(..at).unwrap_or(&[]);
+                    call.unsure.push(if front.iter().any(|part| is_filled_in(part.as_str()) || part == "**") {
+                        Unsure::Back(compared(name.as_str()))
+                    } else {
+                        Unsure::Pattern(compared(format!("/{}/{}", front.join("/"), name).as_str()))
+                    });
                 }
             }
             None => {
@@ -527,10 +606,11 @@ fn add_unsure(call: &mut Call, path: &str, word: &str, here: &str, home: &str) {
 /// Adds what the words of one plain command may name. `-C` is followed for programs
 /// that take a folder with it. It may mean something else there, so the paths count
 /// from both folders then.
-fn add_words(call: &mut Call, known: &mut BTreeSet<String>, words: &[String], here: &str, home: &str) {
+fn add_words(call: &mut Call, known: &mut BTreeSet<String>, plain: &Plain, script: bool, here: &str, home: &str) {
+    let words = plain.words.as_slice();
     let mut first = true;
     for word in words {
-        add_word(call, known, word.as_str(), first, here, home);
+        add_word(call, known, word.as_str(), script || plain.is_still(word), first, here, home);
         first = false;
     }
     if !words.iter().any(|word| word.as_str() == "-C") || !words.iter().any(|word| ["git", "make", "tar"].contains(&word.as_str())) {
@@ -540,7 +620,7 @@ fn add_words(call: &mut Call, known: &mut BTreeSet<String>, words: &[String], he
     let mut moves = false;
     let mut first = true;
     for word in words {
-        add_word(call, known, word.as_str(), first, there.as_str(), home);
+        add_word(call, known, word.as_str(), script || plain.is_still(word), first, there.as_str(), home);
         if moves {
             there = whole(there.as_str(), home, word.as_str());
             *known = BTreeSet::new();
@@ -571,10 +651,11 @@ fn goes_to(words: &[String], here: &str, back: &str, home: &str) -> Option<Strin
 /// Adds the plain commands of a text, those in quotes too, and the paths that
 /// they may name. `cd` is followed, in brackets up to their end.
 fn add_commands(call: &mut Call, text: &str, folder: &str, home: &str) {
-    let mut left: Vec<(String, String)> = vec![(String::from(text), String::from(folder))];
+    // Each with its folder, and whether it is a script in a language of its own.
+    let mut left: Vec<(String, String, bool)> = vec![(String::from(text), String::from(folder), false)];
     for _ in 0..DEEP {
-        let mut inside: Vec<(String, String)> = Vec::new();
-        for (text, folder) in left.iter() {
+        let mut inside: Vec<(String, String, bool)> = Vec::new();
+        for (text, folder, script) in left.iter() {
             let mut here = folder.clone();
             let mut back = folder.clone();
             // The folders to go back to where a bracket ends.
@@ -596,20 +677,26 @@ fn add_commands(call: &mut Call, text: &str, folder: &str, home: &str) {
                 for _ in 0..plain.opened {
                     outside.push(here.clone());
                 }
-                add_words(call, &mut known, plain.words.as_slice(), here.as_str(), home);
+                add_words(call, &mut known, plain, *script, here.as_str(), home);
                 for file in plain.read.iter() {
-                    add_word(call, &mut known, file.as_str(), false, here.as_str(), home);
+                    add_word(call, &mut known, file.as_str(), *script || plain.is_still(file), false, here.as_str(), home);
                 }
                 for file in plain.written.iter() {
-                    if !file.is_empty() && !written.contains(file) {
-                        let _ = written.insert(file.clone());
+                    let still = *script || plain.is_still(file);
+                    let mut seen = file.clone();
+                    if still {
+                        seen.push(END);
+                    }
+                    if !file.is_empty() && !written.contains(&seen) {
+                        let _ = written.insert(seen);
                         let path = whole(here.as_str(), home, file.as_str());
-                        add_unsure(call, path.as_str(), file.as_str(), here.as_str(), home);
+                        add_unsure(call, path.as_str(), file.as_str(), still, here.as_str(), home);
                         call.paths.push(Named::new(path, true));
                     }
                 }
+                let language = plain.words.first().is_some_and(|program| is_language(program.as_str()));
                 for text in plain.inside.iter() {
-                    inside.push((text.clone(), here.clone()));
+                    inside.push((text.clone(), here.clone(), language));
                 }
                 if let Some(to) = goes_to(plain.words.as_slice(), here.as_str(), back.as_str(), home) {
                     back = here;
@@ -677,7 +764,9 @@ fn add_fields(call: &mut Call, given: &Json, folder: &str, home: &str) {
                         add_commands(call, word.as_str(), folder, home);
                     }
                 }
-                add_words(call, &mut BTreeSet::new(), words.as_slice(), folder, home);
+                let mut plain = Plain::new();
+                plain.words = words.clone();
+                add_words(call, &mut BTreeSet::new(), &plain, false, folder, home);
                 call.commands.push(words);
             }
             _ => {}
@@ -1081,7 +1170,7 @@ pub fn reason(caught: &[Standing], form: Form) -> String {
         out.push_str(decimal(one.id()).as_str());
         if told < TOLD {
             out.push_str(": ");
-            push_safe(&mut out, one.text(), true);
+            push_entry(&mut out, one.text());
             told = told.saturating_add(1);
         }
         out.push_str("\n");

@@ -7,13 +7,53 @@ use crate::calls::string;
 const FROM: &str = "# moult setup: from here";
 const TO: &str = "# moult setup: to here";
 
+/// The string of several lines that is open after this line, by its quotes, if this one
+/// was open before it.
+fn open_after(line: &str, before: Option<&'static str>) -> Option<&'static str> {
+    let mut open = before;
+    let mut rest = line;
+    if open.is_none() && rest.trim_start().starts_with("#") {
+        return None;
+    }
+    for _ in 0..line.len() {
+        let next = match open {
+            Some(quotes) => rest.split_once(quotes).map(|(_, after)| (None, after)),
+            None => {
+                let (double, single) = (rest.find("\"\"\""), rest.find("'''"));
+                let quotes = match (double, single) {
+                    (Some(one), Some(two)) if two < one => "'''",
+                    (Some(_), _) => "\"\"\"",
+                    (None, Some(_)) => "'''",
+                    (None, None) => return None,
+                };
+                rest.split_once(quotes).map(|(_, after)| (Some(quotes), after))
+            }
+        };
+        match next {
+            Some((now, after)) => {
+                open = now;
+                rest = after;
+            }
+            None => return open,
+        }
+    }
+    open
+}
+
 /// Where the block starts and ends, with its two comments, which stand on lines
-/// of their own.
+/// of their own and not in a string.
 fn place(text: &str) -> Option<(usize, usize)> {
     let mut from: Option<usize> = None;
     let mut at = 0usize;
+    let mut open: Option<&'static str> = None;
     for line in text.split('\n') {
         let next = at.saturating_add(line.len()).saturating_add(1);
+        let within = open.is_some();
+        open = open_after(line, open);
+        if within {
+            at = next;
+            continue;
+        }
         match from {
             None => {
                 if line.trim_end() == FROM {
@@ -53,6 +93,10 @@ fn is_named(names: &str) -> bool {
 pub fn has_moult(text: &str) -> bool {
     let mut inside = false;
     for line in text.lines() {
+        // A name in quotes can hide any other name behind its escapes.
+        if line.trim_start().starts_with("\"") && line.split('=').next().is_some_and(|name| name.contains("\\")) {
+            return true;
+        }
         let line = bare(line);
         let line = line.as_str();
         if line.starts_with("#") {

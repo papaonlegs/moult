@@ -110,6 +110,13 @@ def main():
         (store / "store.projects").unlink(missing_ok=True)
         run("hook", "start", "--as", "claude", at=third)
         check("a new list is made if the user takes the mark away too", listed.exists() and "mill" in run("project", at=third).stdout)
+        out = run("guard").stdout
+        check("a guard whose project no folder has is named", "NO FOLDER" in out and "moult project use mill-2" in out, out)
+        run("hook", "start", "--as", "claude")
+        check("control: its old folder got another name", "NO FOLDER" in run("guard").stdout, run("guard").stdout)
+        typed(env, second, "project", "use", "mill-2")
+        run("hook", "start", "--as", "claude", CLAUDE_CODE_SESSION_ID="s-9")
+        check("what it advises brings the guard back", "NO FOLDER" not in run("guard").stdout and decided(step("./weir open --all", CLAUDE_CODE_SESSION_ID="s-9")) == "deny", (run("project").stdout, run("guard").stdout))
         # A store that never had one isn't damaged.
         young = base / "young"
         run("init", MOULT_DIR=str(young))

@@ -201,4 +201,6 @@ that waited, in the order they came, and writes the hooks' file of rules anew. I
 it is stopped, the next one goes on where it was. A note that waited isn't stored
 if its key has one by then that isn't older: it stays in the folder `queue`, and
 its key is named. If only a month of the archive is damaged,
-the rest can still be written to.
+the rest can still be written to, until somebody purges a note: that purge can't be
+finished then, and every other change is refused until the store is saved with
+`moult doctor --into`.

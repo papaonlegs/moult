@@ -49,6 +49,24 @@ fn checksum(identity: &str) -> String {
     out
 }
 
+/// A name on a screen that has marks of its own around it. One with anything but letters,
+/// digits and a few signs stands in quotes, so that it can't look like such a mark.
+pub(crate) fn quoted(name: &str) -> String {
+    let safe = moult_core::show::safe(name, false);
+    if !safe.is_empty() && safe.chars().all(|c| c.is_alphanumeric() || ['-', '_', '.', ':', '/', '@', '+', '~'].contains(&c)) {
+        return safe;
+    }
+    let mut out = String::from("\"");
+    for c in safe.chars() {
+        if c == '"' || c == '\\' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    out
+}
+
 fn is_checksum(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b >= b'a' && b <= b'f'))
 }
@@ -178,7 +196,7 @@ impl Registry {
 
     /// Each row in words, and all that it says, to compare it by.
     pub(crate) fn said(&self) -> Vec<(String, Vec<String>)> {
-        let safe = |name: &str| moult_core::show::safe(name, false);
+        let safe = quoted;
         let mark = |sum: &str| String::from(sum.get(..16).unwrap_or(""));
         let mut out: Vec<(String, Vec<String>)> = Vec::new();
         for (from, into) in self.joins.iter() {
@@ -202,6 +220,12 @@ impl Registry {
             out.push((format!("the folder with the mark {} counts as {}", mark(path.as_str()), safe(name.as_str())), vec![String::from("folder"), path.clone(), name.clone()]));
         }
         out
+    }
+
+    /// Whether a folder, or what the user joined or chose, goes by this name.
+    pub fn has(&self, name: &str) -> bool {
+        self.project(name).is_some() || self.folders.iter().any(|(_, chosen)| chosen.as_str() == name)
+            || self.joins.iter().any(|(from, _)| from.as_str() == name)
     }
 
     fn root<'a>(&'a self, scope: &'a str) -> &'a str {
@@ -328,7 +352,6 @@ impl Registry {
         current.write(dir)
     }
 
-    /// Whether anything in the list goes by this name.
     /// The project that `resolve` would give, as far as that needs nothing written.
     pub fn known(&self, identity: &str, base: &str) -> Option<Choice> {
         let key = checksum(identity);
@@ -338,6 +361,7 @@ impl Registry {
         }
     }
 
+    /// Whether anything in the list goes by this name.
     fn is_taken(&self, name: &str) -> bool {
         self.project(name).is_some() || self.folders.iter().any(|(_, chosen)| chosen.as_str() == name)
             || self.joins.iter().any(|(from, into)| from.as_str() == name || into.as_str() == name)

@@ -5,7 +5,8 @@ use std::time::Instant;
 use moult_core::show::{decimal, safe};
 use moult_core::{Draft, Form, Guard, Kind, Standing, Trust, USER, age, clean, full, reason};
 use moult_setup::spoken::json_string;
-use moult_store::{acted, all_guards, caught, end_lost, lost_guards, may_be_meant, now, try_all};
+use moult_store::projects::Registry;
+use moult_store::{acted, all_guards, caught, end_lost, guard_places, lost_guards, may_be_meant, now, try_all};
 
 use crate::args::{Args, number};
 use crate::terminal::{Consent, ask};
@@ -128,6 +129,8 @@ fn home() -> String {
 pub fn listed(dir: &str) -> Result<String, Stop> {
     let time = now();
     let acted = acted(dir);
+    let registry = Registry::read(dir).ok();
+    let places = guard_places(dir).map_err(failed)?;
     let mut out = String::new();
     for one in all_guards(dir, time).map_err(failed)?.iter() {
         out.push_str("#");
@@ -143,6 +146,12 @@ pub fn listed(dir: &str) -> Result<String, Stop> {
         out.push_str("\n  ");
         out.push_str(safe(one.text(), false).as_str());
         out.push_str("\n");
+        if let (Some(name), Some(registry)) = (places.iter().find(|(id, _)| *id == one.id()).and_then(|(_, scope)| scope.strip_prefix("project:")), &registry) {
+            if !registry.has(name) {
+                let name = safe(name, false);
+                out.push_str(format!("  NO FOLDER in the list of projects counts as {}, so it acts only where MOULT_PROJECT names that. In the right folder: moult project use {}\n", name, name).as_str());
+            }
+        }
     }
     out.push_str(without_rule(dir).as_str());
     let ended = acted.iter().filter(|line| line.what == "unfinished").count();

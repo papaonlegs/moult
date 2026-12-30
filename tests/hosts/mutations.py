@@ -32,6 +32,7 @@ LISTS = ["python3", "tests/hosts/lists.py"]
 SHOWN = ["python3", "tests/hosts/shown.py"]
 RESTORES = ["python3", "tests/hosts/restores.py"]
 EDGES = ["python3", "tests/hosts/edges.py"]
+HOLDS = ["python3", "tests/hosts/holds.py"]
 SETUP = ["bash", "tests/setup/run.sh"]
 TERMINAL = ["bash", "tests/terminal/run.sh"]
 # A fault that the build itself has to refuse, at the proof that is named beside this.
@@ -244,6 +245,37 @@ MUTATIONS = [
      "    if caught.is_empty() && unsure.is_empty() {", "    if caught.is_empty() {", EDGES),
     ("a doubted rule gets a word for it", "core/src/show.rt",
      "if line.denied && head.kind == Kind::Permission {", "if line.denied || head.kind != Kind::Permission {", EDGES),
+    ("the rules wait for whoever holds a lock", "store/src/given.rt",
+     "if start.elapsed() >= Duration::from_millis(400) {", "if start.elapsed() >= Duration::from_secs(3600) {", HOLDS),
+    ("a link to the store has guards of its own", "store/src/guards.rt",
+     "    beside(led(dir).as_str())\n", "    beside(dir)\n", HOLDS),
+    ("a mark of damage outlives the damage", "store/src/rules.rt",
+     'Some(line) if line.starts_with("of ") => stamp_of(dir).trim_end() == line,', 'Some(line) if line.starts_with("of ") => stamp_of(dir).trim_end() == line || true,', HOLDS),
+    ("an empty file of the store passes for a busy one", "store/src/rules.rt",
+     "            if is_damage(&why) {", "            if is_damage(&why) && dir.is_empty() {", HOLDS),
+    ("a line of the user's text can stand like an entry", "core/src/show.rt",
+     'out.push_str("\\n    ");', 'out.push_str("\\n");', HOLDS),
+    ("braces in quotes are filled in", "core/src/guard.rt", "if still && !here.contains('{') {", "if still && here.contains('{') {", EDGES),
+    ("a word in quotes hides the same one without", "core/src/guard.rt", "self.still.contains(word) && !self.filled.contains(word)", "self.still.contains(word)", EDGES),
+    ("a variable inside of a name is passed over", "core/src/guard.rt", "    if says { Some(out) } else { None }\n", "    if says && out.is_empty() { Some(out) } else { None }\n", EDGES),
+    ("a shell's text counts as a script", "core/src/guard.rt", '["python", "node",', '["bash", "python", "node",', EDGES),
+    ("a guard's number is enough to know its rule", "store/src/guards.rt", "(self.made == 0 || self.made == recorded)", "(self.made <= recorded || recorded < self.made)", RESTORES),
+    ("what a stopped restore left stays", "store/src/carry.rt", "                if file.try_lock().is_ok() {\n                    take_away(ready);", "                if file.try_lock().is_ok() && now == 0 {\n                    take_away(ready);", RESTORES),
+    ("a restore that still asks loses its copy", "store/src/carry.rt", "                if file.try_lock().is_ok() {\n                    take_away(ready);", "                if file.try_lock().is_ok() || now > 0 {\n                    take_away(ready);", RESTORES),
+    ("a guard ends with its rule without a word", "cli/src/main.rt", "        if body.guard.is_some() {\n            out.push_str(\"Its guard", "        if body.guard.is_none() {\n            out.push_str(\"Its guard", HOLDS),
+    ("a backup goes in among other files", "store/src/lib.rt", "        if !carry::is_free(dir)? {\n            let has_store", "        if !carry::is_free(dir)? && dir.is_empty() {\n            let has_store", HOLDS),
+    ("a wrong end of a note is none", "mcp/src/lib.rt", "Some(n) if n >= 0 && n < FAR => n as u64,\n                _ => return Err(String::from(UNTIL)),", "Some(n) if n >= 0 && n < FAR => n as u64,\n                _ => 0,", HOLDS),
+    ("a place can look like a mark of the screen", "store/src/projects.rt", "    if !safe.is_empty() && safe.chars()", "    if safe.is_empty() || !safe.is_empty() || safe.chars()", RESTORES),
+    ("a guard without a folder isn't named", "cli/src/guard.rt", "if !registry.has(name) {", "if !registry.has(name) && name.is_empty() {", LISTS),
+    ("an export's last id is believed", "core/src/page.rt", "if last_id > LAST_ID || last > LAST_TIME {", "if last_id > LAST_ID && last > LAST_TIME {", HOLDS),
+    ("a long query is looked for whole", "core/src/seek.rt", "const MOST: usize = 256;", "const MOST: usize = 1 << 30;", HOLDS),
+    ("a session takes a credential's name", "store/src/runs.rt", "if !asks.fixed && asks.remote.contains(&name) {", "if asks.fixed && asks.remote.contains(&name) {", HOLDS),
+    ("the preview shows whole lines", "cli/src/setup.rt", "text.push_str(changed(change.old", "text.push_str(moult_setup::programs::difference(change.old", HOLDS),
+    ("a settings file's mode is cut by the umask", "cli/src/setup.rt", "fs::Permissions::from_mode(mode));\n    let written", "fs::Permissions::from_mode(mode & 0o755));\n    let written", HOLDS),
+    ("a torn string in YAML is taken for names", "setup/src/yaml.rt", "|| is_torn(lines) {", "|| is_torn(&[]) {", HOLDS),
+    ("marks in a TOML string count", "setup/src/toml.rt", "let within = open.is_some();", "let within = false;", HOLDS),
+    ("a failed backup takes the guards beside it", "store/src/lib.rt", "if !guarded {", "if guarded || !guarded {", HOLDS),
+    ("quotes hold after eval", "core/src/guard.rt", "self.now.again = self.now.again || word.as_str() == \"eval\";", "self.now.again = false;", EDGES),
 ]
 
 

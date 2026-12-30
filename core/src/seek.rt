@@ -55,10 +55,17 @@ pub struct Finder {
 /// How like a known word has to be to one that nobody used, of 1000.
 const NEAR: u32 = 350;
 
+/// So many terms of a query are looked for. Each is held against each of the others and
+/// each word of a note, so a whole file as a query would take minutes.
+const MOST: usize = 256;
+
 /// The terms that a query looks for.
 fn wants(query: &str) -> Vec<Want> {
     let mut out: Vec<Want> = Vec::new();
     for term in terms(query, &Options::all()) {
+        if out.len() >= MOST {
+            break;
+        }
         // A single character of a longer run, as of Japanese, says too little:
         // its pairs are asked for.
         let single = term.kind == Kind::Piece && term.text.chars().count() == 1;
@@ -168,6 +175,9 @@ pub fn fit(query: &str, note: &Note) -> (u64, u64) {
 /// that was searched for: how many words those are, and how many the best has.
 /// It has no full stop. Empty if one has them all, or if there are no notes.
 pub fn poor_fit(query: &str, notes: &[Note]) -> String {
+    if wants(query).len() >= MOST {
+        return String::from("The query is very long, so only its first words were looked for");
+    }
     let words = words_of(query);
     let all = words.len() as u64;
     let mut best: u64 = 0;

@@ -55,13 +55,49 @@ const UNSURE: &str = "MOULT: the user has or had guards on some steps, and the l
 const NO_PROJECTS: &str = "MOULT: ITS LIST OF PROJECTS CAN'T BE READ, so the guards of every project hold here for now. `moult doctor` says more. Tell the user.\n";
 const NO_LIST: &str = "MOULT: the user has guards on some steps, but neither the store nor the list beside it can be read, so this step wasn't checked against them. Tell the user.\n";
 
-/// The folder beside the store.
+/// The folder beside the store itself, also if `dir` is a link to it: there is one for
+/// each store, whoever comes by whichever name.
+#[unconfined]
 pub fn folder(dir: &str) -> String {
+    beside(led(dir).as_str())
+}
+
+fn beside(dir: &str) -> String {
     let mut out = String::from(dir.trim_end_matches('/'));
     out.push_str(".guards");
     out
 }
 
+/// Where the links lead, a few in a row at most. The store itself needn't be there.
+#[unconfined]
+fn led(dir: &str) -> String {
+    let mut at = String::from(dir.trim_end_matches('/'));
+    for _ in 0..8 {
+        if !fs::symlink_metadata(at.as_str()).is_ok_and(|about| about.file_type().is_symlink()) {
+            break;
+        }
+        let to = match fs::read_link(at.as_str()) {
+            Ok(to) => to,
+            // On a Mac a link can't be read, but a folder says where it is.
+            Err(_) => return real_folder(at.as_str()).unwrap_or(at),
+        };
+        let Some(to) = to.to_str().map(String::from) else {
+            break;
+        };
+        let to = String::from(to.as_str().trim_end_matches('/'));
+        at = if to.as_str().starts_with('/') {
+            to
+        } else {
+            match at.as_str().rsplit_once('/') {
+                Some((front, _)) => format!("{}/{}", front, to),
+                None => to,
+            }
+        };
+    }
+    at
+}
+
+#[unconfined]
 fn inside(dir: &str, name: &str) -> String {
     let mut out = folder(dir);
     out.push_str("/");
@@ -99,6 +135,15 @@ pub(crate) struct Listed {
     /// The store lost its rule. The number may be another note's by now, and the line
     /// stays until the user ends it.
     lost: bool,
+    /// When the rule was recorded: another note can get its number in an older copy of
+    /// the store. 0 if an older Moult wrote the line.
+    made: u64,
+}
+
+impl Listed {
+    fn is_of(&self, id: u64, recorded: u64) -> bool {
+        self.id == id && (self.made == 0 || self.made == recorded)
+    }
 }
 
 /// The guards of the list, for the user to compare.
@@ -153,6 +198,9 @@ fn listed_line(one: &Listed) -> Option<String> {
     if one.lost {
         out.push((String::from("lost"), Json::Bool(true)));
     }
+    if one.made > 0 {
+        out.push((String::from("made"), text(decimal(one.made).as_str())));
+    }
     String::from_utf8(write(&Json::Object(out))).ok()
 }
 
@@ -172,6 +220,10 @@ fn listed(line: &str) -> Option<Listed> {
         until: text("until")?.parse::<u64>().ok()?,
         guard: Guard { stops: flag("stops")?, strict: flag("strict")?, tool: text("tool")?, command: text("command")?, path: text("path")? },
         lost: flag("lost").unwrap_or(false),
+        made: match text("made") {
+            Some(made) => made.parse::<u64>().ok()?,
+            None => 0,
+        },
     })
 }
 
@@ -191,7 +243,17 @@ fn list(dir: &str) -> List {
         Ok(text) => text,
         Err(why) => {
             let never = why.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(folder(dir).as_str()).is_err();
-            return if never { List::Never } else { List::Broken };
+            if !never {
+                return List::Broken;
+            }
+            // An older Moult put it beside the link. The next note writes it anew.
+            let mut old = beside(dir);
+            old.push_str("/");
+            old.push_str(LIST);
+            match fs::read_to_string(old.as_str()) {
+                Ok(text) => text,
+                Err(_) => return List::Never,
+            }
         }
     };
     let mut all: Vec<Listed> = Vec::new();
@@ -220,10 +282,10 @@ fn list(dir: &str) -> List {
 pub(crate) fn add_listed(dir: &str, notes: &mut Vec<Note>) {
     if let List::Whole(all) = list(dir) {
         for note in notes.iter_mut() {
-            let id = note.head.id;
+            let (id, recorded) = (note.head.id, note.head.recorded);
             if let Some(body) = note.body.as_mut() {
                 if body.guard.is_none() {
-                    if let Some(one) = all.iter().find(|one| one.id == id && !one.lost) {
+                    if let Some(one) = all.iter().find(|one| one.is_of(id, recorded) && !one.lost) {
                         body.guard = Some(one.guard.clone());
                     }
                 }
@@ -249,7 +311,7 @@ pub(crate) fn publish(dir: &str, state: &State, view: &View) {
     // word, until the user ends it.
     if let List::Whole(all) = list(dir) {
         for mut one in all.into_iter() {
-            let is_known = view.heads.iter().any(|head| head.id == one.id && head.kind == Kind::Rule && head.trust.is_user());
+            let is_known = view.heads.iter().any(|head| one.is_of(head.id, head.recorded) && head.kind == Kind::Rule && head.trust.is_user());
             if is_known && !one.lost {
                 continue;
             }
@@ -291,7 +353,7 @@ fn list_of(state: &State, view: &View) -> Result<String, Error> {
             continue;
         };
         if let Some(guard) = &body.guard {
-            let one = Listed { id: head.id, scope: String::from(view.names.text(head.scope)), until: body.until, guard: guard.clone(), lost: false };
+            let one = Listed { id: head.id, scope: String::from(view.names.text(head.scope)), until: body.until, guard: guard.clone(), lost: false, made: head.recorded };
             if let Some(line) = listed_line(&one) {
                 out.push_str(line.as_str());
                 out.push_str("\n");
@@ -643,7 +705,7 @@ fn without_store(dir: &str, session: &str, project: &str, around: &[String], inp
 fn gone(all: &[Listed], rules: &crate::Rules, session: &str, project: &str, around: &[String], input: &str, home: &str, now: u64) -> String {
     let mut out = String::new();
     let scopes = scopes_around(session, project, around);
-    let lost: Vec<&Listed> = all.iter().filter(|one| is_for(one, session, scopes.as_slice()) && !is_past(one.until, now) && (one.lost || !rules.notes.iter().any(|note| note.head.id == one.id))).collect();
+    let lost: Vec<&Listed> = all.iter().filter(|one| is_for(one, session, scopes.as_slice()) && !is_past(one.until, now) && (one.lost || !rules.notes.iter().any(|note| one.is_of(note.head.id, note.head.recorded)))).collect();
     if lost.is_empty() {
         return out;
     }
@@ -870,6 +932,12 @@ pub fn guards_for(dir: &str, session: &str, project: &str, now: u64) -> Result<V
 #[unconfined]
 pub fn all_guards(dir: &str, now: u64) -> Result<Vec<Standing>, Error> {
     Ok(standing(rules_now(dir)?.notes.as_slice(), &[], now))
+}
+
+/// Where the rules with a guard hold, by their numbers.
+#[unconfined]
+pub fn guard_places(dir: &str) -> Result<Vec<(u64, String)>, Error> {
+    Ok(rules_now(dir)?.notes.iter().filter(|note| note.body.as_ref().is_some_and(|body| body.guard.is_some())).map(|note| (note.head.id, note.scope.clone())).collect())
 }
 
 /// What is wrong with the hook's answers, if anything: each guard is given a made-up

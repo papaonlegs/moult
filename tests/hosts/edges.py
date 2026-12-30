@@ -61,6 +61,15 @@ def main():
             check(f"no word: {command}", step(command) == "", step(command))
         guard = say("guard", guard, "--path", "infra/prod", "--strict")
         check("--strict stops such a step", step("rm -rf infra/pro*") == "deny" and step("rm -rf infra/x*") == "")
+        for command in ("rm -rf infra/pr$X", "rm -rf infra/${P}rod", "cd infra && rm -rf pr$X", "cd infra && rm -rf ${P}rod", "cd infra && rm -rf pr$(echo o)d",
+                        "cd infra && rm -rf pr`echo o`d", "cd infra && rm -rf {x,pr$X}", "git rm -r 'infra/pro*'", "rm 'infra/{prod,x}' infra/{prod,x}",
+                        "rm 'infra/{prod,x}'; rm infra/{prod,x}", "eval rm 'infra/{prod,x}'", "bash -c \"eval rm 'infra/{prod,x}'\"", "bash -c 'rm -rf infra/{prod,x}'", "python3 -c 'import os; os.system(\"rm -rf infra/{prod,x}\")'",
+                        "python3 -c 'open(\"infra/prod/x\", \"w\")'"):
+            check(f"it holds {command}", step(command) in ("ask", "deny"), step(command))
+        many = ", ".join("{'a': %d}" % n for n in range(12))
+        for command in (f'python3 -c "x = [{many}]"', "node -e 'const x = {" + ", ".join("a%d: {b: 1, c: 2}" % n for n in range(12)) + "}'",
+                        "python3 -c 'x = {" + ", ".join(map(str, range(70))) + "}'", "rm 'infra/{prod,x}'", "rm -rf pr$X", "echo $X `date`"):
+            check(f"it lets {command[:60]}", step(command) == "", step(command))
         say("guard", say("rule", "Ask me before you touch the lamp's settings."), "--path", ".env", "--strict")
         say("guard", say("rule", "Ask me before you touch the pond."), "--path", "pond", "--strict")
         say("guard", say("rule", "Ask me before you touch the heron."), "--path", "reeds/a/b/heron", "--strict")
