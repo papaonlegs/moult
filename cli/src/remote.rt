@@ -122,7 +122,7 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
             for credential in all {
                 let used = if credential.revoked { String::from("revoked, removal pending") }
                     else if credential.last == 0 { String::from("never used") } else { format!("used {} ago", age(now(), credential.last)) };
-                say(format!("{} {} {}\n", credential.author, credential.fingerprint, used).as_str());
+                say(format!("{} {} {}\n", moult_core::show::named(credential.author.as_str()), credential.fingerprint, used).as_str());
             }
             if !faults.is_empty() {
                 return Err(Stop::Failed(format!("not all credentials could be read. {}", faults.join("; "))));

@@ -10,6 +10,10 @@ What Moult doesn't do, and what is known to be wrong with it.
 - A purge reaches texts, not names: a password in a note's key, scope or addressee
   stays in the store. `moult purge` says so.
 - Of a very long query only the first 256 words or so are looked for.
+- A session chooses its own name. If it can be taken for the user's or Moult's, such as
+  `User`, Moult says before the note that it is by a session. It knows capitals, spaces,
+  signs and many letters that look alike, but not all there are. Only what is marked
+  `user` is yours.
 - A start hook gives a session its own words back. If a web page talked it into
   noting a promise, it reads that promise again after a compaction. The heading
   says that you have not confirmed it, which helps and doesn't bind. A note that

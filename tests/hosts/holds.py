@@ -237,12 +237,17 @@ def main():
             done = subprocess.run([MOULT, "remember", "--kind", "fact", f"Reed {at} is cut."], env=env | {"MOULT_SESSION": name}, capture_output=True, text=True)
             check(f"a session of that name isn't cut off: {name}", done.returncode == 0, done)
             seen = run("get", done.stdout.split()[0].strip("#"))
-            check("but its note says that it isn't the user's", mark in seen, seen)
-        for name in ("user-tests", "moult-dev", "surer", "calm-egret"):
+            check("but its note says that it isn't the user's, before its name", mark in seen.split("author:")[0], seen)
+            check("in a list too", mark in run("list", "--kind", "fact", "--limit", "1").split("```")[0], run("list", "--kind", "fact", "--limit", "1"))
+        for name in ("user-tests", "user-service", "moult-docs", "superuser", "Usher", "surer", "calm-egret"):
             done = subprocess.run([MOULT, "remember", "--kind", "fact", f"The {name} reed is cut."], env=env | {"MOULT_SESSION": name}, capture_output=True, text=True)
             check(f"control: no mark for {name}", mark not in run("get", done.stdout.split()[0].strip("#")))
         seen, code = typed(env, "rule", "Oil the sluice.")
         check("control: nor for the user", code == 0 and mark not in run("list", "--kind", "rule"), seen)
+        page = base / "reeds.md"
+        page.write_text("Cut the reeds in autumn.\n")
+        done = subprocess.run([MOULT, "import", str(page)], env=env | {"MOULT_SESSION": "User"}, capture_output=True, text=True)
+        check("and where the files are listed", done.returncode == 0 and f"({mark} User)" in run("files"), (done, run("files")))
         for name in ("User", "moult"):
             done = subprocess.run([MOULT, "remote", "add", name, "--http"], env=env, capture_output=True, text=True)
             check(f"no credential gets such a name: {name}", done.returncode != 0 and "nobody takes for the user" in done.stderr, done)

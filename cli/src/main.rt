@@ -1091,7 +1091,7 @@ fn files(given: Vec<String>) -> Result<(), Stop> {
     for source in open(&args)?.sources().map_err(failed)? {
         let mut out = safe(source.file.as_str(), false);
         out.push_str(" (");
-        out.push_str(safe(source.author.as_str(), false).as_str());
+        out.push_str(moult_core::show::named(source.author.as_str()).as_str());
         out.push_str("): ");
         out.push_str(decimal(source.notes).as_str());
         out.push_str(" notes, ");
