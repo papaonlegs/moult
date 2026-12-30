@@ -508,4 +508,5 @@ check "with what to do" bash -c "'$moult' project join loft dam 2>&1 | grep -q \
 check "also as the one to join" bash -c "'$moult' project join dam loft 2>&1 | grep -q \"doesn't know a project loft\""
 check "a name that is taken points to join" bash -c "'$moult' project rename mill dam 2>&1 | grep -q 'project join mill dam'"
 check "a project isn't joined to itself" bash -c "'$moult' project join mill mill 2>&1 | grep -q 'nothing to join'"
+check "nor given the name that it has" bash -c "'$moult' project rename mill mill 2>&1 | grep -q 'has the name mill already'"
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi

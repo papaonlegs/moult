@@ -210,6 +210,8 @@ impl Registry {
             if self.root(target.scope.as_str()) == old.scope.as_str() {
                 return Some(format!("the project {} is the same one, so there is nothing to join", moult_core::show::safe(into, false)));
             }
+        } else if self.project(into).is_some_and(|there| there.scope.as_str() == old.scope.as_str()) {
+            return Some(format!("the project has the name {} already", named));
         } else if self.project(into).is_some() {
             return Some(format!("there is a project {} already. `moult project join {} {}` makes one of the two", moult_core::show::safe(into, false), named, moult_core::show::safe(into, false)));
         }
