@@ -378,8 +378,14 @@ fn push_marks(out: &mut String, line: &Line) {
         } else if quotes_user(head) {
             out.push_str(" [quotes the user; questioned by");
             push_ids(out, " #", line.disputed_by.as_slice());
-            let allows = head.kind == Kind::Permission && !line.denied;
-            out.push_str(if allows { "; don't rely on it until the user decides]" } else { "; keep to it until the user decides]" });
+            out.push_str(if line.denied && head.kind == Kind::Permission {
+                "; keep to it until the user decides]"
+            } else if head.kind == Kind::Permission {
+                "; don't rely on it until the user decides]"
+            } else {
+                // A rule's text is free, and may let something be done.
+                "; not confirmed: follow it where it forbids, don't rely on it where it lets you do something, and ask the user]"
+            });
         } else {
             out.push_str(" [disputed by");
             push_ids(out, " #", line.disputed_by.as_slice());

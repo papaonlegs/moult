@@ -170,6 +170,8 @@ enum Unsure {
     Front(String),
     /// What stands behind one.
     Back(String),
+    /// More words than are looked at.
+    Any,
 }
 
 /// What a program is about to do, as far as a guard looks at it.
@@ -184,6 +186,8 @@ pub struct Call {
     pub partly: bool,
     /// Paths with a pattern or a variable in them, which a shell fills in and Moult doesn't.
     unsure: Vec<Unsure>,
+    /// So many bytes may still be made of words that a shell fills in.
+    room: usize,
     /// It only looks at files, by its tool's name or because the program says so.
     pub looks: bool,
 }
@@ -328,6 +332,10 @@ fn split(text: &str) -> Vec<Plain> {
                 out.now.closed = out.now.closed.saturating_add(1);
             }
         } else if [';', '|', '\n', '`'].contains(&c) {
+            // What stands behind it fills in the rest of a path.
+            if c == '`' && out.word.ends_with("/") {
+                out.word.push('$');
+            }
             out.end_command();
         } else if c == '#' && !out.begun {
             comment = true;
@@ -407,6 +415,10 @@ fn add_word(call: &mut Call, known: &mut BTreeSet<String>, word: &str, first: bo
 
 /// So many ways to fill in the braces of one word are looked at.
 const WAYS: usize = 64;
+/// So many braces of one word are filled in, those of every way counted.
+const ROUNDS: usize = 1_024;
+/// So many bytes of filled-in words are made for one call.
+const ROOM: usize = 1 << 18;
 
 /// Whether a part of a path has a variable or a command that a shell fills in.
 fn is_filled_in(part: &str) -> bool {
@@ -417,18 +429,25 @@ fn is_filled_in(part: &str) -> bool {
         }
         before = c;
     }
-    false
+    // `$(` ends the word where it stands, because what is in it is a command of its own.
+    before == '$'
 }
 
-/// The words that a shell makes of `a{b,c}d`. What it makes of a range is anything.
-fn ways(word: &str) -> Vec<String> {
+/// The words that a shell makes of `a{b,c}d`. What it makes of a range is anything. `None`
+/// if they are more than are looked at, or longer than what is left in `room`.
+fn ways(word: &str, room: &mut usize) -> Option<Vec<String>> {
     let mut left: Vec<String> = vec![String::from(word)];
     let mut out: Vec<String> = Vec::new();
-    for _ in 0..WAYS {
+    for _ in 0..ROUNDS {
         let Some(one) = left.pop() else {
-            break;
+            return Some(out);
         };
-        let (Some((front, rest)), true) = (one.split_once('}'), left.len() < WAYS) else {
+        if one.len() > *room {
+            *room = 0;
+            return None;
+        }
+        *room = room.saturating_sub(one.len());
+        let Some((front, rest)) = one.split_once('}') else {
             out.push(one);
             continue;
         };
@@ -440,6 +459,10 @@ fn ways(word: &str) -> Vec<String> {
         if before.ends_with("$") {
             left.push(format!("{}v{}", before, rest));
         } else if inside.contains(',') {
+            let names = inside.split(',').count();
+            if names.saturating_add(left.len()).saturating_add(out.len()) > WAYS {
+                return None;
+            }
             for part in inside.split(',') {
                 left.push(format!("{}{}{}", before, part, rest));
             }
@@ -448,8 +471,13 @@ fn ways(word: &str) -> Vec<String> {
             left.push(format!("{}{}{}", before, if inside.contains("..") { "*" } else { "v" }, rest));
         }
     }
-    out.append(&mut left);
-    out
+    None
+}
+
+/// Whether a word is a text in JSON, which is long and full of braces and no path.
+fn is_json(word: &str) -> bool {
+    let word = word.trim();
+    (word.starts_with("{\"") || word.starts_with("[")) && (word.ends_with("}") || word.ends_with("]")) && word.contains("\":")
 }
 
 /// Notes a path that a shell fills in: the word itself, or a folder that `cd` went to.
@@ -457,9 +485,16 @@ fn add_unsure(call: &mut Call, path: &str, word: &str, here: &str, home: &str) {
     if !path.contains(|c: char| ['*', '?', '[', '{', '$'].contains(&c)) {
         return;
     }
-    for path in ways(path).iter() {
+    let Some(filled) = ways(path, &mut call.room) else {
+        if !is_json(word) && !call.unsure.contains(&Unsure::Any) {
+            call.unsure.push(Unsure::Any);
+        }
+        return;
+    };
+    for path in filled.iter() {
         let all = parts(path.as_str());
-        match all.iter().rposition(|part| is_filled_in(part.as_str())) {
+        // Some shells take `**` for any folders in a row.
+        match all.iter().rposition(|part| is_filled_in(part.as_str()) || part == "**") {
             Some(at) => {
                 let behind: Vec<String> = all.iter().skip(at.saturating_add(1)).cloned().collect();
                 if !behind.is_empty() {
@@ -477,7 +512,7 @@ fn add_unsure(call: &mut Call, path: &str, word: &str, here: &str, home: &str) {
     }
     let mut front: Vec<&str> = Vec::new();
     for part in word.split('/') {
-        if is_filled_in(part) {
+        if is_filled_in(part) || part == "**" {
             if front.iter().any(|part| !part.is_empty()) {
                 call.unsure.push(Unsure::Front(compared(whole(here, home, front.join("/").as_str()).as_str())));
             }
@@ -779,7 +814,7 @@ pub fn call_of(input: &str, home: &str) -> Option<Call> {
     };
     let cwd = folder_in(&json).unwrap_or(String::new());
     let looks = only_looks(tool.as_str());
-    let mut call = Call { tool, commands: Vec::new(), paths: Vec::new(), partly: false, unsure: Vec::new(), looks };
+    let mut call = Call { tool, commands: Vec::new(), paths: Vec::new(), partly: false, unsure: Vec::new(), room: ROOM, looks };
     let mut folder = cwd.clone();
     if let Some(given) = json.get("tool_input") {
         // Codex says in `cwd` already where a command runs. Another program may say it here.
@@ -871,11 +906,22 @@ fn name_fits(pattern: &str, name: &str) -> bool {
         reach.push(false);
     }
     let mut in_set = false;
+    // Within a set `[:alpha:]` ends with a bracket of its own.
+    let mut in_class = false;
+    let mut last = ' ';
     for c in pattern.chars() {
         if in_set {
-            in_set = c != ']';
+            if in_class {
+                in_class = !(c == ']' && last == ':');
+            } else if c == ':' && last == '[' {
+                in_class = true;
+            } else {
+                in_set = c != ']';
+            }
+            last = c;
             continue;
         }
+        last = ' ';
         in_set = c == '[';
         let mut next: Vec<bool> = Vec::new();
         let mut any = false;
@@ -939,7 +985,9 @@ fn may_be(wanted: &str, from_root: bool, unsure: &Unsure) -> bool {
         Unsure::Back(low) => {
             let all = parts(low.as_str());
             (0..names.len()).any(|from| names_fit(all.as_slice(), names.get(from..).unwrap_or(&[]), false))
+                || !from_root && (0..all.len()).any(|at| names_fit(all.get(at..).unwrap_or(&[]), names.as_slice(), false))
         }
+        Unsure::Any => true,
     }
 }
 
@@ -979,7 +1027,7 @@ pub fn may_catch(guard: &Guard, call: &Call, paths: bool) -> bool {
     if !guard.is_fit() || !guard.tool.is_empty() && !tool_fits(guard.tool.trim(), call.tool.as_str()) {
         return false;
     }
-    if !guard.path.is_empty() && (guard.tool.is_empty() && call.looks || !call.partly && call.paths.is_empty()) {
+    if !guard.path.is_empty() && (guard.tool.is_empty() && call.looks || !call.partly && call.paths.is_empty() && call.unsure.is_empty()) {
         return false;
     }
     if !guard.command.is_empty() && !call.partly {

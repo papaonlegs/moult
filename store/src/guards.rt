@@ -45,6 +45,8 @@ const WORDS: usize = 5_000;
 const LIST_MILLIS: u64 = 1_000;
 const PATHS_MILLIS: u64 = 2_000;
 const WHOLE_MILLIS: u64 = 8_000;
+/// If the whole look didn't end: so long one at the call alone.
+const CALL_MILLIS: u64 = 500;
 
 const TOO_LATE: &str = "MOULT: the store or a disk didn't answer in time, so this step wasn't checked against the user's rules and guards. If the user has guards, nobody was asked, and strict ones didn't stop it either. Tell the user.\n";
 const NOT_READ: &str = "MOULT: the user has guards on some steps, and what this step does couldn't be read, so it wasn't checked against them.\n";
@@ -444,6 +446,16 @@ pub fn caught(guards: &[Standing], input: &str, home: &str) -> Option<Vec<Standi
     Some(caught_in(guards, &looked_up_soon(call_of(input, home)?).call))
 }
 
+/// And which of the others may, though it can't be told: a session is told so, and a strict
+/// one stops the step.
+#[unconfined]
+pub fn may_be_meant(guards: &[Standing], input: &str, home: &str) -> Vec<Standing> {
+    let Some(seen) = call_of(input, home).map(looked_up_soon) else {
+        return Vec::new();
+    };
+    guards.iter().filter(|one| !is_caught(one.guard(), &seen.call) && may_miss(one.guard(), &seen)).cloned().collect()
+}
+
 #[unconfined]
 fn caught_in(guards: &[Standing], call: &Call) -> Vec<Standing> {
     let mut out: Vec<Standing> = Vec::new();
@@ -682,13 +694,20 @@ pub fn look_soon(dir: &str, session: &str, project: &str, around: &[String], inp
     let guarded = if is_lost { UNPLACED } else { session };
     let (at, who, of, others) = (String::from(dir), String::from(guarded), String::from(if is_lost { "" } else { project }), around.to_vec());
     let strict = within(LIST_MILLIS, move || strict_listed(at.as_str(), who.as_str(), of.as_str(), others.as_slice(), now)).unwrap_or(Vec::new());
-    let call = if strict.is_empty() { None } else { call_of(input, home) };
+    let (asked, from) = (String::from(input), String::from(home));
     let (dir, session, project, others, input, home) = (String::from(dir), String::from(session), String::from(project), around.to_vec(), String::from(input), String::from(home));
     let looked = within(WHOLE_MILLIS, move || look_around(dir.as_str(), session.as_str(), project.as_str(), others.as_slice(), input.as_str(), home.as_str(), form, now));
     if let Some(looked) = looked {
         return looked;
     }
-    let ids: Vec<u64> = strict.iter().filter(|one| call.as_ref().is_none_or(|call| catches(&one.guard, call) || may_catch(&one.guard, call, false))).map(|one| one.id).collect();
+    // The call may be what took so long. If it can't be read in time either, any may be meant.
+    let all: Vec<u64> = strict.iter().map(|one| one.id).collect();
+    let ids = if all.is_empty() { all } else {
+        within(CALL_MILLIS, move || {
+            let call = call_of(asked.as_str(), from.as_str());
+            strict.iter().filter(|one| call.as_ref().is_none_or(|call| catches(&one.guard, call) || may_catch(&one.guard, call, false))).map(|one| one.id).collect::<Vec<u64>>()
+        }).unwrap_or(all)
+    };
     if ids.is_empty() {
         return Looked { text: answer(None, TOO_LATE), mark: None };
     }

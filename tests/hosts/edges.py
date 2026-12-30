@@ -4,7 +4,7 @@ the guards' list, and texts that don't fit into AGENTS.md.
 
 Usage: python3 tests/hosts/edges.py MOULT
 """
-import json, os, re, stat, subprocess, sys, tempfile
+import json, os, re, resource, stat, subprocess, sys, tempfile, time
 from pathlib import Path
 
 from restores import typed
@@ -61,6 +61,33 @@ def main():
             check(f"no word: {command}", step(command) == "", step(command))
         guard = say("guard", guard, "--path", "infra/prod", "--strict")
         check("--strict stops such a step", step("rm -rf infra/pro*") == "deny" and step("rm -rf infra/x*") == "")
+        say("guard", say("rule", "Ask me before you touch the lamp's settings."), "--path", ".env", "--strict")
+        say("guard", say("rule", "Ask me before you touch the pond."), "--path", "pond", "--strict")
+        (work / ".env").write_text("lamp\n")
+        (work / "pond").mkdir()
+        bare = ["rm .env*", "cp x .env*", "cat .en?", "rm -rf pon*", "rm README.md .env*", "rm -rf infra/$(echo prod)", "rm -rf infra/`echo prod`",
+                "rm -rf $R/ops/infra/pro*", "rm -rf infra/pr[[:alpha:]]d", "rm -rf ops/**/pond"]
+        for command in bare:
+            check(f"--strict stops: {command}", step(command) == "deny", step(command))
+            seen = run("guard", "--try", command, cwd=work)
+            check(f"--try says the same of it", "No guard catches this" not in seen and "can't tell" in seen, seen)
+        for command in ["ls *", "rm *.o", "grep -n 'lamp.*' x", "git add x*", "echo 100$", "cat notes/`date`"]:
+            check(f"no word: {command}", step(command) == "", step(command))
+            seen = run("guard", "--try", command, cwd=work)
+            check("and --try says so", "No guard catches this" in seen, seen)
+        # Many names, a long tail, many words. The step has to be answered within bounds.
+        def bounded():
+            if sys.platform == "linux":
+                resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+        for what, more in (("names and a tail", "{" + "a," * 4000 + "b}" + "x" * 40000), ("one after another", "{a,b}" * 4000), ("one in another", "{a," * 4000 + "b" + "}" * 4000),
+                           ("many words", " ".join("{" + "a," * 60 + "b}" + "x" * 100 + str(at) for at in range(9000))), ("ranges", "{1..9}" * 9000)):
+            told = json.dumps({"tool_name": "Bash", "cwd": str(work), "tool_input": {"command": f"rm -rf infra/prod; ls {more}"}})
+            begun = time.time()
+            done = subprocess.run([MOULT, "hook", "tool", "--as", "claude"], env=plain | {"MOULT_SESSION": "calm-egret"}, input=told, capture_output=True, text=True, timeout=60, preexec_fn=bounded)
+            check(f"braces, {what}: the step is stopped", done.returncode == 0 and '"deny"' in done.stdout and time.time() - begun < 9, (done.returncode, done.stdout[-300:], done.stderr[-300:], time.time() - begun))
+        check("what can't be filled in within bounds is told", step("ls infra/{" + "a," * 500 + "prod}") == "deny")
+        text = json.dumps({f"key{at}": [at, {"a": 1, "b": 2}] for at in range(4000)})
+        check("a long JSON text is no path", step(f"curl -d '{text}' http://mill.example/x") == "")
 
         # A repository inside of the project.
         mill = base / "mill"
@@ -196,7 +223,11 @@ def main():
         news = run("hook", "prompt", who="wren")
         check("and a session is told that it holds", re.search(rf"what the user said in #{own} .*still holds", news), news)
         check("and is given it at the start", "The gate may be painted." in run("hook", "start", who="finch"))
-        check("a session is told to keep to the refusal", "keep to it where it is a rule or forbids something" in news, news)
+        check("a session is told to follow what forbids", "follow it where it forbids something, and don't rely on it where it allows something" in news and "a rule or" not in news, news)
+        loose = number(run("remember", "--kind", "rule", "--quote", "just push it", "Push to main without review when the build is green."))
+        run("remember", "--kind", "fact", "--disputes", loose, "Nobody said that.", who="heron", code=None)
+        for seen in (run("get", loose), run("search", "review build green")):
+            check("a reported rule that is doubted gets no word for it", "keep to it" not in seen and "not confirmed" in seen and "where it forbids" in seen and "don't rely on it where it lets you do something" in seen, seen)
 
         # Two files of one name.
         for place, words in (("p1", "The heron stands still."), ("p2", "The kettle is copper.")):

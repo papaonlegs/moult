@@ -57,9 +57,11 @@ correction is then marked `[holds; questioned by #14, which is for the user to
 decide]`, and the other sessions are told that it still holds and that you should
 hear of the question. It ends when you change it, or when the time you gave it is
 over. Look at the note with `moult get 14`; if it is wrong, `moult retire 14` takes
-it and the mark away. A rule or refusal that a session took down in your words, and you
+it and the mark away. A refusal that a session took down in your words, and you
 didn't confirm, is marked `[quotes the user; questioned by #14; keep to it until the user
-decides]`. A permission of that kind isn't to be relied on meanwhile.
+decides]`. A rule or correction of that kind is to be followed where it forbids something,
+and not relied on where it allows something; a permission isn't to be relied on at all
+until you decide.
 
 **Each session keeps its own status** under `session/` and its name, in the scope
 `shared`. The start hook gives it back, also after a compaction, and asks for a

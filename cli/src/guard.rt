@@ -5,7 +5,7 @@ use std::time::Instant;
 use moult_core::show::{decimal, safe};
 use moult_core::{Draft, Form, Guard, Kind, Standing, Trust, USER, age, clean, full, reason};
 use moult_setup::spoken::json_string;
-use moult_store::{acted, all_guards, caught, end_lost, lost_guards, now, try_all};
+use moult_store::{acted, all_guards, caught, end_lost, lost_guards, may_be_meant, now, try_all};
 
 use crate::args::{Args, number};
 use crate::terminal::{Consent, ask};
@@ -202,8 +202,15 @@ fn tried(args: &Args, command: &str, path: &str, tool: &str) -> Result<(), Stop>
     let all = all_guards(dir.as_str(), time).map_err(failed)?.len();
     let caught = caught(guards.as_slice(), input.as_str(), home().as_str()).unwrap_or(Vec::new());
     let mut out = String::new();
-    if caught.is_empty() {
+    let unsure = may_be_meant(guards.as_slice(), input.as_str(), home().as_str());
+    if caught.is_empty() && unsure.is_empty() {
         out.push_str("No guard catches this.");
+    } else if caught.is_empty() {
+        out.push_str("Moult can't tell whether this is guarded: it is too long or too deeply nested, or a path in it has a pattern or a variable. ");
+        out.push_str(if unsure.iter().any(|one| one.guard().strict) { "This would be stopped, because of --strict. It may be meant by:\n" } else { "The step would run, and the session would be told. It may be meant by:\n" });
+        for one in unsure.iter() {
+            out.push_str(format!("#{} {}\n", decimal(one.id()), one.guard().line()).as_str());
+        }
     } else {
         out.push_str(if caught.iter().any(|one| one.guard().stops) { "This would be stopped, by:\n" } else { "You would be asked (in Codex it would be stopped), by:\n" });
         for one in caught.iter() {

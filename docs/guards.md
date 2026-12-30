@@ -83,12 +83,13 @@ Plain matching, no model. If you give more than one, all have to fit.
   can't tell. `..` and links are followed; on a Mac only links to folders, not to a file.
   A path with a pattern or a variable in it, such as `infra/pro*` or `infra/$ENV`, isn't
   filled in. If it may lead there, the session is told that the step couldn't be checked
-  whole, and `--strict` stops it.
+  whole, and `--strict` stops it. That goes for `rm .env*` too. A `*` alone says too
+  little: `rm -rf *` in the folder above runs without a word.
 - `--tool "mcp__mail__*"`: a tool by its name, or by how it begins.
 
 **It doesn't see a command on a folder above.** With `--path infra/prod`, `rm -rf infra`
-and `rm -rf infra/*` run without a question and take `infra/prod` with them. If that
-matters, guard the folder above too, or the command: `--command "rm -rf"`.
+runs without a question and takes `infra/prod` with it. If that matters, guard the folder
+above too, or the command: `--command "rm -rf"`.
 
 It doesn't see an alias, another variable than `$HOME`, what a script does that is run,
 `rm -r -f` for `rm -rf`, or what is typed into a shell that is open already.
