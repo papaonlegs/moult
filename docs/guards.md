@@ -25,14 +25,33 @@ rule as the reason. With `--stop` the step is stopped instead.
 |---|---|---|
 | Claude Code | yes; with nobody there, the step is refused | yes |
 | Codex | no: the step is stopped, and the agent told to ask you | yes |
+| Goose, with `moult hook tool --as goose` | no, as Codex | yes |
 | others with a hook of `moult hook tool`, or one without `--as` | no, as Codex | if it takes Claude Code's answer |
 | programs without a hook before a tool call | no | no: the rule comes at the start as before |
 
 Tried in real sessions on 29 December 2026, with Claude Code 2.1.358 and Codex 0.179.0.
 Not tried: Codex without its sandbox, and Codex's subagents.
 
-**In Goose, Pi and OpenClaw a guard stops nothing: the step runs, and nobody is asked**
-(seen on 30 December 2026 with Goose 1.64.0, Pi 1.12.0 and OpenClaw 2026.12.23).
+**In Cline, Kilo Code, OpenClaw and Pi a guard stops nothing: the step runs, and nobody
+is asked** (seen on 30 December 2026 with Cline 3.0.77, Kilo Code 7.11.3, OpenClaw
+2026.12.23 and Pi 1.12.0). The same holds for Goose with Moult 0.6.0 and older.
+
+In Goose 1.64.0 a guard was tried with a stand-in for the model. The hook goes into
+`hooks/hooks.json` of a folder below `~/.agents/plugins/`, in Claude Code's form:
+
+```json
+{ "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command",
+  "command": "moult hook tool --as goose", "on_failure": "block" }] }] } }
+```
+
+With `on_failure` Goose stops the step too if the hook crashes or is too slow. It gives
+the agent no reminders and doesn't say when Moult couldn't look; `--strict` stops the
+step then.
+
+With the same stand-in a guard stopped the step in four more, each with a hook before a
+tool call that was written by hand, because `moult setup` doesn't know them: Qwen Code
+0.34.0 with `moult hook tool --as claude`, Crush 1.2.1 and Mistral Vibe 3.2.9 with `--as
+plugin`, Kimi Code 2.11.1 with `--as kimi`.
 
 In Codex, after your yes, run the step yourself or end the guard for that time: an
 agent that tries again is stopped again. Codex has to trust the hook once (`/hooks`).

@@ -13,7 +13,7 @@ use coilson::{Json, read, write};
 use crate::brief::in_reach;
 use crate::draft::{Draft, Note};
 use crate::head::is_current;
-use crate::hook::{Words, profile_of};
+use crate::hook::{Words, folder_in, profile_of};
 use crate::record::{Body, Kind, MAX_LINE_BYTES, is_line};
 use crate::show::{decimal, is_expired, push_safe};
 
@@ -678,10 +678,7 @@ pub fn call_of(input: &str, home: &str) -> Option<Call> {
         Some(Json::String(name)) => name.clone(),
         _ => return None,
     };
-    let cwd = match json.get("cwd") {
-        Some(Json::String(folder)) => folder.clone(),
-        _ => String::new(),
-    };
+    let cwd = folder_in(&json).unwrap_or(String::new());
     let looks = only_looks(tool.as_str());
     let mut call = Call { tool, commands: Vec::new(), paths: Vec::new(), partly: false, looks };
     let mut folder = cwd.clone();
@@ -897,6 +894,20 @@ pub fn answer(decision: Option<(bool, &str)>, beside: &str) -> String {
 /// It has no text beside a call, so what stands there is left out, and a call that
 /// nothing stops gets no answer.
 pub fn only_stops(answer: &str) -> String {
+    stops_with(answer, "deny")
+}
+
+/// The answer in the form that this program obeys. Goose has the format's two fields,
+/// but another word: it stops at `block` and lets the step run at `deny`.
+pub fn told_as(program: &str, answer: String) -> String {
+    match program {
+        "plugin" => only_stops(answer.as_str()),
+        "goose" => stops_with(answer.as_str(), "block"),
+        _ => answer,
+    }
+}
+
+fn stops_with(answer: &str, word: &str) -> String {
     let Some(json) = read(answer.as_bytes()) else {
         return String::new();
     };
@@ -911,7 +922,7 @@ pub fn only_stops(answer: &str) -> String {
         _ => "Moult: the user guards this step, and it hasn't run. Ask the user.",
     };
     let mut out: Vec<(String, Json)> = Vec::new();
-    out.push((String::from("decision"), Json::String(String::from("deny"))));
+    out.push((String::from("decision"), Json::String(String::from(word))));
     out.push((String::from("reason"), Json::String(String::from(why))));
     match String::from_utf8(write(&Json::Object(out))) {
         Ok(text) => text,

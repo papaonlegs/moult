@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::time::Duration;
 
-use moult_core::{USER, age, form_of};
+use moult_core::{USER, age, form_of, told_as};
 use moult_setup::http::Far;
 use moult_setup::programs::{Homes, Plan, applied, remote_plan};
 use moult_setup::remote::{Action, Remote, author, host, request, word};
@@ -264,7 +264,7 @@ pub fn hook_text(who: &Caller<'_>, program: &str, event: &str, input: &str) -> O
     if event == "tool" {
         // Whose folder `~` is there isn't told.
         let looked = look_soon(who.store, who.name, who.project, input, "", form_of(program), now());
-        let text = looked.text.clone();
+        let text = told_as(program, looked.text.clone());
         looked.is_given();
         return Some(text);
     }

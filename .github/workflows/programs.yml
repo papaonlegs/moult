@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        program: [qwen, qwen-package, goose, goose-block, pi, pi-direct, openclaw, openclaw-package, crush, cline, kilo, vibe, kimi]
+        program: [qwen, qwen-package, goose, pi, pi-direct, openclaw, openclaw-package, crush, cline, kilo, vibe, kimi]
         version: [fixed, newest]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -56,7 +56,7 @@ jobs:
               vibe)
                   pipx install uv
                   if [ "$VERSION" = fixed ]; then uv tool install --python 3.14 mistral-vibe==3.2.9; else uv tool install --python 3.14 mistral-vibe; fi ;;
-              goose*)
+              goose)
                   if [ "$VERSION" = fixed ]; then export GOOSE_VERSION=v1.64.0; fi
                   curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh |
                       CONFIGURE=false GOOSE_BIN_DIR="$HOME/.local/bin" bash ;;

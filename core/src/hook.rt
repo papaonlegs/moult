@@ -648,7 +648,12 @@ pub fn fresh_session(input: &str) -> bool {
 
 /// The folder where the agent works, as a hook is told.
 pub fn cwd_of(input: &str) -> Option<String> {
-    match read(input.as_bytes())?.get("cwd") {
+    folder_in(&read(input.as_bytes())?)
+}
+
+/// Goose calls it `working_dir`. Where there is a `cwd`, nothing else counts.
+pub(crate) fn folder_in(told: &Json) -> Option<String> {
+    match told.get("cwd").or(told.get("working_dir")) {
         Some(Json::String(path)) => Some(path.clone()),
         _ => None,
     }
