@@ -11,7 +11,7 @@ use moult_core::show::decimal;
 use moult_store::Notes;
 
 use crate::terminal::{Consent, ask};
-use crate::{Stop, complain, given_folder, say, usage, variable};
+use crate::{Stop, complain, given_folder, others_may_read, say, usage, variable};
 
 /// A file as it is and as it should be.
 #[derive(Drop)]
@@ -568,6 +568,7 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
         }
         if missing {
             Notes::create(store.as_str()).map_err(|why| Stop::Failed(why.message()))?;
+            say(others_may_read(store.as_str()).as_str());
         }
         write_all(changes.as_slice())?;
         say(if undo { "Done. The store and its notes stay.\n" } else { "Done.\n" });

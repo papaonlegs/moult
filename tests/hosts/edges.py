@@ -275,7 +275,13 @@ def main():
         Path(store).chmod(0o755)
         out = run("doctor", code=None)
         check("and says so if others can get in, with the way out", "MAY BE ABLE TO READ" in out and f"chmod 700 {store}" in out, out)
+        out = run("status") + run("hook", "start", "--as", "claude") + run("list")
+        check("nothing else repeats it", "MAY BE ABLE TO READ" not in out, out)
         Path(store).chmod(0o700)
+        beside = Path(str(store) + ".guards")
+        beside.chmod(0o755)
+        out = run("doctor")
+        check("the guards' folder doctor closes by itself", "MAY BE ABLE TO READ" not in out and stat.S_IMODE(beside.stat().st_mode) == 0o700, out)
         wide = base / "wide"
         wide.mkdir(mode=0o755)
         wide.chmod(0o755)
