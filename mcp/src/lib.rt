@@ -766,6 +766,15 @@ impl Moult {
     }
 }
 
+/// What to say if notes of other sessions from a file of this name still wait.
+#[unconfined]
+pub fn others_wait(notes: &Notes, file: &str) -> String {
+    match notes.still_waiting(file) {
+        0 => String::new(),
+        some => format!(" of your own. {} of other sessions from a file of this name stay open", some),
+    }
+}
+
 /// Signs off, then shows or puts away what this session wrote and may go.
 #[unconfined]
 fn forget_own(notes: &mut Notes, author: &str, arguments: &Json, time: u64) -> Result<String, Error> {
@@ -778,6 +787,7 @@ fn forget_own(notes: &mut Notes, author: &str, arguments: &Json, time: u64) -> R
         }
         out.push_str("Signed off: ");
         out.push_str(decimal(signed).as_str());
+        out.push_str(others_wait(notes, file).as_str());
         out.push_str("\n");
         // That is done, whatever comes of the rest.
         match put_away(notes, author, arguments, time) {

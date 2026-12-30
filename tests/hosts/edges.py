@@ -267,6 +267,16 @@ def main():
         check("what both had stays", "gone from its file" not in run("search", "Both say this"), run("search", "Both say this"))
         check("nor is the other file touched", "gone from its file" not in run("search", "kettle copper"))
         check("the same again changes nothing", "0 new, 1 known" in run("import", "docs/mill.md", cwd=base / "p1"))
+        # Each signs off its own, and the answer says what stays open.
+        done = run("sign", "docs/mill.md", who="finch", code=None)
+        check("a session with no notes from there can't sign any off", "signed off" not in done, done)
+        done = run("sign", "docs/mill.md", who="heron")
+        check("a session signs off its own of a file name", done.startswith("signed off 1 of your own. 3 of other sessions"), done)
+        waits = run("files")
+        check("the other session's stay open", re.search(r"docs/mill\.md \(calm-egret\): 3 notes, 3 waiting", waits) and re.search(r"docs/mill\.md \(heron\): 1 notes, 0 waiting", waits), waits)
+        check("again it is none", run("sign", "docs/mill.md", who="heron").startswith("signed off 0 of your own. 3 of"))
+        check("the other one signs off its own as well", run("sign", "docs/mill.md") == "signed off 3\n")
+
         # A repository that gets an address, and another one with a file of that name.
         repo, other = base / "p3", base / "p4"
         for place, name in ((repo, "p3"), (other, "p4")):

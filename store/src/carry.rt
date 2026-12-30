@@ -18,7 +18,7 @@ use crate::damage::names_with;
 use crate::projects;
 use crate::rules;
 use crate::{
-    ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, Texts, clock_in, from_here, head_at, put_check,
+    ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, Texts, asker, clock_in, from_here, head_at, put_check,
     imports, imports_from, int, int_in, is_searched, misfit, month_in, now, patience, put, put_import, private_folder, refusal, schema,
 };
 use moult_core::{decode_body, encode_body, encode_head};
@@ -439,28 +439,52 @@ impl Notes {
         Ok(out)
     }
 
-    /// Signs off every record of a file that is still waiting for it. Gives
-    /// how many there were.
+    /// Signs off the records of a file that are still waiting for it: the user all of
+    /// them, a session its own, as files of one name in two folders can be of two sessions.
+    /// It is refused to a session that has none from there. Gives how many there were.
     #[unconfined]
     pub fn sign_file(&mut self, channel: Trust, author: &str, file: &str, now: u64) -> Result<u64, Error> {
         self.refresh()?;
         let number = self.view.names.number(file);
+        let by = asker(&self.view.names, channel, author);
         let mut ids: Vec<u64> = Vec::new();
+        let mut own: Vec<u64> = Vec::new();
+        let mut has_own = false;
         for row in imports(self.store.state())? {
             match head_at(self.view.heads.as_slice(), row.id) {
                 Some(head) => {
-                    if row.file == number && is_waiting(&head) {
-                        ids.push(row.id);
+                    if row.file == number {
+                        let is_own = !channel.is_user() && head.author == by.author;
+                        has_own = has_own || is_own;
+                        if is_waiting(&head) {
+                            ids.push(row.id);
+                            if is_own {
+                                own.push(row.id);
+                            }
+                        }
                     }
                 }
                 None => {}
             }
+        }
+        if has_own {
+            ids = own;
         }
         if number == 0 || ids.is_empty() {
             return Ok(0);
         }
         self.sign(channel, author, &ids, now)?;
         Ok(ids.len() as u64)
+    }
+
+    /// How many records of this file still wait for a sign-off. After a session's own it is
+    /// how many others have.
+    #[unconfined]
+    pub fn still_waiting(&self, file: &str) -> u64 {
+        match self.sources() {
+            Ok(all) => all.iter().filter(|source| source.file.as_str() == file).fold(0u64, |sum, source| sum.saturating_add(source.waiting)),
+            Err(_) => 0,
+        }
     }
 
     /// Writes every record as Markdown into a new folder.

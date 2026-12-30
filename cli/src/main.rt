@@ -873,9 +873,11 @@ fn sign(given: Vec<String>) -> Result<(), Stop> {
         return Err(usage("sign takes one file, by the name that `moult files` shows"));
     };
     let (channel, author) = who(&args, "The notes imported from this file may be forgotten in time:", file)?;
-    let signed = open(&args)?.sign_file(channel, author.as_str(), file, now()).map_err(failed)?;
+    let mut notes = open(&args)?;
+    let signed = notes.sign_file(channel, author.as_str(), file, now()).map_err(failed)?;
     let mut out = String::from("signed off ");
     out.push_str(decimal(signed).as_str());
+    out.push_str(moult_mcp::others_wait(&notes, file).as_str());
     out.push_str("\n");
     say(out.as_str());
     Ok(())

@@ -164,6 +164,15 @@ fn bringing(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(gone.len() == 7 && !gone.contains(&3), "and then its notes go");
     t.check(notes.bring("harbor.md", above.as_str(), "amber-otter", later, later)? == brought(0, 7, 1), "and still are known when the file comes again");
 
+    t.check(notes.bring("pier.md", "# Rope\n\nThe rope is tarred.\n", "amber-otter", later, later)?.added == 1, "a session brings a file");
+    t.check(notes.bring("pier.md", "# Pier\n\nThe pier is of oak.\n", "brisk-heron", later, later)?.added == 1, "another session brings one of the same name");
+    t.check(notes.sign_file(Trust::Agent, "brisk-heron", "pier.md", later)? == 1, "each signs off its own");
+    let open: Vec<String> = notes.sources()?.iter().filter(|s| s.file.as_str() == "pier.md").map(|s| format!("{} {}", s.author, s.waiting)).collect();
+    t.check(open == vec![String::from("amber-otter 1"), String::from("brisk-heron 0")], "and the other session's stays open");
+    t.check(error(notes.sign_file(Trust::Agent, "calm-egret", "pier.md", later)).is_some(), "a session with none from there is refused");
+    t.check(notes.sign_file(Trust::Agent, "brisk-heron", "pier.md", later)? == 0, "and no more than that");
+    t.check(notes.sign_file(Trust::User, "user", "pier.md", later)? == 1, "the user signs off the rest");
+
     let old = "The kettle is copper.";
     let newer = "The kettle is iron.";
     notes.bring("kettle.md", old, "amber-otter", TIME, later)?;

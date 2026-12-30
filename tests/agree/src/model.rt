@@ -819,11 +819,14 @@ impl Model {
         Ok(())
     }
 
-    /// Every record of a file that still waits for it signed off.
+    /// Every record of a file that still waits for it signed off, for a session with
+    /// records from there only its own.
     pub fn sign_file(&mut self, who: &Who, file: &str, now: u64) -> Result<u64, No> {
         let mut ids: Vec<u64> = Vec::new();
+        let from_there = |rec: &Rec| rec.imported && rec.file.as_str() == file;
+        let only_own = who.channel != Trust::User && self.recs.iter().any(|rec| from_there(rec) && rec.author == who.name);
         for rec in self.recs.iter() {
-            if rec.imported && rec.file.as_str() == file && !rec.signed && rec.place == Place::Here {
+            if from_there(rec) && !rec.signed && rec.place == Place::Here && (!only_own || rec.author == who.name) {
                 ids.push(rec.id);
             }
         }
