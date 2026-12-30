@@ -321,6 +321,38 @@ fn clocks(t: &mut Tally, base: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// While the clock can't be believed, a session hears of the clock if a summary could
+/// cover the log, and that it is still needed if none could. Two hours back is enough for
+/// that, and still after the summary: a clock before it would make it count for nothing.
+#[unconfined]
+fn first_reason(t: &mut Tally, base: &str) -> Result<(), Error> {
+    for with_summary in [true, false] {
+        let dir = fresh(base, if with_summary { "reason-summary" } else { "reason-none" });
+        let mut notes = Notes::create(dir.as_str())?;
+        let log = notes.remember(note(Kind::Log, "Greased the lock of the mill."), TIME)?.id;
+        let named = notes.remember(note(Kind::Log, "Swept the mill."), TIME)?.id;
+        if with_summary {
+            let mut summary = note(Kind::Summary, "The mill is swept.");
+            summary.body.covers.push(named);
+            notes.remember(summary, TIME + 60)?;
+        }
+        notes.remember(note(Kind::Fact, "The mill has two doors."), TIME + 3 * 3600)?;
+        let why = error(notes.archive(Trust::Agent, "amber-otter", log, TIME + 3600));
+        if with_summary {
+            t.check(why == Some(Error::Clock), "with a summary that doesn't name the log the clock is the reason");
+        } else {
+            t.check(why == Some(Error::Denied(Why::StillNeeded(log))), "without any summary the log is still needed, by any clock");
+        }
+        let why = error(notes.archive(Trust::Agent, "amber-otter", log, TIME + 4 * 3600));
+        t.check(why == Some(Error::Denied(Why::StillNeeded(log))), "by a clock that can be believed it is still needed, since no summary names it");
+        t.check(notes.get(log)?.map(|n| n.head.place) == Some(Place::Here), "and the log is still here");
+        if with_summary {
+            t.check(notes.archive(Trust::Agent, "amber-otter", named, TIME + 4 * 3600).is_ok(), "control: the log that the summary names goes");
+        }
+    }
+    Ok(())
+}
+
 /// A crash is a folder with some of the files as they were before and some as
 /// they are after. The order in which they are written says which can be.
 #[unconfined]
@@ -430,6 +462,8 @@ pub fn all(t: &mut Tally, base: &str) {
     told(t, done);
     println!("\nclocks");
     let done = clocks(t, base);
+    told(t, done);
+    let done = first_reason(t, base);
     told(t, done);
     println!("\ncrashes");
     let done = crashes(t, base);
