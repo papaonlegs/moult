@@ -458,7 +458,12 @@ pub(crate) fn notice(dir: &str, session: &str, changes: &[Change], room: usize, 
         }
         out.push_str(format!("#{} {}", change.id, change.kind).as_str());
         if change.kind == "replaced" {
-            out.push_str(format!(" by #{}", newest(changes, change.by, holding.as_slice())).as_str());
+            let last = newest(changes, change.by, holding.as_slice());
+            out.push_str(format!(" by #{}", last).as_str());
+            // That one may be gone too, and then nothing stands in its place.
+            if let Some(gone) = changes.iter().find(|next| next.id == last && (next.kind == "withdrawn" || next.kind == "purged")) {
+                out.push_str(format!(" ({} since)", gone.kind).as_str());
+            }
         } else if change.kind == "disputed" {
             out.push_str(format!(" by #{}", change.by).as_str());
         }
