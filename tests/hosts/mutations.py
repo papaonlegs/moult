@@ -32,6 +32,7 @@ LISTS = ["python3", "tests/hosts/lists.py"]
 SHOWN = ["python3", "tests/hosts/shown.py"]
 RESTORES = ["python3", "tests/hosts/restores.py"]
 EDGES = ["python3", "tests/hosts/edges.py"]
+HOLDS = ["python3", "tests/hosts/holds.py"]
 SETUP = ["bash", "tests/setup/run.sh"]
 TERMINAL = ["bash", "tests/terminal/run.sh"]
 # A fault that the build itself has to refuse, at the proof that is named beside this.
@@ -244,6 +245,16 @@ MUTATIONS = [
      "    if caught.is_empty() && unsure.is_empty() {", "    if caught.is_empty() {", EDGES),
     ("a doubted rule gets a word for it", "core/src/show.rt",
      "if line.denied && head.kind == Kind::Permission {", "if line.denied || head.kind != Kind::Permission {", EDGES),
+    ("the rules wait for whoever holds a lock", "store/src/given.rt",
+     "if start.elapsed() >= Duration::from_millis(400) {", "if start.elapsed() >= Duration::from_secs(3600) {", HOLDS),
+    ("a link to the store has guards of its own", "store/src/guards.rt",
+     "    beside(led(dir).as_str())\n", "    beside(dir)\n", HOLDS),
+    ("a mark of damage outlives the damage", "store/src/rules.rt",
+     'Some(line) if line.starts_with("of ") => stamp_of(dir).trim_end() == line,', 'Some(line) if line.starts_with("of ") => stamp_of(dir).trim_end() == line || true,', HOLDS),
+    ("an empty file of the store passes for a busy one", "store/src/rules.rt",
+     "            if is_damage(&why) {", "            if is_damage(&why) && dir.is_empty() {", HOLDS),
+    ("a line of the user's text can stand like an entry", "core/src/show.rt",
+     'out.push_str("\\n    ");', 'out.push_str("\\n");', HOLDS),
 ]
 
 
