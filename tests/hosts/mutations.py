@@ -283,6 +283,7 @@ MUTATIONS = [
     ("a repository that gets an address is another place", "store/src/lib.rt", "Some(place) if Some(place) == former => here,", "Some(place) if Some(place) == former && here.is_none() => here,", EDGES),
     ("a session signs off the notes of another too", "store/src/carry.rt", "        if has_own {\n            ids = own;\n        }\n", "        let channel = if has_own { Trust::User } else { channel };\n", EDGES),
     ("a renewing setup drops what stands below the server", "setup/src/toml.rt", "    if !below.is_empty() {", "    if below.is_empty() && !below.is_empty() {", EDGES),
+    ("a key in a joined project stays held", "store/src/projects.rt", "one != other && self.root(one) == self.root(other)", "one == other && self.root(one) == self.root(other)", HISTORY),
 ]
 
 

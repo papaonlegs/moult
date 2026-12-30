@@ -1897,6 +1897,23 @@ impl Notes {
                 out.push(Saved { id: old, replaced: Vec::new(), blanked: false, previous });
                 continue;
             }
+            // A key is held in one scope. What this session wrote under it in a project that
+            // the user joined to this one since would stand beside the new note.
+            if !draft.channel.is_user() && !draft.key.is_empty() && draft.scope.starts_with("project:") && turn.is_none() && asked.is_none() {
+                let (author, key) = (names.number(draft.author.as_str()), names.number(draft.key.as_str()));
+                for head in heads.iter() {
+                    let past = names.text(head.scope);
+                    if key == 0 || head.key != key || head.author != author || head.trust.is_user() || !is_current(head) || past == draft.scope.as_str() || !past.starts_with("project:") {
+                        continue;
+                    }
+                    if projects.is_none() {
+                        projects = projects::Registry::read(self.dir.as_str()).ok();
+                    }
+                    if projects.as_ref().is_some_and(|list| list.are_joined(past, draft.scope.as_str())) && !draft.body.replaces.contains(&head.id) && draft.body.replaces.len() < MAX_LINKS {
+                        draft.body.replaces.push(head.id);
+                    }
+                }
+            }
             for name in [&draft.author, &draft.scope, &draft.key, &draft.to].iter() {
                 match names.learn(name.as_str()) {
                     Some(number) => put(&mut batch, NAMES, number, rattle_store::text(name.as_str()))?,
