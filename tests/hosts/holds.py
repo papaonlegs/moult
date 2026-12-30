@@ -231,6 +231,22 @@ def main():
         run("remember", "--kind", "log", "The heron flew.")
         check("control: not of a note without any", "names stay" not in run("purge", "4"))
 
+        # Names that can be taken for the user's or Moult's own.
+        mark = "[by a session, not by the user or Moult]"
+        for at, name in enumerate(("User", "the user", "u-s-e-r", "us\u0435r", "\uff35ser", "MOULT", "M0u1t")):
+            done = subprocess.run([MOULT, "remember", "--kind", "fact", f"Reed {at} is cut."], env=env | {"MOULT_SESSION": name}, capture_output=True, text=True)
+            check(f"a session of that name isn't cut off: {name}", done.returncode == 0, done)
+            seen = run("get", done.stdout.split()[0].strip("#"))
+            check("but its note says that it isn't the user's", mark in seen, seen)
+        for name in ("user-tests", "moult-dev", "surer", "calm-egret"):
+            done = subprocess.run([MOULT, "remember", "--kind", "fact", f"The {name} reed is cut."], env=env | {"MOULT_SESSION": name}, capture_output=True, text=True)
+            check(f"control: no mark for {name}", mark not in run("get", done.stdout.split()[0].strip("#")))
+        seen, code = typed(env, "rule", "Oil the sluice.")
+        check("control: nor for the user", code == 0 and mark not in run("list", "--kind", "rule"), seen)
+        for name in ("User", "moult"):
+            done = subprocess.run([MOULT, "remote", "add", name, "--http"], env=env, capture_output=True, text=True)
+            check(f"no credential gets such a name: {name}", done.returncode != 0 and "nobody takes for the user" in done.stderr, done)
+
         # A query as long as a file.
         begun = time.time()
         done = subprocess.run([MOULT, "search", "sluices " + " ".join(f"reed{at}" for at in range(12000))], env=env, capture_output=True, text=True, timeout=60)

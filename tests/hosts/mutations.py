@@ -276,6 +276,7 @@ MUTATIONS = [
     ("marks in a TOML string count", "setup/src/toml.rt", "let within = open.is_some();", "let within = false;", HOLDS),
     ("a failed backup takes the guards beside it", "store/src/lib.rt", "if !guarded {", "if guarded || !guarded {", HOLDS),
     ("quotes hold after eval", "core/src/guard.rt", "self.now.again = self.now.again || word.as_str() == \"eval\";", "self.now.again = false;", EDGES),
+    ("a name that poses as the user's has no mark", "core/src/show.rt", "if !head.trust.is_user() && poses(line.author.as_str()) {", "if head.trust.is_user() && poses(line.author.as_str()) {", HOLDS),
 ]
 
 

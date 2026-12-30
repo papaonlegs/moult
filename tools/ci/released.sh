@@ -54,7 +54,8 @@ program=$1
 expected="moult $2"
 actual=$("$program" --version)
 if [[ "$actual" != "$expected" ]]; then
-    printf 'Expected %s, got %s\n' "$expected" "$actual" >&2
+    printf 'Expected %s, the latest release, got %s\n' "$expected" "$actual" >&2
+    echo 'If a release is under way, the new version is out but not the latest yet: run this again afterwards.' >&2
     exit 1
 fi
 "$program" selftest
