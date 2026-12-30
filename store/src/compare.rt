@@ -5,7 +5,7 @@
 use std::fs;
 
 use moult_core::show::{date, decimal, safe};
-use moult_core::{Kind, Note, Place, is_current, is_expired};
+use moult_core::{Guard, Kind, Note, Place, is_current, is_expired};
 
 use crate::guards;
 use crate::projects::Registry;
@@ -15,10 +15,14 @@ use crate::{Error, Notes};
 /// One thing as the user is shown it.
 #[derive(Drop, Clone, PartialEq, Eq)]
 pub struct Own {
-    /// The number first, which doesn't count when two are compared.
+    /// The number and the line are for the user. Two are compared by what follows, so
+    /// that no text can pass for a guard, a trigger or an end.
     id: u64,
     said: String,
-    /// It lets something be done or stops it, so it is always shown.
+    fields: Vec<String>,
+    guard: Option<Guard>,
+    /// It says what may, must or can't be done, or whose notes a project reads, so it is
+    /// always shown.
     pub weighty: bool,
 }
 
@@ -54,7 +58,8 @@ fn own(note: &Note, now: u64) -> Option<Own> {
         return None;
     }
     let what = if note.is_forgetting() { "setting" } else if body.denies { "refusal" } else { note.head.kind.name() };
-    let mut said = format!("{}, {}: {}", what, safe(note.scope.as_str(), false), safe(body.text.as_str(), false));
+    // The marks stand before the text: behind it, a text could bring its own.
+    let mut said = format!("{}, {}", what, safe(note.scope.as_str(), false));
     if !body.trigger.is_empty() {
         said.push_str(format!(" [told before: {}]", safe(body.trigger.as_str(), false)).as_str());
     }
@@ -64,8 +69,11 @@ fn own(note: &Note, now: u64) -> Option<Own> {
     if let Some(guard) = &body.guard {
         said.push_str(format!(" [its guard {}]", guard.line()).as_str());
     }
-    let weighty = body.guard.is_some() || body.denies || note.head.kind == Kind::Permission;
-    Some(Own { id: note.head.id, said, weighty })
+    said.push_str(": ");
+    said.push_str(safe(body.text.as_str(), false).as_str());
+    let weighty = body.guard.is_some() || body.denies || note.is_forgetting() || [Kind::Rule, Kind::Permission, Kind::Correction].contains(&note.head.kind);
+    let fields = vec![String::from(what), note.scope.clone(), body.text.clone(), body.trigger.clone(), decimal(body.until)];
+    Some(Own { id: note.head.id, said, fields, guard: body.guard.clone(), weighty })
 }
 
 /// The user's own that hold in a store that can be read.
@@ -86,7 +94,7 @@ fn of_store(notes: &Notes, now: u64) -> Result<Vec<Own>, Error> {
 #[unconfined]
 fn projects(dir: &str) -> Vec<Own> {
     match Registry::read(dir) {
-        Ok(registry) => registry.said().into_iter().map(|(said, weighty)| Own { id: 0, said, weighty }).collect(),
+        Ok(registry) => registry.said().into_iter().map(|(said, fields)| Own { id: 0, said, fields, guard: None, weighty: true }).collect(),
         Err(_) => Vec::new(),
     }
 }
@@ -107,10 +115,10 @@ pub fn compared(old: &str, new: &str, now: u64) -> Result<Changes, Error> {
     };
     // A guard whose rule can't be read any more, or was lost before.
     for one in guards::listed_guards(old, now) {
-        let line = format!("[its guard {}]", one.guard.line());
-        let has = |all: &[Own]| all.iter().any(|own| own.id == one.id && own.said.contains(line.as_str()));
+        let has = |all: &[Own]| all.iter().any(|own| own.id == one.id && own.guard.as_ref() == Some(&one.guard));
         if !has(there.as_slice()) && !has(coming.as_slice()) {
-            there.push(Own { id: one.id, said: format!("a rule that can't be read here, {} {}", safe(one.scope.as_str(), false), line), weighty: true });
+            let said = format!("a rule that can't be read here, {} [its guard {}]", safe(one.scope.as_str(), false), one.guard.line());
+            there.push(Own { id: one.id, said, fields: Vec::new(), guard: Some(one.guard.clone()), weighty: true });
         }
     }
     let mut coming = coming;
@@ -119,14 +127,14 @@ pub fn compared(old: &str, new: &str, now: u64) -> Result<Changes, Error> {
         coming.append(&mut projects(new));
         there.append(&mut projects(old));
     }
-    let lacks = |all: &[Own], one: &Own| !all.iter().any(|other| other.said == one.said);
+    let lacks = |all: &[Own], one: &Own| !all.iter().any(|other| other.fields == one.fields && other.guard == one.guard);
     let comes: Vec<Own> = coming.iter().filter(|one| lacks(there.as_slice(), *one)).cloned().collect();
     let goes: Vec<Own> = there.iter().filter(|one| lacks(coming.as_slice(), *one)).cloned().collect();
     let same = coming.len().saturating_sub(comes.len());
     Ok(Changes { before, comes, goes, same })
 }
 
-/// So many lines that neither allow, forbid nor guard anything are shown. With more,
+/// So many lines of the other kinds, decisions above all, are shown. With more,
 /// their number is, and `moult restore --show` has them all.
 const SHOWN: usize = 40;
 
@@ -167,7 +175,7 @@ impl Changes {
                 out.push_str("\n");
             }
             if left > 0 {
-                out.push_str(format!("  AND {} MORE, none of them a permission, a refusal or a guard. moult restore FOLDER --show lists them.\n", decimal(left as u64)).as_str());
+                out.push_str(format!("  AND {} MORE, none of them a rule, a permission, a refusal, a correction, a guard or a project. moult restore FOLDER --show lists them.\n", decimal(left as u64)).as_str());
             }
         }
         out.push_str(format!("The same in both: {}.\n", decimal(self.same as u64)).as_str());

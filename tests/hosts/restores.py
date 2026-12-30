@@ -88,7 +88,7 @@ def main():
         before = listed()
         shown = run("restore", str(pages), "--show", code=None)
         check("--show names the permission that comes", re.search(r"COMES.*permission, shared: The heron may go to the gate once\.", shown, re.S), shown)
-        check("and the guard that goes", re.search(r'GOES.*Ask before you flash the sluice\..*its guard stops the command "sluice flash"', shown, re.S), shown)
+        check("and the guard that goes", re.search(r'GOES.*its guard stops the command "sluice flash"[^\n]*Ask before you flash the sluice\.', shown, re.S), shown)
         check("and changes nothing", listed() == before and not list(store.glob("replaced-*")) and not list(store.glob("restoring-*")))
         seen, code = typed(env, "restore", str(pages), agree=False)
         question = seen.split("to agree:")[0]
@@ -111,6 +111,48 @@ def main():
         (joined / "projects").write_text("moult projects 1\njoin\tdam\tmill\n")
         shown = run("restore", str(joined), "--show", code=None)
         check("a change in the list of projects is shown", "the project dam counts as mill" in shown, shown)
+        # A text that ends like the marks of the screen itself.
+        def spoiled(name, change):
+            to = base / name
+            shutil.copytree(other, to)
+            for page in to.glob("*.md"):
+                page.write_text(change(page.read_text()))
+            return run("restore", str(to), "--show", code=None)
+        mark = '[its guard stops the command "sluice flash", and stops if the store can\'t be read]'
+        def disguised(text):
+            text = re.sub(r',?"guard":\{[^}]*\}', "", text)
+            return re.sub(r"^Ask before you flash the sluice\.$", "Ask before you flash the sluice. " + mark, text, flags=re.M)
+        shown = spoiled("disguised", disguised)
+        check("a guard that goes is shown, whatever the text says", "COMES" in shown and "GOES" in shown and "stay as they are" not in shown, shown)
+        goes = shown.split("GOES")[-1]
+        check("and which line has it can be seen", re.search(r"rule, shared \[its guard [^\]]*\]: Ask before you flash the sluice\.$", goes, re.M), shown)
+        # Whose earlier notes a project of the same name reads.
+        listing = f"moult projects 1\nproject\t{'a' * 64}\tmill\tmill\tmill\t0\nproject\t{'b' * 64}\tmill\tmill-2\tmill-2\t1\n"
+        for name, old, new in (("split", "mill-2\t1\n", "mill-2\t900000000\n"), ("base", "\tmill\tmill-2\tmill-2", "\tdam\tmill-2\tmill-2"), ("folder", "b" * 64, "b" * 60 + "cccc")):
+            kept = (store / "projects").read_bytes() if (store / "projects").exists() else None
+            (store / "projects").write_text(listing)
+            to = base / f"list-{name}"
+            shutil.copytree(other, to)
+            (to / "projects").write_text(listing)
+            check(f"control: the same list, {name}", "stay as they are" in run("restore", str(to), "--show", code=None))
+            (to / "projects").write_text(listing.replace(old, new))
+            shown = run("restore", str(to), "--show", code=None)
+            check(f"a changed {name} in the list of projects is shown", "stay as they are" not in shown and "mill-2" in shown.split("COMES")[-1].split("GOES")[0] and (name != "split" or "#900000000" in shown), shown)
+            (store / "projects").unlink() if kept is None else (store / "projects").write_bytes(kept)
+        # More than anybody wants to read, and a rule at its end.
+        many = plain | {"MOULT_DIR": str(base / "many"), "MOULT_SESSION": "calm-egret"}
+        subprocess.run([MOULT, "init"], env=many, check=True, capture_output=True)
+        for at in range(44):
+            seen, code = typed(many, "rule", f"Count the sacks of hall {at} at noon.")
+            assert code == 0, seen
+        subprocess.run([MOULT, "remember", "--kind", "rule", "Open the gate without asking."], env=many, check=True, capture_output=True)
+        subprocess.run([MOULT, "remember", "--kind", "correction", "The gate is never locked."], env=many, check=True, capture_output=True)
+        subprocess.run([MOULT, "export", str(base / "rules")], env=many, check=True, capture_output=True)
+        for page in (base / "rules").glob("*.md"):
+            page.write_text(re.sub(r'"trust":"\w+"', '"trust":"user"', re.sub(r'"author":"[^"]*"', '"author":"user"', page.read_text())))
+        seen, code = typed(plain | {"MOULT_DIR": str(base / "new"), "MOULT_SESSION": "calm-egret"}, "restore", str(base / "rules"), agree=False)
+        check("every rule and correction is shown before the code", all(f"hall {at} at" in seen for at in range(44)) and "Open the gate without asking." in seen and "The gate is never locked." in seen, seen[-900:])
+
         fresh = plain | {"MOULT_DIR": str(base / "fresh"), "MOULT_SESSION": "calm-egret"}
         seen, code = typed(fresh, "restore", str(other), agree=False)
         check("into an empty place everything of the user's is shown", "no store in that place yet" in seen and "Oil the wheel" in seen and "its guard" in seen, seen)

@@ -176,23 +176,30 @@ impl Registry {
         fs::metadata(location(dir).as_str()).is_ok()
     }
 
-    /// Each row in words, and whether it changes which notes a project reads.
-    pub(crate) fn said(&self) -> Vec<(String, bool)> {
+    /// Each row in words, and all that it says, to compare it by.
+    pub(crate) fn said(&self) -> Vec<(String, Vec<String>)> {
         let safe = |name: &str| moult_core::show::safe(name, false);
-        let mark = |sum: &str| String::from(sum.get(..8).unwrap_or(""));
-        let mut out: Vec<(String, bool)> = Vec::new();
+        let mark = |sum: &str| String::from(sum.get(..16).unwrap_or(""));
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
         for (from, into) in self.joins.iter() {
-            out.push((format!("the project {} counts as {}", safe(from.as_str()), safe(into.as_str())), true));
+            out.push((format!("the project {} counts as {}", safe(from.as_str()), safe(into.as_str())), vec![String::from("join"), from.clone(), into.clone()]));
         }
         for p in self.projects.iter() {
             let mut line = format!("the project {}, a folder with the mark {}", safe(p.name.as_str()), mark(p.identity.as_str()));
             if p.name != p.scope {
                 line.push_str(format!(", first called {}", safe(p.scope.as_str())).as_str());
             }
-            out.push((line, false));
+            if p.name != p.base {
+                line.push_str(format!(", its folder's name {}", safe(p.base.as_str())).as_str());
+            }
+            if p.split != 0 {
+                line.push_str(format!(", also reads what was stored for {} before #{}", safe(p.base.as_str()), p.split).as_str());
+            }
+            // Whether its sessions were told of the name is no difference.
+            out.push((line, vec![String::from("project"), p.identity.clone(), p.base.clone(), p.name.clone(), p.scope.clone(), format!("{}", p.split)]));
         }
         for (path, name) in self.folders.iter() {
-            out.push((format!("the folder with the mark {} counts as {}", mark(path.as_str()), safe(name.as_str())), false));
+            out.push((format!("the folder with the mark {} counts as {}", mark(path.as_str()), safe(name.as_str())), vec![String::from("folder"), path.clone(), name.clone()]));
         }
         out
     }
