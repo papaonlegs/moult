@@ -516,6 +516,7 @@ fn retire(given: Vec<String>) -> Result<(), Stop> {
 }
 
 /// What of the user's stops holding when this note goes, for the question.
+#[unconfined]
 fn ends_too(note: &Note) -> String {
     let mut out = full(note, now());
     if !note.head.trust.is_user() || note.head.replaced_by != 0 {
