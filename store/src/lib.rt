@@ -113,6 +113,8 @@ pub enum Error {
     NoStore,
     /// `create` found one.
     Exists,
+    /// The system doesn't let the folder be closed to other accounts.
+    StaysOpen,
     /// Another process had it open for the whole wait.
     Busy,
     /// The store has no format number, so Moult didn't make it.
@@ -184,6 +186,7 @@ impl Error {
                 "there is no store here. If there was one, its notes and rules are missing, not gone: tell the user, who can look for a backup or a folder `replaced-...`. `moult init` makes a first one",
             ),
             Error::Exists => String::from("there is a store here already"),
+            Error::StaysOpen => String::from("the system doesn't let Moult close that folder to others who use this computer. That can be so on a drive in a format of Windows that belongs to another account. Take a folder on this system's own disk"),
             Error::Busy => String::from("busy: another process has had the store open for 5 seconds"),
             Error::RetryDenied(why, earlier) => format!("{} {}", denial(*why), earlier.say()),
             Error::EarlierRun(id) => with_number("an earlier session wrote #", *id),
@@ -1381,7 +1384,27 @@ fn private_folder(dir: &str) -> Result<(), Error> {
     if known {
         return Ok(());
     }
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|why| Error::Io(why.kind()))
+    let closed = shut(dir);
+    if closed.is_err() {
+        // Only an empty one goes: the one that was just made.
+        let _ = fs::remove_dir(dir);
+    }
+    closed
+}
+
+#[unconfined]
+fn shut(dir: &str) -> Result<(), Error> {
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|why| match why.kind() {
+        io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported => Error::StaysOpen,
+        kind => Error::Io(kind),
+    })
+}
+
+/// Whether other accounts have any right to this folder. Some drives take the
+/// order to close it and don't do it.
+#[unconfined]
+pub fn is_open_to_others(dir: &str) -> bool {
+    fs::metadata(dir).is_ok_and(|about| about.mode() & 0o077 != 0)
 }
 
 /// A write that an unfinished purge stops says so, and what to do.
@@ -2541,7 +2564,7 @@ impl Notes {
 
     #[unconfined]
     fn fill_copy(&mut self, dir: &str, texts: Texts) -> Result<(), Error> {
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|why| Error::Io(why.kind()))?;
+        shut(dir)?;
         self.store.copy_to(dir, patience()).map_err(refusal)?;
         let mut by_month: BTreeMap<u64, Vec<(u64, Vec<u8>)>> = BTreeMap::new();
         for (id, (month, bytes)) in texts.into_iter() {
