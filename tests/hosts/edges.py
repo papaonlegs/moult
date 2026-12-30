@@ -63,10 +63,11 @@ def main():
         check("--strict stops such a step", step("rm -rf infra/pro*") == "deny" and step("rm -rf infra/x*") == "")
         say("guard", say("rule", "Ask me before you touch the lamp's settings."), "--path", ".env", "--strict")
         say("guard", say("rule", "Ask me before you touch the pond."), "--path", "pond", "--strict")
+        say("guard", say("rule", "Ask me before you touch the heron."), "--path", "reeds/a/b/heron", "--strict")
         (work / ".env").write_text("lamp\n")
         (work / "pond").mkdir()
         bare = ["rm .env*", "cp x .env*", "cat .en?", "rm -rf pon*", "rm README.md .env*", "rm -rf infra/$(echo prod)", "rm -rf infra/`echo prod`",
-                "rm -rf $R/ops/infra/pro*", "rm -rf infra/pr[[:alpha:]]d", "rm -rf ops/**/pond"]
+                "rm -rf $R/ops/infra/pro*", "rm -rf infra/pr[[:alpha:]]d", "rm -rf reeds/**/heron"]
         for command in bare:
             check(f"--strict stops: {command}", step(command) == "deny", step(command))
             seen = run("guard", "--try", command, cwd=work)
@@ -87,7 +88,7 @@ def main():
             check(f"braces, {what}: the step is stopped", done.returncode == 0 and '"deny"' in done.stdout and time.time() - begun < 9, (done.returncode, done.stdout[-300:], done.stderr[-300:], time.time() - begun))
         check("what can't be filled in within bounds is told", step("ls infra/{" + "a," * 500 + "prod}") == "deny")
         text = json.dumps({f"key{at}": [at, {"a": 1, "b": 2}] for at in range(4000)})
-        check("a long JSON text is no path", step(f"curl -d '{text}' http://mill.example/x") == "")
+        check("a long JSON text is no path", step(f"curl -d '{text}' http://mill.example/x") == "", step(f"curl -d '{text}' http://mill.example/x"))
 
         # A repository inside of the project.
         mill = base / "mill"

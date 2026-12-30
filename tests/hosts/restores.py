@@ -88,7 +88,7 @@ def main():
         before = listed()
         shown = run("restore", str(pages), "--show", code=None)
         check("--show names the permission that comes", re.search(r"COMES.*permission, shared: The heron may go to the gate once\.", shown, re.S), shown)
-        check("and the guard that goes", re.search(r'GOES.*Ask before you flash the sluice\..*its guard stops the command "sluice flash"', shown, re.S), shown)
+        check("and the guard that goes", re.search(r'GOES.*its guard stops the command "sluice flash"[^\n]*Ask before you flash the sluice\.', shown, re.S), shown)
         check("and changes nothing", listed() == before and not list(store.glob("replaced-*")) and not list(store.glob("restoring-*")))
         seen, code = typed(env, "restore", str(pages), agree=False)
         question = seen.split("to agree:")[0]
@@ -118,10 +118,10 @@ def main():
             for page in to.glob("*.md"):
                 page.write_text(change(page.read_text()))
             return run("restore", str(to), "--show", code=None)
-        mark = '[its guard stops the command \\"sluice flash\\", and stops if the store can\'t be read]'
+        mark = '[its guard stops the command "sluice flash", and stops if the store can\'t be read]'
         def disguised(text):
             text = re.sub(r',?"guard":\{[^}]*\}', "", text)
-            return text.replace("Ask before you flash the sluice.", "Ask before you flash the sluice. " + mark.replace('\\"', '"'))
+            return re.sub(r"^Ask before you flash the sluice\.$", "Ask before you flash the sluice. " + mark, text, flags=re.M)
         shown = spoiled("disguised", disguised)
         check("a guard that goes is shown, whatever the text says", "COMES" in shown and "GOES" in shown and "stay as they are" not in shown, shown)
         goes = shown.split("GOES")[-1]

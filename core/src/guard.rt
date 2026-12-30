@@ -418,7 +418,7 @@ const WAYS: usize = 64;
 /// So many braces of one word are filled in, those of every way counted.
 const ROUNDS: usize = 1_024;
 /// So many bytes of filled-in words are made for one call.
-const ROOM: usize = 1 << 18;
+const ROOM: usize = 1 << 20;
 
 /// Whether a part of a path has a variable or a command that a shell fills in.
 fn is_filled_in(part: &str) -> bool {
@@ -442,15 +442,17 @@ fn ways(word: &str, room: &mut usize) -> Option<Vec<String>> {
         let Some(one) = left.pop() else {
             return Some(out);
         };
-        if one.len() > *room {
-            *room = 0;
-            return None;
-        }
-        *room = room.saturating_sub(one.len());
         let Some((front, rest)) = one.split_once('}') else {
             out.push(one);
             continue;
         };
+        // What stands before a comma is made once for each name.
+        let made = one.len().saturating_mul(front.rsplit('{').next().unwrap_or("").split(',').count());
+        if made > *room {
+            *room = 0;
+            return None;
+        }
+        *room = room.saturating_sub(made);
         let Some((before, inside)) = front.rsplit_once('{') else {
             // A brace that closes nothing.
             left.push(format!("{}?{}", front, rest));
