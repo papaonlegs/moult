@@ -2,10 +2,16 @@
 
 This folder is Moult as a package in the format
 [Agent Plugins 1.1.0](https://agent-plugins.org/specification): the MCP server,
-the [skill](../../../docs/skill.md) and three hooks. No program was tried with it.
+the [skill](../../../docs/skill.md) and three hooks.
 If your program is Claude Code, Codex or Copilot's terminal, take the plugin that
 is made for it, or use `moult setup`. Don't use two of these at once, or both
 speak.
+
+It was tried in two programs, with a stand-in for the model. Qwen Code 0.34.0 takes all
+of it: the tools (the model finds them by the program's own tool search), the skill, your
+rules at the start, and a guard stops a step. OpenClaw
+2026.12.23 takes only the skill, so connect the server there yourself.
+[The test](../../../tests/programs/README.md) runs every week.
 
 ## To set up
 
