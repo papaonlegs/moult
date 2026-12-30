@@ -1066,6 +1066,16 @@ fn missing(lost: Option<String>) -> Result<(), Stop> {
     if lost.is_some() { Err(Stop::Failed(String::from("notes are missing"))) } else { Ok(()) }
 }
 
+/// What `doctor` says of a store that can't be opened, also not in part.
+fn no_part(why: Error) -> Stop {
+    if !moult_store::is_damage(&why) {
+        return failed(why);
+    }
+    let mut out = why.message();
+    out.push_str(". THE STORE IS DAMAGED, so far that no part of it can be read. Put back your last backup with `moult restore FOLDER`; it shows what comes and goes before you agree. What is there now is kept in a folder `replaced-...`");
+    Stop::Failed(out)
+}
+
 #[unconfined]
 fn doctor(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir", "--into"]).map_err(Stop::Usage)?;
@@ -1073,19 +1083,13 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
         return Err(usage("doctor takes only options"));
     }
     let dir = folder(&args)?;
-    let mut notes = Notes::open_anyway(dir.as_str()).map_err(|why| if moult_store::is_damage(&why) {
-        let mut out = why.message();
-        out.push_str(". THE STORE IS DAMAGED, so far that no part of it can be read. Put back your last backup with `moult restore FOLDER`; it shows what comes and goes before you agree. What is there now is kept in a folder `replaced-...`");
-        Stop::Failed(out)
-    } else {
-        failed(why)
-    })?;
+    let mut notes = Notes::open_anyway(dir.as_str()).map_err(no_part)?;
     let lacking = if notes.is_damaged() { None } else { error_of(notes.summary()) };
     if !notes.is_damaged() && lacking.is_none() {
         if args.option("--into").is_some() {
             return Err(Stop::Failed(String::from("the store is whole, so there is nothing to save; `moult backup` makes a copy")));
         }
-        let mut notes = open(&args)?;
+        let mut notes = Notes::open(dir.as_str()).map_err(no_part)?;
         // The queue is a thing beside the store: if it can't be worked off, the
         // rest is still said and done.
         let (done, stuck) = match notes.replay(now()) {

@@ -92,6 +92,8 @@ def main():
         check("there is one folder of guards", [one.name for one in base.glob("*.guards")] == ["real.guards"], list(base.glob("*.guards")))
 
         # The store couldn't be read for a moment.
+        store, env, run, say, step = world("moment")
+        say("guard", say("rule", "Ask before you flash the sluice."), "--command", "sluice flash")
         run("hook", "start")
         kept = {name: (store / name).read_bytes() for name in ("rules", "rules.at", "store.log")}
         for name in kept:
@@ -121,8 +123,9 @@ def main():
             say("rule", "Oil the wheel on Monday.")
             grant = say("allow", "The sluice may be opened.")
             run("backup", str(base / ("copy-" + name[6:])))
+            run("hook", "start")
             (store / name).write_bytes(b"")
-            for when in ("start", "prompt"):
+            for when in ("prompt", "start"):
                 out = run("hook", when)
                 want = "THE STORE IS DAMAGED" in out or "NOTES ARE MISSING" in out
                 check(f"an empty {name}: the {when} says that it is damage", want and "The sluice may be opened." not in out, out)
