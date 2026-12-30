@@ -57,7 +57,9 @@ correction is then marked `[holds; questioned by #14, which is for the user to
 decide]`, and the other sessions are told that it still holds and that you should
 hear of the question. It ends when you change it, or when the time you gave it is
 over. Look at the note with `moult get 14`; if it is wrong, `moult retire 14` takes
-it and the mark away.
+it and the mark away. A rule or refusal that a session took down in your words, and you
+didn't confirm, is marked `[quotes the user; questioned by #14; keep to it until the user
+decides]`. A permission of that kind isn't to be relied on meanwhile.
 
 **Each session keeps its own status** under `session/` and its name, in the scope
 `shared`. The start hook gives it back, also after a compaction, and asks for a
@@ -161,7 +163,8 @@ anew, they notice, and read the store.
 Markdown files, and of only what is new when they come again. A note whose
 paragraph is no longer in the file is marked `[gone from its file]` then, and a
 search gives it after everything else. If the paragraph comes back, the mark
-goes. The text that you bring has to be the file's own of that moment: if the file
+goes. Files of one name in two projects or folders are told apart for that; Moult keeps a
+checksum of where each lies. The text that you bring has to be the file's own of that moment: if the file
 changed, or another process brought it meanwhile, the import is refused and can be
 run again. `moult export` writes everything as Markdown that `moult restore` reads
 back.

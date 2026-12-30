@@ -340,10 +340,54 @@ fn unfit(line: &str) -> Option<Unfit> {
     if is_tag(rest) {
         return Some(Unfit::Tag);
     }
-    if rest.starts_with("[") && rest.contains("]:") {
-        return Some(Unfit::Definition);
+    if has_tag(rest) {
+        return Some(Unfit::Tag);
     }
     None
+}
+
+/// The elements of HTML that end a list or change what stands behind them. Others, such
+/// as the `<T>` of a program, do nothing there.
+const ELEMENTS: [&str; 47] = [
+    "a", "article", "aside", "audio", "base", "blockquote", "body", "button", "details", "dialog", "div", "dl", "fieldset", "font", "footer",
+    "form", "frame", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "iframe", "img", "input", "li", "link", "main", "meta",
+    "object", "ol", "p", "pre", "script", "section", "style", "svg", "table", "textarea", "title", "ul", "video",
+];
+
+/// Whether a tag stands anywhere in a line: one that ends something, or one of these.
+fn has_tag(line: &str) -> bool {
+    for rest in line.split('<').skip(1) {
+        if let Some(rest) = rest.strip_prefix("/") {
+            if rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+                return true;
+            }
+            continue;
+        }
+        let name = rest.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("").to_ascii_lowercase();
+        let behind = rest.get(name.len()..).unwrap_or("");
+        let ends = behind.is_empty() || behind.starts_with(|c: char| c == '>' || c == '/' || c.is_whitespace());
+        if ends && ELEMENTS.contains(&name.as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the text names a link that the whole file would take on. The name may run
+/// over line ends, up to an empty line.
+fn has_definition(text: &str) -> bool {
+    let mut open = false;
+    for line in text.split('\n') {
+        let rest = unnested(line);
+        if rest.trim().is_empty() {
+            open = false;
+        }
+        open = open || rest.starts_with("[");
+        if open && line.contains("]:") {
+            return true;
+        }
+    }
+    false
 }
 
 /// Adds a text as one item of the list. Every line after the first is indented, so
@@ -361,6 +405,9 @@ fn push_item(out: &mut String, text: &str, line_break: &str) -> Result<(), Unfit
     }
     if text.contains("```") || text.contains("~~~") {
         return Err(Unfit::Code);
+    }
+    if has_definition(text) {
+        return Err(Unfit::Definition);
     }
     let mut first = true;
     for line in text.split('\n') {

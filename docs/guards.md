@@ -81,6 +81,9 @@ Plain matching, no model. If you give more than one, all have to fit.
   `~` or `$HOME` in front, and after `cd`, `pushd` or `git -C`. Tools that only read go
   on, unless `--tool` names one; a command that reads the path is caught, because Moult
   can't tell. `..` and links are followed; on a Mac only links to folders, not to a file.
+  A path with a pattern or a variable in it, such as `infra/pro*` or `infra/$ENV`, isn't
+  filled in. If it may lead there, the session is told that the step couldn't be checked
+  whole, and `--strict` stops it.
 - `--tool "mcp__mail__*"`: a tool by its name, or by how it begins.
 
 **It doesn't see a command on a folder above.** With `--path infra/prod`, `rm -rf infra`
@@ -94,7 +97,8 @@ It doesn't see an alias, another variable than `$HOME`, what a script does that 
 
 The step goes on and the session is told that nobody was asked. With `--strict` it is
 stopped. For that a folder lies beside the store, `store.guards`, from the first
-guard on. It has the patterns and numbers of the guards, not your rules' words, and
+guard on. Only your account can read it.
+It has the patterns and numbers of the guards, not your rules' words, and
 the times at which they acted, not the commands. If you renamed the project, only guards
 under its present name are known then.
 

@@ -18,7 +18,7 @@ use crate::damage::names_with;
 use crate::projects;
 use crate::rules;
 use crate::{
-    ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, Texts, clock_in, head_at, put_check,
+    ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, Import, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, Texts, clock_in, from_here, head_at, put_check,
     imports, imports_from, int, int_in, is_searched, misfit, month_in, now, patience, put, put_import, private_folder, refusal, schema,
 };
 use moult_core::{decode_body, encode_body, encode_head};
@@ -259,6 +259,23 @@ impl Notes {
         self.bring_text(file, text, author, recorded, now, Some((path, text)))
     }
 
+    /// Where the files lie that are brought in next, in words that no two places share.
+    /// Only a checksum of it is stored.
+    pub fn bring_from(&mut self, place: &str) {
+        self.place = String::from(place);
+    }
+
+    fn place_mark(&self, salt: &[u8]) -> Option<u64> {
+        if self.place.is_empty() {
+            return None;
+        }
+        let mut out: u64 = 0;
+        for byte in hmac_sha256(salt, self.place.as_bytes()).iter().take(7) {
+            out = out.wrapping_mul(256).wrapping_add(*byte as u64);
+        }
+        Some(out.max(1))
+    }
+
     #[unconfined]
     fn bring_text(&mut self, file: &str, text: &str, author: &str, recorded: u64, now: u64, source: Option<(&str, &str)>) -> Result<Brought, Error> {
         if !is_file_name(file) {
@@ -267,7 +284,7 @@ impl Notes {
         let salt = salt(self.store.state())?;
         let before = imports_from(self.store.state(), self.view.names.number(file))?;
         let mut drafts: Vec<Draft> = Vec::new();
-        let mut arrival = Arrival { file: String::from(file), marks: Vec::new(), before, source };
+        let mut arrival = Arrival { file: String::from(file), marks: Vec::new(), before, source, place: self.place_mark(salt.as_slice()) };
         for piece in pieces(text).iter() {
             arrival.marks.push(hmac_sha256(salt.as_slice(), known_by(file, piece).as_slice()).to_vec());
             drafts.push(brought(file, piece, author, recorded.min(now)));
@@ -307,7 +324,8 @@ impl Notes {
         let here: BTreeSet<&Vec<u8>> = arrival.marks.iter().collect();
         let before: BTreeSet<&Vec<u8>> = arrival.before.iter().map(|row| &row.mark).collect();
         let known = arrival.marks.iter().filter(|mark| before.contains(*mark)).count() as u64;
-        let gone = arrival.before.iter().filter(|row| !here.contains(&row.mark)).count() as u64;
+        let own = from_here(self.store.state(), arrival.before.as_slice(), arrival.place, &|row: &Import| here.contains(&row.mark))?;
+        let gone = arrival.before.iter().filter(|row| !here.contains(&row.mark) && own.contains(&row.id)).count() as u64;
         Ok(Brought { added: (arrival.marks.len() as u64).saturating_sub(known), known, gone })
     }
 
@@ -318,7 +336,7 @@ impl Notes {
         }
         let salt = salt(self.store.state())?;
         let before = imports_from(self.store.state(), self.view.names.number(file))?;
-        let mut arrival = Arrival { file: String::from(file), marks: Vec::new(), before, source: Some((path, text)) };
+        let mut arrival = Arrival { file: String::from(file), marks: Vec::new(), before, source: Some((path, text)), place: self.place_mark(salt.as_slice()) };
         for (mark, _) in taken.drafts.iter() {
             arrival.marks.push(hmac_sha256(salt.as_slice(), mark.as_slice()).to_vec());
         }

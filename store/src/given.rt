@@ -45,15 +45,17 @@ fn change_of(line: &str) -> Option<Change> {
         "closed" => "closed",
         "disputed" => "disputed",
         "questioned" => "questioned",
+        "quoted" => "quoted",
         _ => return None,
     };
     let by = words.next()?.parse::<u64>().ok()?;
     Some(Change { id, at, kind, by })
 }
 
-/// What a dispute does to a note: nothing, if it's the user's.
+/// What a dispute does to a note: nothing, if it's the user's. One that a session took
+/// down in the user's words isn't put aside by another session's word either.
 pub(crate) fn doubted(head: &Head) -> &'static str {
-    if head.trust.is_user() { "questioned" } else { "disputed" }
+    if head.trust.is_user() { "questioned" } else if head.spoken { "quoted" } else { "disputed" }
 }
 
 fn put_changes(changes: &[Change]) -> String {
@@ -282,7 +284,7 @@ fn shows_change(head: &str, change: &Change) -> bool {
             let Some((_, list)) = head.split_once("[disputed by ") else { return false; };
             has_number(list, change.by)
         }
-        "questioned" => {
+        "questioned" | "quoted" => {
             let Some((_, list)) = head.split_once("questioned by ") else { return false; };
             has_number(list, change.by)
         }
@@ -358,13 +360,28 @@ pub fn changed_notice(dir: &str, session: &str, room: usize, who: &Reader<'_>) -
     notice(dir, session, changes.as_slice(), room, who)
 }
 
-/// What to say of a dispute about the user's words: they hold, and it's a question for the user.
-fn question(questioned: &[Change]) -> String {
+/// Whether it is a dispute about words of the user's, typed or reported.
+fn is_question(change: &Change) -> bool {
+    change.kind == "questioned" || change.kind == "quoted"
+}
+
+/// What to say of disputes about the user's words: it's a question for the user.
+fn question(changes: &[Change]) -> String {
+    let typed: Vec<Change> = changes.iter().filter(|change| change.kind == "questioned").copied().collect();
+    let quoted: Vec<Change> = changes.iter().filter(|change| change.kind == "quoted").copied().collect();
+    let mut out = asked(typed.as_slice(), "Another session questions what the user said in ",
+        ". That changes nothing: what the user said still holds, and only the user can change it. Tell the user of the question.\n");
+    out.push_str(asked(quoted.as_slice(), "Another session questions what a session took down in the user's words in ",
+        ". Until the user decides, keep to it where it is a rule or forbids something, and don't rely on it where it allows something. Ask the user.\n").as_str());
+    out
+}
+
+fn asked(questioned: &[Change], front: &str, back: &str) -> String {
     let mut out = String::new();
     if questioned.is_empty() {
         return out;
     }
-    out.push_str("Another session questions what the user said in ");
+    out.push_str(front);
     for (i, change) in questioned.iter().take(MOST_SAID).enumerate() {
         if i > 0 {
             out.push_str(", ");
@@ -374,7 +391,7 @@ fn question(questioned: &[Change]) -> String {
     if questioned.len() > MOST_SAID {
         out.push_str(format!(" and {} more", questioned.len() - MOST_SAID).as_str());
     }
-    out.push_str(". That changes nothing: what the user said still holds, and only the user can change it. Tell the user of the question.\n");
+    out.push_str(back);
     out
 }
 
@@ -385,7 +402,7 @@ pub(crate) fn questions(dir: &str, session: &str, ids: &[u64], room: usize) -> S
         return String::new();
     }
     let Some(mut changes) = crate::rules::changes_now(dir) else { return String::new(); };
-    changes.retain(|change| change.kind == "questioned" && ids.contains(&change.id));
+    changes.retain(|change| is_question(change) && ids.contains(&change.id));
     let out = question(changes.as_slice());
     if out.len() > room {
         return String::new();
@@ -447,7 +464,7 @@ pub(crate) fn notice(dir: &str, session: &str, changes: &[Change], room: usize, 
         return String::new();
     }
     let everything = fresh.clone();
-    let (questioned, fresh): (Vec<Change>, Vec<Change>) = fresh.into_iter().partition(|change| change.kind == "questioned");
+    let (questioned, fresh): (Vec<Change>, Vec<Change>) = fresh.into_iter().partition(|change| is_question(change));
     let mut out = question(questioned.as_slice());
     if !fresh.is_empty() {
         out.push_str("Notes that you were given have changed since: ");

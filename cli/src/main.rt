@@ -937,13 +937,14 @@ fn bring(given: Vec<String>) -> Result<(), Stop> {
         under.push_str("/");
     }
     let mut notes = open(&args)?;
+    let dir = folder(&args)?;
     let mut failures: u64 = 0;
     let mut added = false;
     let mut waits = false;
     for path in args.rest.iter() {
         let name = path.as_str().strip_prefix(under.as_str()).unwrap_or(path.as_str());
         let mut out = safe(name, false);
-        match brought_from(&mut notes, path.as_str(), name, author.as_str(), apply) {
+        match brought_from(dir.as_str(), &mut notes, path.as_str(), name, author.as_str(), apply) {
             // Shown already.
             Ok(None) => waits = waits || !apply,
             Ok(Some(done)) => {
@@ -975,7 +976,7 @@ fn bring(given: Vec<String>) -> Result<(), Stop> {
 }
 
 #[unconfined]
-fn brought_from(notes: &mut Notes, path: &str, name: &str, author: &str, apply: bool) -> Result<Option<Brought>, String> {
+fn brought_from(notes_dir: &str, notes: &mut Notes, path: &str, name: &str, author: &str, apply: bool) -> Result<Option<Brought>, String> {
     notes.refresh().map_err(|why| why.message())?;
     match std::fs::metadata(path) {
         Ok(about) => {
@@ -987,6 +988,7 @@ fn brought_from(notes: &mut Notes, path: &str, name: &str, author: &str, apply: 
         Err(_) => return Err(String::from("can't be read")),
     }
     let recorded = changed_at(path);
+    notes.bring_from(project::place_of_file(notes_dir, path).as_str());
     let Ok(bytes) = std::fs::read(path) else {
         return Err(String::from("can't be read"));
     };

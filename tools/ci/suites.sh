@@ -37,6 +37,7 @@ goose python3 tests/hosts/goose.py
 lists python3 tests/hosts/lists.py
 shown python3 tests/hosts/shown.py
 restores python3 tests/hosts/restores.py
+edges python3 tests/hosts/edges.py
 agents-md python3 tests/hosts/agents_md.py
 rules python3 tests/hosts/rules.py
 standing python3 tests/hosts/standing.py

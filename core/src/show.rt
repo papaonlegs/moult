@@ -369,6 +369,11 @@ fn push_marks(out: &mut String, line: &Line) {
             out.push_str(if line.expired { " [questioned by" } else { " [holds; questioned by" });
             push_ids(out, " #", line.disputed_by.as_slice());
             out.push_str(", which is for the user to decide]");
+        } else if head.spoken {
+            out.push_str(" [quotes the user; questioned by");
+            push_ids(out, " #", line.disputed_by.as_slice());
+            let allows = head.kind == Kind::Permission && !line.denied;
+            out.push_str(if allows { "; don't rely on it until the user decides]" } else { "; keep to it until the user decides]" });
         } else {
             out.push_str(" [disputed by");
             push_ids(out, " #", line.disputed_by.as_slice());

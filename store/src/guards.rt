@@ -47,7 +47,7 @@ const WHOLE_MILLIS: u64 = 8_000;
 
 const TOO_LATE: &str = "MOULT: the store or a disk didn't answer in time, so this step wasn't checked against the user's rules and guards. If the user has guards, nobody was asked, and strict ones didn't stop it either. Tell the user.\n";
 const NOT_READ: &str = "MOULT: the user has guards on some steps, and what this step does couldn't be read, so it wasn't checked against them.\n";
-const NOT_WHOLE: &str = "MOULT: the user has guards on some steps, and this one couldn't be checked whole against them: it is too long or too deeply nested, or a disk didn't answer in time. Tell the user, and take smaller steps.\n";
+const NOT_WHOLE: &str = "MOULT: the user has guards on some steps, and this one couldn't be checked whole against them: it is too long or too deeply nested, a path in it has a pattern or a variable that may lead to a guarded place, or a disk didn't answer in time. Tell the user, and take smaller steps with whole paths.\n";
 const UNSURE: &str = "MOULT: the user has or had guards on some steps, and the list of them can't be read, so this step may be guarded without anybody being asked. Tell the user. The next note that Moult stores writes the list anew.\n";
 const NO_PROJECTS: &str = "MOULT: ITS LIST OF PROJECTS CAN'T BE READ, so the guards of every project hold here for now. `moult doctor` says more. Tell the user.\n";
 const NO_LIST: &str = "MOULT: the user has guards on some steps, but neither the store nor the list beside it can be read, so this step wasn't checked against them. Tell the user.\n";
@@ -260,15 +260,22 @@ pub(crate) fn publish(dir: &str, state: &State, view: &View) {
     if text.is_empty() && fs::symlink_metadata(folder.as_str()).is_err() {
         return;
     }
+    // It lies outside of the store's own folder and names projects and paths. An older
+    // Moult made it as open as the user's other files.
+    let _ = fs::create_dir(folder.as_str());
+    let _ = fs::set_permissions(folder.as_str(), fs::Permissions::from_mode(0o700));
+    for name in [LIST, LOG] {
+        let _ = fs::set_permissions(inside(dir, name).as_str(), fs::Permissions::from_mode(0o600));
+    }
     text.push_str(END);
     text.push_str("\n");
     if fs::read_to_string(path.as_str()).is_ok_and(|there| there == text) {
         return;
     }
-    let _ = fs::create_dir(folder.as_str());
     if write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), folder.as_str(), text.as_bytes()).is_err() {
         let _ = fs::remove_file(path.as_str());
     }
+    let _ = fs::set_permissions(path.as_str(), fs::Permissions::from_mode(0o600));
 }
 
 fn list_of(state: &State, view: &View) -> Result<String, Error> {
