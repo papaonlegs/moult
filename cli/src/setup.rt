@@ -3,7 +3,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
 use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Server, Want, any, applied, changed, claude_server, count, is_bare, left, plan, project_in, remains, started, strays, switched_off, taken_out, title, undo_by_hand};
 use moult_setup::who::{above, dotted, lasting, under};
@@ -310,6 +310,16 @@ fn seen_server(homes: &Homes, call: &Call) -> Option<(String, Server)> {
     Some((file, claude_server(text.as_str(), call)))
 }
 
+/// Whether both names lead to the same file, through links as well. By its number,
+/// because Rattle's library can't read a link on a Mac.
+#[unconfined]
+fn is_one_file(one: &str, other: &str) -> bool {
+    match (fs::metadata(one), fs::metadata(other)) {
+        (Ok(one), Ok(other)) => one.dev() == other.dev() && one.ino() == other.ino(),
+        _ => false,
+    }
+}
+
 /// With `CLAUDE_CONFIG_DIR` set, the hooks that an older Moult put into `~/.claude` aren't
 /// this Claude Code's, and may be another's.
 #[unconfined]
@@ -318,7 +328,7 @@ fn tell_of_usual(plan: &Plan, homes: &Homes) {
         return;
     }
     let file = under(homes.home.as_str(), ".claude/settings.json");
-    if plan.files.iter().any(|want| want.file == file) {
+    if plan.files.iter().any(|want| want.file == file || is_one_file(want.file.as_str(), file.as_str())) {
         return;
     }
     if text_of(to_read(file.as_str()).as_str()).ok().and_then(|text| text).is_some_and(|text| left(text.as_str(), plan.name) > 0) {
@@ -410,13 +420,16 @@ fn overview(homes: &Homes, call: &Call) -> Result<(), Stop> {
             continue;
         };
         let mut set = 0usize;
+        let mut off = false;
         for want in plan.files.iter() {
+            let text = text_of(to_read(want.file.as_str()).as_str()).ok().and_then(|text| text);
+            off = off || text.is_some_and(|text| switched_off(text.as_str(), plan.name).is_some());
             // One that can't be read isn't set up, and setup says why.
             if state(want).is_ok_and(|found| found.0) {
                 set = set.saturating_add(1);
             }
         }
-        out.push_str(if set == plan.files.len() { "  set up     " } else if here(plan.folder.as_str()) { "  found      " } else { "  not found  " });
+        out.push_str(if set == plan.files.len() && off { "  hooks off  " } else if set == plan.files.len() { "  set up     " } else if here(plan.folder.as_str()) { "  found      " } else { "  not found  " });
         out.push_str(name);
         for _ in name.len()..13 {
             out.push(' ');
@@ -496,7 +509,15 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
     let Some(plan) = plan(name.as_str(), &homes, &call) else {
         return Err(usage("setup doesn't know that program; `moult setup` lists those it knows, and `moult setup any` is for all others"));
     };
+    // One from here would be another file in every folder that setup is called in.
+    if !plan.folder.starts_with("/") {
+        return Err(stop(plan.folder.as_str(), "isn't a whole path, and it comes from a variable such as CODEX_HOME; setup needs one that begins with /"));
+    }
     let store = call.store.clone().unwrap_or(given_folder());
+    // The settings would name another folder.
+    if !undo && [call.program.as_str(), store.as_str()].iter().any(|path| path.chars().any(|c| c < ' ' || c == '\u{7f}')) {
+        return Err(stop("setup", "the path of the store or of Moult has a sign in it that settings can't hold, such as the end of a line"));
+    }
     // Only Claude Code's own step can be looked up.
     let server = if plan.name == "claude" { seen_server(&homes, &call) } else { None };
     if only_check {

@@ -4,7 +4,7 @@
 A lock that somebody holds, a link to the store, a store that was unreadable for a moment,
 an empty file of the store, and a rule of several lines.
 """
-import fcntl, json, os, re, shutil, subprocess, sys, tempfile, time
+import fcntl, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -230,6 +230,41 @@ def main():
         check("a whole purge says that the names stay", "names stay" in run("purge", "3"))
         run("remember", "--kind", "log", "The heron flew.")
         check("control: not of a note without any", "names stay" not in run("purge", "4"))
+
+        # Names that can be taken for the user's or Moult's own.
+        mark = "[by a session, not by the user or Moult]"
+        for at, name in enumerate(("User", "the user", "u-s-e-r", "us\u0435r", "\uff35ser", "MOULT", "M0u1t")):
+            done = subprocess.run([MOULT, "remember", "--kind", "fact", f"Reed {at} is cut."], env=env | {"MOULT_SESSION": name}, capture_output=True, text=True)
+            check(f"a session of that name isn't cut off: {name}", done.returncode == 0, done)
+            seen = run("get", done.stdout.split()[0].strip("#"))
+            check("but its note says that it isn't the user's, before its name", mark in seen.split("author:")[0], seen)
+            check("in a list too", mark in run("list", "--kind", "fact", "--limit", "1").split("```")[0], run("list", "--kind", "fact", "--limit", "1"))
+        for name in ("user-tests", "user-service", "moult-docs", "superuser", "Usher", "surer", "calm-egret"):
+            done = subprocess.run([MOULT, "remember", "--kind", "fact", f"The {name} reed is cut."], env=env | {"MOULT_SESSION": name}, capture_output=True, text=True)
+            check(f"control: no mark for {name}", mark not in run("get", done.stdout.split()[0].strip("#")))
+        seen, code = typed(env, "rule", "Oil the sluice.")
+        check("control: nor for the user", code == 0 and mark not in run("list", "--kind", "rule"), seen)
+        page = base / "reeds.md"
+        page.write_text("Cut the reeds in autumn.\n")
+        done = subprocess.run([MOULT, "import", str(page)], env=env | {"MOULT_SESSION": "User"}, capture_output=True, text=True)
+        check("and where the files are listed", done.returncode == 0 and f"({mark} User)" in run("files"), (done, run("files")))
+        for name in ("User", "moult"):
+            done = subprocess.run([MOULT, "remote", "add", name, "--http"], env=env, capture_output=True, text=True)
+            check(f"no credential gets such a name: {name}", done.returncode != 0 and "nobody takes for the user" in done.stderr, done)
+
+        # The examples of the guide, word for word.
+        guide = (Path(__file__).parents[2] / "docs" / "guards.md").read_text().split("## Examples")[1].split("\n## ")[0]
+        rows = [[re.findall(r"`([^`]+)`", cell) for cell in row.strip("|").split("|")] for row in guide.splitlines() if row.startswith("| `")]
+        check("the guide has examples", len(rows) == 5 and all(len(row) == 3 and all(row) for row in rows), rows)
+        for at, (how, caught, missed) in enumerate(rows):
+            store, env, run, say, step = world(f"example{at}")
+            typed(env, "rule", "Ask me before you do that.")
+            seen, code = typed(env, "guard", "1", *shlex.split(how[0]))
+            check(f"example: guard {how[0]}", code == 0, seen)
+            for command in caught + missed:
+                check(f"example: {command}", ("No guard catches this" in run("guard", "--try", command)) == (command in missed), run("guard", "--try", command))
+        store, env, run, say, step = world("long")
+        run("remember", "--kind", "fact", "The mill has two sluices.")
 
         # A query as long as a file.
         begun = time.time()

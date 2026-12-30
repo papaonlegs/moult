@@ -261,6 +261,7 @@ MUTATIONS = [
     ("a shell's text counts as a script", "core/src/guard.rt", '["python", "node",', '["bash", "python", "node",', EDGES),
     ("a guard's number is enough to know its rule", "store/src/guards.rt", "(self.made == 0 || self.made == recorded)", "(self.made <= recorded || recorded < self.made)", RESTORES),
     ("what a stopped restore left stays", "store/src/carry.rt", "                if file.try_lock().is_ok() {\n                    take_away(ready);", "                if file.try_lock().is_ok() && now == 0 {\n                    take_away(ready);", RESTORES),
+    ("a purge leaves the copy of a stopped restore", "cli/src/main.rt", "    clear_ready(folder(&args)?.as_str(), now());\n    let note = shown(&notes, id)?;", "    let note = shown(&notes, id)?;", RESTORES),
     ("a restore that still asks loses its copy", "store/src/carry.rt", "                if file.try_lock().is_ok() {\n                    take_away(ready);", "                if file.try_lock().is_ok() || now > 0 {\n                    take_away(ready);", RESTORES),
     ("a guard ends with its rule without a word", "cli/src/main.rt", "        if body.guard.is_some() {\n            out.push_str(\"Its guard", "        if body.guard.is_none() {\n            out.push_str(\"Its guard", HOLDS),
     ("a backup goes in among other files", "store/src/lib.rt", "        if !carry::is_free(dir)? {\n            let has_store", "        if !carry::is_free(dir)? && dir.is_empty() {\n            let has_store", HOLDS),
@@ -276,6 +277,14 @@ MUTATIONS = [
     ("marks in a TOML string count", "setup/src/toml.rt", "let within = open.is_some();", "let within = false;", HOLDS),
     ("a failed backup takes the guards beside it", "store/src/lib.rt", "if !guarded {", "if guarded || !guarded {", HOLDS),
     ("quotes hold after eval", "core/src/guard.rt", "self.now.again = self.now.again || word.as_str() == \"eval\";", "self.now.again = false;", EDGES),
+    ("a name that poses as the user's has no mark", "core/src/show.rt", "if !head.trust.is_user() && poses(line.author.as_str()) {", "if head.trust.is_user() && poses(line.author.as_str()) {", HOLDS),
+    ("a switch in one line isn't seen", "setup/src/toml.rt", "if inside.is_empty() && key == table && value.trim().starts_with(\"{\") {", "if !inside.is_empty() && key == table && value.trim().starts_with(\"{\") {", EDGES),
+    ("the list says set up with the hooks off", "cli/src/setup.rt", "if set == plan.files.len() && off {", "if set == plan.files.len() && !off && off {", EDGES),
+    ("a repository that gets an address is another place", "store/src/lib.rt", "Some(place) if Some(place) == former => here,", "Some(place) if Some(place) == former && here.is_none() => here,", EDGES),
+    ("a session signs off the notes of another too", "store/src/carry.rt", "        if has_own {\n            ids = own;\n        }\n", "        let channel = if has_own { Trust::User } else { channel };\n", EDGES),
+    ("a renewing setup drops what stands below the server", "setup/src/toml.rt", "    if !below.is_empty() {", "    if below.is_empty() && !below.is_empty() {", EDGES),
+    ("a key in a joined project stays held", "store/src/projects.rt", "one != other && self.root(one) == self.root(other)", "one == other && self.root(one) == self.root(other)", HISTORY),
+    ("setup writes into the folder it is called in", "cli/src/setup.rt", "if !plan.folder.starts_with(\"/\") {", "if plan.folder.is_empty() {", EDGES),
 ]
 
 

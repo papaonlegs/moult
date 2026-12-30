@@ -7,6 +7,11 @@ Usage: python3 tests/hosts/edges.py MOULT
 import json, os, re, resource, stat, subprocess, sys, tempfile, time
 from pathlib import Path
 
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+
 from restores import typed
 from sessions import Session
 
@@ -165,8 +170,14 @@ def main():
             settings.write_text(text)
             out = run("setup", "claude", "--check", code=None, **alone)
             check(f"check doesn't pass with {what}", "isn't set up fully" in out, out)
-        settings.write_text(whole.replace('{"hooks": [', '{"matcher": "*", "hooks": ['))
-        check("control: a matcher for all is fine", run("setup", "claude", "--check", code=None, **alone).startswith("ok "))
+        for matcher in ("*", ".*"):
+            settings.write_text(whole.replace('{"hooks": [', '{"matcher": "%s", "hooks": [' % matcher))
+            check(f"control: a matcher for all is fine: {matcher}", run("setup", "claude", "--check", code=None, **alone).startswith("ok "))
+        settings.write_text(whole)
+        line = lambda: next(line for line in run("setup", **alone).splitlines() if "claude" in line.lower())
+        check("control: the list of programs says set up", "  set up  " in line(), line())
+        settings.write_text(whole.replace("{", '{\n  "disableAllHooks": true,', 1))
+        check("and with the hooks off it says so", "hooks off" in line() and "set up" not in line(), line())
         settings.write_text(whole)
         run("setup", "gemini", "--yes", **alone)
         there = home / ".gemini" / "settings.json"
@@ -174,8 +185,41 @@ def main():
         check("nor with Gemini's switch", "isn't set up fully" in run("setup", "gemini", "--check", code=None, **alone))
         run("setup", "codex", "--yes", **alone)
         there = home / ".codex" / "config.toml"
-        there.write_text(there.read_text() + "\n[features]\nhooks = false\n")
-        check("nor with that of Codex", "isn't set up fully" in run("setup", "codex", "--check", code=None, **alone))
+        plainly = there.read_text()
+        for front, back in (("", "\n[features]\nhooks = false\n"), ("features = { hooks = false }\n", ""), ('features = { other = true, "hooks" = false }\n', ""),
+                            ("", '\n["features"]\n"hooks" = false # off\n'), ('"features".hooks = false\n', "")):
+            there.write_text(front + plainly + back)
+            check(f"nor with that of Codex: {(front + back).strip()!r}", "isn't set up fully" in run("setup", "codex", "--check", code=None, **alone))
+        for front, back in (("features = { hooks = true, other = false }\n", ""), ("", "\n[features]\nother = false\n"), ("", "\n[others]\nhooks = false\n")):
+            there.write_text(front + plainly + back)
+            check(f"control: it does with {(front + back).strip()!r}", "isn't set up fully" not in run("setup", "codex", "--check", code=None, **alone))
+        # The user's own tables between Moult's marks, where Codex or the user put them.
+        end = "# moult setup: to here"
+        tables = '\n[mcp_servers.moult.tools.moult_forget]\napproval_mode = "prompt"\n\n# The mill.\n[projects."/mill"]\ntrust_level = "trusted"\n# Until spring.\n'
+        there.write_text(plainly.replace(end, tables + end))
+        out = run("setup", "codex", "--check", code=None, **alone)
+        check("the user's tables between the marks aren't a fault", "isn't set up fully" not in out, out)
+        there.write_text(there.read_text().replace('"mcp"', '"mcp", "--old"', 1))
+        check("control: a changed call of Moult's is", "isn't set up fully" in run("setup", "codex", "--check", code=None, **alone))
+        run("setup", "codex", "--yes", **alone)
+        seen = there.read_text()
+        server = tomllib.loads(seen)["mcp_servers"]["moult"] if tomllib else {}
+        check("setup renews its own part and leaves theirs", "--old" not in seen and all(seen.count(line) == 1 for line in tables.splitlines() if line), seen)
+        check("and the file reads as it should", not tomllib or "--old" not in server["args"] and server["tools"]["moult_forget"]["approval_mode"] == "prompt" and tomllib.loads(seen)["projects"]["/mill"]["trust_level"] == "trusted", seen)
+        check("then nothing is missing", "isn't set up fully" not in run("setup", "codex", "--check", code=None, **alone))
+        run("setup", "codex", "--undo", "--yes", **alone)
+        seen = there.read_text()
+        check("undo takes the server and what is below it, and leaves the rest", "moult" not in seen and "# The mill.\n[projects.\"/mill\"]" in seen and "# Until spring." in seen, seen)
+        for name, program in (("CODEX_HOME", "codex"), ("COPILOT_HOME", "copilot"), ("HERMES_HOME", "hermes"), ("XDG_CONFIG_HOME", "opencode"), ("CLAUDE_CONFIG_DIR", "claude")):
+            work = base / f"work-{program}"
+            work.mkdir()
+            out = run("setup", program, "--yes", cwd=work, code=None, **alone | {name: "cfg"})
+            check(f"a relative {name} is refused", "isn't a whole path" in out and not list(work.iterdir()), out)
+        out = run("setup", "codex", "--yes", "--dir", str(base / "a\nb"), code=None, **alone)
+        check("so is a store whose path the settings can't hold", "can't hold" in out and "a?b" not in there.read_text(), out)
+        (home / "same").symlink_to(home / ".claude")
+        out = run("setup", "claude", "--check", code=None, **alone | {"CLAUDE_CONFIG_DIR": str(home / "same")})
+        check("CLAUDE_CONFIG_DIR as a link to the usual folder is that folder", "takes those out" not in out, out)
         moved = alone | {"CLAUDE_CONFIG_DIR": str(home / "cfg")}
         check("with CLAUDE_CONFIG_DIR check looks there", "isn't set up fully" in run("setup", "claude", "--check", code=None, **moved))
         run("setup", "claude", "--yes", **moved)
@@ -252,6 +296,33 @@ def main():
         check("what both had stays", "gone from its file" not in run("search", "Both say this"), run("search", "Both say this"))
         check("nor is the other file touched", "gone from its file" not in run("search", "kettle copper"))
         check("the same again changes nothing", "0 new, 1 known" in run("import", "docs/mill.md", cwd=base / "p1"))
+        # Each signs off its own, and the answer says what stays open.
+        done = run("sign", "docs/mill.md", who="finch", code=None)
+        check("a session with no notes from there can't sign any off", "signed off" not in done, done)
+        done = run("sign", "docs/mill.md", who="heron")
+        check("a session signs off its own of a file name", done.startswith("signed off 1 of your own. 3 of other sessions"), done)
+        waits = run("files")
+        check("the other session's stay open", re.search(r"docs/mill\.md \(calm-egret\): 3 notes, 3 waiting", waits) and re.search(r"docs/mill\.md \(heron\): 1 notes, 0 waiting", waits), waits)
+        check("again it is none", run("sign", "docs/mill.md", who="heron").startswith("signed off 0 of your own. 3 of"))
+        check("the other one signs off its own as well", run("sign", "docs/mill.md") == "signed off 3\n")
+
+        # A repository that gets an address, and another one with a file of that name.
+        repo, other = base / "p3", base / "p4"
+        for place, name in ((repo, "p3"), (other, "p4")):
+            (place / ".git").mkdir(parents=True)
+            (place / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+            (place / ".git" / "config").write_text("[core]\n\tbare = false\n")
+            (place / "dyke.md").write_text(f"The dyke of {name} is of clay.\n\nThe dyke of {name} is steep.\n")
+        run("import", "dyke.md", cwd=repo)
+        run("import", "dyke.md", cwd=other)
+        (repo / ".git" / "config").write_text('[core]\n\tbare = false\n[remote "origin"]\n\turl = https://forge.example.test/mill/p3.git\n')
+        (repo / "dyke.md").write_text("The dyke of p3 is of clay.\n")
+        out = run("import", "dyke.md", cwd=repo)
+        check("what left the file is marked after the repository got an address too", "0 new, 1 known, 1 no longer in it" in out, out)
+        check("control: not what is in the other repository", "gone from its file" not in run("search", "dyke p4 steep").split("p4 is steep")[0], run("search", "dyke p4 steep"))
+        (repo / "dyke.md").write_text("Nothing is left.\n")
+        out = run("import", "dyke.md", cwd=repo)
+        check("and at the next import as well", "1 new, 0 known, 2 no longer in it" in out, out)
         check("the store is whole", run("check") is not None)
 
         # Texts for AGENTS.md.

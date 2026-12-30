@@ -18,7 +18,7 @@ use crate::damage::names_with;
 use crate::projects;
 use crate::rules;
 use crate::{
-    ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, Texts, clock_in, from_here, head_at, put_check,
+    ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, Texts, asker, clock_in, from_here, head_at, put_check,
     imports, imports_from, int, int_in, is_searched, misfit, month_in, now, patience, put, put_import, private_folder, refusal, schema,
 };
 use moult_core::{decode_body, encode_body, encode_head};
@@ -260,17 +260,19 @@ impl Notes {
     }
 
     /// Where the files lie that are brought in next, in words that no two places share.
-    /// Only a checksum of it is stored.
-    pub fn bring_from(&mut self, place: &str) {
+    /// Only a checksum of it is stored. `former` is what the same place was called before
+    /// its repository had an address, or nothing.
+    pub fn bring_from(&mut self, place: &str, former: &str) {
         self.place = String::from(place);
+        self.former = String::from(former);
     }
 
-    fn place_mark(&self, salt: &[u8]) -> Option<u64> {
-        if self.place.is_empty() {
+    fn place_mark(place: &str, salt: &[u8]) -> Option<u64> {
+        if place.is_empty() {
             return None;
         }
         let mut out: u64 = 0;
-        for byte in hmac_sha256(salt, self.place.as_bytes()).iter().take(7) {
+        for byte in hmac_sha256(salt, place.as_bytes()).iter().take(7) {
             out = out.wrapping_mul(256).wrapping_add(*byte as u64);
         }
         Some(out.max(1))
@@ -284,7 +286,7 @@ impl Notes {
         let salt = salt(self.store.state())?;
         let before = imports_from(self.store.state(), self.view.names.number(file))?;
         let mut drafts: Vec<Draft> = Vec::new();
-        let mut arrival = Arrival { file: String::from(file), marks: Vec::new(), before, source, place: self.place_mark(salt.as_slice()) };
+        let mut arrival = Arrival { file: String::from(file), marks: Vec::new(), before, source, place: Self::place_mark(self.place.as_str(), salt.as_slice()), former: Self::place_mark(self.former.as_str(), salt.as_slice()) };
         for piece in pieces(text).iter() {
             arrival.marks.push(hmac_sha256(salt.as_slice(), known_by(file, piece).as_slice()).to_vec());
             drafts.push(brought(file, piece, author, recorded.min(now)));
@@ -324,7 +326,7 @@ impl Notes {
         let here: BTreeSet<&Vec<u8>> = arrival.marks.iter().collect();
         let before: BTreeSet<&Vec<u8>> = arrival.before.iter().map(|row| &row.mark).collect();
         let known = arrival.marks.iter().filter(|mark| before.contains(*mark)).count() as u64;
-        let own = from_here(self.store.state(), arrival.before.as_slice(), arrival.place, &arrival.before.iter().filter(|row| here.contains(&row.mark)).map(|row| row.id).collect())?;
+        let own = from_here(self.store.state(), arrival.before.as_slice(), arrival.place, arrival.former, &arrival.before.iter().filter(|row| here.contains(&row.mark)).map(|row| row.id).collect())?;
         let gone = arrival.before.iter().filter(|row| !here.contains(&row.mark) && own.contains(&row.id)).count() as u64;
         Ok(Brought { added: (arrival.marks.len() as u64).saturating_sub(known), known, gone })
     }
@@ -336,7 +338,7 @@ impl Notes {
         }
         let salt = salt(self.store.state())?;
         let before = imports_from(self.store.state(), self.view.names.number(file))?;
-        let mut arrival = Arrival { file: String::from(file), marks: Vec::new(), before, source: Some((path, text)), place: self.place_mark(salt.as_slice()) };
+        let mut arrival = Arrival { file: String::from(file), marks: Vec::new(), before, source: Some((path, text)), place: Self::place_mark(self.place.as_str(), salt.as_slice()), former: Self::place_mark(self.former.as_str(), salt.as_slice()) };
         for (mark, _) in taken.drafts.iter() {
             arrival.marks.push(hmac_sha256(salt.as_slice(), mark.as_slice()).to_vec());
         }
@@ -437,28 +439,52 @@ impl Notes {
         Ok(out)
     }
 
-    /// Signs off every record of a file that is still waiting for it. Gives
-    /// how many there were.
+    /// Signs off the records of a file that are still waiting for it: the user all of
+    /// them, a session its own, as files of one name in two folders can be of two sessions.
+    /// It is refused to a session that has none from there. Gives how many there were.
     #[unconfined]
     pub fn sign_file(&mut self, channel: Trust, author: &str, file: &str, now: u64) -> Result<u64, Error> {
         self.refresh()?;
         let number = self.view.names.number(file);
+        let by = asker(&self.view.names, channel, author);
         let mut ids: Vec<u64> = Vec::new();
+        let mut own: Vec<u64> = Vec::new();
+        let mut has_own = false;
         for row in imports(self.store.state())? {
             match head_at(self.view.heads.as_slice(), row.id) {
                 Some(head) => {
-                    if row.file == number && is_waiting(&head) {
-                        ids.push(row.id);
+                    if row.file == number {
+                        let is_own = !channel.is_user() && head.author == by.author;
+                        has_own = has_own || is_own;
+                        if is_waiting(&head) {
+                            ids.push(row.id);
+                            if is_own {
+                                own.push(row.id);
+                            }
+                        }
                     }
                 }
                 None => {}
             }
+        }
+        if has_own {
+            ids = own;
         }
         if number == 0 || ids.is_empty() {
             return Ok(0);
         }
         self.sign(channel, author, &ids, now)?;
         Ok(ids.len() as u64)
+    }
+
+    /// How many records of this file still wait for a sign-off. After a session's own it is
+    /// how many others have.
+    #[unconfined]
+    pub fn still_waiting(&self, file: &str) -> u64 {
+        match self.sources() {
+            Ok(all) => all.iter().filter(|source| source.file.as_str() == file).fold(0u64, |sum, source| sum.saturating_add(source.waiting)),
+            Err(_) => 0,
+        }
     }
 
     /// Writes every record as Markdown into a new folder.

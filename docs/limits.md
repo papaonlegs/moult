@@ -10,6 +10,13 @@ What Moult doesn't do, and what is known to be wrong with it.
 - A purge reaches texts, not names: a password in a note's key, scope or addressee
   stays in the store. `moult purge` says so.
 - Of a very long query only the first 256 words or so are looked for.
+- A session chooses its own name. If it can be taken for the user's or Moult's, such as
+  `User`, Moult says before the note that it is by a session. It knows capitals, spaces,
+  signs and many letters that look alike, but not all there are. Only what is marked
+  `user` is yours.
+- Before you agree to something, Moult shows a long text in parts for a window of 80
+  columns and 24 rows. It doesn't ask how large yours is: in a smaller one the beginning
+  of a part can scroll away, so scroll up before you type the code.
 - A start hook gives a session its own words back. If a web page talked it into
   noting a promise, it reads that promise again after a compaction. The heading
   says that you have not confirmed it, which helps and doesn't bind. A note that
@@ -32,7 +39,8 @@ What Moult doesn't do, and what is known to be wrong with it.
   half way, the store can't be read any more and an export is put in its place,
   they are stored a second time, also one that was purged since; a backup is
   right. If two
-  sessions import the same file, only you can sign it off. Two large imports at
+  sessions import the same file, or two of one name, each can sign off only the notes that
+  it brought itself; you can sign off all. Two large imports at
   once can pass the limit of 4 MB together. A paragraph that moved within its file
   keeps the line where it first stood as its source. `moult doctor --into` finds
   nothing if the very first write of a store is the damaged one, and of a damaged

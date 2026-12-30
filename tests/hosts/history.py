@@ -174,7 +174,17 @@ def main(moult):
         assert "session/qwen-foundry" in start, start
         assert "Keep the jade hopper shut." in start, start
         assert "Wear gloves at the cold forge." in start, start
+        as_wren = lambda *args: subprocess.check_output([moult, *args], cwd=second, text=True, stdin=subprocess.DEVNULL, env=os.environ | {"MOULT_SESSION": "wren"})
+        remember = lambda scope, key, text: re.search(r"#(\d+)", as_wren("remember", "--kind", "status", "--scope", scope, "--key", key, text))[1]
+        red = remember("project:foundry", "pr/2", "The hinge is not oiled.")
+        away = remember("project:harbor", "pr/2", "The pier has no rail.")
         confirm(moult, "project", "join", "foundry", "mill")
+        green = remember("project:mill", "pr/2", "The hinge is oiled.")
+        found = as_wren("search", "--everywhere", "hinge oiled")
+        assert f"#{green} " in found and f"#{red} " not in found, found
+        assert f"#{red}" in as_wren("get", green), as_wren("get", green)
+        found = as_wren("search", "--everywhere", "pier rail")
+        assert f"#{away} " in found, found
         start = run(moult, "hook", "start", "--as", "qwen", cwd=second)
         assert "session/qwen-mill" in start, start
         assert "Keep the jade hopper open." in start, start

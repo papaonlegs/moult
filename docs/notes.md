@@ -166,7 +166,11 @@ Markdown files, and of only what is new when they come again. A note whose
 paragraph is no longer in the file is marked `[gone from its file]` then, and a
 search gives it after everything else. If the paragraph comes back, the mark
 goes. Files of one name in two projects or folders are told apart for that; Moult keeps a
-checksum of where each lies. The text that you bring has to be the file's own of that moment: if the file
+checksum of where each lies. Copies of a repository with one address count as one place. If a
+folder is renamed or the address changes, notes from before aren't marked any more. Notes
+that came by a Moult before 0.6.1 or by a restored export have no place yet: a file of the
+same name elsewhere that shares a paragraph with them can mark them, until their own file
+is imported again. The text that you bring has to be the file's own of that moment: if the file
 changed, or another process brought it meanwhile, the import is refused and can be
 run again. `moult export` writes everything as Markdown that `moult restore` reads
 back.

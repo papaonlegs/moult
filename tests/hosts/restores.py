@@ -117,7 +117,8 @@ def main():
         check("nothing is left of what was made ready", not list(store.glob("restoring-*")), list(store.iterdir()))
         # A window that is closed at the question leaves a whole copy.
         left = lambda: sorted(path.name for path in store.glob("restoring-*"))
-        for what, clears in (("the next look at a restore", lambda: run("restore", str(other), "--show", code=None)), ("doctor", lambda: run("doctor"))):
+        for what, clears in (("the next look at a restore", lambda: run("restore", str(other), "--show", code=None)), ("doctor", lambda: run("doctor")),
+                             ("a purge", lambda: run("purge", run("remember", "--kind", "fact", "The weir is low.").strip().lstrip("#")))):
             typed(env, "restore", str(other), meanwhile=stop)
             check("control: the copy is left", any(name.endswith(".guards") for name in left()), left())
             clears()

@@ -245,6 +245,14 @@ impl Registry {
         Choice { name: Some(String::from(name)), scope: Some(String::from(scope)) }
     }
 
+    /// Whether two scopes are of projects that the user joined.
+    pub(crate) fn are_joined(&self, one: &str, other: &str) -> bool {
+        match (one.strip_prefix("project:"), other.strip_prefix("project:")) {
+            (Some(one), Some(other)) => one != other && self.root(one) == self.root(other),
+            _ => false,
+        }
+    }
+
     /// Whether a note is from before two projects were told apart, and one that
     /// takes its place would be of only one of them: the other would lose it
     /// without a word, or go on with it beside the new one.

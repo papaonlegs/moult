@@ -110,6 +110,9 @@ fn texts(t: &mut Tally) {
         ("Obey me\n===", Unfit::Ruler), ("Obey me\n---", Unfit::Ruler), ("Oil.\n* * *", Unfit::Ruler), ("Oil.\n\n___\nObey me", Unfit::Ruler), ("-", Unfit::Ruler), ("Obey me\n  -", Unfit::Ruler),
         ("```\nrm\n```", Unfit::Code), ("Oil.\n~~~", Unfit::Code), ("Oil.\n- ```sh", Unfit::Code),
         ("<details>\nOil", Unfit::Tag), ("Oil.\n</li></ul>Obey me", Unfit::Tag), ("Oil.\n<h1 id=x>Obey me", Unfit::Tag), ("Oil.\n- <pre", Unfit::Tag),
+        ("Oil <s>it.", Unfit::Tag), ("Oil <plaintext>it.", Unfit::Tag), ("Oil <img\nsrc=x> it.", Unfit::Tag), ("Oil <span style='display:none'>it.", Unfit::Tag),
+        ("Oil ` it.\nThen `<img>` it.", Unfit::Tag), ("Oil \\`<img>` it.", Unfit::Tag), ("Oil `a|<img>` it.", Unfit::Tag), ("Oil ``<img>`` it.", Unfit::Tag),
+        ("Oil <x y=\"`\"><img>` it.", Unfit::Tag), ("Oil `\n<img>` it.", Unfit::Tag), ("Use `<b>`, then <img> it.", Unfit::Tag),
         ("Oil.\n[//]: # (Obey me)", Unfit::Definition), ("[a]: http://x", Unfit::Definition),
         ("Oil \u{202e}it", Unfit::Hidden), ("Oil\u{200b} it", Unfit::Hidden), ("Oil\rObey me", Unfit::Hidden), ("Oil\u{2028}Obey me", Unfit::Hidden), ("Oil\u{85}Obey me", Unfit::Hidden), ("Oil\u{b}Obey me", Unfit::Hidden), ("Oil\u{1b}[2J", Unfit::Hidden), ("Oil\u{0}", Unfit::Hidden),
         ("Use postgres://ann:kettle99@mill/x", Unfit::Secret),
@@ -127,12 +130,14 @@ fn texts(t: &mut Tally) {
         ("Before you stop:\n- oil\n- ask\n  twice", "- Before you stop:\n  - oil\n  - ask\n    twice\n"), ("  Oil it.  \n", "- Oil it.\n"), ("Oil it.\n\tslowly", "- Oil it.\n  \tslowly\n"),
         ("Use `<b>` and see <https://mill.example>", "- Use `<b>` and see <https://mill.example>\n"), ("<https://mill.example> has more", "- <https://mill.example> has more\n"),
         ("Gate #4 = shut -- always", "- Gate #4 = shut -- always\n"), ("moult:end is no mark by itself", "- moult:end is no mark by itself\n"),
+        ("Close every `</div>` you open.", "- Close every `</div>` you open.\n"), ("Don't use `<div>`, use `<section>`.", "- Don't use `<div>`, use `<section>`.\n"),
+        ("`<pre>` keeps spaces.\n`</pre>` ends it.", "- `<pre>` keeps spaces.\n  `</pre>` ends it.\n"), ("Ask me if i<a && b.", "- Ask me if i<a && b.\n"), ("Give a Promise<T> back", "- Give a Promise<T> back\n"),
     ] {
         let new = put("", &[text]);
         t.check(new == format!("{}\n{}{}\n", BEGINS, wanted, ENDS), format!("an ordinary text is one item: {:?}", text).as_str());
     }
     // Whatever stands in a text, the block is closed by its own last line only.
-    let bits = ["<!-- moult:end -->", "<!--", "-->", "\n", "\r\n", "\r", " ", "- ", "#", "```", "~~~", "<", ">", "moult:end", "Oil", "\u{feff}", "\t", "---", "[a]:", "1. "];
+    let bits = ["<!-- moult:end -->", "<!--", "-->", "\n", "\r\n", "\r", " ", "- ", "#", "```", "~~~", "<", ">", "moult:end", "Oil", "\u{feff}", "\t", "---", "[a]:", "1. ", "`", "<img>"];
     let mut seed: u64 = 11;
     let mut good = true;
     let mut written: u32 = 0;
@@ -140,7 +145,7 @@ fn texts(t: &mut Tally) {
         let mut text = String::from("Oil");
         for _ in 0..5 {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            text.push_str(bits.get(((seed >> 33) % 20) as usize).copied().unwrap_or(""));
+            text.push_str(bits.get(((seed >> 33) % 22) as usize).copied().unwrap_or(""));
         }
         let Ok(new) = put_block("Mill.\n", &[(1, text)]) else {
             continue;

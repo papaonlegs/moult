@@ -410,7 +410,7 @@ fn is_there(text: &str, entry: &Entry) -> bool {
     match entry {
         Entry::Json { path, value } => jsonc::value_at(text, path.as_slice()).map(dense) == Some(dense(value.as_str())),
         Entry::Item { path, item, word } => is_among(jsonc::items_at(text, path.as_slice()).as_slice(), item.as_str(), word.as_str()),
-        Entry::Toml(block) => toml::block(text).as_ref() == Some(block),
+        Entry::Toml(block) => toml::has(text, block.as_str()),
         Entry::Yaml { top, name, block } => yaml::entry(text, top, name).map(|found| dense(found.as_str())) == Some(dense(block.as_str())),
     }
 }
@@ -477,7 +477,7 @@ fn without_own(text: &str, path: &[&str], item: &str) -> String {
 /// for every tool, and as a command.
 fn is_run(found: &str, item: &str) -> bool {
     let matcher = |text: &str| match jsonc::value_at(text, &["matcher"]).map(dense) {
-        Some(value) if value.as_str() != "\"\"" && value.as_str() != "\"*\"" => Some(value),
+        Some(value) if value.as_str() != "\"\"" && value.as_str() != "\"*\"" && value.as_str() != "\".*\"" => Some(value),
         _ => None,
     };
     let typed = |text: &str| -> Vec<(Vec<String>, Option<String>)> {

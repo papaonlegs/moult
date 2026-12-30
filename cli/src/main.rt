@@ -873,9 +873,11 @@ fn sign(given: Vec<String>) -> Result<(), Stop> {
         return Err(usage("sign takes one file, by the name that `moult files` shows"));
     };
     let (channel, author) = who(&args, "The notes imported from this file may be forgotten in time:", file)?;
-    let signed = open(&args)?.sign_file(channel, author.as_str(), file, now()).map_err(failed)?;
+    let mut notes = open(&args)?;
+    let signed = notes.sign_file(channel, author.as_str(), file, now()).map_err(failed)?;
     let mut out = String::from("signed off ");
     out.push_str(decimal(signed).as_str());
+    out.push_str(moult_mcp::others_wait(&notes, file).as_str());
     out.push_str("\n");
     say(out.as_str());
     Ok(())
@@ -1059,7 +1061,8 @@ fn brought_from(notes_dir: &str, notes: &mut Notes, path: &str, name: &str, auth
         Err(_) => return Err(String::from("can't be read")),
     }
     let recorded = changed_at(path);
-    notes.bring_from(project::place_of_file(notes_dir, path).as_str());
+    let (place, former) = project::place_of_file(notes_dir, path);
+    notes.bring_from(place.as_str(), former.as_str());
     let Ok(bytes) = std::fs::read(path) else {
         return Err(String::from("can't be read"));
     };
@@ -1091,7 +1094,7 @@ fn files(given: Vec<String>) -> Result<(), Stop> {
     for source in open(&args)?.sources().map_err(failed)? {
         let mut out = safe(source.file.as_str(), false);
         out.push_str(" (");
-        out.push_str(safe(source.author.as_str(), false).as_str());
+        out.push_str(moult_core::show::named(source.author.as_str()).as_str());
         out.push_str("): ");
         out.push_str(decimal(source.notes).as_str());
         out.push_str(" notes, ");

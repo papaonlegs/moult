@@ -115,31 +115,57 @@ pub fn has_moult(text: &str) -> bool {
     false
 }
 
-/// Lines between the two comments that belong to tables of the user's, with the
-/// comments above them.
-fn others(block: &str) -> String {
-    let mut out = String::new();
-    let mut own = true;
+/// What stands between the two comments, by whose it is.
+#[derive(Drop)]
+struct Parts {
+    /// What setup writes: the server.
+    own: String,
+    /// The user's tables below the server, such as what its tools may do.
+    below: String,
+    /// The user's other tables. A program may put new ones before the last comment.
+    others: String,
+}
+
+impl Parts {
+    fn part(&mut self, which: u8) -> &mut String {
+        match which {
+            0 => &mut self.own,
+            1 => &mut self.below,
+            _ => &mut self.others,
+        }
+    }
+}
+
+/// The parts of a block, each table with the comments above it.
+fn parts(block: &str) -> Parts {
+    let mut out = Parts { own: String::new(), below: String::new(), others: String::new() };
+    let mut which = 0u8;
     let mut held = String::new();
     for line in block.lines() {
         let start = line.trim_start();
-        if own && (start.is_empty() || start.starts_with("#")) {
+        if start.is_empty() || start.starts_with("#") {
             held.push_str(line);
             held.push_str("\n");
             continue;
         }
         if start.starts_with("[") {
             let name = bare(line);
-            own = name.starts_with("[mcp_servers.moult]") || name.starts_with("[mcp_servers.moult.");
-            if !own {
-                out.push_str(held.as_str());
-            }
+            let name = name.as_str();
+            which = if name.starts_with("[mcp_servers.moult]") {
+                0
+            } else if name.starts_with("[mcp_servers.moult.") {
+                1
+            } else {
+                2
+            };
         }
+        held.push_str(line);
+        held.push_str("\n");
+        out.part(which).push_str(held.as_str());
         held.clear();
-        if !own {
-            out.push_str(line);
-            out.push_str("\n");
-        }
+    }
+    if !held.trim().is_empty() {
+        out.part(which).push_str(held.as_str());
     }
     out
 }
@@ -157,6 +183,11 @@ pub fn block(text: &str) -> Option<String> {
     let (from, to) = place(text)?;
     let whole = text.get(from..to)?.trim_end().strip_prefix(FROM)?.strip_suffix(TO)?;
     Some(String::from(whole.trim()))
+}
+
+/// Whether setup's own part of the block is this one, whatever else stands there.
+pub fn has(text: &str, wanted: &str) -> bool {
+    block(text).is_some_and(|found| parts(found.as_str()).own.as_str().trim() == parts(wanted).own.as_str().trim())
 }
 
 /// The program that the block's server starts.
@@ -183,7 +214,7 @@ pub fn remove(text: &str) -> String {
             if !out.is_empty() {
                 out.push_str("\n");
             }
-            out.push_str(others(block(text).unwrap_or(String::new()).as_str()).as_str());
+            out.push_str(parts(block(text).unwrap_or(String::new()).as_str()).others.as_str());
             let rest = text.get(to..).unwrap_or("");
             out.push_str(rest);
             out
@@ -192,7 +223,9 @@ pub fn remove(text: &str) -> String {
     }
 }
 
-pub fn add(text: &str, block: &str) -> String {
+/// The text with this block. What stood below the server stays there.
+pub fn add(text: &str, wanted: &str) -> String {
+    let below = block(text).map(|old| parts(old.as_str()).below).unwrap_or(String::new());
     let mut out = remove(text);
     if !out.is_empty() {
         if !out.ends_with("\n") {
@@ -202,8 +235,12 @@ pub fn add(text: &str, block: &str) -> String {
     }
     out.push_str(FROM);
     out.push_str("\n");
-    out.push_str(block);
+    out.push_str(wanted);
     out.push_str("\n");
+    if !below.is_empty() {
+        out.push_str("\n");
+        out.push_str(below.trim_start_matches('\n'));
+    }
     out.push_str(TO);
     out.push_str("\n");
     out
@@ -224,16 +261,22 @@ pub fn quoted(text: &str) -> String {
     out
 }
 
-/// Whether a name of this table is `false`, written plainly in either of the usual ways.
+/// Whether a name of this table is `false`: below `[table]`, as `table.name`, or in
+/// `table = { ... }`, with quotes around the names or without.
 pub fn is_false(text: &str, table: &str, name: &str) -> bool {
     let mut inside = String::new();
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
         if let Some(rest) = line.strip_prefix("[") {
-            inside = String::from(rest.trim_end_matches(']').trim());
+            inside = bare(rest.trim_end_matches(']'));
         } else if let Some((key, value)) = line.split_once('=') {
-            let key = key.trim();
-            let is_it = if inside.is_empty() { key.split_once('.').is_some_and(|(front, back)| front.trim() == table && back.trim() == name) } else { inside.as_str() == table && key == name };
+            let key = bare(key);
+            let key = key.as_str();
+            if inside.is_empty() && key == table && value.trim().starts_with("{") {
+                let within = value.trim().trim_start_matches('{').trim_end_matches('}');
+                return within.split(',').any(|part| part.split_once('=').is_some_and(|(key, value)| bare(key).as_str() == name && value.trim() == "false"));
+            }
+            let is_it = if inside.is_empty() { key.split_once('.') == Some((table, name)) } else { inside.as_str() == table && key == name };
             if is_it && value.trim() == "false" {
                 return true;
             }

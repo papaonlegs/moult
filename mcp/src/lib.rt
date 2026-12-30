@@ -20,7 +20,7 @@ use moult_store::projects::{Everywhere, History};
 use moult_store::runs::{Lease, earlier, earlier_shown, mark_name};
 use moult_store::{Act, Ask, Error, Notes, Reader, UNPLACED, busy, changed_notice, has_looked, last_look, mark_answer, labelled, mark_look, now, reach_all, scopes_of};
 
-pub const VERSION: &str = "0.6.2";
+pub const VERSION: &str = "0.6.3";
 
 const REMEMBER: &str = r#"{"type":"object","properties":{"kind":{"type":"string","enum":["rule","permission","promise","question","correction","decision","fact","pointer","status","log","summary"]},"text":{"type":"string"},"gist":{"type":"string"},"quote":{"type":"string"},"outside":{"type":"string"},"source":{"type":"string"},"said":{"type":"string"},"key":{"type":"string"},"replaces":{"type":"array","items":{"type":"integer"}},"disputes":{"type":"array","items":{"type":"integer"}},"covers":{"type":"array","items":{"type":"integer"}},"to":{"type":"string"},"until":{"type":"integer"},"denied":{"type":"boolean"},"open":{"type":"boolean"},"scope":{"type":"string","enum":["shared","project","session"]},"also":{"type":"array","items":{"type":"string"}},"more":{"type":"array","items":{"type":"object"},"maxItems":19}},"required":["kind","text"],"additionalProperties":false}"#;
 
@@ -766,6 +766,15 @@ impl Moult {
     }
 }
 
+/// What to say if notes of other sessions from a file of this name still wait.
+#[unconfined]
+pub fn others_wait(notes: &Notes, file: &str) -> String {
+    match notes.still_waiting(file) {
+        0 => String::new(),
+        some => format!(" of your own. {} of other sessions from a file of this name stay open", some),
+    }
+}
+
 /// Signs off, then shows or puts away what this session wrote and may go.
 #[unconfined]
 fn forget_own(notes: &mut Notes, author: &str, arguments: &Json, time: u64) -> Result<String, Error> {
@@ -778,6 +787,7 @@ fn forget_own(notes: &mut Notes, author: &str, arguments: &Json, time: u64) -> R
         }
         out.push_str("Signed off: ");
         out.push_str(decimal(signed).as_str());
+        out.push_str(others_wait(notes, file).as_str());
         out.push_str("\n");
         // That is done, whatever comes of the rest.
         match put_away(notes, author, arguments, time) {

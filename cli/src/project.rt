@@ -269,17 +269,21 @@ pub fn around(dir: &str, folder: Option<&str>) -> Vec<String> {
 }
 
 /// Where a file lies: in which repository or folder, and where in it. All worktrees of
-/// a repository count as one place.
+/// a repository count as one place. Then what the place was called before the repository
+/// had an address, or nothing.
 #[unconfined]
-pub fn place_of_file(store: &str, path: &str) -> String {
+pub fn place_of_file(store: &str, path: &str) -> (String, String) {
     let (folder, name) = path.rsplit_once('/').unwrap_or((".", path));
-    let Some(folder) = canonical(if folder.is_empty() { "/" } else { folder }) else { return String::new(); };
+    let Some(folder) = canonical(if folder.is_empty() { "/" } else { folder }) else { return (String::new(), String::new()); };
     let whole = under(folder.as_str(), name);
-    let Some(place) = place_of(folder) else { return whole; };
+    let Some(place) = place_of(folder) else { return (whole, String::new()); };
     let repo = place.git.as_deref().and_then(|git| text(under(git, "config").as_str())).and_then(|config| origin(config.as_str()).and_then(address));
-    match repo.or_else(|| local(store, place.git.as_deref().unwrap_or(place.path.as_str()))) {
-        Some(identity) => format!("{}\n{}", identity, whole.strip_prefix(place.path.as_str()).unwrap_or(whole.as_str())),
-        None => whole,
+    let own = local(store, place.git.as_deref().unwrap_or(place.path.as_str()));
+    let named = |identity: String| format!("{}\n{}", identity, whole.strip_prefix(place.path.as_str()).unwrap_or(whole.as_str()));
+    match (repo, own) {
+        (Some(address), own) => (named(address), own.map(|own| named(own)).unwrap_or(String::new())),
+        (None, Some(own)) => (named(own), String::new()),
+        (None, None) => (whole.clone(), String::new()),
     }
 }
 

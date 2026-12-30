@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::time::Duration;
 
-use moult_core::{USER, age, form_of, told_as};
+use moult_core::{age, form_of, told_as, poses};
 use moult_setup::http::Far;
 use moult_setup::programs::{Homes, Plan, applied, remote_plan};
 use moult_setup::remote::{Action, Remote, author, host, request, word};
@@ -75,9 +75,9 @@ fn free_name(args: &Args, ssh: &str, own: &str, name: &str) -> Result<(), Stop> 
 fn add_http(args: &Args) -> Result<(), Stop> {
     let [action, name] = args.rest.as_slice() else { return Err(usage("remote add NAME --http [--project NAME]")); };
     let project = args.option("--project").unwrap_or("");
-    if action.as_str() != "add" || args.option("--from").is_some() || !word(name.as_str()) || name.as_str() == USER
+    if action.as_str() != "add" || args.option("--from").is_some() || !word(name.as_str()) || poses(name.as_str())
         || !project.is_empty() && (!word(project) || project.starts_with('-')) {
-        return Err(usage("remote add NAME --http [--project NAME], with simple names"));
+        return Err(usage("remote add NAME --http [--project NAME], with simple names that nobody takes for the user or Moult"));
     }
     let store = folder(args)?;
     let notes = Notes::open(store.as_str()).map_err(failed)?;
@@ -122,7 +122,7 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
             for credential in all {
                 let used = if credential.revoked { String::from("revoked, removal pending") }
                     else if credential.last == 0 { String::from("never used") } else { format!("used {} ago", age(now(), credential.last)) };
-                say(format!("{} {} {}\n", credential.author, credential.fingerprint, used).as_str());
+                say(format!("{} {} {}\n", moult_core::show::named(credential.author.as_str()), credential.fingerprint, used).as_str());
             }
             if !faults.is_empty() {
                 return Err(Stop::Failed(format!("not all credentials could be read. {}", faults.join("; "))));
@@ -131,8 +131,8 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
         [action, name, public] if action.as_str() == "add" => {
             let source = args.option("--from").ok_or(usage("add takes --from with the agent's address, a network like 10.1.0.0/16, or the word any"))?;
             let project = args.option("--project").unwrap_or("");
-            if !word(name.as_str()) || name.as_str() == USER || !project.is_empty() && (!word(project) || project.starts_with('-')) {
-                return Err(usage("use a simple name for the credential and its project"));
+            if !word(name.as_str()) || poses(name.as_str()) || !project.is_empty() && (!word(project) || project.starts_with('-')) {
+                return Err(usage("use a simple name for the credential and its project, one that nobody takes for the user or Moult"));
             }
             let store = folder(&args)?;
             let notes = Notes::open(store.as_str()).map_err(failed)?;

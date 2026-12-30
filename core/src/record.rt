@@ -272,6 +272,38 @@ pub fn is_name(text: &str) -> bool {
     !text.is_empty() && is_line(text, MAX_NAME_BYTES)
 }
 
+/// The letter of a small alphabet that this one can be taken for, if there is one.
+fn plain_letter(c: char) -> char {
+    let n = c as u32;
+    // The wide letters and digits of East Asian fonts.
+    let c = if (0xff01..=0xff5e).contains(&n) { char::from_u32(n.saturating_sub(0xfee0)).unwrap_or(c) } else { c };
+    match c.to_ascii_lowercase() {
+        'υ' | 'Υ' | 'ս' | 'ù' | 'ú' | 'û' | 'ü' | 'Ü' | 'μ' => 'u',
+        'ѕ' | 'Ѕ' | 'ꜱ' | '5' | '$' => 's',
+        'е' | 'Е' | 'ё' | 'Ё' | 'ε' | 'Ε' | 'è' | 'é' | 'ê' | 'ë' | 'É' | '3' => 'e',
+        'г' | 'ʀ' | 'ᴦ' => 'r',
+        'т' | 'Т' | 'τ' | 'Τ' | '7' => 't',
+        'һ' | 'Һ' | 'н' | 'Н' | 'Η' => 'h',
+        'м' | 'М' | 'Μ' | 'ᴍ' => 'm',
+        'о' | 'О' | 'ο' | 'Ο' | 'օ' | 'ò' | 'ó' | 'ô' | 'ö' | 'Ö' | '0' => 'o',
+        'i' | '1' | '|' | 'і' | 'І' | 'ӏ' | 'Ӏ' | 'Ι' => 'l',
+        other => other,
+    }
+}
+
+/// Whether a name can be taken for the user's or for Moult's own, by its capitals,
+/// spaces, signs or letters that look alike. `user` itself does so too.
+pub fn poses(name: &str) -> bool {
+    let mut seen = String::new();
+    for c in name.chars() {
+        let c = plain_letter(c);
+        if c.is_alphanumeric() {
+            seen.push(c);
+        }
+    }
+    ["user", "theuser", "moult"].contains(&seen.as_str())
+}
+
 pub(crate) fn is_blank(text: &str) -> bool {
     for c in text.chars() {
         if c != ' ' && !is_control(c) {

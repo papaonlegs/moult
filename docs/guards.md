@@ -19,6 +19,23 @@ moult guard 8 --off                                # the rule stays, its guard e
 When an agent is about to run `sluice flash`, its program asks you first, with your
 rule as the reason. With `--stop` the step is stopped instead.
 
+## Examples
+
+Write the rule first, then give the guard its number. Each of these catches the usual
+way and misses others, so look at the last column before you count on one.
+
+| guard | catches | runs without a word |
+|---|---|---|
+| `--command "git push"` | `git push --force`, `git -C mill push` | `gh pr merge 5`, `sh deploy.sh` |
+| `--command "terraform destroy"` | `terraform -chdir=x destroy` | `terraform apply -destroy`, `make destroy` |
+| `--path infra/prod` | `rm -rf infra/prod`, `cd infra/prod && terraform apply` | `rm -rf infra`, `terraform apply` |
+| `--command rm` | `rm -rf build`, `rm -fr build`, `rm notes.txt` | `find build -delete`, `git clean -fd` |
+| `--command "DELETE FROM"` | `psql -c 'DELETE FROM customers'` | `psql -c 'delete from customers'`, `psql -c 'TRUNCATE customers'`, `psql -f clean.sql` |
+
+Capitals count, so for SQL make a second guard in small letters. With `--command "rm -rf"`
+only that spelling is caught, not `rm -fr`. For data that must not go, a guard isn't
+enough: give the agent an account for the database that can't delete, and keep a backup.
+
 ## What each program can do
 
 | | asks you | stops the step |
@@ -131,7 +148,9 @@ A purge of a word that stands in the guard ends the guard too, and the rule stay
 If the store loses a rule that had a guard, by damage or because an older copy was put
 back, the step runs, but the session is told that you had a guard on it. That stays so
 until you end it: `moult guard` lists it as LOST, and `moult guard ID --off` at a terminal
-ends the reminder.
+ends the reminder. A Moult from 0.5.0 to 0.6.0 that still runs, such as the tool server
+of a session from before the upgrade, ends it with its next note: start such sessions
+anew after an upgrade.
 
 Moult 0.4.8 and older read the same store and only remind of such a rule. If one of them
 writes to it, such as one that a session started before you upgraded, the guards still
