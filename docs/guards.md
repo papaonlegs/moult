@@ -86,6 +86,8 @@ Plain matching, no model. If you give more than one, all have to fit.
   whole, and `--strict` stops it. That goes for `rm .env*` too. Two forms run without a
   word: a `*` alone, as in `rm -rf *` in the folder above, and a choice in brackets, as
   in `infra/@(prod|x)`.
+  An inline script with very many braces can't be checked whole either, so with
+  `--strict` a guard on a path can stop that too.
 - `--tool "mcp__mail__*"`: a tool by its name, or by how it begins.
 
 **It doesn't see a command on a folder above.** With `--path infra/prod`, `rm -rf infra`
