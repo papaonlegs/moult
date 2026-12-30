@@ -4,7 +4,7 @@ agrees; a guard whose rule was lost isn't forgotten; and sessions hear of a cut 
 
 Usage: python3 tests/hosts/restores.py MOULT
 """
-import json, os, pty, re, shutil, subprocess, sys, tempfile
+import json, os, pty, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 MOULT = os.path.abspath(sys.argv[1])
