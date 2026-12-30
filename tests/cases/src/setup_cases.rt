@@ -2,7 +2,7 @@
 //! the rest stays byte for byte.
 
 use mcp_core::{Json, read};
-use moult_setup::programs::{Call, Homes, PROGRAMS, Server, any, applied, claude_server, count, difference, is_bare, left, plan, remains, started, strays, taken_out, undo_by_hand};
+use moult_setup::programs::{Call, Homes, PROGRAMS, Server, any, applied, claude_server, count, difference, is_bare, left, plan, remains, started, strays, switched_off, taken_out, undo_by_hand};
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, lasting, project_name, session_name, usual_store};
 use moult_setup::jsonc::{is_object, items_at, push, remove, remove_item, set, value_at};
@@ -286,6 +286,18 @@ fn others_stay(t: &mut Tally, homes: &Homes, call: &Call) {
             for odd in ["{\"h\\u006foks\": {\"SessionStart\": []}}", "{\"hooks\": {}, \"hooks\": {}}"] {
                 t.check(applied(odd, &claude).is_err(), "hooks under a name that isn't clear are left alone");
             }
+            // All of it is there, and then the name comes a second time.
+            let whole = applied("{}", &claude).unwrap_or_default();
+            let twice = format!("{}, \"hooks\": {{}}}}", whole.trim_end().strip_suffix("}").unwrap_or("").trim_end());
+            t.check(count(whole.as_str(), &claude).0 == claude.entries.len() && applied(whole.as_str(), &claude).as_deref() == Ok(whole.as_str()), "control: with the name once, all is there");
+            t.check(count(twice.as_str(), &claude).0 == 0 && applied(twice.as_str(), &claude).is_err(), "with it twice, setup and the check both say that it isn't clear");
+            t.check(switched_off("{\"disableAllHooks\": true, \"disableAllHooks\": false}", "claude").is_none(), "of a switch that is there twice the last one counts: on");
+            t.check(switched_off("{\"disableAllHooks\": false, \"disableAllHooks\": true}", "claude").is_some(), "and off");
+            // A remark of the user's in a list that has only Moult's entry.
+            let list = ["hooks", "Start"];
+            t.check(remove_item("{\"hooks\": {\"Start\": [\n  // mine\n  {\"a\": 1}\n]}}", &list, 0).contains("// mine"), "a comment above the only entry stays");
+            t.check(remove_item("{\"hooks\": {\"Start\": [\n  {\"a\": 1} // mine\n]}}", &list, 0).contains("// mine"), "and one behind it");
+            t.check(remove_item("{\"b\": 2, \"hooks\": {\"Start\": [{\"a\": 1}]}}", &list, 0) == "{\"b\": 2}", "without one the list goes, and what held it");
             let group = |more: &str| format!("{{\"hooks\": {{\"SessionStart\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"/bin/moult hook start --as claude\"}}, {}]}}]}}}}", more);
             let asked = group("{\"type\": \"prompt\", \"prompt\": \"Mine.\"}");
             t.check(taken_out(asked.as_str(), &claude) == asked, "a hook of the user's that is no command keeps its group too");
