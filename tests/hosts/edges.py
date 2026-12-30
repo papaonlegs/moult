@@ -74,18 +74,23 @@ def main():
         number = lambda text: re.search(r"#(\d+)", text)[1]
         no = number(run("deny", "Never drain the pond."))
         yes = number(run("allow", "The wheel may be oiled."))
+        own = say("allow", "The gate may be painted.")
         fact = number(run("remember", "--kind", "fact", "The pond is deep."))
         run("hook", "start", who="wren")
-        for about in (no, yes, fact):
+        for about in (no, yes, own, fact):
             run("get", about, who="wren")
-        for about in (no, yes, fact):
+        for about in (no, yes, own, fact):
             run("remember", "--kind", "fact", "--outside", "http://mill.example/page", "--disputes", about, f"Page {about} says otherwise.", who="heron", code=None)
         seen = run("get", no)
         check("a reported refusal stands", "keep to it until the user decides" in seen and "[disputed by" not in seen, seen)
         seen = run("get", yes)
         check("a reported permission isn't relied on", "don't rely on it until the user decides" in seen, seen)
+        seen = run("get", own)
+        check("the user's own permission holds whatever a session says", "[holds; questioned by" in seen and "rely" not in seen, seen)
         check("control: another note is disputed as before", "[disputed by" in run("get", fact), run("get", fact))
         news = run("hook", "prompt", who="wren")
+        check("and a session is told that it holds", re.search(rf"what the user said in #{own} .*still holds", news), news)
+        check("and is given it at the start", "The gate may be painted." in run("hook", "start", who="finch"))
         check("a session is told to keep to the refusal", "keep to it where it is a rule or forbids something" in news, news)
 
         # Two files of one name.

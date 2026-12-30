@@ -26,7 +26,8 @@ moult agents-md --unmark 8                      # the rule stays, but not for th
   in the file as what it is: with a line that begins with `#`, a code block, a comment, an HTML
   tag at the front of a line, an end tag or a tag such as `<h2>` or `<img>` anywhere, the
   definition of a link, or a character that can't be seen. Moult names the note
-  then and writes nothing, not the others either.
+  then and writes nothing, not the others either. What an older Moult wrote stays in the
+  file until the next write; then such a text is refused, and you unmark or reword it.
 - Links, images and `@path` inside a line stay as you wrote them. Some programs load a
   file that is named by `@path`.
 
