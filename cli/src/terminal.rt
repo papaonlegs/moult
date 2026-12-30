@@ -40,22 +40,27 @@ fn is_a_ttys(open: &str) -> bool {
     let Ok(device) = std::fs::metadata(open).map(|about| about.rdev()) else {
         return false;
     };
-    let Ok(all) = std::fs::read_dir("/dev") else {
-        return false;
-    };
-    for entry in all {
-        let Ok(entry) = entry else {
+    // While other terminals come and go, the list can lack one that is there.
+    for _ in 0..3 {
+        let Ok(all) = std::fs::read_dir("/dev") else {
             return false;
         };
-        let Some(name) = entry.file_name().to_str().map(|name| String::from(name)) else {
-            continue;
-        };
-        if name.starts_with("ttys") {
-            let mut path = String::from("/dev/");
-            path.push_str(name.as_str());
-            if device != 0 && std::fs::metadata(path.as_str()).is_ok_and(|about| about.rdev() == device) {
-                return true;
+        let mut any = false;
+        for entry in all {
+            let Some(name) = entry.ok().and_then(|entry| entry.file_name().to_str().map(|name| String::from(name))) else {
+                continue;
+            };
+            if name.starts_with("ttys") {
+                any = true;
+                let mut path = String::from("/dev/");
+                path.push_str(name.as_str());
+                if device != 0 && std::fs::metadata(path.as_str()).is_ok_and(|about| about.rdev() == device) {
+                    return true;
+                }
             }
+        }
+        if !any || device == 0 {
+            return false;
         }
     }
     false
