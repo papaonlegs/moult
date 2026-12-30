@@ -135,6 +135,17 @@ class Cases(unittest.TestCase):
                 self.assertNotIn("birch", answer)
                 self.assertNotIn("with amber", answer)
 
+    def test_the_newest_is_gone_too(self):
+        """Who is led to the note in its place hears that this one holds no more either."""
+        for i, (do, word) in enumerate((("withdraw", "withdrawn"), ("purge", "purged"))):
+            key, old = f"bell/{i}", self.put("a", f"Ring bell {i} at noon.", "--key", f"bell/{i}")
+            self.assertIn("noon", self.run_moult("b", "get", str(old)))
+            self.hook("b")
+            new = self.put("a", f"Ring bell {i} at dusk.", "--key", key)
+            self.run_moult("a", do, str(new))
+            self.assertIn(f"#{old} replaced by #{new} ({word} since).", self.hook("b"))
+            self.assertEqual(self.hook("b"), "")
+
     def test_open_promises_of_one_session(self):
         for session, gate in (("a", "oak"), ("a", "elm"), ("a", "ash"), ("b", "fir")):
             self.run_moult(session, "remember", "--kind", "promise", f"I will oil the {gate} gate.")

@@ -41,3 +41,8 @@ status` say that notes are missing, until a backup is put back or you delete the
 too and fail, so that a nightly backup doesn't pass for a whole one. The copy that
 `backup` makes is marked as well, also once it is put back; an export can't be. It can't see that if `rules.at` or the whole folder was put back with it,
 or if a Moult older than this one wrote first.
+
+**After such a cut a number can be given twice.** The next note gets the number that the
+first lost note had. If a file, a commit or another session names a number from the
+missing time, it may now mean another note. Putting a backup back avoids that, because a
+restore goes on far above.

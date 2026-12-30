@@ -508,4 +508,21 @@ check "with what to do" bash -c "'$moult' project join loft dam 2>&1 | grep -q \
 check "also as the one to join" bash -c "'$moult' project join dam loft 2>&1 | grep -q \"doesn't know a project loft\""
 check "a name that is taken points to join" bash -c "'$moult' project rename mill dam 2>&1 | grep -q 'project join mill dam'"
 check "a project isn't joined to itself" bash -c "'$moult' project join mill mill 2>&1 | grep -q 'nothing to join'"
+check "nor given the name that it has" bash -c "'$moult' project rename mill mill 2>&1 | grep -q 'has the name mill already'"
+# There and back: what the project has stays with it under either name.
+own() { inside "$1" "$moult" hook start --as qwen </dev/null | grep -q "The dam opens at six"; }
+not_own() { ! own "$1"; }
+check "a session in a project is given its rule" own dam
+check "and one in another project isn't" not_own mill
+at_terminal right "$moult" project rename dam loft
+check "a project is renamed" bash -c "'$moult' project | grep -q loft"
+check "and its rule is given under the new name" own dam
+check "once more is refused, with the name that it has now" bash -c "'$moult' project rename dam loft 2>&1 | grep -q 'has the name loft already'"
+check "no other project gets its first name" bash -c "'$moult' project rename mill dam 2>&1 | grep -q 'project join mill dam'"
+at_terminal right "$moult" project rename loft dam
+check "the way back is open" bash -c "'$moult' project | grep -q dam && ! '$moult' project | grep -q loft"
+check "and its rule is given as before" own dam
+check "to that project alone" not_own mill
+at_terminal right "$moult" project join dam mill
+check "the name of one that was joined to it isn't free, and no join is advised" bash -c "'$moult' project rename mill dam 2>&1 | grep -q 'was joined to this one'"
 echo; if [ $failed = 0 ]; then echo "PASS: $passed cases"; else echo "FAILED: $failed, and $passed passed"; exit 1; fi
