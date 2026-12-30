@@ -81,7 +81,11 @@ function Answer([string]$How) {
             $shown = [Window]::Screen()
             if ($shown -match 'Type (\d+) to agree:') {
                 $code = $Matches[1]
-                if ($How -eq 'right') { [Window]::Type("$code`r") } else { [Window]::Type("0000`r") }
+                if ($How -eq 'right') { [Window]::Type("$code`r") } else {
+                    # The code itself with another last digit: never right by chance.
+                    $last = ([int]::Parse($code.Substring($code.Length - 1)) + 1) % 10
+                    [Window]::Type($code.Substring(0, $code.Length - 1) + "$last`r")
+                }
                 break
             }
             [Window]::Leave()
