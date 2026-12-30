@@ -255,6 +255,10 @@ MUTATIONS = [
      "            if is_damage(&why) {", "            if is_damage(&why) && dir.is_empty() {", HOLDS),
     ("a line of the user's text can stand like an entry", "core/src/show.rt",
      'out.push_str("\\n    ");', 'out.push_str("\\n");', HOLDS),
+    ("braces in quotes are filled in", "core/src/guard.rt", "if still && !here.contains('{') {", "if still && here.contains('{') {", EDGES),
+    ("a word in quotes hides the same one without", "core/src/guard.rt", "self.still.contains(word) && !self.filled.contains(word)", "self.still.contains(word)", EDGES),
+    ("a variable inside of a name is passed over", "core/src/guard.rt", "    if says { Some(out) } else { None }\n", "    if says && out.is_empty() { Some(out) } else { None }\n", EDGES),
+    ("a shell's text counts as a script", "core/src/guard.rt", '["python", "node",', '["bash", "python", "node",', EDGES),
 ]
 
 
