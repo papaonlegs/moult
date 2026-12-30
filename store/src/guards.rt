@@ -73,8 +73,13 @@ fn beside(dir: &str) -> String {
 fn led(dir: &str) -> String {
     let mut at = String::from(dir.trim_end_matches('/'));
     for _ in 0..8 {
-        let Ok(to) = fs::read_link(at.as_str()) else {
+        if !fs::symlink_metadata(at.as_str()).is_ok_and(|about| about.file_type().is_symlink()) {
             break;
+        }
+        let to = match fs::read_link(at.as_str()) {
+            Ok(to) => to,
+            // On a Mac a link can't be read, but a folder says where it is.
+            Err(_) => return real_folder(at.as_str()).unwrap_or(at),
         };
         let Some(to) = to.to_str().map(String::from) else {
             break;
