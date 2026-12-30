@@ -67,7 +67,7 @@ impl Unfit {
             Unfit::Code => "holds ``` or ~~~, which begin a code block",
             Unfit::Heading => "has a line that begins with #, like a heading",
             Unfit::Ruler => "has a line of nothing but -, =, * or _, like a heading's or a dividing line",
-            Unfit::Tag => "has a line that begins with an HTML tag",
+            Unfit::Tag => "holds what looks like an HTML tag, such as <div> or </p>. Between two `backticks` it can stand",
             Unfit::Definition => "has a line like [name]: address, which isn't shown",
         }
     }
@@ -337,26 +337,66 @@ fn unfit(line: &str) -> Option<Unfit> {
     if is_ruler(line) || is_ruler(rest) {
         return Some(Unfit::Ruler);
     }
-    if is_tag(rest) {
-        return Some(Unfit::Tag);
-    }
-    if has_tag(rest) {
-        return Some(Unfit::Tag);
-    }
     None
+}
+
+/// The text with an `x` in place of each piece of code between backticks, where a tag
+/// is only shown. If it isn't plain which backticks belong together, or one of the pieces
+/// has a `|`, which ends the cell of a table, the text stays as it is; and so does all
+/// from the first `<` outside of them, as a tag may have backticks in it.
+fn without_code(text: &str) -> String {
+    let mut out = String::new();
+    let mut open = false;
+    let mut before = ' ';
+    for (at, c) in text.char_indices() {
+        if c == '`' {
+            // Two in a row would be a mark of their own.
+            if before == '`' || before == '\\' {
+                return String::from(text);
+            }
+            open = !open;
+            if !open {
+                out.push('x');
+            }
+        } else if open {
+            if c == '\n' || c == '|' {
+                return String::from(text);
+            }
+        } else if c == '<' {
+            out.push_str(text.get(at..).unwrap_or(""));
+            return if is_paired(text.get(at..).unwrap_or("")) { out } else { String::from(text) };
+        } else {
+            out.push(c);
+        }
+        before = c;
+    }
+    if open { String::from(text) } else { out }
+}
+
+/// Whether each line has an even number of backticks.
+fn is_paired(text: &str) -> bool {
+    text.split('\n').all(|line| line.chars().filter(|c| *c == '`').count() % 2 == 0)
 }
 
 /// The elements of HTML that end a list or change what stands behind them. Others, such
 /// as the `<T>` of a program, do nothing there.
-const ELEMENTS: [&str; 47] = [
+const ELEMENTS: [&str; 77] = [
     "a", "article", "aside", "audio", "base", "blockquote", "body", "button", "details", "dialog", "div", "dl", "fieldset", "font", "footer",
     "form", "frame", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "iframe", "img", "input", "li", "link", "main", "meta",
     "object", "ol", "p", "pre", "script", "section", "style", "svg", "table", "textarea", "title", "ul", "video",
+    "b", "big", "center", "code", "del", "em", "embed", "i", "ins", "kbd", "listing", "mark", "marquee", "math", "nobr", "noembed", "noframes",
+    "noscript", "plaintext", "s", "select", "small", "span", "strike", "strong", "sub", "sup", "template", "u", "xmp",
 ];
 
-/// Whether a tag stands anywhere in a line: one that ends something, or one of these.
-fn has_tag(line: &str) -> bool {
-    for rest in line.split('<').skip(1) {
+/// Whether a tag stands anywhere in a text: one that ends something, or one of these.
+/// Without a `>` behind it, it is none.
+fn has_tag(text: &str) -> bool {
+    let last = text.rfind('>').unwrap_or(0);
+    for (at, _) in text.match_indices('<') {
+        if at > last {
+            return false;
+        }
+        let rest = text.get(at.saturating_add(1)..).unwrap_or("");
         if let Some(rest) = rest.strip_prefix("/") {
             if rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
                 return true;
@@ -408,6 +448,10 @@ fn push_item(out: &mut String, text: &str, line_break: &str) -> Result<(), Unfit
     }
     if has_definition(text) {
         return Err(Unfit::Definition);
+    }
+    let plain = without_code(text);
+    if has_tag(plain.as_str()) || plain.split('\n').any(|line| is_tag(unnested(line))) {
+        return Err(Unfit::Tag);
     }
     let mut first = true;
     for line in text.split('\n') {
