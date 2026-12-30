@@ -167,7 +167,7 @@ pub fn all(t: &mut Tally, base: &str) {
     // The store put back as it was before that note, under the running server.
     let _ = std::fs::write(log.as_str(), before.as_slice());
     let gone = peer.call("moult_search", r#"{"query":"otter"}"#);
-    t.check(gone.as_str() == "No note matches.", "after a restore under it, it goes on from what is there now");
+    t.check(gone.as_str().starts_with("NOTES ARE MISSING") && gone.as_str().ends_with("No note matches."), "after an older copy under it, it goes on from what is there now, and says so");
     t.check(peer.call("moult_remember", r#"{"kind":"log","text":"The otter is by the mill."}"#).as_str() == "Remembered as #3", "and can write to it");
     peer.tools = Moult::new(dir.as_str(), None, None);
     let bad = peer.call("moult_remember", r#"{"kind":"fact","text":"Moss."}"#);

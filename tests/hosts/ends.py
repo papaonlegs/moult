@@ -262,6 +262,8 @@ def purge_says(moult, mine):
         if not chunk:
             break
         out += chunk
+        if out.endswith(b"Enter shows the next one: "):
+            os.write(terminal, b"\n")
         code = re.search(rb"Type (\d+) to agree:", out)
         if code and not answered:
             os.write(terminal, code[1] + b"\n")

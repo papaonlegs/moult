@@ -141,7 +141,9 @@ block in the file. That file is often public.
     Command { name: "deny", takes: "TEXT", about: "something you forbid, or allowed once and take back", options: "NOTE", more: "Without a terminal it is stored as what a session says that you said.\n\n" },
     Command { name: "confirm", takes: "ID", about: "make a note that a session took down your own", options: "", more: "" },
     Command { name: "retire", takes: "ID", about: "end any note", options: "", more: "" },
-    Command { name: "restore", takes: "FOLDER", about: "put a backup or an export in the store's place", options: "", more: "\
+    Command { name: "restore", takes: "FOLDER", about: "put a backup or an export in the store's place", options: "--show", more: "\
+Before the code it shows which of your own rules, permissions, refusals and guards
+come and which go. --show only lists them, all of them, and changes nothing.
 The store that was there is kept whole in a folder inside the new one.
 " },
     Command { name: "", takes: "", about: "Tidy up", options: "", more: "" },

@@ -49,7 +49,9 @@ shouldn't hold it: start the agent with
 When the server is busy, a hook asks a second time, and at a start also when the
 line broke. If it has no whole answer within five seconds in all, it says that Moult
 can't be reached and that there may be newer rules. A refused credential and a missing one
-have sentences of their own.
+have sentences of their own. Before a step each of them adds that the step was not checked
+against your guards. If Moult answers but can't read the store or a guard's part of
+the step, it says that too.
 
 A proxy in front of Moult that says 503 by itself after Moult has answered can cost a
 session a piece of news: the second answer no longer has it. The rules come again at

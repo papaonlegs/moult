@@ -28,16 +28,18 @@ use args::{Args, number};
 use moult_mcp::{TOOLS_SIZE, VERSION};
 use moult_core::hook::fresh_session;
 use moult_core::show::{date, decimal, safe};
+use moult_core::scoped_line;
 use moult_core::{Body, Draft, cwd_of, form_of, only_stops, told_as, EXCHANGE, FORGETTING_KEY, Foreign, Given, Kind, MOST_NOTES, Taken, Line, NEVER, Note, Stays, Trust, USER, age, board, from_exchange, full, line, no_state, poor_fit, said_from};
+use moult_store::compare::compared;
 use moult_store::projects::{Choice, History, Registry};
 use moult_store::runs::mark_name;
 use moult_store::{
-    Act, Ask, Brought, Error, Notes, Told, UNPLACED, all_seen, busy, has_guards, look_soon, marked_in, now, read_rules, reset_given, session_compact, session_prompt, session_start, start_size, was_told_in,
+    Act, Ask, Brought, Error, Notes, Ready, Told, UNPLACED, all_seen, busy, has_guards, look_soon, marked_in, now, read_rules, reset_given, scopes_of, session_compact, session_prompt, session_start, start_size, was_told_in,
 };
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, session_name, under, usual_store};
 use sample::Dice;
-use terminal::{Consent, ask, is_typed};
+use terminal::{Consent, ask, is_somebody_there, is_typed};
 
 /// Why a command stopped.
 #[derive(Drop)]
@@ -297,6 +299,13 @@ fn store(args: &Args, draft: Draft) -> Result<(), Stop> {
 #[unconfined]
 fn store_in(mut notes: Notes, draft: Draft, shown: &[Note]) -> Result<(), Stop> {
     let time = now();
+    let (mut scopes, history) = session::scopes(notes.dir()).unwrap_or((Vec::new(), History::empty()));
+    if scopes.is_empty() {
+        scopes = scopes_of(draft.author.as_str(), "");
+    }
+    if !scopes.contains(&draft.scope) {
+        scopes.push(draft.scope.clone());
+    }
     let saved = notes.remember_shown(draft, shown, time).map_err(failed)?;
     let reader = notes.reader();
     notes.gave(reader.as_str(), &[saved.id]);
@@ -309,7 +318,7 @@ fn store_in(mut notes: Notes, draft: Draft, shown: &[Note]) -> Result<(), Stop> 
         out.push_str(decimal(id).as_str());
         complain(out.as_str());
     }
-    let near = notes.on_the_matter(saved.id).unwrap_or(Vec::new());
+    let near = notes.on_the_matter(saved.id, &scopes, &history).unwrap_or(Vec::new());
     if !near.is_empty() {
         let ids: Vec<u64> = near.iter().map(|note| note.head.id).collect();
         notes.gave(reader.as_str(), ids.as_slice());
@@ -317,7 +326,7 @@ fn store_in(mut notes: Notes, draft: Draft, shown: &[Note]) -> Result<(), Stop> 
         let mut out = String::from("on the same matter, and still current; if yours changes what one says, use --replaces or --disputes:");
         for note in near.iter() {
             out.push_str("\n");
-            out.push_str(line(&Line::of(note, now()), now()).as_str().trim_end());
+            out.push_str(scoped_line(note, now()).as_str().trim_end());
         }
         complain(out.as_str());
     }
@@ -936,13 +945,14 @@ fn bring(given: Vec<String>) -> Result<(), Stop> {
         under.push_str("/");
     }
     let mut notes = open(&args)?;
+    let dir = folder(&args)?;
     let mut failures: u64 = 0;
     let mut added = false;
     let mut waits = false;
     for path in args.rest.iter() {
         let name = path.as_str().strip_prefix(under.as_str()).unwrap_or(path.as_str());
         let mut out = safe(name, false);
-        match brought_from(&mut notes, path.as_str(), name, author.as_str(), apply) {
+        match brought_from(dir.as_str(), &mut notes, path.as_str(), name, author.as_str(), apply) {
             // Shown already.
             Ok(None) => waits = waits || !apply,
             Ok(Some(done)) => {
@@ -974,7 +984,7 @@ fn bring(given: Vec<String>) -> Result<(), Stop> {
 }
 
 #[unconfined]
-fn brought_from(notes: &mut Notes, path: &str, name: &str, author: &str, apply: bool) -> Result<Option<Brought>, String> {
+fn brought_from(notes_dir: &str, notes: &mut Notes, path: &str, name: &str, author: &str, apply: bool) -> Result<Option<Brought>, String> {
     notes.refresh().map_err(|why| why.message())?;
     match std::fs::metadata(path) {
         Ok(about) => {
@@ -986,6 +996,7 @@ fn brought_from(notes: &mut Notes, path: &str, name: &str, author: &str, apply: 
         Err(_) => return Err(String::from("can't be read")),
     }
     let recorded = changed_at(path);
+    notes.bring_from(project::place_of_file(notes_dir, path).as_str());
     let Ok(bytes) = std::fs::read(path) else {
         return Err(String::from("can't be read"));
     };
@@ -1081,7 +1092,7 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
         out.push_str(notes.summary().map_err(failed)?.line().as_str());
         out.push_str(".\n");
         if Registry::read(dir.as_str()).is_err() {
-            out.push_str("THE LIST OF PROJECTS CAN'T BE READ. It is the file `projects` in the store's folder, and says which notes are of which project of the same name. Put back the one of the last backup. Without it Moult makes a new one, and two projects of one name may change places.\n");
+            out.push_str("THE LIST OF PROJECTS CAN'T BE READ, OR IT IS GONE. It is the file `projects` in the store's folder, and says which notes are of which project of the same name. Until it is back, the guards of every project hold everywhere. Put back the one of the last backup. If there is none, delete `projects` and `store.projects`: Moult then makes a new list, and two projects of one name may change places.\n");
         }
         out.push_str(guard::examined(dir.as_str())?.as_str());
         if let Some(line) = &lost {
@@ -1149,6 +1160,11 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
             push_ids(&mut out, "Earlier notes that were changed after the damage, which that store doesn't know:", &saved.changed);
             push_ids(&mut out, "Forgotten notes whose text is lost, and which count as purged there:", &saved.lost);
             push_ids(&mut out, "Notes that were purged after the damage, whole or of a piece, and are without text there:", &saved.purged);
+            out.push_str("At least one write is lost where the damage is. It may have ended a permission, or made a rule, a refusal or a guard. The damaged store wrote down which of your own words held last; compared with that, in the saved store:\n");
+            match compared(dir.as_str(), to, now()) {
+                Ok(changes) => out.push_str(changes.told(true).as_str()),
+                Err(_) => out.push_str("(that can't be read)\n"),
+            }
             out.push_str("Compare it with the last backup, then run `moult restore` on the better one at a terminal.\n");
         }
         None => out.push_str("`moult doctor --into FOLDER` saves them as a whole store there; the notes here stay as they are.\n"),
@@ -1326,7 +1342,18 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     if !is_portable && (which == "tool" || has_input && !is_typed()) {
         let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input);
     }
-    let run = match session::claim(dir.as_str(), program, Some(input.as_str()), session.as_str(), project.as_str(), false) {
+    let claimed = if unsure {
+        let held = session::held(dir.as_str(), program, input.as_str());
+        if held.is_none() && which == "tool" {
+            // The guards of every project then, for one of them may be this one's.
+            session = String::from(UNPLACED);
+            project = String::new();
+        }
+        held.map(|lease| Ok(Some(lease))).unwrap_or(Err(usage("the project can't be told")))
+    } else {
+        session::claim(dir.as_str(), program, Some(input.as_str()), session.as_str(), project.as_str(), false)
+    };
+    let run = match claimed {
         Ok(Some(lease)) => {
             session = lease.name.clone();
             project = lease.project.clone();
@@ -1352,9 +1379,16 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
         Some("prompt") => session_prompt(dir, session, project, run, talk, now()),
         Some("tool") => {
             let home = variable("HOME").unwrap_or(String::new());
+            // A guard of the repository that this one lies in is meant here too.
+            let around = if is_unplaced || unsure || args.option("--project").is_some() || variable("MOULT_PROJECT").is_some() || !has_guards(dir) {
+                Vec::new()
+            } else {
+                let told = if is_told(&args) { cwd_of(input.as_str()) } else { None };
+                project::around(dir, told.as_deref())
+            };
             // The look may leave the program in another folder.
             let dir = absolute(dir);
-            let looked = look_soon(dir.as_str(), session, project, input.as_str(), home.as_str(), form_of(program), now());
+            let looked = look_soon(dir.as_str(), session, project, around.as_slice(), input.as_str(), home.as_str(), form_of(program), now());
             if program == PLUGIN {
                 say(only_stops(looked.text.as_str()).as_str());
             } else {
@@ -1487,16 +1521,28 @@ fn put_aside(dir: &str) -> Vec<String> {
 /// A backup or an export brings its trust with it, so only the user may put it in place.
 #[unconfined]
 fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let args = Args::read(given, &["--dir", "--show"]).map_err(Stop::Usage)?;
     let Some(from) = args.only() else {
         return Err(usage("restore takes one folder: a backup or an export"));
     };
+    let only_show = is_yes(&args, "--show")?;
+    if !only_show && !is_somebody_there() {
+        return Err(Stop::Failed(String::from("this needs you at a terminal, so nothing was changed")));
+    }
     let dir = folder(&args)?;
-    let mut question = String::from(from);
-    question.push_str("\ninto ");
-    question.push_str(dir.as_str());
+    // Made ready first: what is shown here is read from the very files that are put in
+    // place after the code.
+    let ready = Ready::of(from, dir.as_str(), now()).map_err(failed)?;
+    let mut question = format!("{}\ninto {}\n\nWhat it changes of your own words, which every session goes by:\n", safe(from, false), safe(dir.as_str(), false));
+    match compared(dir.as_str(), ready.folder(), now()) {
+        Ok(changes) => question.push_str(changes.told(only_show).trim_end()),
+        Err(why) => {
+            ready.leave();
+            return Err(failed(why));
+        }
+    }
     // The marks come with it, and this code is the only yes to them.
-    match marked_in(from, now()) {
+    match marked_in(ready.folder(), now()) {
         Ok(marked) => {
             if !marked.is_empty() {
                 question.push_str("\n\nMarked in it for AGENTS.md, so moult agents-md --write puts them into a file:\n");
@@ -1505,19 +1551,25 @@ fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
         }
         Err(_) => question.push_str("\n\nWhich notes in it are marked for AGENTS.md can't be read."),
     }
+    if only_show {
+        ready.leave();
+        question.push_str("\n");
+        say(question.as_str());
+        return Ok(());
+    }
     match ask("Every note, rule and permission of the store is replaced by what is in:", question.as_str()) {
         Consent::Given => {}
-        Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
-        Consent::NobodyThere => return Err(Stop::Failed(String::from("this needs you at a terminal, so nothing was changed"))),
+        Consent::Refused => {
+            ready.leave();
+            return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed")));
+        }
+        Consent::NobodyThere => {
+            ready.leave();
+            return Err(Stop::Failed(String::from("this needs you at a terminal, so nothing was changed")));
+        }
     }
-    let mut about = String::from(from);
-    about.push_str("/about.md");
     let before = put_aside(dir.as_str());
-    let notes = if std::fs::metadata(about.as_str()).is_ok() {
-        Notes::put_export_back(from, dir.as_str(), now()).map_err(failed)?
-    } else {
-        Notes::put_back(from, dir.as_str(), now()).map_err(failed)?
-    };
+    let notes = ready.put(now()).map_err(failed)?;
     let mut out = notes.summary().map_err(failed)?.line();
     out.push_str("\n");
     // What was put back may itself be a copy of a store that was cut.

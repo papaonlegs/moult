@@ -169,6 +169,7 @@ pub(crate) fn publish(dir: &str, state: &State, view: &View) {
     given::publish(dir, state, view);
     guards::publish(dir, state, view);
     let path = joined(dir, RULES);
+    crate::projects::note_list(dir);
     let projects = Registry::read(dir).ok();
     let written = match records_for(state, view, projects.as_ref()).and_then(|records| frame_all(&records).ok_or(Error::Full)) {
         Ok(bytes) => {
@@ -333,6 +334,9 @@ pub struct Rules {
     /// Somebody found the store damaged. Permissions are left out then, because
     /// one of them may have been taken back in what can't be read.
     pub damaged: bool,
+    /// Something other than Moult cut the store, so notes are missing. It reads like a
+    /// whole one, and the permissions are left out for the same reason.
+    pub cut: bool,
     /// The store has changed since and can't be read just now.
     pub behind: bool,
 }
@@ -340,6 +344,17 @@ pub struct Rules {
 /// Reads the file. It is an error if there is none, or if any of it is wrong.
 #[unconfined]
 pub fn read_rules(dir: &str) -> Result<Rules, Error> {
+    read_as(dir, fs::metadata(joined(dir, DAMAGED).as_str()).is_ok(), cut(dir).is_some())
+}
+
+/// What the store wrote down last, with the permissions, for a person to compare.
+#[unconfined]
+pub(crate) fn read_last(dir: &str) -> Result<Rules, Error> {
+    read_as(dir, false, false)
+}
+
+#[unconfined]
+fn read_as(dir: &str, damaged: bool, cut: bool) -> Result<Rules, Error> {
     let log = match read_from(joined(dir, RULES).as_str(), 0) {
         Ok(log) => log,
         Err(why) => return if why.kind() == io::ErrorKind::NotFound { Err(Error::NoStore) } else { Err(io_error(why)) },
@@ -350,10 +365,10 @@ pub fn read_rules(dir: &str) -> Result<Rules, Error> {
         Stopped::Corrupt => return Err(Error::NotRead),
         Stopped::TooLong => return Err(Error::NotRead),
     }
-    rules_in(&log.records, fs::metadata(joined(dir, DAMAGED).as_str()).is_ok())
+    rules_in(&log.records, damaged, cut)
 }
 
-fn rules_in(records: &Vec<Vec<u8>>, damaged: bool) -> Result<Rules, Error> {
+fn rules_in(records: &Vec<Vec<u8>>, damaged: bool, cut: bool) -> Result<Rules, Error> {
     let mut notes: Vec<Note> = Vec::new();
     let mut states: Vec<Note> = Vec::new();
     let mut first = true;
@@ -374,11 +389,11 @@ fn rules_in(records: &Vec<Vec<u8>>, damaged: bool) -> Result<Rules, Error> {
         };
         if note.head.kind == Kind::Status && !note.key.is_empty() {
             states.push(note);
-        } else if !(damaged && grant) {
+        } else if !((damaged || cut) && grant) {
             notes.push(note);
         }
     }
-    if first { Err(Error::NotRead) } else { Ok(Rules { notes, states, damaged, behind: false }) }
+    if first { Err(Error::NotRead) } else { Ok(Rules { notes, states, damaged, cut, behind: false }) }
 }
 
 /// The rules as the store has them now. The file is enough if it is from the
@@ -412,7 +427,7 @@ fn rules_at_once(dir: &str) -> Result<Rules, Error> {
             // If somebody has the store, the next hook or writer does this.
             let _ = notes.republish_within(Duration::from_millis(0));
             let projects = Registry::read(dir).ok();
-            return rules_in(&records_for(notes.store.state(), &notes.view, projects.as_ref())?, false);
+            return rules_in(&records_for(notes.store.state(), &notes.view, projects.as_ref())?, false, cut(dir).is_some());
         }
         Err(Error::Busy) => {}
         // This leaves word if the store is damaged.

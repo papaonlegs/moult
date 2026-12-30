@@ -7,7 +7,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::unix::fs::MetadataExt;
 
-use moult_core::show::{decimal, safe};
+use moult_core::show::{decimal, safe, screens};
 
 #[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Consent {
@@ -91,7 +91,13 @@ fn typed(terminal: &mut File) -> String {
     String::from_utf8(out).unwrap_or(String::new())
 }
 
-/// Shows what is about to be stored and asks for a code to be typed.
+/// So many rows of a text are shown at once. With the question, the code and what is
+/// between them that fits a window of 24.
+const ROWS: usize = 18;
+
+/// Shows what is about to be stored and asks for a code to be typed. A text that
+/// would push its own beginning out of the window comes in parts, and the code
+/// only after the last one.
 #[unconfined]
 pub fn ask(question: &str, text: &str) -> Consent {
     if !is_somebody_there() {
@@ -103,10 +109,32 @@ pub fn ask(question: &str, text: &str) -> Consent {
     let Some(code) = code() else {
         return Consent::Refused;
     };
+    let shown = safe(text, true);
+    let question = safe(question, true);
     let mut out = String::from("\n");
-    out.push_str(question);
+    out.push_str(question.as_str());
     out.push_str("\n\n");
-    out.push_str(safe(text, true).as_str());
+    let parts = screens(shown.as_str(), ROWS);
+    let mut number: usize = 0;
+    for part in parts.iter() {
+        number = number.saturating_add(1);
+        out.push_str(part.as_str());
+        if number == parts.len() {
+            break;
+        }
+        out.push_str(format!("\n\n-- Part {} of {}. Enter shows the next one: ", number, parts.len()).as_str());
+        if terminal.write_all(out.as_bytes()).is_err() {
+            return Consent::NobodyThere;
+        }
+        if !typed(&mut terminal).trim().is_empty() {
+            return Consent::Refused;
+        }
+        out = String::from("\n");
+    }
+    if parts.len() > 1 {
+        out.push_str(format!("\n\n-- That was all of it: {} parts, {} lines, {} bytes.\n", parts.len(), text.lines().count(), text.len()).as_str());
+        out.push_str(question.as_str());
+    }
     out.push_str("\n\nType ");
     out.push_str(code.as_str());
     out.push_str(" to agree: ");

@@ -40,6 +40,18 @@ pub fn claim(dir: &str, program: &str, input: Option<&str>, name: &str, project:
     runs::claim(dir, pair.hint.as_str(), name, project, pair.process.as_str(), server, pair.fixed, moult_store::now()).map(Some).map_err(failed)
 }
 
+/// The seat that this conversation has already, if its server runs. Nothing is
+/// written: while the project can't be told, a new seat would hold on to a wrong one.
+#[unconfined]
+pub fn held(dir: &str, program: &str, input: &str) -> Option<Lease> {
+    let payload = moult_mcp::hook_session(input);
+    let pair = pair(program, payload.as_deref())?;
+    if pair.process.is_empty() {
+        return None;
+    }
+    runs::active(dir, pair.hint.as_str(), pair.process.as_str())
+}
+
 /// The mark for this conversation while its run can't be found out.
 #[unconfined]
 pub fn stray(input: &str) -> u64 {

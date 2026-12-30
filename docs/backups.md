@@ -26,7 +26,13 @@ Keep every file of that folder.
 
 `moult restore FOLDER`, at a terminal, puts a backup or an export in the store's
 place and keeps what was there in a folder `replaced-...`, whose name it says. Ids that were given since the backup are
-not given again: the new store begins a million or more behind them. The file
+not given again: the new store begins a million or more behind them. Before you type
+the code it shows which of your own rules, permissions, refusals and guards the folder
+brings that don't hold now, which ones go, and what changes in the list of projects.
+What you were shown is what is put in place, also if the folder changes meanwhile.
+`moult restore --show FOLDER` only lists it. **Read that list:** a backup or an export is
+only as trustworthy as the place where it lay, and whoever could write there could put
+words of theirs among yours. The file
 `store.ids` says where a store's own ids began, for when it can't be read. If that
 is lost too, the new ones begin at a number of 16 digits, made of the time. An
 export is put back only whole. Its pages name the export they belong to, and a
@@ -37,7 +43,8 @@ If something other than Moult cuts the file `store.log`, or puts an older one in
 place, the notes stored since are gone, and what is left reads like a whole store.
 Moult writes down how long that file was, so `moult doctor`, `moult check` and `moult
 status` say that notes are missing, until a backup is put back or you delete the file
-`store.cut`. `moult backup` and `moult export` still write their copy then, but say it
+`store.cut`. Sessions are told too, at their start and before the next prompt, and get
+no permissions meanwhile, because one may have been taken back in what is gone. `moult backup` and `moult export` still write their copy then, but say it
 too and fail, so that a nightly backup doesn't pass for a whole one. The copy that
 `backup` makes is marked as well, also once it is put back; an export can't be. It can't see that if `rules.at` or the whole folder was put back with it,
 or if a Moult older than this one wrote first.

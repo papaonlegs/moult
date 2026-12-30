@@ -236,7 +236,7 @@ fn start_in_budget(t: &mut Tally, base: &str) -> Result<(), Error> {
 /// Whether a note is among those that a new one is compared with.
 #[unconfined]
 fn is_near(notes: &mut Notes, new: u64, id: u64) -> Result<bool, Error> {
-    for found in notes.similar(new)? {
+    for found in notes.similar(new, &Vec::new(), &moult_store::projects::History::empty())? {
         if found.head.id == id {
             return Ok(true);
         }

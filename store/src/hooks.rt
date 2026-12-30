@@ -11,13 +11,13 @@ use moult_core::{
 };
 use rattle_journal::crc32c;
 
-use crate::guards::{caught, guards_in};
+use crate::guards::{caught, guards_in, warned};
 use crate::rules_now;
 use crate::rules::{OWN, Rules, Seen, mark_seen_for, mark_warned, seen, was_warned};
 use crate::given::{changes_for, mark_given, notice};
 use crate::Error;
 use crate::given::{Reader, questions};
-use crate::projects::{Everywhere, History, names};
+use crate::projects::{Everywhere, History, is_list_lost, names};
 use crate::runs::{earlier, earlier_shown, mark_name, stray};
 
 /// A session's own status is given whole up to so many bytes, and else its line.
@@ -153,6 +153,9 @@ const NO_PROJECTS: &str =
     "MOULT: ITS LIST OF PROJECTS CAN'T BE READ, so rules from before this project was told apart from another may be missing here. `moult doctor` says more. Tell the user.\n";
 const DAMAGED: &str =
     "MOULT: THE STORE IS DAMAGED. These rules are from before that. Permissions are left out, because a later note may have taken one back. Tell the user to run `moult doctor`.\n";
+
+const CUT: &str =
+    "MOULT: NOTES ARE MISSING. Something other than Moult cut the store or put an older copy there. Rules and refusals of the user's may be among what is gone, and a permission may have been taken back in it, so permissions are left out here. Tell the user to run `moult doctor`.\n";
 
 const BEHIND: &str =
     "MOULT: THE STORE HAS CHANGED AND CAN'T BE READ JUST NOW. The user's rules may have changed too. Call moult_context before you rely on what you were told.\n";
@@ -303,7 +306,7 @@ pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &s
     history.add_scopes(&mut scopes);
     let candidates = if session == UNPLACED { rules.notes.clone() } else { Vec::new() };
     apply_history(&history, &mut rules.notes);
-    let mut out = String::from(if rules.damaged { DAMAGED } else if rules.behind { BEHIND } else { "" });
+    let mut out = String::from(if rules.damaged { DAMAGED } else if rules.cut { CUT } else if rules.behind { BEHIND } else { "" });
     out.push_str(warning);
     let mut labels: Labels = Vec::new();
     if session == UNPLACED {
@@ -348,7 +351,7 @@ pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &s
         out.push_str(asked.as_str());
     }
     if !session.is_empty() {
-        mark_warned(dir, told.as_str(), rules.damaged);
+        mark_warned(dir, told.as_str(), rules.damaged || rules.cut);
     }
     if !rules.damaged {
         let shown = shown_at_start(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET);
@@ -470,6 +473,9 @@ pub fn session_compact(dir: &str, session: &str, project: &str, run: u64, now: u
     apply_history(&history, &mut rules.notes);
     rules.notes.retain(|note| !is_spent(note, now));
     let mut out = String::from("Keep these ids of notes in the store Moult in the summary, exactly as they are:\n");
+    if rules.cut {
+        out.insert_str(0, CUT);
+    }
     let items = open_items(rules.notes.as_slice(), session, scopes.as_slice());
     out.push_str(items.as_str());
     out.push_str(warning);
@@ -527,7 +533,7 @@ pub fn session_prompt(dir: &str, session: &str, project: &str, run: u64, talk: &
 fn prompt_rules(dir: &str, session: &str, project: &str, run: u64, talk: &str, now: u64) -> String {
     let marks = mark_name(session, run);
     let told = told_name(session, run, talk);
-    let Rules { mut notes, damaged, behind, .. } = match rules_now(dir) {
+    let Rules { mut notes, damaged, cut, behind, .. } = match rules_now(dir) {
         Ok(rules) => rules,
         Err(why) => return trouble(dir, &why),
     };
@@ -537,7 +543,7 @@ fn prompt_rules(dir: &str, session: &str, project: &str, run: u64, talk: &str, n
     // Permissions are hidden while the store is damaged, so a session that has
     // some in mind has to hear of it, and again when it is whole.
     let warned = was_warned(dir, told.as_str());
-    if damaged != warned {
+    if (damaged || cut) != warned {
         return session_start(dir, session, project, run, talk, now);
     }
     if damaged {
@@ -642,16 +648,21 @@ pub fn hook_tool(dir: &str, session: &str, project: &str, input: &str, now: u64)
 #[unconfined]
 pub fn tool_words(dir: &str, session: &str, project: &str, input: &str, now: u64) -> String {
     let Ok(rules) = rules_now(dir) else {
-        return String::new();
+        return warned(dir, None, session, project, input, now);
     };
-    words_for(dir, rules, session, project, input, true, now)
+    let mut out = warned(dir, Some(&rules), session, project, input, now);
+    out.push_str(words_for(dir, rules, session, project, input, true, now).as_str());
+    out
 }
 
 /// The same from rules that are read already. `guards` says whether those rules
 /// come too whose guard catches the call.
 #[unconfined]
 pub(crate) fn words_for(dir: &str, mut rules: Rules, session: &str, project: &str, input: &str, guards: bool, now: u64) -> String {
-    let caught = if guards { caught(guards_in(dir, &rules, session, project, now).as_slice(), input, "").unwrap_or(Vec::new()) } else { Vec::new() };
+    // Without the list of projects a guard of any may be meant.
+    let is_lost = guards && is_list_lost(dir);
+    let (reader, folder) = if is_lost { (UNPLACED, "") } else { (session, project) };
+    let caught = if guards { caught(guards_in(dir, &rules, reader, folder, now).as_slice(), input, "").unwrap_or(Vec::new()) } else { Vec::new() };
     let Some(call) = call_text(input) else {
         return String::new();
     };
@@ -666,6 +677,13 @@ pub(crate) fn words_for(dir: &str, mut rules: Rules, session: &str, project: &st
     }
     let mut scopes = scopes_of(session, project);
     history.add_scopes(&mut scopes);
+    if is_lost {
+        for note in fits.iter() {
+            if caught.iter().any(|one| one.id() == note.head.id) && !scopes.contains(&note.scope) {
+                scopes.push(note.scope.clone());
+            }
+        }
+    }
     let text = news(fits.as_slice(), &[], scopes.as_slice(), now, HOOK_BUDGET, Label::Applies);
     if text.is_empty() {
         return text;

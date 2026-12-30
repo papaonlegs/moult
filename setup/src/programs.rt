@@ -14,7 +14,8 @@ use crate::yaml;
 #[derive(Drop, Clone, Debug)]
 pub struct Homes {
     pub home: String,
-    /// `CODEX_HOME`, `COPILOT_HOME`, `HERMES_HOME`, `XDG_CONFIG_HOME`, if set.
+    /// `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `HERMES_HOME`, `XDG_CONFIG_HOME`, if set.
+    pub claude: Option<String>,
     pub codex: Option<String>,
     pub copilot: Option<String>,
     pub hermes: Option<String>,
@@ -257,7 +258,7 @@ fn plan_for(name: &str, homes: &Homes, call: &Invocation<'_>) -> Option<Plan> {
     let version = || Entry::Json { path: vec!["version"], value: String::from("1") };
     let place = match name {
         "claude" => {
-            let place = under(home, ".claude");
+            let place = folder(&homes.claude, home, ".claude");
             files.push(Want {
                 file: under(place.as_str(), "settings.json"),
                 entries: vec![
@@ -417,7 +418,12 @@ fn is_there(text: &str, entry: &Entry) -> bool {
 /// How much of what belongs in a file is there: how many entries, and of how
 /// many.
 pub fn count(text: &str, want: &Want) -> (usize, usize) {
-    (want.entries.iter().filter(|entry| is_there(text, entry)).count(), want.entries.len())
+    let is_read = |entry: &Entry| match entry {
+        // With a name twice, or text behind its end, a program may read another thing.
+        Entry::Json { path, .. } | Entry::Item { path, .. } => jsonc::is_object(text) && !jsonc::is_unclear(text, path.as_slice()),
+        _ => true,
+    };
+    (want.entries.iter().filter(|entry| is_read(entry) && is_there(text, entry)).count(), want.entries.len())
 }
 
 const NOT_JSON: &str = "this isn't JSON that can be changed safely";
@@ -467,14 +473,43 @@ fn without_own(text: &str, path: &[&str], item: &str) -> String {
     out
 }
 
+/// Whether this item of a list has the program make its call at each time, as `item` does:
+/// for every tool, and as a command.
+fn is_run(found: &str, item: &str) -> bool {
+    let matcher = |text: &str| match jsonc::value_at(text, &["matcher"]).map(dense) {
+        Some(value) if value.as_str() != "\"\"" && value.as_str() != "\"*\"" => Some(value),
+        _ => None,
+    };
+    let typed = |text: &str| -> Vec<(Vec<String>, Option<String>)> {
+        let inside = jsonc::items_at(text, &["hooks"]);
+        let all = if inside.is_empty() { vec![String::from(text)] } else { inside };
+        all.iter().map(|one| (commands(one.as_str()), jsonc::value_at(one.as_str(), &["type"]).map(dense))).collect()
+    };
+    let wanted = typed(item);
+    matcher(found) == matcher(item) && wanted.first().is_some_and(|one| typed(found).contains(one))
+}
+
+/// What in this file keeps the program from running any hook, if something does.
+pub fn switched_off(text: &str, name: &str) -> Option<&'static str> {
+    let is = |path: &[&str], value: &str| jsonc::value_at(text, path).map(dense).as_deref() == Some(value);
+    match name {
+        "claude" if is(&["disableAllHooks"], "true") => Some("disableAllHooks is true there, so Claude Code runs no hook"),
+        "gemini" if is(&["hooksConfig", "enabled"], "false") => Some("hooksConfig.enabled is false there, so Gemini runs no hook"),
+        "codex" if toml::is_false(text, "features", "hooks") || toml::is_false(text, "features", "codex_hooks") => Some("the hooks are switched off under [features] there, so Codex runs none"),
+        _ => None,
+    }
+}
+
 /// Whether the items of a list make this very call once, alone or in a group with
 /// others, and no other call of Moult's for the same.
 fn is_among(items: &[String], item: &str, word: &str) -> bool {
     let wanted = commands(item);
     let (mut exact, mut spoken): (usize, usize) = (0, 0);
     for found in items {
-        for command in commands(jsonc::without_comments(found.as_str()).as_str()).iter() {
-            if wanted.first() == Some(command) {
+        let plain = jsonc::without_comments(found.as_str());
+        let runs = is_run(plain.as_str(), jsonc::without_comments(item).as_str());
+        for command in commands(plain.as_str()).iter() {
+            if wanted.first() == Some(command) && runs {
                 exact = exact.saturating_add(1);
             }
             if speaks(command.as_str(), word) {

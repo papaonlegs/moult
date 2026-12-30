@@ -61,6 +61,10 @@ Moult isn't told whose folder `~` is there: give the path without it, like `--pa
 Over HTTP it is only a reminder, because a program never obeys what a server
 elsewhere answers.
 
+**If the agent's machine can't reach Moult, nothing is stopped there, with `--strict`
+too:** that machine doesn't know your guards. The session is told that this step was not
+checked and to ask you first.
+
 ## What it catches
 
 Plain matching, no model. If you give more than one, all have to fit.
@@ -77,11 +81,18 @@ Plain matching, no model. If you give more than one, all have to fit.
   `~` or `$HOME` in front, and after `cd`, `pushd` or `git -C`. Tools that only read go
   on, unless `--tool` names one; a command that reads the path is caught, because Moult
   can't tell. `..` and links are followed; on a Mac only links to folders, not to a file.
+  A path with a pattern or a variable in it, such as `infra/pro*` or `infra/$ENV`, isn't
+  filled in. If it may lead there, the session is told that the step couldn't be checked
+  whole, and `--strict` stops it. That goes for `rm .env*` too. Two forms run without a
+  word: a `*` alone, as in `rm -rf *` in the folder above, and a choice in brackets, as
+  in `infra/@(prod|x)`.
+  An inline script with very many braces can't be checked whole either, so with
+  `--strict` a guard on a path can stop that too.
 - `--tool "mcp__mail__*"`: a tool by its name, or by how it begins.
 
 **It doesn't see a command on a folder above.** With `--path infra/prod`, `rm -rf infra`
-and `rm -rf infra/*` run without a question and take `infra/prod` with them. If that
-matters, guard the folder above too, or the command: `--command "rm -rf"`.
+runs without a question and takes `infra/prod` with it. If that matters, guard the folder
+above too, or the command: `--command "rm -rf"`.
 
 It doesn't see an alias, another variable than `$HOME`, what a script does that is run,
 `rm -r -f` for `rm -rf`, or what is typed into a shell that is open already.
@@ -90,9 +101,14 @@ It doesn't see an alias, another variable than `$HOME`, what a script does that 
 
 The step goes on and the session is told that nobody was asked. With `--strict` it is
 stopped. For that a folder lies beside the store, `store.guards`, from the first
-guard on. It has the patterns and numbers of the guards, not your rules' words, and
+guard on. Only your account can read it.
+It has the patterns and numbers of the guards, not your rules' words, and
 the times at which they acted, not the commands. If you renamed the project, only guards
 under its present name are known then.
+
+If the store's list of projects is damaged or gone, nobody can tell whose guards are
+meant. Then the guards of every project hold in every folder, and the session is told
+why. `moult doctor` says how to mend it.
 
 The check ends by itself after about ten seconds at the most, and the session is told that
 it wasn't done. `--strict` stops the step then too, by the list in that folder. **If the
@@ -107,6 +123,11 @@ Only you, with a code at a terminal. A guard is part of your rule: a session can
 make, widen, loosen or end one, an import can't bring one, and a session's doubt about
 the rule changes nothing. If you end the rule, or its time is over, the guard ends.
 A purge of a word that stands in the guard ends the guard too, and the rule stays.
+
+If the store loses a rule that had a guard, by damage or because an older copy was put
+back, the step runs, but the session is told that you had a guard on it. That stays so
+until you end it: `moult guard` lists it as LOST, and `moult guard ID --off` at a terminal
+ends the reminder.
 
 Moult 0.4.8 and older read the same store and only remind of such a rule. If one of them
 writes to it, such as one that a session started before you upgraded, the guards still

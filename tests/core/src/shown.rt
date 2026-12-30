@@ -3,7 +3,7 @@
 
 use moult_core::{SAID_UNKNOWN, said_from, 
     Body, CLASSES, CONTEXT_LEAST, Class, HOOK_BUDGET, HOOK_CAP, Head, Item, KINDS, Kind, Line, Note, Origin, Part, Place,
-    Trust, choose, class_of, context, counts_line, full, holds_for, hook, hook_parts, is_current, line, lines, print, push_framed,
+    Trust, choose, class_of, context, counts_line, full, holds_for, hook, hook_parts, is_current, line, lines, screens, print, push_framed,
     safe,
 };
 
@@ -232,6 +232,21 @@ fn the_frame(t: &mut Tally) {
     t.check(same, "20000 made-up texts: the frame is the one built the slow way");
     t.check(closed, "and no text holds its own fence");
     t.check(long_runs > 2000, "control: many of those texts had a run of three or more");
+}
+
+#[unconfined]
+fn in_pieces(t: &mut Tally) {
+    println!("\na long text in pieces");
+    let of = |text: &str| screens(text, 3);
+    t.check(of("") == vec![String::from("")] && of("a\nb\nc") == vec![String::from("a\nb\nc")], "what fits stays one piece");
+    t.check(of("a\nb\nc\nd") == vec![String::from("a\nb\nc"), String::from("d")], "a fourth line begins the second");
+    let blank = of("first\n\n\n\n\n\nlast");
+    t.check(blank.len() == 3 && blank.first().is_some_and(|one| one.starts_with("first")), "empty lines count as rows");
+    let spaces = format!("first{}last", " ".repeat(400));
+    let long = of(spaces.as_str());
+    t.check(long.len() == 2 && long.concat() == spaces, "so does a long line, as a window of 80 columns folds it, and nothing is lost");
+    t.check(of("\u{4e2d}".repeat(121).as_str()).len() == 2 && of("\u{4e2d}".repeat(120).as_str()).len() == 1, "a character that may be wide counts as two columns");
+    t.check(of("\t".repeat(31).as_str()).len() == 2, "a tab as eight");
 }
 
 #[unconfined]
@@ -795,6 +810,7 @@ fn the_hook(t: &mut Tally) {
 pub fn run(t: &mut Tally) {
     the_frame(t);
     escaping(t);
+    in_pieces(t);
     the_line(t);
     the_budget(t);
     the_briefing(t);

@@ -17,6 +17,7 @@
 
 mod archive;
 mod carry;
+pub mod compare;
 pub mod credentials;
 mod damage;
 pub mod clearing;
@@ -30,10 +31,10 @@ mod rules;
 pub mod retry;
 pub mod runs;
 
-pub use carry::{Brought, LIVE_BYTES, Source};
+pub use carry::{Brought, LIVE_BYTES, Ready, Source};
 pub use damage::{Replayed, Salvaged};
 pub use given::{Reader, changed_notice, mark_answer, mark_given, reset_given};
-pub use guards::{Acted, Looked, acted, all_guards, caught, folder as guards_folder, guards_for, has_guards, is_listed, look, look_soon, try_all, within};
+pub use guards::{Acted, Looked, acted, all_guards, caught, end_lost, lost_guards, may_be_meant, folder as guards_folder, guards_for, has_guards, is_listed, look, look_soon, try_all, within};
 pub use published::{marked_in, rules_in};
 pub use hooks::{Told, UNPLACED, hook_compact, hook_prompt, hook_start, hook_tool, labelled, reach_all, scopes_of, tool_words, session_compact, session_prompt, session_start, start_size, was_told, was_told_in};
 pub use rules::{Rules, Seen, all_seen, cut, has_looked, last_look, mark_look, mark_seen, seen};
@@ -117,6 +118,8 @@ pub enum Error {
     /// The store has no format number, so Moult didn't make it.
     NotRead,
     ProjectsChanged,
+    /// The list of projects is damaged, or there was one and it is gone.
+    NoProjects,
     /// Whether this note is of two projects can't be told.
     ProjectsUnread(u64),
     /// The id of a note from before two projects were told apart.
@@ -186,6 +189,7 @@ impl Error {
             Error::EarlierRun(id) => with_number("an earlier session wrote #", *id),
             Error::ProjectsUnread(id) => format!("the list of projects can't be read, so it can't be told whether #{} holds in two of them, and nothing took its place. `moult doctor` says more", id),
             Error::SharedPast(id) => format!("#{} is from before two projects of one name were told apart, and holds in both, so nothing outside its own project can take its place. Either replace it there, with the scope it has; the other project then keeps the old one. Or withdraw it, which holds for both, and store a new note for each", id),
+            Error::NoProjects => String::from("the list of projects, the file `projects` in the store's folder, is damaged or gone. `moult doctor` says more"),
             Error::ProjectsChanged => String::from("the project registry changed while you were asked"),
             Error::NotRead => String::from("the store has no format number; Moult didn't make it"),
             Error::OtherFormat(found) => with_number("the store has a format this version can't read: ", *found),
@@ -1159,6 +1163,44 @@ struct Arrival<'a> {
     marks: Vec<Vec<u8>>,
     before: Vec<Import>,
     source: Option<(&'a str, &'a str)>,
+    /// A checksum of where the file lies, if that is known.
+    place: Option<u64>,
+}
+
+/// Where the rows of `ABOUT` begin that say where the file of an imported note lies. An
+/// older Moult doesn't look at them and leaves them alone.
+const PLACED_AT: u64 = 1 << 57;
+
+/// It stood in files of one name in several places, so none of them says that it's gone.
+const SEVERAL: u64 = 0;
+
+/// Where the file of a note lies, or nothing if an older Moult brought the note.
+fn import_place(state: &State, id: u64) -> Result<Option<u64>, Error> {
+    if id < PLACED_AT { about(state, (PLACED_AT + id) as i64) } else { Ok(None) }
+}
+
+/// Which of the notes from a file name can be gone because the file that is brought in
+/// now lacks them. Two folders may each have a file of that name. `there` has the notes
+/// that this one has. One without a place counts as this file's if another of those is.
+fn from_here(state: &State, before: &[Import], here: Option<u64>, there: &BTreeSet<u64>) -> Result<BTreeSet<u64>, Error> {
+    let mut out: BTreeSet<u64> = BTreeSet::new();
+    let mut unknown: Vec<u64> = Vec::new();
+    let mut is_same = here.is_none();
+    for row in before {
+        let place = import_place(state, row.id)?;
+        if here.is_none() || place == here {
+            out.insert(row.id);
+        } else if place.is_none() {
+            unknown.push(row.id);
+        }
+        is_same = is_same || there.contains(&row.id) && (place.is_none() || place == here);
+    }
+    if is_same {
+        for id in unknown {
+            out.insert(id);
+        }
+    }
+    Ok(out)
 }
 
 /// Checks what was read before deciding what to import. Reads at most as much
@@ -1526,6 +1568,8 @@ pub struct Notes {
     dir: String,
     /// Named session running this process, if a hook can speak for it.
     reader: String,
+    /// Where the file lies that is brought in, for `bring_from`.
+    place: String,
     store: Store,
     view: View,
     /// The restore marker read before the store was opened or refreshed.
@@ -1570,7 +1614,7 @@ impl Notes {
             writer.commit(&batch).map_err(refusal)?;
         }
         let view = View::read(store.state())?;
-        let mut notes = Notes { dir: String::from(dir), reader: String::new(), store, view, restored, damaged: false, run: 0 };
+        let mut notes = Notes { dir: String::from(dir), reader: String::new(), place: String::new(), store, view, restored, damaged: false, run: 0 };
         notes.republish()?;
         Ok(notes)
     }
@@ -1596,7 +1640,7 @@ impl Notes {
             None => return Err(Error::NotRead),
         }
         let view = View::read(store.state())?;
-        Ok(Notes { dir: String::from(dir), reader: String::new(), store, view, restored, damaged: false, run: 0 })
+        Ok(Notes { dir: String::from(dir), reader: String::new(), place: String::new(), store, view, restored, damaged: false, run: 0 })
     }
 
     /// The run is fixed by the shell when it opens the store for a session.
@@ -1937,7 +1981,31 @@ impl Notes {
         let mut left: u64 = 0;
         let mut moved = out.iter().any(|saved| !matches!(saved.previous, Some(retry::Previous::Holds(_))));
         let mut turned: Vec<(u64, u64)> = Vec::new();
+        let here = from.and_then(|arrival| arrival.place);
+        let mut seen: BTreeSet<u64> = BTreeSet::new();
+        for (_, (id, _, there)) in known.iter() {
+            if *there {
+                seen.insert(*id);
+            }
+        }
+        let own_rows = match from {
+            Some(arrival) => from_here(writer.state(), arrival.before.as_slice(), here, &seen)?,
+            None => BTreeSet::new(),
+        };
         for (mark, (id, gone, there)) in known.iter() {
+            if let (Some(here), true) = (here, *there && *id < PLACED_AT) {
+                let place = match import_place(writer.state(), *id)? {
+                    Some(place) if place != here => SEVERAL,
+                    _ => here,
+                };
+                if import_place(writer.state(), *id)? != Some(place) {
+                    put(&mut batch, ABOUT, PLACED_AT + *id, int(place).unwrap_or(Value::Int(0)))?;
+                    moved = true;
+                }
+            }
+            if !*there && !own_rows.contains(id) {
+                continue;
+            }
             if !*there {
                 left = left.saturating_add(1);
             }
@@ -2827,18 +2895,25 @@ impl Notes {
         Ok(out)
     }
 
+    pub fn dir(&self) -> &str {
+        self.dir.as_str()
+    }
+
     /// Up to three other records whose one line is much like this record's, of
     /// those that are current and not gone from their file. It is
     /// for the writer to say whether one of them is replaced; the store never
-    /// takes likeness for sameness.
+    /// takes likeness for sameness. Only those within the writer's reach, as in a search.
     #[unconfined]
-    pub fn similar(&mut self, id: u64) -> Result<Vec<Note>, Error> {
+    pub fn similar(&mut self, id: u64, scopes: &Vec<String>, history: &projects::History) -> Result<Vec<Note>, Error> {
         let Some(gist) = self.get(id)?.and_then(|note| note.body).map(|body| body.gist) else {
             return Ok(Vec::new());
         };
         let own = trigrams(gist.as_str());
         let mut out: Vec<Note> = Vec::new();
-        for note in self.search(&Ask::new(gist.as_str(), 8))? {
+        let mut ask = Ask::new(gist.as_str(), 8);
+        ask.scopes = scopes.clone();
+        ask.history = history.clone();
+        for note in self.search(&ask)? {
             let alike = match &note.body {
                 Some(body) => note.head.id != id && is_current(&note.head) && note.gone == 0 && likeness(&own, &trigrams(body.gist.as_str())) >= ALIKE,
                 None => false,
@@ -2890,7 +2965,7 @@ impl Notes {
     /// it. None for a record of another kind. As with `similar`, it is for the
     /// writer to say what that means.
     #[unconfined]
-    pub fn on_the_matter(&mut self, id: u64) -> Result<Vec<Note>, Error> {
+    pub fn on_the_matter(&mut self, id: u64, scopes: &Vec<String>, history: &projects::History) -> Result<Vec<Note>, Error> {
         let mut out: Vec<Note> = Vec::new();
         let Some(own) = self.get(id)? else {
             return Ok(out);
@@ -2903,6 +2978,8 @@ impl Notes {
         };
         let mut ask = Ask::new(gist.as_str(), 12);
         ask.kinds = BINDING.to_vec();
+        ask.scopes = scopes.clone();
+        ask.history = history.clone();
         for note in self.search(&ask)? {
             let shared = match &note.body {
                 Some(body) => shares(fit(gist.as_str(), &note)) || shares(fit(body.gist.as_str(), &own)),

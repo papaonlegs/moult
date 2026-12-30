@@ -5,7 +5,7 @@ use std::time::Instant;
 use moult_core::show::{decimal, safe};
 use moult_core::{Draft, Form, Guard, Kind, Standing, Trust, USER, age, clean, full, reason};
 use moult_setup::spoken::json_string;
-use moult_store::{acted, all_guards, caught, now, try_all};
+use moult_store::{acted, all_guards, caught, end_lost, lost_guards, may_be_meant, now, try_all};
 
 use crate::args::{Args, number};
 use crate::terminal::{Consent, ask};
@@ -39,6 +39,13 @@ pub fn guard(given: Vec<String>) -> Result<(), Stop> {
         return Err(usage("give --command, --path or --tool, or --off alone"));
     }
     let notes = open(&args)?;
+    if off {
+        let place = folder(&args)?;
+        let has_guard = notes.get(id).map_err(failed)?.is_some_and(|note| note.head.kind == Kind::Rule && note.body.as_ref().is_some_and(|body| body.guard.is_some()));
+        if let Some((_, line)) = lost_guards(place.as_str()).into_iter().find(|(lost, _)| *lost == id && !has_guard) {
+            return forget(place.as_str(), id, line.as_str());
+        }
+    }
     let Some(note) = notes.get(id).map_err(failed)? else {
         return Err(failed(moult_store::Error::NoSuchNote(id)));
     };
@@ -89,6 +96,27 @@ pub fn guard(given: Vec<String>) -> Result<(), Stop> {
     Ok(())
 }
 
+/// Ends the reminder of a guard whose rule the store lost.
+#[unconfined]
+fn forget(dir: &str, id: u64, line: &str) -> Result<(), Stop> {
+    let shown = format!("The guard {}. Its rule was #{}.", line, decimal(id));
+    match ask("The store lost the rule of this guard. No session will be told of it any more:", shown.as_str()) {
+        Consent::Given => end_lost(dir, id).map_err(failed),
+        Consent::Refused => Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
+        Consent::NobodyThere => Err(Stop::Failed(String::from("only the user at a terminal can set, change or end a guard"))),
+    }
+}
+
+/// What is said of guards whose rule the store lost, or nothing.
+#[unconfined]
+fn without_rule(dir: &str) -> String {
+    let mut out = String::new();
+    for (id, line) in lost_guards(dir).iter() {
+        out.push_str(format!("LOST: #{} {}. Its rule isn't in the store any more, so a session is only told that you had it. Make the rule and its guard anew, or end this with moult guard {} --off.\n", decimal(*id), line, decimal(*id)).as_str());
+    }
+    out
+}
+
 /// The user's own folder, for a path with `~`.
 #[unconfined]
 fn home() -> String {
@@ -116,6 +144,7 @@ pub fn listed(dir: &str) -> Result<String, Stop> {
         out.push_str(safe(one.text(), false).as_str());
         out.push_str("\n");
     }
+    out.push_str(without_rule(dir).as_str());
     let ended = acted.iter().filter(|line| line.what == "unfinished").count();
     if ended > 0 {
         out.push_str("A check didn't come to its end, so a step may have run unasked: ");
@@ -130,7 +159,7 @@ pub fn listed(dir: &str) -> Result<String, Stop> {
 pub fn examined(dir: &str) -> Result<String, Stop> {
     let all = all_guards(dir, now()).map_err(failed)?.len();
     if all == 0 {
-        return Ok(String::new());
+        return Ok(without_rule(dir));
     }
     let begun = Instant::now();
     let wrong = try_all(dir, now()).map_err(failed)?;
@@ -145,6 +174,7 @@ pub fn examined(dir: &str) -> Result<String, Stop> {
         }
         out.push_str("\n");
     }
+    out.push_str(without_rule(dir).as_str());
     out.push_str("Whether a program calls the hook is seen with moult setup PROGRAM. A Moult older than 0.5.0 on this store only reminds of these rules.\n");
     Ok(out)
 }
@@ -172,8 +202,15 @@ fn tried(args: &Args, command: &str, path: &str, tool: &str) -> Result<(), Stop>
     let all = all_guards(dir.as_str(), time).map_err(failed)?.len();
     let caught = caught(guards.as_slice(), input.as_str(), home().as_str()).unwrap_or(Vec::new());
     let mut out = String::new();
-    if caught.is_empty() {
+    let unsure = may_be_meant(guards.as_slice(), input.as_str(), home().as_str());
+    if caught.is_empty() && unsure.is_empty() {
         out.push_str("No guard catches this.");
+    } else if caught.is_empty() {
+        out.push_str("Moult can't tell whether this is guarded: it is too long or too deeply nested, or a path in it has a pattern or a variable. ");
+        out.push_str(if unsure.iter().any(|one| one.guard().strict) { "This would be stopped, because of --strict. It may be meant by:\n" } else { "The step would run, and the session would be told. It may be meant by:\n" });
+        for one in unsure.iter() {
+            out.push_str(format!("#{} {}\n", decimal(one.id()), one.guard().line()).as_str());
+        }
     } else {
         out.push_str(if caught.iter().any(|one| one.guard().stops) { "This would be stopped, by:\n" } else { "You would be asked (in Codex it would be stopped), by:\n" });
         for one in caught.iter() {

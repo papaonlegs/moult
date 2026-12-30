@@ -57,6 +57,8 @@ def typed(program, *args):
         if not data:
             break
         out += data
+        if out.endswith(b"Enter shows the next one: "):
+            os.write(fd, b"\n")
         code = re.search(rb"Type (\S+) to agree:", out)
         if code and not sent:
             os.write(fd, code[1] + b"\n")

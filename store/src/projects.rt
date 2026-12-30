@@ -65,6 +65,29 @@ fn location(dir: &str) -> String {
     format!("{}/{}", dir.trim_end_matches('/'), FILE)
 }
 
+/// Beside it once there was a list. Without this a lost list would pass for a new
+/// store's, and the next folder of a name would be given another one's notes.
+const HAD: &str = "store.projects";
+
+fn had(dir: &str) -> String {
+    format!("{}/{}", dir.trim_end_matches('/'), HAD)
+}
+
+/// A store of an older Moult gets the file the first time that its list is read
+/// for a folder or a note is stored. If that fails, the next time will do.
+#[unconfined]
+pub(crate) fn note_list(dir: &str) {
+    if fs::metadata(had(dir).as_str()).is_err() && fs::metadata(location(dir).as_str()).is_ok() {
+        let _ = fs::write(had(dir).as_str(), "This store has a list of projects, the file `projects`.\n".as_bytes());
+    }
+}
+
+/// Whether there is no telling which project is which.
+#[unconfined]
+pub fn is_list_lost(dir: &str) -> bool {
+    Registry::read(dir).is_err()
+}
+
 /// Takes the list along to a copy, as it is. A damaged one too: it is for a
 /// person to look at, and the copy says the same of it as the store.
 #[unconfined]
@@ -74,7 +97,16 @@ pub(crate) fn copy_list(from: &str, to: &str) -> Result<(), Error> {
             let path = location(to);
             write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), to, bytes.as_slice()).map_err(|why| Error::Io(why.kind()))
         }
-        Err(why) => if why.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(Error::Io(why.kind())) },
+        Err(why) => {
+            if why.kind() != io::ErrorKind::NotFound {
+                return Err(Error::Io(why.kind()));
+            }
+            if fs::metadata(had(from).as_str()).is_err() {
+                return Ok(());
+            }
+            // Lost here, so the copy says that too: not a line of a list.
+            fs::write(location(to).as_str(), "The list of projects was gone when this copy was made.\n".as_bytes()).map_err(|why| Error::Io(why.kind()))
+        }
     }
 }
 
@@ -85,12 +117,14 @@ impl Registry {
         let path = location(dir);
         let text = match fs::read_to_string(path.as_str()) {
             Ok(text) => text,
-            Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(out),
-            Err(why) => return Err(Error::Io(why.kind())),
+            Err(why) if why.kind() == io::ErrorKind::NotFound => {
+                return if fs::metadata(had(dir).as_str()).is_ok() { Err(Error::NoProjects) } else { Ok(out) };
+            }
+            Err(_) => return Err(Error::NoProjects),
         };
         let mut lines = text.lines();
         if lines.next() != Some("moult projects 1") {
-            return Err(Error::NotRead);
+            return Err(Error::NoProjects);
         }
         for line in lines {
             let fields: Vec<&str> = line.split('\t').collect();
@@ -102,7 +136,7 @@ impl Registry {
                         base: String::from(*base),
                         name: String::from(*name),
                         scope: String::from(*scope),
-                        split: split.parse::<u64>().map_err(|_| Error::NotRead)?,
+                        split: split.parse::<u64>().map_err(|_| Error::NoProjects)?,
                         announced: *kind == "announced",
                     });
                 }
@@ -112,7 +146,7 @@ impl Registry {
                 ["join", from, into] if name_ok(from) && name_ok(into) => {
                     out.joins.push((String::from(*from), String::from(*into)));
                 }
-                _ => return Err(Error::NotRead),
+                _ => return Err(Error::NoProjects),
             }
         }
         Ok(out)
@@ -132,7 +166,42 @@ impl Registry {
         for (from, into) in self.joins.iter() {
             out.push_str(format!("join\t{}\t{}\n", from, into).as_str());
         }
-        write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), dir, out.as_bytes()).map_err(|why| Error::Io(why.kind()))
+        write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), dir, out.as_bytes()).map_err(|why| Error::Io(why.kind()))?;
+        note_list(dir);
+        Ok(())
+    }
+
+    #[unconfined]
+    pub(crate) fn has_file(dir: &str) -> bool {
+        fs::metadata(location(dir).as_str()).is_ok()
+    }
+
+    /// Each row in words, and all that it says, to compare it by.
+    pub(crate) fn said(&self) -> Vec<(String, Vec<String>)> {
+        let safe = |name: &str| moult_core::show::safe(name, false);
+        let mark = |sum: &str| String::from(sum.get(..16).unwrap_or(""));
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        for (from, into) in self.joins.iter() {
+            out.push((format!("the project {} counts as {}", safe(from.as_str()), safe(into.as_str())), vec![String::from("join"), from.clone(), into.clone()]));
+        }
+        for p in self.projects.iter() {
+            let mut line = format!("the project {}, a folder with the mark {}", safe(p.name.as_str()), mark(p.identity.as_str()));
+            if p.name != p.scope {
+                line.push_str(format!(", first called {}", safe(p.scope.as_str())).as_str());
+            }
+            if p.name != p.base {
+                line.push_str(format!(", its folder's name {}", safe(p.base.as_str())).as_str());
+            }
+            if p.split != 0 {
+                line.push_str(format!(", also reads what was stored for {} before #{}", safe(p.base.as_str()), p.split).as_str());
+            }
+            // Whether its sessions were told of the name is no difference.
+            out.push((line, vec![String::from("project"), p.identity.clone(), p.base.clone(), p.name.clone(), p.scope.clone(), format!("{}", p.split)]));
+        }
+        for (path, name) in self.folders.iter() {
+            out.push((format!("the folder with the mark {} counts as {}", mark(path.as_str()), safe(name.as_str())), vec![String::from("folder"), path.clone(), name.clone()]));
+        }
+        out
     }
 
     fn root<'a>(&'a self, scope: &'a str) -> &'a str {
@@ -260,6 +329,15 @@ impl Registry {
     }
 
     /// Whether anything in the list goes by this name.
+    /// The project that `resolve` would give, as far as that needs nothing written.
+    pub fn known(&self, identity: &str, base: &str) -> Option<Choice> {
+        let key = checksum(identity);
+        match self.projects.iter().find(|p| p.identity == key) {
+            Some(project) => Some(self.named(project.name.as_str())),
+            None => if self.is_taken(base) { None } else { Some(self.named(base)) },
+        }
+    }
+
     fn is_taken(&self, name: &str) -> bool {
         self.project(name).is_some() || self.folders.iter().any(|(_, chosen)| chosen.as_str() == name)
             || self.joins.iter().any(|(from, into)| from.as_str() == name || into.as_str() == name)
@@ -301,6 +379,7 @@ impl Registry {
     pub fn resolve(&self, dir: &str, identity: &str, base: &str, wait: Duration) -> Result<Choice, Error> {
         let key = checksum(identity);
         if let Some(project) = self.projects.iter().find(|p| p.identity == key) {
+            note_list(dir);
             return Ok(self.named(project.name.as_str()));
         }
         let mut notes = Notes::open_within(dir, wait)?;

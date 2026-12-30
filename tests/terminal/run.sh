@@ -23,6 +23,7 @@ on_a_mac() { # right|wrong|nothing, command
         log_user 0; set timeout 10; set all ""
         spawn -noecho bash -c $env(COMMAND)
         expect {
+            -re {Enter shows the next one: } { append all $expect_out(buffer); send "\r"; exp_continue }
             -re {Type ([0-9]+) to agree:} {
                 append all $expect_out(buffer)
                 if {[info exists env(MEANWHILE)]} { exec bash -c $env(MEANWHILE) }
@@ -46,7 +47,13 @@ at_terminal() { # right|wrong|nothing|after-cut, command...
     script -qec "$*" /dev/null <"$in" >"$out" 2>&1 &
     local job=$!
     exec 9>"$in"
-    for _ in $(seq 100); do grep -q "to agree:" "$out" && break; kill -0 $job 2>/dev/null || break; sleep 0.05; done
+    # A long text comes in parts, and Enter asks for the next.
+    local parts=0
+    for _ in $(seq 400); do
+        grep -q "to agree:" "$out" && break; kill -0 $job 2>/dev/null || break
+        if [ "$(grep -o "Enter shows the next one:" "$out" | wc -l)" -gt $parts ]; then parts=$((parts + 1)); echo >&9; continue; fi
+        sleep 0.05
+    done
     local code; code=$(grep -o 'Type [0-9]*' "$out" | tail -1 | cut -d' ' -f2)
     [ -z "${MEANWHILE:-}" ] || bash -c "$MEANWHILE"
     # A command that asked for nothing has ended, and nobody reads what is typed.

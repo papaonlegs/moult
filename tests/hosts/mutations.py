@@ -28,6 +28,10 @@ SWAPPED = ["python3", "tests/hosts/swapped.py"]
 AGENTS_MD = ["python3", "tests/hosts/agents_md.py"]
 PLUGIN = ["python3", "tests/hosts/plugin.py"]
 GOOSE = ["python3", "tests/hosts/goose.py"]
+LISTS = ["python3", "tests/hosts/lists.py"]
+SHOWN = ["python3", "tests/hosts/shown.py"]
+RESTORES = ["python3", "tests/hosts/restores.py"]
+EDGES = ["python3", "tests/hosts/edges.py"]
 SETUP = ["bash", "tests/setup/run.sh"]
 TERMINAL = ["bash", "tests/terminal/run.sh"]
 # A fault that the build itself has to refuse, at the proof that is named beside this.
@@ -36,8 +40,8 @@ BINARY = "bazel-bin/cli/moult"
 
 MUTATIONS = [
     ("a dispute is told as if it ended the user's rule", "store/src/given.rt",
-     'if head.trust.is_user() { "questioned" } else { "disputed" }',
-     'if head.trust.is_user() { "disputed" } else { "disputed" }', GIVEN),
+     'if head.trust.is_user() { "questioned" } else if',
+     'if head.trust.is_user() { "disputed" } else if', GIVEN),
     ("the mark casts doubt on the user's rule", "core/src/show.rt",
      "        if head.trust.is_user() {\n            out.push_str(if line.expired",
      "        if head.trust.is_user() && line.expired {\n            out.push_str(if line.expired", GIVEN),
@@ -190,6 +194,56 @@ MUTATIONS = [
      "if let Some(line) = cut_line(folder(args)?.as_str()) {", "if let Some(line) = cut_line(folder(args)?.as_str()).filter(|_| false) {", AGENTS_MD),
     ("Goose is told to stop in a word that it doesn't obey", "core/src/guard.rt",
      '"goose" => stops_with(answer.as_str(), "block"),', '"goose" => stops_with(answer.as_str(), "deny"),', GOOSE),
+    ("a long text goes by before the code", "cli/src/terminal.rt",
+     "const ROWS: usize = 18;", "const ROWS: usize = 100000;", SHOWN),
+    ("a tool hook goes by the folder's name while the list of projects can't be read", "store/src/guards.rt",
+     "    let is_lost = is_list_lost(dir);\n    let (reader, folder)", "    let is_lost = is_list_lost(dir) && dir.is_empty();\n    let (reader, folder)", LISTS),
+    ("a restore doesn't show what goes", "store/src/compare.rt",
+     "there.iter().filter(|one| lacks(coming.as_slice(), *one))", "there.iter().filter(|one| lacks(coming.as_slice(), *one) && one.id == u64::MAX)", RESTORES),
+    ("a guard is forgotten once its number is given again", "store/src/guards.rt",
+     "if is_known && !one.lost {", "if view.heads.iter().any(|head| head.id == one.id) || is_known {", RESTORES),
+    ("a cut store still gives the user's permissions", "store/src/rules.rt",
+     "} else if !((damaged || cut) && grant) {", "} else if !(damaged && grant || cut && false) {", RESTORES),
+    ("without a connection nobody hears that a step wasn't checked", "setup/src/remote.rt",
+     "        sentence.push_str(NOT_CHECKED);\n", "        let _ = NOT_CHECKED;\n", REMOTE),
+    ("over HTTP a guard that couldn't look is silent", "store/src/hooks.rt",
+     "let mut out = warned(dir, Some(&rules), session, project, input, now);", "let mut out = String::new();", HTTP),
+    ("similar notes come from every project", "mcp/src/lib.rt",
+     "let near = notes.similar(saved.id, &scopes, &history)", "let near = notes.similar(saved.id, &Vec::new(), &history)", EDGES),
+    ("a repository inside of a project has none of its guards", "cli/src/main.rt",
+     "project::around(dir, told.as_deref())", "project::around(dir, told.as_deref()).into_iter().take(0).collect()", EDGES),
+    ("a doubt puts a reported refusal aside", "core/src/show.rt",
+     "!head.trust.is_user() && head.spoken\n}", "!head.trust.is_user() && head.spoken && head.id == 0\n}", EDGES),
+    ("a file of the same name elsewhere marks these notes as gone", "store/src/lib.rt",
+     "if here.is_none() || place == here {\n            out.insert(row.id);", "if here.is_none() || place != Some(SEVERAL) {\n            out.insert(row.id);", EDGES),
+    ("a pattern in a path is taken for a name", "core/src/guard.rt",
+     "if call.unsure.iter().any(|one| may_be(wanted.as_str(), from_root, one)) {", "if call.unsure.iter().any(|one| may_be(wanted.as_str(), from_root, one)) && paths && !paths {", EDGES),
+    ("others may read the folder of the guards' list", "store/src/guards.rt",
+     "fs::Permissions::from_mode(0o700)", "fs::Permissions::from_mode(0o755)", EDGES),
+    ("the name of a link may run over a line end", "core/src/block.rt",
+     "    if has_definition(text) {", "    if has_definition(text) && !text.contains('\\n') {", EDGES),
+    ("setup's check passes with the hooks switched off", "cli/src/setup.rt",
+     "        if let Some(why) = switched_off(text.as_str(), plan.name) {", "        if let Some(why) = switched_off(text.as_str(), plan.name).filter(|_| false) {", EDGES),
+    ("undo takes the user's comments along", "setup/src/jsonc.rt",
+     "    if has_comment(front) || has_comment(back) {", "    if false && (has_comment(front) || has_comment(back)) {", EDGES),
+    ("a restore compares its lines and not what they say", "store/src/compare.rt",
+     "other.fields == one.fields && other.guard == one.guard", "other.said == one.said", RESTORES),
+    ("a guard that goes isn't compared", "store/src/compare.rt",
+     "other.fields == one.fields && other.guard == one.guard", "other.fields == one.fields", RESTORES),
+    ("a rule at the end of a long list isn't shown", "store/src/compare.rt",
+     "[Kind::Rule, Kind::Permission, Kind::Correction].contains(&note.head.kind);", "note.head.kind == Kind::Permission;", RESTORES),
+    ("whose earlier notes a project reads isn't compared", "store/src/projects.rt",
+     'format!("{}", p.split)]));', 'String::new()]));', RESTORES),
+    ("words that a shell fills in are made without a bound", "core/src/guard.rt",
+     "if names.saturating_add(left.len()).saturating_add(out.len()) > WAYS {", "if names == usize::MAX {", EDGES),
+    ("what is over the bound counts as nothing", "core/src/guard.rt",
+     "if !is_json(word) && !call.unsure.contains(&Unsure::Any) {", "if !is_json(word) && call.unsure.contains(&Unsure::Any) {", EDGES),
+    ("a bare pattern is no path", "core/src/guard.rt",
+     "call.paths.is_empty() && call.unsure.is_empty())", "call.paths.is_empty())", EDGES),
+    ("trying a guard hides what it can't tell", "cli/src/guard.rt",
+     "    if caught.is_empty() && unsure.is_empty() {", "    if caught.is_empty() {", EDGES),
+    ("a doubted rule gets a word for it", "core/src/show.rt",
+     "if line.denied && head.kind == Kind::Permission {", "if line.denied || head.kind != Kind::Permission {", EDGES),
 ]
 
 

@@ -63,18 +63,25 @@ def one_look(moult):
         others = text.replace(b"mill-agent", b"evil-agent")
         for change, wanted, what in ((fresh, "evil-agent", "one look: a new list is taken"),
                                      (link, "unexpected owner, mode or links", "one look: a link isn't followed")):
-            fresh(listed, text)
-            log.unlink(missing_ok=True)
-            asked = subprocess.Popen(["strace", "-f", "-qq", "-o", str(log), "-P", str(listed), "-e", "trace=openat",
-                                      "-e", f"inject=openat:delay_enter={int(HELD * 1e6)}", moult, "remote", "list"],
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            time.sleep(HELD / 2)
-            assert asked.poll() is None, "it was over before the list was replaced"
-            change(listed, others)
-            said = asked.communicate(timeout=15)[0]
-            assert wanted in said and "mill-agent" not in said, (what, said)
-            assert change is fresh or "evil-agent" not in said, (what, said)
-            assert log.read_text().count("openat(") == 1, "it opened the list more than once, so this shows less than it says"
+            for _ in range(8):
+                fresh(listed, text)
+                log.unlink(missing_ok=True)
+                asked = subprocess.Popen(["strace", "-f", "-qq", "-o", str(log), "-P", str(listed), "-e", "trace=openat",
+                                          "-e", f"inject=openat:delay_enter={int(HELD * 1e6)}", moult, "remote", "list"],
+                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                time.sleep(HELD / 2)
+                assert asked.poll() is None, "it was over before the list was replaced"
+                change(listed, others)
+                said = asked.communicate(timeout=15)[0]
+                assert wanted in said and "mill-agent" not in said, (what, said)
+                assert change is fresh or "evil-agent" not in said, (what, said)
+                opened = log.read_text().count("openat(")
+                assert opened < 2, "it opened the list more than once, so this shows less than it says"
+                # On a busy machine strace may begin after the change, and sees nothing.
+                if opened:
+                    break
+            else:
+                raise AssertionError("strace never saw the list being opened")
             print("ok  ", what)
 
 

@@ -161,6 +161,19 @@ impl Named {
     }
 }
 
+/// What is known of a path that a shell fills in, as `compared` gives it.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+enum Unsure {
+    /// All of it, with `*`, `?` or `[]` in it.
+    Pattern(String),
+    /// What stands before a variable.
+    Front(String),
+    /// What stands behind one.
+    Back(String),
+    /// More words than are looked at.
+    Any,
+}
+
 /// What a program is about to do, as far as a guard looks at it.
 #[derive(Drop, Clone, PartialEq, Eq, Debug)]
 pub struct Call {
@@ -171,6 +184,10 @@ pub struct Call {
     /// Some of it was nested too deep, named too much, or was of a wrong shape, so it
     /// wasn't looked at whole.
     pub partly: bool,
+    /// Paths with a pattern or a variable in them, which a shell fills in and Moult doesn't.
+    unsure: Vec<Unsure>,
+    /// So many bytes may still be made of words that a shell fills in.
+    room: usize,
     /// It only looks at files, by its tool's name or because the program says so.
     pub looks: bool,
 }
@@ -315,6 +332,10 @@ fn split(text: &str) -> Vec<Plain> {
                 out.now.closed = out.now.closed.saturating_add(1);
             }
         } else if [';', '|', '\n', '`'].contains(&c) {
+            // What stands behind it fills in the rest of a path.
+            if c == '`' && out.word.ends_with("/") {
+                out.word.push('$');
+            }
             out.end_command();
         } else if c == '#' && !out.begun {
             comment = true;
@@ -387,7 +408,120 @@ fn add_word(call: &mut Call, known: &mut BTreeSet<String>, word: &str, first: bo
         return;
     }
     let _ = known.insert(String::from(word));
-    call.paths.push(Named::new(whole(here, home, word), sure));
+    let path = whole(here, home, word);
+    add_unsure(call, path.as_str(), word, here, home);
+    call.paths.push(Named::new(path, sure));
+}
+
+/// So many ways to fill in the braces of one word are looked at.
+const WAYS: usize = 64;
+/// So many braces of one word are filled in, those of every way counted.
+const ROUNDS: usize = 1_024;
+/// So many bytes of filled-in words are made for one call.
+const ROOM: usize = 1 << 20;
+
+/// Whether a part of a path has a variable or a command that a shell fills in.
+fn is_filled_in(part: &str) -> bool {
+    let mut before = ' ';
+    for c in part.chars() {
+        if before == '$' && (c.is_ascii_alphabetic() || c == '_' || c == '{' || c == '(') {
+            return true;
+        }
+        before = c;
+    }
+    // `$(` ends the word where it stands, because what is in it is a command of its own.
+    before == '$'
+}
+
+/// The words that a shell makes of `a{b,c}d`. What it makes of a range is anything. `None`
+/// if they are more than are looked at, or longer than what is left in `room`.
+fn ways(word: &str, room: &mut usize) -> Option<Vec<String>> {
+    let mut left: Vec<String> = vec![String::from(word)];
+    let mut out: Vec<String> = Vec::new();
+    for _ in 0..ROUNDS {
+        let Some(one) = left.pop() else {
+            return Some(out);
+        };
+        let Some((front, rest)) = one.split_once('}') else {
+            out.push(one);
+            continue;
+        };
+        // What stands before a comma is made once for each name.
+        let made = one.len().saturating_mul(front.rsplit('{').next().unwrap_or("").split(',').count());
+        if made > *room {
+            *room = 0;
+            return None;
+        }
+        *room = room.saturating_sub(made);
+        let Some((before, inside)) = front.rsplit_once('{') else {
+            // A brace that closes nothing.
+            left.push(format!("{}?{}", front, rest));
+            continue;
+        };
+        if before.ends_with("$") {
+            left.push(format!("{}v{}", before, rest));
+        } else if inside.contains(',') {
+            let names = inside.split(',').count();
+            if names.saturating_add(left.len()).saturating_add(out.len()) > WAYS {
+                return None;
+            }
+            for part in inside.split(',') {
+                left.push(format!("{}{}{}", before, part, rest));
+            }
+        } else {
+            // Without either a shell leaves it as it is.
+            left.push(format!("{}{}{}", before, if inside.contains("..") { "*" } else { "v" }, rest));
+        }
+    }
+    None
+}
+
+/// Whether a word is a text in JSON, which is long and full of braces and no path.
+fn is_json(word: &str) -> bool {
+    let word = word.trim();
+    (word.starts_with("{\"") || word.starts_with("[")) && (word.ends_with("}") || word.ends_with("]")) && word.contains("\":")
+}
+
+/// Notes a path that a shell fills in: the word itself, or a folder that `cd` went to.
+fn add_unsure(call: &mut Call, path: &str, word: &str, here: &str, home: &str) {
+    if !path.contains(|c: char| ['*', '?', '[', '{', '$'].contains(&c)) {
+        return;
+    }
+    let Some(filled) = ways(path, &mut call.room) else {
+        if !is_json(word) && !call.unsure.contains(&Unsure::Any) {
+            call.unsure.push(Unsure::Any);
+        }
+        return;
+    };
+    for path in filled.iter() {
+        let all = parts(path.as_str());
+        // Some shells take `**` for any folders in a row.
+        match all.iter().rposition(|part| is_filled_in(part.as_str()) || part == "**") {
+            Some(at) => {
+                let behind: Vec<String> = all.iter().skip(at.saturating_add(1)).cloned().collect();
+                if !behind.is_empty() {
+                    call.unsure.push(Unsure::Back(compared(behind.join("/").as_str())));
+                }
+            }
+            None => {
+                if path.contains(|c: char| ['*', '?', '['].contains(&c)) {
+                    call.unsure.push(Unsure::Pattern(compared(path.as_str())));
+                } else {
+                    call.paths.push(Named::new(path.clone(), true));
+                }
+            }
+        }
+    }
+    let mut front: Vec<&str> = Vec::new();
+    for part in word.split('/') {
+        if is_filled_in(part) || part == "**" {
+            if front.iter().any(|part| !part.is_empty()) {
+                call.unsure.push(Unsure::Front(compared(whole(here, home, front.join("/").as_str()).as_str())));
+            }
+            break;
+        }
+        front.push(part);
+    }
 }
 
 /// Adds what the words of one plain command may name. `-C` is followed for programs
@@ -469,7 +603,9 @@ fn add_commands(call: &mut Call, text: &str, folder: &str, home: &str) {
                 for file in plain.written.iter() {
                     if !file.is_empty() && !written.contains(file) {
                         let _ = written.insert(file.clone());
-                        call.paths.push(Named::new(whole(here.as_str(), home, file.as_str()), true));
+                        let path = whole(here.as_str(), home, file.as_str());
+                        add_unsure(call, path.as_str(), file.as_str(), here.as_str(), home);
+                        call.paths.push(Named::new(path, true));
                     }
                 }
                 for text in plain.inside.iter() {
@@ -680,7 +816,7 @@ pub fn call_of(input: &str, home: &str) -> Option<Call> {
     };
     let cwd = folder_in(&json).unwrap_or(String::new());
     let looks = only_looks(tool.as_str());
-    let mut call = Call { tool, commands: Vec::new(), paths: Vec::new(), partly: false, looks };
+    let mut call = Call { tool, commands: Vec::new(), paths: Vec::new(), partly: false, unsure: Vec::new(), room: ROOM, looks };
     let mut folder = cwd.clone();
     if let Some(given) = json.get("tool_input") {
         // Codex says in `cwd` already where a command runs. Another program may say it here.
@@ -759,6 +895,104 @@ fn path_fits(wanted: &str, from_root: bool, low: &str) -> bool {
     if from_root { low.starts_with(wanted) } else { low.contains(wanted) }
 }
 
+/// Whether a pattern of a shell may mean this name. A name with a dot at its front has
+/// to be asked for with one.
+fn name_fits(pattern: &str, name: &str) -> bool {
+    if name.starts_with(".") && !pattern.starts_with(".") {
+        return false;
+    }
+    let letters: Vec<char> = name.chars().collect();
+    // Whether what was read of the pattern may stand for so many letters.
+    let mut reach: Vec<bool> = vec![true];
+    for _ in letters.iter() {
+        reach.push(false);
+    }
+    let mut in_set = false;
+    // Within a set `[:alpha:]` ends with a bracket of its own.
+    let mut in_class = false;
+    let mut last = ' ';
+    for c in pattern.chars() {
+        if in_set {
+            if in_class {
+                in_class = !(c == ']' && last == ':');
+            } else if c == ':' && last == '[' {
+                in_class = true;
+            } else {
+                in_set = c != ']';
+            }
+            last = c;
+            continue;
+        }
+        last = ' ';
+        in_set = c == '[';
+        let mut next: Vec<bool> = Vec::new();
+        let mut any = false;
+        let mut before = false;
+        for (at, &now) in reach.iter().enumerate() {
+            any = any || now;
+            next.push(if c == '*' {
+                any
+            } else if c == '?' || c == '[' {
+                before
+            } else {
+                before && at > 0 && letters.get(at.saturating_sub(1)) == Some(&c)
+            });
+            before = now;
+        }
+        reach = next;
+    }
+    reach.last() == Some(&true)
+}
+
+/// Whether the names fit these patterns one by one, and a pattern says a letter of one.
+fn names_fit(patterns: &[String], names: &[String], sure: bool) -> bool {
+    if patterns.len() < names.len() {
+        return false;
+    }
+    let mut says = sure;
+    for (pattern, name) in patterns.iter().zip(names.iter()) {
+        if !name_fits(pattern.as_str(), name.as_str()) {
+            return false;
+        }
+        says = says || pattern.chars().any(|c| c.is_alphanumeric());
+    }
+    says
+}
+
+/// Whether a path that a shell fills in may be the wanted one, or lie below it.
+fn may_be(wanted: &str, from_root: bool, unsure: &Unsure) -> bool {
+    let names = parts(wanted);
+    if names.is_empty() {
+        return false;
+    }
+    match unsure {
+        Unsure::Pattern(low) => {
+            let all = parts(low.as_str());
+            if from_root {
+                return names_fit(all.as_slice(), names.as_slice(), true);
+            }
+            (0..all.len()).any(|at| names_fit(all.get(at..).unwrap_or(&[]), names.as_slice(), false))
+        }
+        // The variable may be the rest of the wanted path.
+        Unsure::Front(low) => {
+            if from_root {
+                return wanted.starts_with(low.as_str());
+            }
+            (1..names.len()).any(|upto| {
+                let front = compared(names.get(..upto).unwrap_or(&[]).join("/").as_str());
+                low.ends_with(front.as_str())
+            })
+        }
+        // It may be the front of it.
+        Unsure::Back(low) => {
+            let all = parts(low.as_str());
+            (0..names.len()).any(|from| names_fit(all.as_slice(), names.get(from..).unwrap_or(&[]), false))
+                || !from_root && (0..all.len()).any(|at| names_fit(all.get(at..).unwrap_or(&[]), names.as_slice(), false))
+        }
+        Unsure::Any => true,
+    }
+}
+
 /// The tools that only look. A guard of a path lets them, unless it names them.
 fn only_looks(tool: &str) -> bool {
     ["Read", "Glob", "Grep", "LS", "NotebookRead"].contains(&tool)
@@ -795,13 +1029,20 @@ pub fn may_catch(guard: &Guard, call: &Call, paths: bool) -> bool {
     if !guard.is_fit() || !guard.tool.is_empty() && !tool_fits(guard.tool.trim(), call.tool.as_str()) {
         return false;
     }
-    if !guard.path.is_empty() && (guard.tool.is_empty() && call.looks || !call.partly && call.paths.is_empty()) {
+    if !guard.path.is_empty() && (guard.tool.is_empty() && call.looks || !call.partly && call.paths.is_empty() && call.unsure.is_empty()) {
         return false;
     }
     if !guard.command.is_empty() && !call.partly {
         let wanted: Vec<&str> = guard.command.split_whitespace().collect();
         if !call.commands.iter().any(|words| command_fits(wanted.as_slice(), words)) {
             return false;
+        }
+    }
+    if !guard.path.is_empty() {
+        let wanted = compared(guard.path.trim());
+        let from_root = guard.path.trim().starts_with("/");
+        if call.unsure.iter().any(|one| may_be(wanted.as_str(), from_root, one)) {
+            return true;
         }
     }
     call.partly && !(guard.command.is_empty() && guard.path.is_empty()) || !paths && !guard.path.is_empty()

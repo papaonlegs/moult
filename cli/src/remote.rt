@@ -263,7 +263,7 @@ pub struct Caller<'a> {
 pub fn hook_text(who: &Caller<'_>, program: &str, event: &str, input: &str) -> Option<String> {
     if event == "tool" {
         // Whose folder `~` is there isn't told.
-        let looked = look_soon(who.store, who.name, who.project, input, "", form_of(program), now());
+        let looked = look_soon(who.store, who.name, who.project, &[], input, "", form_of(program), now());
         let text = told_as(program, looked.text.clone());
         looked.is_given();
         return Some(text);
@@ -319,7 +319,7 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
 
 #[total]
 fn homes() -> Homes {
-    Homes { home: String::from("~"), codex: None, copilot: None, hermes: None, config: None }
+    Homes { home: String::from("~"), claude: None, codex: None, copilot: None, hermes: None, config: None }
 }
 
 /// Prints what to put into the settings on the agent's host.

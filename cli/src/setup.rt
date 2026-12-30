@@ -5,7 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Server, Want, any, applied, claude_server, count, difference, is_bare, left, plan, project_in, remains, started, strays, taken_out, title, undo_by_hand};
+use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Server, Want, any, applied, claude_server, count, difference, is_bare, left, plan, project_in, remains, started, strays, switched_off, taken_out, title, undo_by_hand};
 use moult_setup::who::{above, dotted, lasting, under};
 use moult_core::show::decimal;
 use moult_store::Notes;
@@ -185,6 +185,7 @@ fn by_hand(file: &str, why: &str, want: &Want) -> Stop {
 fn homes() -> Result<Homes, Stop> {
     Ok(Homes {
         home: variable("HOME").ok_or(usage("setup needs HOME, to find your settings"))?,
+        claude: variable("CLAUDE_CONFIG_DIR"),
         codex: variable("CODEX_HOME"),
         copilot: variable("COPILOT_HOME"),
         hermes: variable("HERMES_HOME"),
@@ -307,6 +308,22 @@ fn seen_server(homes: &Homes, call: &Call) -> Option<(String, Server)> {
     Some((file, claude_server(text.as_str(), call)))
 }
 
+/// With `CLAUDE_CONFIG_DIR` set, the hooks that an older Moult put into `~/.claude` aren't
+/// this Claude Code's, and may be another's.
+#[unconfined]
+fn tell_of_usual(plan: &Plan, homes: &Homes) {
+    if plan.name != "claude" || homes.claude.is_none() {
+        return;
+    }
+    let file = under(homes.home.as_str(), ".claude/settings.json");
+    if plan.files.iter().any(|want| want.file == file) {
+        return;
+    }
+    if text_of(to_read(file.as_str()).as_str()).ok().and_then(|text| text).is_some_and(|text| left(text.as_str(), plan.name) > 0) {
+        complain(format!("CLAUDE_CONFIG_DIR is set, so this is about that folder. {} has hooks of Moult's too, for a Claude Code without it; `env -u CLAUDE_CONFIG_DIR moult setup claude --undo` takes those out", file).as_str());
+    }
+}
+
 #[unconfined]
 fn check(plan: &Plan, dir: &str, server: Option<(String, Server)>) -> Result<(), Stop> {
     let mut good = true;
@@ -316,6 +333,12 @@ fn check(plan: &Plan, dir: &str, server: Option<(String, Server)>) -> Result<(),
         good = good && fine;
         out.push_str(line.as_str());
         let text = text_of(to_read(want.file.as_str()).as_str())?.unwrap_or(String::new());
+        if let Some(why) = switched_off(text.as_str(), plan.name) {
+            good = false;
+            out.push_str("off      ");
+            out.push_str(why);
+            out.push_str("\n");
+        }
         for program in started(text.as_str(), want).iter() {
             if is_gone(program.as_str()) {
                 good = false;
@@ -475,6 +498,7 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
     // Only Claude Code's own step can be looked up.
     let server = if plan.name == "claude" { seen_server(&homes, &call) } else { None };
     if only_check {
+        tell_of_usual(&plan, &homes);
         return check(&plan, store.as_str(), server);
     }
     let changes = changes(&plan, undo)?;
@@ -515,9 +539,13 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
         write_all(changes.as_slice())?;
         say(if undo { "Done. The store and its notes stay.\n" } else { "Done.\n" });
     }
+    tell_of_usual(&plan, &homes);
     for want in plan.files.iter() {
         let file = to_read(want.file.as_str());
         let text = text_of(file.as_str())?.unwrap_or(String::new());
+        if let Some(why) = switched_off(text.as_str(), plan.name).filter(|_| !undo) {
+            complain(format!("{}: {}", file, why).as_str());
+        }
         if strays(text.as_str(), plan.name) > 0 {
             complain("there are hooks of Moult's that this didn't write; take them out by hand, or both speak:");
             complain(file.as_str());

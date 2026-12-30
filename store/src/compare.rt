@@ -1,0 +1,184 @@
+//! What a restore or a repair changes of the user's own words, their guards and the
+//! list of projects. It is shown before the user agrees, so what isn't here would be
+//! agreed to unseen.
+
+use std::fs;
+
+use moult_core::show::{date, decimal, safe};
+use moult_core::{Guard, Kind, Note, Place, is_current, is_expired};
+
+use crate::guards;
+use crate::projects::Registry;
+use crate::rules;
+use crate::{Error, Notes};
+
+/// One thing as the user is shown it.
+#[derive(Drop, Clone, PartialEq, Eq)]
+pub struct Own {
+    /// The number and the line are for the user. Two are compared by what follows, so
+    /// that no text can pass for a guard, a trigger or an end.
+    id: u64,
+    said: String,
+    fields: Vec<String>,
+    guard: Option<Guard>,
+    /// It says what may, must or can't be done, or whose notes a project reads, so it is
+    /// always shown.
+    pub weighty: bool,
+}
+
+impl Own {
+    pub fn line(&self) -> String {
+        if self.id == 0 { self.said.clone() } else { format!("#{} {}", self.id, self.said) }
+    }
+}
+
+/// What the store that is there was read from.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Before {
+    /// There is no store.
+    Nothing,
+    Store,
+    /// The store can't be read, but the list of rules that it wrote last can.
+    Rules,
+    /// Neither can.
+    Unread,
+}
+
+#[derive(Drop)]
+pub struct Changes {
+    pub before: Before,
+    pub comes: Vec<Own>,
+    pub goes: Vec<Own>,
+    pub same: usize,
+}
+
+fn own(note: &Note, now: u64) -> Option<Own> {
+    let body = note.body.as_ref()?;
+    if !note.head.trust.is_user() || !is_current(&note.head) || note.head.place != Place::Here || is_expired(&note.body, now) {
+        return None;
+    }
+    let what = if note.is_forgetting() { "setting" } else if body.denies { "refusal" } else { note.head.kind.name() };
+    // The marks stand before the text: behind it, a text could bring its own.
+    let mut said = format!("{}, {}", what, safe(note.scope.as_str(), false));
+    if !body.trigger.is_empty() {
+        said.push_str(format!(" [told before: {}]", safe(body.trigger.as_str(), false)).as_str());
+    }
+    if body.until != 0 {
+        said.push_str(format!(" [until {}]", date(body.until)).as_str());
+    }
+    if let Some(guard) = &body.guard {
+        said.push_str(format!(" [its guard {}]", guard.line()).as_str());
+    }
+    said.push_str(": ");
+    said.push_str(safe(body.text.as_str(), false).as_str());
+    let weighty = body.guard.is_some() || body.denies || note.is_forgetting() || [Kind::Rule, Kind::Permission, Kind::Correction].contains(&note.head.kind);
+    let fields = vec![String::from(what), note.scope.clone(), body.text.clone(), body.trigger.clone(), decimal(body.until)];
+    Some(Own { id: note.head.id, said, fields, guard: body.guard.clone(), weighty })
+}
+
+/// The user's own that hold in a store that can be read.
+#[unconfined]
+fn of_store(notes: &Notes, now: u64) -> Result<Vec<Own>, Error> {
+    let mut out: Vec<Own> = Vec::new();
+    for head in notes.heads().iter() {
+        if head.trust.is_user() && is_current(head) && head.place == Place::Here {
+            if let Some(one) = notes.get(head.id)?.as_ref().and_then(|note| own(note, now)) {
+                out.push(one);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The rows of a store's list of projects. A folder is known by a checksum only.
+#[unconfined]
+fn projects(dir: &str) -> Vec<Own> {
+    match Registry::read(dir) {
+        Ok(registry) => registry.said().into_iter().map(|(said, fields)| Own { id: 0, said, fields, guard: None, weighty: true }).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// What holds in the store in `new` and not in the one in `old`, and the other way
+/// round. The old one may be damaged or not be there.
+#[unconfined]
+pub fn compared(old: &str, new: &str, now: u64) -> Result<Changes, Error> {
+    let coming = of_store(&Notes::open(new)?, now)?;
+    let is_there = ["store.log", "store.snap", "rules"].iter().any(|part| fs::metadata(crate::carry::joined(old, part).as_str()).is_ok());
+    let (before, mut there) = match Notes::open(old).and_then(|notes| of_store(&notes, now)) {
+        Ok(all) => (Before::Store, all),
+        Err(_) if !is_there => (Before::Nothing, Vec::new()),
+        Err(_) => match rules::read_last(old) {
+            Ok(rules) => (Before::Rules, rules.notes.iter().filter_map(|note| own(note, now)).collect::<Vec<Own>>()),
+            Err(_) => (Before::Unread, Vec::new()),
+        },
+    };
+    // A guard whose rule can't be read any more, or was lost before.
+    for one in guards::listed_guards(old, now) {
+        let has = |all: &[Own]| all.iter().any(|own| own.id == one.id && own.guard.as_ref() == Some(&one.guard));
+        if !has(there.as_slice()) && !has(coming.as_slice()) {
+            let said = format!("a rule that can't be read here, {} [its guard {}]", safe(one.scope.as_str(), false), one.guard.line());
+            there.push(Own { id: one.id, said, fields: Vec::new(), guard: Some(one.guard.clone()), weighty: true });
+        }
+    }
+    let mut coming = coming;
+    // Without a list of its own the new store goes on with the one that is there.
+    if Registry::has_file(new) {
+        coming.append(&mut projects(new));
+        there.append(&mut projects(old));
+    }
+    let lacks = |all: &[Own], one: &Own| !all.iter().any(|other| other.fields == one.fields && other.guard == one.guard);
+    let comes: Vec<Own> = coming.iter().filter(|one| lacks(there.as_slice(), *one)).cloned().collect();
+    let goes: Vec<Own> = there.iter().filter(|one| lacks(coming.as_slice(), *one)).cloned().collect();
+    let same = coming.len().saturating_sub(comes.len());
+    Ok(Changes { before, comes, goes, same })
+}
+
+/// So many lines of the other kinds, decisions above all, are shown. With more,
+/// their number is, and `moult restore --show` has them all.
+const SHOWN: usize = 40;
+
+impl Changes {
+    pub fn is_empty(&self) -> bool {
+        self.comes.is_empty() && self.goes.is_empty()
+    }
+
+    /// In words for the user. `all` leaves nothing out.
+    pub fn told(&self, all: bool) -> String {
+        let mut out = String::from(match self.before {
+            Before::Nothing => "There is no store in that place yet.\n",
+            Before::Store => "",
+            Before::Rules => "The store that is there can't be read, so this compares with the rules that it wrote down last.\n",
+            Before::Unread => "The store that is there can't be read, and its rules neither, so nobody can say what goes.\n",
+        });
+        if self.is_empty() {
+            out.push_str("Your own rules, permissions, refusals and guards and the list of projects stay as they are.\n");
+            return out;
+        }
+        for (title, list) in [("COMES, and doesn't hold now:\n", &self.comes), ("GOES, though it holds now:\n", &self.goes)] {
+            if list.is_empty() {
+                continue;
+            }
+            out.push_str(title);
+            let mut light: usize = 0;
+            let mut left: usize = 0;
+            for one in list.iter() {
+                if !one.weighty {
+                    light = light.saturating_add(1);
+                    if light > SHOWN && !all {
+                        left = left.saturating_add(1);
+                        continue;
+                    }
+                }
+                out.push_str("  ");
+                out.push_str(one.line().as_str());
+                out.push_str("\n");
+            }
+            if left > 0 {
+                out.push_str(format!("  AND {} MORE, none of them a rule, a permission, a refusal, a correction, a guard or a project. moult restore FOLDER --show lists them.\n", decimal(left as u64)).as_str());
+            }
+        }
+        out.push_str(format!("The same in both: {}.\n", decimal(self.same as u64)).as_str());
+        out
+    }
+}
