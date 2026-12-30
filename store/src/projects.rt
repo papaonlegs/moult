@@ -171,6 +171,32 @@ impl Registry {
         Ok(())
     }
 
+    #[unconfined]
+    pub(crate) fn has_file(dir: &str) -> bool {
+        fs::metadata(location(dir).as_str()).is_ok()
+    }
+
+    /// Each row in words, and whether it changes which notes a project reads.
+    pub(crate) fn said(&self) -> Vec<(String, bool)> {
+        let safe = |name: &str| moult_core::show::safe(name, false);
+        let mark = |sum: &str| String::from(sum.get(..8).unwrap_or(""));
+        let mut out: Vec<(String, bool)> = Vec::new();
+        for (from, into) in self.joins.iter() {
+            out.push((format!("the project {} counts as {}", safe(from.as_str()), safe(into.as_str())), true));
+        }
+        for p in self.projects.iter() {
+            let mut line = format!("the project {}, a folder with the mark {}", safe(p.name.as_str()), mark(p.identity.as_str()));
+            if p.name != p.scope {
+                line.push_str(format!(", first called {}", safe(p.scope.as_str())).as_str());
+            }
+            out.push((line, false));
+        }
+        for (path, name) in self.folders.iter() {
+            out.push((format!("the folder with the mark {} counts as {}", mark(path.as_str()), safe(name.as_str())), false));
+        }
+        out
+    }
+
     fn root<'a>(&'a self, scope: &'a str) -> &'a str {
         self.joins.iter().find(|(old, _)| old.as_str() == scope).map(|(_, into)| into.as_str()).unwrap_or(scope)
     }

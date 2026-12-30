@@ -88,11 +88,52 @@ pub fn is_listed(dir: &str) -> bool {
 
 /// A guard as the list has it.
 #[derive(Drop)]
-struct Listed {
-    id: u64,
-    scope: String,
+pub(crate) struct Listed {
+    pub(crate) id: u64,
+    pub(crate) scope: String,
     until: u64,
-    guard: Guard,
+    pub(crate) guard: Guard,
+    /// The store lost its rule. The number may be another note's by now, and the line
+    /// stays until the user ends it.
+    lost: bool,
+}
+
+/// The guards of the list, for the user to compare.
+#[unconfined]
+pub(crate) fn listed_guards(dir: &str, now: u64) -> Vec<Listed> {
+    match list(dir) {
+        List::Whole(mut all) => {
+            all.retain(|one| !is_past(one.until, now));
+            all
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The guards whose rule the store lost, as the user is shown them.
+#[unconfined]
+pub fn lost_guards(dir: &str) -> Vec<(u64, String)> {
+    match list(dir) {
+        List::Whole(all) => all.iter().filter(|one| one.lost).map(|one| (one.id, one.guard.line())).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Takes a guard whose rule is lost from the list. The user has agreed to it.
+#[unconfined]
+pub fn end_lost(dir: &str, id: u64) -> Result<(), Error> {
+    let _held = crate::carry::hold(dir, Duration::from_secs(5))?;
+    let List::Whole(all) = list(dir) else { return Err(Error::NoSuchNote(id)); };
+    let mut text = String::new();
+    for one in all.iter().filter(|one| !(one.lost && one.id == id)) {
+        let Some(line) = listed_line(one) else { return Err(Error::Full); };
+        text.push_str(line.as_str());
+        text.push_str("\n");
+    }
+    text.push_str(END);
+    text.push_str("\n");
+    let path = inside(dir, LIST);
+    write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), folder(dir).as_str(), text.as_bytes()).map_err(|why| Error::Io(why.kind()))
 }
 
 fn listed_line(one: &Listed) -> Option<String> {
@@ -106,6 +147,9 @@ fn listed_line(one: &Listed) -> Option<String> {
     out.push((String::from("tool"), text(one.guard.tool.as_str())));
     out.push((String::from("command"), text(one.guard.command.as_str())));
     out.push((String::from("path"), text(one.guard.path.as_str())));
+    if one.lost {
+        out.push((String::from("lost"), Json::Bool(true)));
+    }
     String::from_utf8(write(&Json::Object(out))).ok()
 }
 
@@ -124,6 +168,7 @@ fn listed(line: &str) -> Option<Listed> {
         scope: text("scope")?,
         until: text("until")?.parse::<u64>().ok()?,
         guard: Guard { stops: flag("stops")?, strict: flag("strict")?, tool: text("tool")?, command: text("command")?, path: text("path")? },
+        lost: flag("lost").unwrap_or(false),
     })
 }
 
@@ -175,7 +220,7 @@ pub(crate) fn add_listed(dir: &str, notes: &mut Vec<Note>) {
             let id = note.head.id;
             if let Some(body) = note.body.as_mut() {
                 if body.guard.is_none() {
-                    if let Some(one) = all.iter().find(|one| one.id == id) {
+                    if let Some(one) = all.iter().find(|one| one.id == id && !one.lost) {
                         body.guard = Some(one.guard.clone());
                     }
                 }
@@ -195,13 +240,18 @@ pub(crate) fn publish(dir: &str, state: &State, view: &View) {
         let _ = fs::remove_file(path.as_str());
         return;
     };
-    // A guard with a number that this store hasn't given yet: its log was cut short, or
-    // an older copy was put back. It stays in the list, so that a step it was for isn't
-    // taken without a word.
-    let last = view.heads.last().map(|head| head.id).unwrap_or(0);
+    // A guard whose number isn't a rule of the user's here: the log was cut short, or
+    // an older copy was put back. A rule that was ended or replaced is still there as
+    // one. The guard stays in the list, so that a step it was for isn't taken without a
+    // word, until the user ends it.
     if let List::Whole(all) = list(dir) {
-        for one in all.iter().filter(|one| one.id > last) {
-            if let Some(line) = listed_line(one) {
+        for mut one in all.into_iter() {
+            let is_known = view.heads.iter().any(|head| head.id == one.id && head.kind == Kind::Rule && head.trust.is_user());
+            if is_known && !one.lost {
+                continue;
+            }
+            one.lost = true;
+            if let Some(line) = listed_line(&one) {
                 text.push_str(line.as_str());
                 text.push_str("\n");
             }
@@ -231,7 +281,7 @@ fn list_of(state: &State, view: &View) -> Result<String, Error> {
             continue;
         };
         if let Some(guard) = &body.guard {
-            let one = Listed { id: head.id, scope: String::from(view.names.text(head.scope)), until: body.until, guard: guard.clone() };
+            let one = Listed { id: head.id, scope: String::from(view.names.text(head.scope)), until: body.until, guard: guard.clone(), lost: false };
             if let Some(line) = listed_line(&one) {
                 out.push_str(line.as_str());
                 out.push_str("\n");
@@ -537,7 +587,7 @@ fn without_store(dir: &str, session: &str, project: &str, input: &str, home: &st
 fn gone(all: &[Listed], rules: &crate::Rules, session: &str, project: &str, input: &str, home: &str, now: u64) -> String {
     let mut out = String::new();
     let scopes = scopes_of(session, project);
-    let lost: Vec<&Listed> = all.iter().filter(|one| is_for(one, session, scopes.as_slice()) && !is_past(one.until, now) && !rules.notes.iter().any(|note| note.head.id == one.id)).collect();
+    let lost: Vec<&Listed> = all.iter().filter(|one| is_for(one, session, scopes.as_slice()) && !is_past(one.until, now) && (one.lost || !rules.notes.iter().any(|note| note.head.id == one.id))).collect();
     if lost.is_empty() {
         return out;
     }
@@ -548,7 +598,7 @@ fn gone(all: &[Listed], rules: &crate::Rules, session: &str, project: &str, inpu
     if !ids.is_empty() {
         out.push_str("MOULT: THE USER HAD A GUARD ON THIS STEP, and its rule isn't there any more, so nobody was asked. An older Moult ended the rule, the store lost it, or an older copy of the store was put back. The rule was ");
         push_numbers(&mut out, ids.as_slice());
-        out.push_str(". Tell the user before you go on.\n");
+        out.push_str(". Tell the user before you go on. They can make the rule anew, or end this at a terminal with `moult guard ID --off`.\n");
     }
     out
 }

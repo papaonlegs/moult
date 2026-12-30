@@ -701,72 +701,7 @@ impl Notes {
     /// same backup is put back a second time.
     #[unconfined]
     pub fn put_back(from: &str, dir: &str, now: u64) -> Result<Notes, Error> {
-        let mut backup = Notes::open(from)?;
-        let first = backup.summary()?.next;
-        // The next id of the store that is in the way, as far as it can be read:
-        // it may have been put back from this same backup before, and has given
-        // ids since that the backup knows nothing of.
-        let mut given: u64 = 0;
-        let known = reserved(dir)?;
-        if !is_free(dir)? {
-            given = next_there(dir);
-            let unread = given == 0;
-            let mut before: u64 = 0;
-            // An earlier restore may have been cut short, so that the store that
-            // was here last is one of those that were put aside.
-            for entry in fs::read_dir(dir).map_err(io_error)? {
-                match entry.map_err(io_error)?.file_name().to_str() {
-                    Some(name) => {
-                        if name.starts_with("replaced-") {
-                            given = given.max(next_there(joined(dir, name).as_str()));
-                            before = before.saturating_add(1);
-                        }
-                    }
-                    None => {}
-                }
-            }
-            if unread {
-                // An older Moult didn't write down what it skipped. Each time
-                // it was no more than this. The first time there may have been
-                // no store to put aside.
-                given = given.max(first.saturating_add(SKIPPED.saturating_mul(before.saturating_add(1))));
-            }
-            match known {
-                Reserved::From(up_to) => given = given.max(up_to),
-                // A store that can be read says it itself. If there is one that
-                // can't, nothing does.
-                Reserved::Nothing | Reserved::Unreadable => {
-                    if unread && has_store(dir) {
-                        given = given.max(far(now));
-                    }
-                }
-            }
-        }
-        // Everything is made ready in a folder of its own, so that a crash until
-        // then changes nothing.
-        private_folder(dir)?;
-        let ready = new_folder(dir, "restoring-", own_end().as_str(), now)?;
-        // Whatever stops it from here on, the copy doesn't stay behind: the
-        // backup is still where it was.
-        match backup.copy_to(ready.as_str()) {
-            Ok(_) => {}
-            Err(why) => {
-                let _ = fs::remove_dir_all(ready.as_str());
-                return Err(why);
-            }
-        }
-        match Notes::put_in(ready.as_str(), dir, known, given, now) {
-            Ok(()) => {}
-            Err(why) => {
-                let _ = fs::remove_dir_all(ready.as_str());
-                return Err(why);
-            }
-        }
-        // Only lock files are left in it.
-        let _ = fs::remove_dir_all(ready.as_str());
-        let mut notes = Notes::open(dir)?;
-        notes.republish()?;
-        Ok(notes)
+        Ready::of(from, dir, now)?.put(now)
     }
 
     /// The second half of `put_back`: the copy in `ready` gets its ids and
@@ -1016,18 +951,178 @@ impl Notes {
     /// a backup.
     #[unconfined]
     pub fn put_export_back(from: &str, dir: &str, now: u64) -> Result<Notes, Error> {
-        // Also into an empty place by way of `put_back`, for the ids that it skips.
+        Ready::of(from, dir, now)?.put(now)
+    }
+}
+
+/// A backup or an export made ready in a folder of its own inside of `dir`, so that the
+/// user can be shown what it changes, and just that is put in place. A crash until then
+/// changes nothing.
+#[derive(Drop)]
+pub struct Ready {
+    dir: String,
+    folder: String,
+    is_export: bool,
+    /// `dir` wasn't there before.
+    made: bool,
+}
+
+/// How long what a restore made ready may lie there. One that was stopped at the
+/// question leaves it behind.
+const READY_FOR: u64 = 24 * 60 * 60;
+
+#[unconfined]
+fn clear_ready(dir: &str, now: u64) {
+    let Ok(entries) = fs::read_dir(dir) else { return; };
+    for entry in entries {
+        let Some(name) = entry.ok().and_then(|entry| entry.file_name().to_str().map(|name| String::from(name))) else { continue; };
+        let Some(rest) = name.strip_prefix("restoring-") else { continue; };
+        let rest = rest.strip_prefix("export-").unwrap_or(rest);
+        let made = rest.split(|c: char| !c.is_ascii_digit()).next().and_then(|digits| digits.parse::<u64>().ok());
+        if made.is_some_and(|made| made.saturating_add(READY_FOR) < now) {
+            let _ = fs::remove_dir_all(joined(dir, name.as_str()).as_str());
+        }
+    }
+}
+
+/// Whether nothing is there but what a restore made ready.
+#[unconfined]
+fn is_free_but_for_ready(dir: &str) -> Result<bool, Error> {
+    for entry in fs::read_dir(dir).map_err(io_error)? {
+        if !entry.map_err(io_error)?.file_name().to_str().is_some_and(|name| name.starts_with("restoring-")) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// With the list of guards that a store has beside it.
+#[unconfined]
+fn take_away(ready: &str) {
+    let _ = fs::remove_dir_all(ready);
+    let _ = fs::remove_dir_all(crate::guards::folder(ready).as_str());
+}
+
+impl Ready {
+    #[unconfined]
+    pub fn of(from: &str, dir: &str, now: u64) -> Result<Ready, Error> {
+        let is_export = fs::metadata(joined(from, "about.md").as_str()).is_ok();
+        if !is_export {
+            // Whether it is a store is known before anything is made.
+            drop(Notes::open(from)?);
+        }
+        let made = fs::symlink_metadata(dir).is_err();
         private_folder(dir)?;
-        // An export doesn't say which of the notes that waited are stored. They
-        // would be stored a second time, also one that was purged since.
-        if names_with(joined(dir, "queue").as_str(), ".work").is_ok_and(|names| !names.is_empty()) && Notes::open(dir).is_ok() {
+        clear_ready(dir, now);
+        let ready = Ready { dir: String::from(dir), folder: new_folder(dir, "restoring-", own_end().as_str(), now)?, is_export, made };
+        match ready.fill(from, now) {
+            Ok(()) => Ok(ready),
+            Err(why) => {
+                ready.leave();
+                Err(why)
+            }
+        }
+    }
+
+    #[unconfined]
+    fn fill(&self, from: &str, now: u64) -> Result<(), Error> {
+        self.is_free_of_waiting()?;
+        if !self.is_export {
+            return Notes::open(from)?.copy_to(self.folder.as_str()).map(|_| ());
+        }
+        let made = new_folder(self.dir.as_str(), "restoring-export-", own_end().as_str(), now)?;
+        let done = Notes::read_export(from, made.as_str()).and_then(|mut notes| notes.copy_to(self.folder.as_str()).map(|_| ()));
+        take_away(made.as_str());
+        done
+    }
+
+    /// An export doesn't say which of the notes that waited are stored. They would be
+    /// stored a second time, also one that was purged since.
+    #[unconfined]
+    fn is_free_of_waiting(&self) -> Result<(), Error> {
+        let dir = self.dir.as_str();
+        if self.is_export && names_with(joined(dir, "queue").as_str(), ".work").is_ok_and(|names| !names.is_empty()) && Notes::open(dir).is_ok() {
             return Err(Error::HalfDone);
         }
-        let made = new_folder(dir, "restoring-export-", own_end().as_str(), now)?;
-        let made = made.as_str();
-        let out = Notes::read_export(from, made).and_then(|_| Notes::put_back(made, dir, now));
-        let _ = fs::remove_dir_all(made);
-        out
+        Ok(())
+    }
+
+    /// Where it lies, as a store of its own.
+    pub fn folder(&self) -> &str {
+        self.folder.as_str()
+    }
+
+    /// Nothing is put in place, and nothing stays of it.
+    #[unconfined]
+    pub fn leave(self) {
+        take_away(self.folder.as_str());
+        if self.made {
+            // Only if nothing else came into it.
+            let _ = fs::remove_dir(self.dir.as_str());
+        }
+    }
+
+    #[unconfined]
+    pub fn put(self, now: u64) -> Result<Notes, Error> {
+        match self.put_now(now) {
+            Ok(()) => {}
+            Err(why) => {
+                self.leave();
+                return Err(why);
+            }
+        }
+        // Only lock files are left in it.
+        take_away(self.folder.as_str());
+        let mut notes = Notes::open(self.dir.as_str())?;
+        notes.republish()?;
+        Ok(notes)
+    }
+
+    #[unconfined]
+    fn put_now(&self, now: u64) -> Result<(), Error> {
+        self.is_free_of_waiting()?;
+        let (dir, ready) = (self.dir.as_str(), self.folder.as_str());
+        let first = Notes::open(ready)?.summary()?.next;
+        // The next id of the store that is in the way, as far as it can be read:
+        // it may have been put back from this same backup before, and has given
+        // ids since that the backup knows nothing of.
+        let mut given: u64 = 0;
+        let known = reserved(dir)?;
+        if !is_free_but_for_ready(dir)? {
+            given = next_there(dir);
+            let unread = given == 0;
+            let mut before: u64 = 0;
+            // An earlier restore may have been cut short, so that the store that
+            // was here last is one of those that were put aside.
+            for entry in fs::read_dir(dir).map_err(io_error)? {
+                match entry.map_err(io_error)?.file_name().to_str() {
+                    Some(name) => {
+                        if name.starts_with("replaced-") {
+                            given = given.max(next_there(joined(dir, name).as_str()));
+                            before = before.saturating_add(1);
+                        }
+                    }
+                    None => {}
+                }
+            }
+            if unread {
+                // An older Moult didn't write down what it skipped. Each time
+                // it was no more than this. The first time there may have been
+                // no store to put aside.
+                given = given.max(first.saturating_add(SKIPPED.saturating_mul(before.saturating_add(1))));
+            }
+            match known {
+                Reserved::From(up_to) => given = given.max(up_to),
+                // A store that can be read says it itself. If there is one that
+                // can't, nothing does.
+                Reserved::Nothing | Reserved::Unreadable => {
+                    if unread && has_store(dir) {
+                        given = given.max(far(now));
+                    }
+                }
+            }
+        }
+        Notes::put_in(ready, dir, known, given, now)
     }
 }
 

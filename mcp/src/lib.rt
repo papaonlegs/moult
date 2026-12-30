@@ -265,7 +265,13 @@ impl Moult {
     #[unconfined]
     fn readable(&mut self) -> Result<(Notes, String), String> {
         let why = match self.current() {
-            Ok(notes) => return Ok((notes, String::new())),
+            Ok(notes) => {
+                let mut out = String::new();
+                if moult_store::cut(self.dir.as_str()).is_some() {
+                    out.push_str("NOTES ARE MISSING: something other than Moult cut the store or put an older copy there. What is gone may have taken back a permission that still stands here, so ask the user before you rely on one, and tell them to run `moult doctor`.\n");
+                }
+                return Ok((notes, out));
+            }
             Err(why) => why,
         };
         let Ok(notes) = Notes::open_anyway(self.dir.as_str()) else {

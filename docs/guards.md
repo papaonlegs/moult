@@ -112,6 +112,11 @@ make, widen, loosen or end one, an import can't bring one, and a session's doubt
 the rule changes nothing. If you end the rule, or its time is over, the guard ends.
 A purge of a word that stands in the guard ends the guard too, and the rule stays.
 
+If the store loses a rule that had a guard, by damage or because an older copy was put
+back, the step runs, but the session is told that you had a guard on it. That stays so
+until you end it: `moult guard` lists it as LOST, and `moult guard ID --off` at a terminal
+ends the reminder.
+
 Moult 0.4.8 and older read the same store and only remind of such a rule. If one of them
 writes to it, such as one that a session started before you upgraded, the guards still
 hold for the hooks of the new one. If you replace the rule with an old one, the guard is
