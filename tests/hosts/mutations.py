@@ -197,7 +197,7 @@ MUTATIONS = [
     ("a long text goes by before the code", "cli/src/terminal.rt",
      "const ROWS: usize = 18;", "const ROWS: usize = 100000;", SHOWN),
     ("a tool hook goes by the folder's name while the list of projects can't be read", "store/src/guards.rt",
-     "within(LIST_MILLIS, move || is_list_lost(at.as_str())).unwrap_or(false);", "within(LIST_MILLIS, move || is_list_lost(at.as_str())).unwrap_or(false) && false;", LISTS),
+     "    let is_lost = is_list_lost(dir);\n    let (reader, folder)", "    let is_lost = is_list_lost(dir) && dir.is_empty();\n    let (reader, folder)", LISTS),
     ("a restore doesn't show what goes", "store/src/compare.rt",
      "there.iter().filter(|one| lacks(coming.as_slice(), *one))", "there.iter().filter(|one| lacks(coming.as_slice(), *one) && one.id == u64::MAX)", RESTORES),
     ("a guard is forgotten once its number is given again", "store/src/guards.rt",
