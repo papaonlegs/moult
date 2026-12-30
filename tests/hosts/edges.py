@@ -269,6 +269,19 @@ def main():
         check("and so does setup, and changes nothing", "stands there twice" in out and "is there already" not in out and listed.read_text() == before, out)
         listed.unlink()
 
+        # A store's folder that isn't closed to other accounts.
+        out = run("doctor", code=None)
+        check("doctor has nothing to say of a closed folder", "MAY BE ABLE TO READ" not in out, out)
+        Path(store).chmod(0o755)
+        out = run("doctor", code=None)
+        check("and says so if others can get in, with the way out", "MAY BE ABLE TO READ" in out and f"chmod 700 {store}" in out, out)
+        Path(store).chmod(0o700)
+        wide = base / "wide"
+        wide.mkdir(mode=0o755)
+        wide.chmod(0o755)
+        out = run("init", "--dir", str(wide))
+        check("so does init in a folder that was there and open", "MAY BE ABLE TO READ" in out, out)
+
         # The folder of the list.
         beside = Path(str(store) + ".guards")
         modes = lambda: [oct(stat.S_IMODE(p.stat().st_mode)) for p in (beside, beside / "list")]

@@ -7,7 +7,7 @@ set -u
 moult=$(realpath "${1:?which program?}"); kill=$(realpath "${2:?and the kill program?}")
 dir=$(mktemp -d) || exit 2
 mkdir "$dir/small"; sudo mount -t tmpfs -o size=3m,uid="$(id -u)" tmpfs "$dir/small" || exit 2
-trap 'sudo umount "$dir/small"; rm -rf "$dir"' EXIT
+trap 'sudo umount -q "$dir/stick"; sudo umount "$dir/small"; rm -rf "$dir"' EXIT
 passed=0; failed=0
 check() { local label=$1; shift; if "$@" >/dev/null 2>&1; then passed=$((passed + 1)); echo "ok   $label"; else failed=$((failed + 1)); echo "FAIL $label"; fi; }
 says() { local want=$1; shift; "$@" 2>&1 </dev/null | grep -qiE -- "$want"; }
@@ -36,6 +36,23 @@ if [ "$(id -u)" != 0 ]; then
     check "and answers a search, or says why not" says "#1 fact|permission|read.only|written" "$moult" search "note 1"
 fi
 chmod -R u+w "$dir/big"
+
+# A drive in a format of Windows keeps no Linux permissions. If it belongs to another
+# account the order to close a folder is refused; if it is one's own, nothing happens.
+head -c 16M /dev/zero >"$dir/stick.img"; mkdir "$dir/stick"
+stick() { sudo mount -o "loop,$1" "$dir/stick.img" "$dir/stick"; }
+if mkfs.vfat "$dir/stick.img" >/dev/null && stick uid=0,umask=000; then
+    check "no store is made where the folder can't be closed, and it says why" says "close that folder to others" "$moult" init --dir "$dir/stick/store"
+    check "nor a backup" says "close that folder to others" env MOULT_DIR="$dir/big" "$moult" backup "$dir/stick/copy"
+    check "and no empty folder stays" test -z "$(ls -A "$dir/stick")"
+    sudo umount "$dir/stick"; stick "uid=$(id -u),umask=022"
+    check "where the order is taken and nothing happens, init says so" says "MAY BE ABLE TO READ" "$moult" init --dir "$dir/stick/store"
+    check "and doctor" says "MAY BE ABLE TO READ" "$moult" doctor --dir "$dir/stick/store"
+    check "and it holds notes" says "^#1$" "$moult" remember --dir "$dir/stick/store" --kind fact "The kettle is copper."
+    sudo umount "$dir/stick"
+else
+    check "control: a drive to try it on" false
+fi
 
 "$kill" init "$dir/held" || exit 2
 "$kill" write "$dir/held" one 100000 >"$dir/log" 2>&1 & pid=$!

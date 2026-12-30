@@ -288,6 +288,7 @@ MUTATIONS = [
     ("undo takes a comment in a list of hooks along", "setup/src/jsonc.rt", "if is_empty { remove(text, path) } else { shorter }", "if is_empty || items_at(shorter.as_str(), path).is_empty() { remove(text, path) } else { shorter }", EDGES),
     ("setup says there already of a file that isn't clear", "setup/src/programs.rt", "if jsonc::is_unclear(json(out.as_str())?, path.as_slice()) {", "if !is_there(out.as_str(), entry) && jsonc::is_unclear(json(out.as_str())?, path.as_slice()) {", EDGES),
     ("the check keeps back why setup can't change a file", "cli/src/setup.rt", "    if there != all {\n        match applied", "    if there > all {\n        match applied", EDGES),
+    ("doctor keeps back that others can read the store", "store/src/lib.rt", "about.mode() & 0o077 != 0)", "about.mode() & 0o077 != 0 && about.mode() == 0)", EDGES),
 ]
 
 
