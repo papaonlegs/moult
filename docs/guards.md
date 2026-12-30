@@ -120,7 +120,8 @@ It doesn't see an alias, another variable than `$HOME`, what a script does that 
 
 The step goes on and the session is told that nobody was asked. With `--strict` it is
 stopped. For that a folder lies beside the store, `store.guards`, from the first
-guard on. Only your account can read it.
+guard on. Only your account can read it, if the drive keeps Linux rights; `moult doctor` says so
+if others can.
 It has the patterns and numbers of the guards, not your rules' words, and
 the times at which they acted, not the commands. If you renamed the project, only guards
 under its present name are known then.

@@ -170,13 +170,18 @@ fn say_done(id: u64, what: &str) {
     say(out.as_str());
 }
 
-/// A line if other accounts have a right to the store's folder, and how to end that.
+/// A line for each folder that other accounts have a right to, the store's own and
+/// the one of its guards beside it, and how to end that. By a look at the folder:
+/// some drives take the order to close one and don't do it.
 #[unconfined]
 fn others_may_read(dir: &str) -> String {
-    if !is_open_to_others(dir) {
-        return String::new();
+    let mut out = String::new();
+    for (folder, holds) in [(String::from(dir), "THE STORE"), (format!("{}.guards", dir), "THE LIST OF GUARDS")] {
+        if is_open_to_others(folder.as_str()) {
+            out.push_str(format!("OTHERS WHO USE THIS COMPUTER MAY BE ABLE TO READ {}: its folder isn't closed to them. `chmod 700 {}` closes it. If this line comes again after that, the drive can't close it, as can be with a drive of Windows; keep the store on this system's own disk then.\n", holds, safe(folder.as_str(), false)).as_str());
+        }
     }
-    format!("OTHERS WHO USE THIS COMPUTER MAY BE ABLE TO READ THE STORE: its folder isn't closed to them. `chmod 700 {}` closes it. If this line comes again after that, the drive can't close it, as can be with a drive of Windows; keep the store on this system's own disk then.\n", safe(dir, false))
+    out
 }
 
 #[unconfined]

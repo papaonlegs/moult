@@ -48,6 +48,8 @@ if mkfs.vfat "$dir/stick.img" >/dev/null && stick uid=0,umask=000; then
     sudo umount "$dir/stick"; stick "uid=$(id -u),umask=022"
     check "where the order is taken and nothing happens, init says so" says "MAY BE ABLE TO READ" "$moult" init --dir "$dir/stick/store"
     check "and doctor" says "MAY BE ABLE TO READ" "$moult" doctor --dir "$dir/stick/store"
+    mkdir "$dir/stick/store.guards"
+    check "and of the guards' folder too" says "MAY BE ABLE TO READ THE LIST OF GUARDS" "$moult" doctor --dir "$dir/stick/store"
     check "and it holds notes" says "^#1$" "$moult" remember --dir "$dir/stick/store" --kind fact "The kettle is copper."
     sudo umount "$dir/stick"
 else
