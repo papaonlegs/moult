@@ -147,6 +147,11 @@ def main():
         check("a guard that goes is shown, whatever the text says", "COMES" in shown and "GOES" in shown and "stay as they are" not in shown, shown)
         goes = shown.split("GOES")[-1]
         check("and which line has it can be seen", re.search(r"rule, shared \[its guard [^\]]*\]: Ask before you flash the sluice\.$", goes, re.M), shown)
+        # A place that looks like the mark.
+        odd = lambda text: re.sub(r'"scope":"shared"(?=[^\n]*"guard")', lambda _: '"scope":' + json.dumps("shared " + mark), text)
+        shown = spoiled("place", lambda text: re.sub(r',?"guard":\{[^}]*\}', "", odd(text)))
+        comes, goes = shown.split("COMES")[-1].split("GOES")[0], shown.split("GOES")[-1]
+        check("a place can't look like a guard", 'rule, "shared [its guard' in comes and "NO SESSION READS THIS PLACE" in comes and "rule, shared [its guard" in goes, shown)
         # Whose earlier notes a project of the same name reads.
         listing = f"moult projects 1\nproject\t{'a' * 64}\tmill\tmill\tmill\t0\nproject\t{'b' * 64}\tmill\tmill-2\tmill-2\t1\n"
         for name, old, new in (("split", "mill-2\t1\n", "mill-2\t900000000\n"), ("base", "\tmill\tmill-2\tmill-2", "\tdam\tmill-2\tmill-2"), ("folder", "b" * 64, "b" * 60 + "cccc")):

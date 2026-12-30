@@ -1142,7 +1142,7 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
         out.push_str(notes.summary().map_err(failed)?.line().as_str());
         out.push_str(".\n");
         if Registry::read(dir.as_str()).is_err() {
-            out.push_str("THE LIST OF PROJECTS CAN'T BE READ, OR IT IS GONE. It is the file `projects` in the store's folder, and says which notes are of which project of the same name. Until it is back, the guards of every project hold everywhere. Put back the one of the last backup. If there is none, delete `projects` and `store.projects`: Moult then makes a new list, and two projects of one name may change places.\n");
+            out.push_str("THE LIST OF PROJECTS CAN'T BE READ, OR IT IS GONE. It is the file `projects` in the store's folder, and says which notes are of which project of the same name. Until it is back, the guards of every project hold everywhere. Put back the one of the last backup. If there is none, delete `projects` and `store.projects`: Moult then makes a new list, and two projects of one name may change places. After that `moult guard` says which guards have no folder.\n");
         }
         out.push_str(guard::examined(dir.as_str())?.as_str());
         if let Some(line) = &lost {

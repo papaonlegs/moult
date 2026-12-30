@@ -934,6 +934,12 @@ pub fn all_guards(dir: &str, now: u64) -> Result<Vec<Standing>, Error> {
     Ok(standing(rules_now(dir)?.notes.as_slice(), &[], now))
 }
 
+/// Where the rules with a guard hold, by their numbers.
+#[unconfined]
+pub fn guard_places(dir: &str) -> Result<Vec<(u64, String)>, Error> {
+    Ok(rules_now(dir)?.notes.iter().filter(|note| note.body.as_ref().is_some_and(|body| body.guard.is_some())).map(|note| (note.head.id, note.scope.clone())).collect())
+}
+
 /// What is wrong with the hook's answers, if anything: each guard is given a made-up
 /// call that it catches, and the answer has to be whole and a stop. Nothing is run.
 #[unconfined]

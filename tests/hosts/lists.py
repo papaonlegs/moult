@@ -110,6 +110,10 @@ def main():
         (store / "store.projects").unlink(missing_ok=True)
         run("hook", "start", "--as", "claude", at=third)
         check("a new list is made if the user takes the mark away too", listed.exists() and "mill" in run("project", at=third).stdout)
+        out = run("guard").stdout
+        check("a guard whose project no folder has is named", "NO FOLDER" in out and "moult project use mill-2" in out, out)
+        run("hook", "start", "--as", "claude")
+        check("not any more once a folder has it", "mill-2" in run("project").stdout and "NO FOLDER" not in run("guard").stdout, (run("project").stdout, run("guard").stdout))
         # A store that never had one isn't damaged.
         young = base / "young"
         run("init", MOULT_DIR=str(young))

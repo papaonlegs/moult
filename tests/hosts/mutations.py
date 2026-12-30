@@ -265,6 +265,8 @@ MUTATIONS = [
     ("a guard ends with its rule without a word", "cli/src/main.rt", "        if body.guard.is_some() {\n            out.push_str(\"Its guard", "        if body.guard.is_none() {\n            out.push_str(\"Its guard", HOLDS),
     ("a backup goes in among other files", "store/src/lib.rt", "        if !carry::is_free(dir)? {\n            let has_store", "        if !carry::is_free(dir)? && dir.is_empty() {\n            let has_store", HOLDS),
     ("a wrong end of a note is none", "mcp/src/lib.rt", "Some(n) if n >= 0 && n < FAR => n as u64,\n                _ => return Err(String::from(UNTIL)),", "Some(n) if n >= 0 && n < FAR => n as u64,\n                _ => 0,", HOLDS),
+    ("a place can look like a mark of the screen", "store/src/projects.rt", "    if !safe.is_empty() && safe.chars()", "    if safe.is_empty() || !safe.is_empty() || safe.chars()", RESTORES),
+    ("a guard without a folder isn't named", "cli/src/guard.rt", "if !registry.has(name) {", "if !registry.has(name) && name.is_empty() {", LISTS),
 ]
 
 

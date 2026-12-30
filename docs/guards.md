@@ -123,7 +123,8 @@ of that. `moult doctor` tries each guard with a made-up call.
 Only you, with a code at a terminal. A guard is part of your rule: a session can't
 make, widen, loosen or end one, an import can't bring one, and a session's doubt about
 the rule changes nothing. If you end or replace the rule, or its time is over, the guard
-ends; Moult says so before the code.
+ends; Moult says so before the code. `moult guard` also names a guard whose project no
+folder has any more, such as after a new list of projects.
 A purge of a word that stands in the guard ends the guard too, and the rule stays.
 
 If the store loses a rule that had a guard, by damage or because an older copy was put
