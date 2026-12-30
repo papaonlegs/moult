@@ -259,6 +259,7 @@ MUTATIONS = [
     ("a word in quotes hides the same one without", "core/src/guard.rt", "self.still.contains(word) && !self.filled.contains(word)", "self.still.contains(word)", EDGES),
     ("a variable inside of a name is passed over", "core/src/guard.rt", "    if says { Some(out) } else { None }\n", "    if says && out.is_empty() { Some(out) } else { None }\n", EDGES),
     ("a shell's text counts as a script", "core/src/guard.rt", '["python", "node",', '["bash", "python", "node",', EDGES),
+    ("a guard's number is enough to know its rule", "store/src/guards.rt", "(self.made == 0 || self.made == recorded)", "(self.made <= recorded || recorded < self.made)", RESTORES),
 ]
 
 

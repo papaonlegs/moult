@@ -214,6 +214,21 @@ def main():
         check("control: the number is another note's now", "The heron flew" in run("get", guard), run("get", guard))
         check("the lost guard is still told", "HAD A GUARD ON THIS STEP" in step("sluice flush --all"), step("sluice flush --all"))
 
+        # The copy is from between the rule and its guard, and the number goes to another
+        # rule of the user's.
+        store, env, run, say, step = world("between")
+        rule = say("rule", "Ask before you flush the sluice.")
+        shutil.copytree(store, base / "between")
+        time.sleep(1.1)
+        guard = say("guard", rule, "--command", "sluice flush", "--stop", "--strict")
+        check("control: the guard stops the step", '"deny"' in step("sluice flush --all"))
+        shutil.rmtree(store)
+        shutil.copytree(base / "between", store)
+        time.sleep(1.1)
+        check("control: the user's next rule gets the guard's number", say("rule", "Oil the wheel.") == guard)
+        check("the lost guard is told then too", "HAD A GUARD ON THIS STEP" in step("sluice flush --all"), step("sluice flush --all"))
+        check("and the other rule doesn't get it", "sluice flush" not in run("get", guard), run("get", guard))
+
         # An older copy of the log is put back.
         store, env, run, say, step = world("cut")
         grant = say("allow", "The sluice may be opened.")
