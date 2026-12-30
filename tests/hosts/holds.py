@@ -227,8 +227,9 @@ def main():
         loom.mkdir()
         here = lambda session: subprocess.run([MOULT, "hook", "start", "--as", "claude"], env=env | {"CLAUDE_CODE_SESSION_ID": session}, cwd=loom, input=json.dumps({"session_id": session, "cwd": str(loom)}), capture_output=True, text=True).stdout
         first = here("s-1")
-        seen, code = typed(env, "remote", "add", "claude-loom-2", "--http")
-        assert code == 0, seen
+        for name in ("claude-loom", "claude-loom-2"):
+            seen, code = typed(env, "remote", "add", name, "--http")
+            assert code == 0, seen
         second = here("s-2")
         check("control: the first session has the plain name", "session/claude-loom." in first, first)
         check("no new session gets the name of a credential", "session/claude-loom-3." in second, second)
