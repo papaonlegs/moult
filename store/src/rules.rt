@@ -650,9 +650,43 @@ pub(crate) fn mark_warned(dir: &str, session: &str, damaged: bool) {
     let path = mark_file(dir, session, ".warned");
     // Without the mark it is told the same again, which does no harm.
     if damaged {
-        let _ = write_mark(dir, path.as_str(), "");
+        // Whose it is stands in it, for `keep_latest`.
+        let _ = write_mark(dir, path.as_str(), session.lines().next().unwrap_or(""));
     } else {
         let _ = fs::remove_file(path.as_str());
+    }
+}
+
+/// For so many conversations under one name it is kept what they were told.
+const MOST_TALKS: usize = 200;
+
+/// Drops the oldest marks of the conversations under this name if there are more than
+/// that. A program names its conversations itself, so without this it could fill the
+/// folder. A conversation whose mark is gone is given the rules again at its next prompt.
+#[unconfined]
+pub(crate) fn keep_latest(dir: &str, session: &str) {
+    let folder = joined(dir, SEEN);
+    for what in [".told", ".warned"] {
+        let Ok(files) = fs::read_dir(folder.as_str()) else { return; };
+        let mut own: Vec<(Duration, String)> = Vec::new();
+        for file in files {
+            let Ok(file) = file else { continue; };
+            let path = file.path();
+            let Some(path) = path.to_str().filter(|path| path.ends_with(what)) else { continue; };
+            if !fs::read_to_string(path).is_ok_and(|text| text.lines().next() == Some(session)) {
+                continue;
+            }
+            let at = file.metadata().ok().and_then(|about| about.modified().ok())
+                .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+            if let Some(at) = at {
+                own.push((at, String::from(path)));
+            }
+        }
+        own.sort();
+        let over = own.len().saturating_sub(MOST_TALKS);
+        for (_, path) in own.iter().take(over) {
+            let _ = fs::remove_file(path.as_str());
+        }
     }
 }
 

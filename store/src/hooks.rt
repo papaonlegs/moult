@@ -13,7 +13,7 @@ use rattle_journal::crc32c;
 
 use crate::guards::{caught, guards_in, warned};
 use crate::rules_now;
-use crate::rules::{OWN, Rules, Seen, mark_seen_for, mark_warned, seen, was_warned};
+use crate::rules::{OWN, Rules, Seen, keep_latest, mark_seen_for, mark_warned, seen, was_warned};
 use crate::given::{changes_for, mark_given, notice};
 use crate::Error;
 use crate::given::{Reader, questions};
@@ -297,6 +297,7 @@ fn told_name(session: &str, run: u64, talk: &str) -> String {
 pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &str, now: u64) -> String {
     let marks = mark_name(session, run);
     let told = told_name(session, run, talk);
+    let is_new = !talk.is_empty() && seen(dir, told.as_str()).is_none();
     let mut rules = match rules_now(dir) {
         Ok(rules) => rules,
         Err(why) => return trouble(dir, &why),
@@ -363,6 +364,9 @@ pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &s
                 mark_given(dir, marks.as_str(), &[note.head.id]);
             }
         }
+    }
+    if is_new {
+        keep_latest(dir, session);
     }
     out
 }

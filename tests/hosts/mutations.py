@@ -289,6 +289,7 @@ MUTATIONS = [
     ("setup says there already of a file that isn't clear", "setup/src/programs.rt", "if jsonc::is_unclear(json(out.as_str())?, path.as_slice()) {", "if !is_there(out.as_str(), entry) && jsonc::is_unclear(json(out.as_str())?, path.as_slice()) {", EDGES),
     ("the check keeps back why setup can't change a file", "cli/src/setup.rt", "    if there != all {\n        match applied", "    if there > all {\n        match applied", EDGES),
     ("doctor keeps back that others can read the store", "store/src/lib.rt", "about.mode() & 0o077 != 0)", "about.mode() & 0o077 != 0 && about.mode() == 0)", EDGES),
+    ("conversations of one name fill the folder", "store/src/rules.rt", "let over = own.len().saturating_sub(MOST_TALKS);", "let over = own.len().saturating_sub(MOST_TALKS * 100);", HTTP),
 ]
 
 

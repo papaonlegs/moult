@@ -650,6 +650,26 @@ def limits(it, key):
     passed("one credential writes at most 60 notes in a minute")
 
 
+def talks(it, key, other, store):
+    """A program names its conversations itself, as many as it likes."""
+    def hook(event, talk, who=key):
+        status, text = it.ask(f"/hook/claude/{event}", json.dumps(dict(session_id=f"loom-{talk}")).encode(), who)
+        assert status == 200, (status, text[:200])
+        return text
+
+    def kept(name):
+        return sum(path.read_text().split("\n")[0] == name for path in (store / "seen").glob("*.told"))
+
+    hook("start", 0, other)
+    for talk in range(206):
+        assert "Oil the kettle" in hook("start", talk)
+    assert (kept("talking-agent"), kept("quiet-agent")) == (200, 1), (kept("talking-agent"), kept("quiet-agent"))
+    assert "Oil the kettle" not in hook("prompt", 205) and "Oil the kettle" not in hook("prompt", 0, other)
+    assert "Oil the kettle" in hook("prompt", 0) and "Oil the kettle" not in hook("prompt", 0)
+    assert kept("talking-agent") == 200, kept("talking-agent")
+    passed("what conversations were told is kept for the latest 200 of a name, and an older one is given the rules again")
+
+
 def cut_off(moult, it, key):
     """The server is killed while notes are being written. What it confirmed is there."""
     confirmed = []
@@ -725,6 +745,7 @@ def main(moult):
             fresh = add(moult, "last-agent")
             cut_off(moult, it, fresh)
             limits(it, add(moult, "busy-agent"))
+            talks(it, add(moult, "talking-agent"), add(moult, "quiet-agent"), store)
             assert "mill-agent HTTP used" in run(moult, "remote", "list")
             confirm(moult, "remote", "revoke", "mill-agent")
             assert it.ask("/mcp", b"{}", mill)[0] == 401

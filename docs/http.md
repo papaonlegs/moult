@@ -85,7 +85,9 @@ one. It fails at its next request, on an open connection too.
 
 At most 64 connections, 8 of them from one address; a head of 16 KiB within 5
 seconds; a body of 1 MiB, read only after the credential was accepted; 60 writes
-a minute for each credential. A request with an `Origin` header, which every web
+a minute for each credential. For the latest 200 conversations of each credential the
+server keeps what they were told; an older one is given your rules again at its next
+prompt. A request with an `Origin` header, which every web
 page sends, is refused, and so is one that calls the server by a name it wasn't
 given. Behind a proxy all callers have the proxy's address: they share the 8
 connections, and only the credential tells them apart.
