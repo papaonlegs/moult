@@ -410,7 +410,7 @@ fn is_there(text: &str, entry: &Entry) -> bool {
     match entry {
         Entry::Json { path, value } => jsonc::value_at(text, path.as_slice()).map(dense) == Some(dense(value.as_str())),
         Entry::Item { path, item, word } => is_among(jsonc::items_at(text, path.as_slice()).as_slice(), item.as_str(), word.as_str()),
-        Entry::Toml(block) => toml::block(text).as_ref() == Some(block),
+        Entry::Toml(block) => toml::has(text, block.as_str()),
         Entry::Yaml { top, name, block } => yaml::entry(text, top, name).map(|found| dense(found.as_str())) == Some(dense(block.as_str())),
     }
 }

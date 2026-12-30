@@ -282,6 +282,7 @@ MUTATIONS = [
     ("the list says set up with the hooks off", "cli/src/setup.rt", "if set == plan.files.len() && off {", "if set == plan.files.len() && !off && off {", EDGES),
     ("a repository that gets an address is another place", "store/src/lib.rt", "Some(place) if Some(place) == former => here,", "Some(place) if Some(place) == former && here.is_none() => here,", EDGES),
     ("a session signs off the notes of another too", "store/src/carry.rt", "        if has_own {\n            ids = own;\n        }\n", "        let channel = if has_own { Trust::User } else { channel };\n", EDGES),
+    ("a renewing setup drops what stands below the server", "setup/src/toml.rt", "    if !below.is_empty() {", "    if below.is_empty() && !below.is_empty() {", EDGES),
 ]
 
 

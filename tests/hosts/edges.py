@@ -7,6 +7,11 @@ Usage: python3 tests/hosts/edges.py MOULT
 import json, os, re, resource, stat, subprocess, sys, tempfile, time
 from pathlib import Path
 
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+
 from restores import typed
 from sessions import Session
 
@@ -188,6 +193,23 @@ def main():
         for front, back in (("features = { hooks = true, other = false }\n", ""), ("", "\n[features]\nother = false\n"), ("", "\n[others]\nhooks = false\n")):
             there.write_text(front + plainly + back)
             check(f"control: it does with {(front + back).strip()!r}", "isn't set up fully" not in run("setup", "codex", "--check", code=None, **alone))
+        # The user's own tables between Moult's marks, where Codex or the user put them.
+        end = "# moult setup: to here"
+        tables = '\n[mcp_servers.moult.tools.moult_forget]\napproval_mode = "prompt"\n\n# The mill.\n[projects."/mill"]\ntrust_level = "trusted"\n# Until spring.\n'
+        there.write_text(plainly.replace(end, tables + end))
+        out = run("setup", "codex", "--check", code=None, **alone)
+        check("the user's tables between the marks aren't a fault", "isn't set up fully" not in out, out)
+        there.write_text(there.read_text().replace('"mcp"', '"mcp", "--old"', 1))
+        check("control: a changed call of Moult's is", "isn't set up fully" in run("setup", "codex", "--check", code=None, **alone))
+        run("setup", "codex", "--yes", **alone)
+        seen = there.read_text()
+        server = tomllib.loads(seen)["mcp_servers"]["moult"] if tomllib else {}
+        check("setup renews its own part and leaves theirs", "--old" not in seen and all(seen.count(line) == 1 for line in tables.splitlines() if line), seen)
+        check("and the file reads as it should", not tomllib or "--old" not in server["args"] and server["tools"]["moult_forget"]["approval_mode"] == "prompt" and tomllib.loads(seen)["projects"]["/mill"]["trust_level"] == "trusted", seen)
+        check("then nothing is missing", "isn't set up fully" not in run("setup", "codex", "--check", code=None, **alone))
+        run("setup", "codex", "--undo", "--yes", **alone)
+        seen = there.read_text()
+        check("undo takes the server and what is below it, and leaves the rest", "moult" not in seen and "# The mill.\n[projects.\"/mill\"]" in seen and "# Until spring." in seen, seen)
         (home / "same").symlink_to(home / ".claude")
         out = run("setup", "claude", "--check", code=None, **alone | {"CLAUDE_CONFIG_DIR": str(home / "same")})
         check("CLAUDE_CONFIG_DIR as a link to the usual folder is that folder", "takes those out" not in out, out)
