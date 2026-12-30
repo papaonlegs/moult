@@ -247,6 +247,28 @@ def main():
                 fits = False
             check(f"a comment stays: {name}", all(comment in after for comment in comments) and "moult\"" not in after and fits, after)
 
+        # And in a list of hooks that has only Moult's entry.
+        listed = home / ".claude" / "settings.json"
+        listed.write_text("{}\n")
+        run("setup", "claude", "--yes", **alone)
+        whole = listed.read_text()
+        listed.write_text(whole.replace('"SessionStart": [', '"SessionStart": [\n      // mine: about the start', 1))
+        run("setup", "claude", "--undo", "--yes", **alone)
+        after = listed.read_text()
+        check("a comment in a list of hooks stays", "// mine: about the start" in after and "hook start" not in after, after)
+        run("setup", "claude", "--yes", **alone)
+        after = listed.read_text()
+        check("and setup adds its hook beside it", "// mine: about the start" in after and after.count("hook start") == 1, after)
+
+        # A name twice: the check and setup give the same reason, not each the other's name.
+        listed.write_text(whole.rstrip()[:-1].rstrip() + ',\n  "hooks": {}\n}\n')
+        before = listed.read_text()
+        out = run("setup", "claude", "--check", code=None, **alone)
+        check("the check names what isn't clear", "stands there twice" in out, out)
+        out = run("setup", "claude", "--yes", code=None, **alone)
+        check("and so does setup, and changes nothing", "stands there twice" in out and "is there already" not in out and listed.read_text() == before, out)
+        listed.unlink()
+
         # The folder of the list.
         beside = Path(str(store) + ".guards")
         modes = lambda: [oct(stat.S_IMODE(p.stat().st_mode)) for p in (beside, beside / "list")]

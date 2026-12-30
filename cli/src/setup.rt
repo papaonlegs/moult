@@ -293,6 +293,16 @@ fn state(want: &Want) -> Result<(bool, String), Stop> {
     let (there, all) = count(text.as_str(), want);
     let mut out = String::from(if there == all { "ok       " } else if there == 0 { "missing  " } else { "partly   " });
     out.push_str(file.as_str());
+    // If setup can't change the file either, its reason belongs here.
+    if there != all {
+        match applied(text.as_str(), want) {
+            Err(why) => {
+                out.push_str(": ");
+                out.push_str(why);
+            }
+            Ok(_) => {}
+        }
+    }
     out.push_str("\n");
     Ok((there == all, out))
 }

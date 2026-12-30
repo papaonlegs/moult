@@ -285,6 +285,9 @@ MUTATIONS = [
     ("a renewing setup drops what stands below the server", "setup/src/toml.rt", "    if !below.is_empty() {", "    if below.is_empty() && !below.is_empty() {", EDGES),
     ("a key in a joined project stays held", "store/src/projects.rt", "one != other && self.root(one) == self.root(other)", "one == other && self.root(one) == self.root(other)", HISTORY),
     ("setup writes into the folder it is called in", "cli/src/setup.rt", "if !plan.folder.starts_with(\"/\") {", "if plan.folder.is_empty() {", EDGES),
+    ("undo takes a comment in a list of hooks along", "setup/src/jsonc.rt", "if is_empty { remove(text, path) } else { shorter }", "if is_empty || items_at(shorter.as_str(), path).is_empty() { remove(text, path) } else { shorter }", EDGES),
+    ("setup says there already of a file that isn't clear", "setup/src/programs.rt", "if jsonc::is_unclear(json(out.as_str())?, path.as_slice()) {", "if !is_there(out.as_str(), entry) && jsonc::is_unclear(json(out.as_str())?, path.as_slice()) {", EDGES),
+    ("the check keeps back why setup can't change a file", "cli/src/setup.rt", "    if there != all {\n        match applied", "    if there > all {\n        match applied", EDGES),
 ]
 
 
