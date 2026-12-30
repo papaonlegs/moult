@@ -61,6 +61,10 @@ Moult isn't told whose folder `~` is there: give the path without it, like `--pa
 Over HTTP it is only a reminder, because a program never obeys what a server
 elsewhere answers.
 
+**If the agent's machine can't reach Moult, nothing is stopped there, with `--strict`
+too:** that machine doesn't know your guards. The session is told that this step was not
+checked and to ask you first.
+
 ## What it catches
 
 Plain matching, no model. If you give more than one, all have to fit.

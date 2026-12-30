@@ -91,10 +91,10 @@ pub fn safe(text: &str, lines: bool) -> String {
     out
 }
 
-/// A text in pieces that a small window shows whole: each has at most `rows` rows of
+/// A text in screens that a small window shows whole: each has at most `rows` rows of
 /// 80 columns. A character outside of ASCII counts as two columns, a tab as eight.
 /// Together they are the text, with a line end more where one ends within a line.
-pub fn pieces(text: &str, rows: usize) -> Vec<String> {
+pub fn screens(text: &str, rows: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut piece = String::new();
     let mut row: usize = 1;

@@ -11,13 +11,13 @@ use moult_core::{
 };
 use rattle_journal::crc32c;
 
-use crate::guards::{caught, guards_in};
+use crate::guards::{caught, guards_in, warned};
 use crate::rules_now;
 use crate::rules::{OWN, Rules, Seen, mark_seen_for, mark_warned, seen, was_warned};
 use crate::given::{changes_for, mark_given, notice};
 use crate::Error;
 use crate::given::{Reader, questions};
-use crate::projects::{Everywhere, History, names};
+use crate::projects::{Everywhere, History, is_list_lost, names};
 use crate::runs::{earlier, earlier_shown, mark_name, stray};
 
 /// A session's own status is given whole up to so many bytes, and else its line.
@@ -648,16 +648,21 @@ pub fn hook_tool(dir: &str, session: &str, project: &str, input: &str, now: u64)
 #[unconfined]
 pub fn tool_words(dir: &str, session: &str, project: &str, input: &str, now: u64) -> String {
     let Ok(rules) = rules_now(dir) else {
-        return String::new();
+        return warned(dir, None, session, project, input, now);
     };
-    words_for(dir, rules, session, project, input, true, now)
+    let mut out = warned(dir, Some(&rules), session, project, input, now);
+    out.push_str(words_for(dir, rules, session, project, input, true, now).as_str());
+    out
 }
 
 /// The same from rules that are read already. `guards` says whether those rules
 /// come too whose guard catches the call.
 #[unconfined]
 pub(crate) fn words_for(dir: &str, mut rules: Rules, session: &str, project: &str, input: &str, guards: bool, now: u64) -> String {
-    let caught = if guards { caught(guards_in(dir, &rules, session, project, now).as_slice(), input, "").unwrap_or(Vec::new()) } else { Vec::new() };
+    // Without the list of projects a guard of any may be meant.
+    let is_lost = guards && is_list_lost(dir);
+    let (reader, folder) = if is_lost { (UNPLACED, "") } else { (session, project) };
+    let caught = if guards { caught(guards_in(dir, &rules, reader, folder, now).as_slice(), input, "").unwrap_or(Vec::new()) } else { Vec::new() };
     let Some(call) = call_text(input) else {
         return String::new();
     };
@@ -672,6 +677,13 @@ pub(crate) fn words_for(dir: &str, mut rules: Rules, session: &str, project: &st
     }
     let mut scopes = scopes_of(session, project);
     history.add_scopes(&mut scopes);
+    if is_lost {
+        for note in fits.iter() {
+            if caught.iter().any(|one| one.id() == note.head.id) && !scopes.contains(&note.scope) {
+                scopes.push(note.scope.clone());
+            }
+        }
+    }
     let text = news(fits.as_slice(), &[], scopes.as_slice(), now, HOOK_BUDGET, Label::Applies);
     if text.is_empty() {
         return text;

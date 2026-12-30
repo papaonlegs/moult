@@ -41,7 +41,9 @@ default. The agent host needs SSH and the generated settings. Rules with your
 authority still require your confirmation at a terminal on the server.
 
 When a hook cannot reach Moult, it says “Moult can't be reached. Rules you were
-given still hold; there may be newer ones. Tell the user.” Tools report an
+given still hold; there may be newer ones. Tell the user.” Before a step it adds that
+the step was not checked against your guards. The step runs all the same, also if its
+guard is `--strict`, because the agent's machine has no list of them. Tools report an
 error. A disconnected write may already be in the store. Within ten minutes,
 sending the same note again gives the earlier number if that note still holds.
 If it was replaced, withdrawn, disputed or closed, the ordinary write rules

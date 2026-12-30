@@ -3,7 +3,7 @@
 
 use moult_core::{SAID_UNKNOWN, said_from, 
     Body, CLASSES, CONTEXT_LEAST, Class, HOOK_BUDGET, HOOK_CAP, Head, Item, KINDS, Kind, Line, Note, Origin, Part, Place,
-    Trust, choose, class_of, context, counts_line, full, holds_for, hook, hook_parts, is_current, line, lines, pieces, print, push_framed,
+    Trust, choose, class_of, context, counts_line, full, holds_for, hook, hook_parts, is_current, line, lines, screens, print, push_framed,
     safe,
 };
 
@@ -237,7 +237,7 @@ fn the_frame(t: &mut Tally) {
 #[unconfined]
 fn in_pieces(t: &mut Tally) {
     println!("\na long text in pieces");
-    let of = |text: &str| pieces(text, 3);
+    let of = |text: &str| screens(text, 3);
     t.check(of("") == vec![String::from("")] && of("a\nb\nc") == vec![String::from("a\nb\nc")], "what fits stays one piece");
     t.check(of("a\nb\nc\nd") == vec![String::from("a\nb\nc"), String::from("d")], "a fourth line begins the second");
     let blank = of("first\n\n\n\n\n\nlast");

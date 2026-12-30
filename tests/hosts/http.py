@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import socket
 import subprocess
@@ -221,6 +222,33 @@ def hooks(moult, it, mill, room):
     out = hook("start")
     assert "Oil the kettle" in out and "LIST OF PROJECTS CAN'T BE READ" in out, out
     listed.unlink() if whole is None else listed.write_bytes(whole)
+    # What a guard couldn't look at is said here too, where it can only remind.
+    def step(command, **more):
+        said = hook("tool", text=json.dumps(dict(tool_name="Bash", tool_input=dict(command=command))), **more)
+        return json.loads(said)["hookSpecificOutput"]["additionalContext"] if said else ""
+
+    confirm(moult, "rule", "Ask me before you flash the sluice.")
+    number = re.search(r"#(\d+)", run(moult, "search", "sluice")).group(1)
+    confirm(moult, "guard", number, "--command", "sluice flash", "--strict")
+    assert step("ls") == ""
+    assert "Ask me before you flash" in step("sluice flash")
+    nested = "sluice flash"
+    for _ in range(6):
+        nested = "sh -c " + shlex.quote(nested)
+    assert "couldn't be checked whole" in step(nested), step(nested)
+    log = Path(os.environ["MOULT_DIR"])
+    parts = {part: (log / part).read_bytes() for part in ("store.log", "rules", "rules.at") if (log / part).exists()}
+    listed.write_bytes(b"nonsense\n")
+    assert "list of projects" in step("sluice flash").lower() and "Ask me before you flash" in step("sluice flash"), step("sluice flash")
+    listed.unlink() if whole is None else listed.write_bytes(whole)
+    try:
+        for part in parts:
+            (log / part).write_bytes(b"nonsense\n")
+        assert "GUARD ON THIS STEP" in step("sluice flash"), step("sluice flash")
+    finally:
+        for part, held in parts.items():
+            (log / part).write_bytes(held)
+    passed("over HTTP a guard that couldn't look says so")
     key.write_text("moult_http_" + "0" * 64)
     assert "refused this host's credential" in hook("start")
     key.write_text(mill)

@@ -7,7 +7,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::unix::fs::MetadataExt;
 
-use moult_core::show::{decimal, pieces, safe};
+use moult_core::show::{decimal, safe, screens};
 
 #[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Consent {
@@ -96,7 +96,7 @@ fn typed(terminal: &mut File) -> String {
 const ROWS: usize = 15;
 
 /// Shows what is about to be stored and asks for a code to be typed. A text that
-/// would push its own beginning out of the window comes in pieces, and the code
+/// would push its own beginning out of the window comes in parts, and the code
 /// only after the last one.
 #[unconfined]
 pub fn ask(question: &str, text: &str) -> Consent {
@@ -114,7 +114,7 @@ pub fn ask(question: &str, text: &str) -> Consent {
     let mut out = String::from("\n");
     out.push_str(question.as_str());
     out.push_str("\n\n");
-    let parts = pieces(shown.as_str(), ROWS);
+    let parts = screens(shown.as_str(), ROWS);
     let mut number: usize = 0;
     for part in parts.iter() {
         number = number.saturating_add(1);

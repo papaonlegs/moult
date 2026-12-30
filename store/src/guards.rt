@@ -537,11 +537,47 @@ pub fn acted(dir: &str) -> Vec<Acted> {
     out
 }
 
+/// What stands beside a reminder over HTTP, where nothing is stopped: all that `look` says
+/// if a guard couldn't be asked, or not wholly. Without it a missing reminder would
+/// read as if no guard were meant. `rules` is `None` if they can't be read.
+#[unconfined]
+pub(crate) fn warned(dir: &str, rules: Option<&crate::Rules>, session: &str, project: &str, input: &str, now: u64) -> String {
+    let is_lost = is_list_lost(dir);
+    let (session, project) = if is_lost { (UNPLACED, "") } else { (session, project) };
+    let Some(rules) = rules else {
+        return without_store(dir, session, project, input, "", false, now).1;
+    };
+    let mut out = String::new();
+    match list(dir) {
+        List::Never => {}
+        List::Broken => out.push_str(UNSURE),
+        List::Whole(all) => out.push_str(gone(all.as_slice(), rules, session, project, input, "", now).as_str()),
+    }
+    let guards = guards_in(dir, rules, session, project, now);
+    if guards.is_empty() {
+        return out;
+    }
+    if is_lost {
+        out.push_str(NO_PROJECTS);
+    }
+    let Some(call) = call_of(input, "") else {
+        out.push_str(NOT_READ);
+        return out;
+    };
+    // The files are on the agent's machine, so whether a path leads elsewhere isn't
+    // known here at all; docs/guards.md says so.
+    let seen = Seen { call, paths: true };
+    if guards.iter().any(|one| may_miss(one.guard(), &seen) && !is_caught(one.guard(), &seen.call)) {
+        out.push_str(NOT_WHOLE);
+    }
+    out
+}
+
 /// What is said and decided if the rules can't be read: by the list beside the
 /// store. A guard that is strict stops the step, the others only say that nobody
 /// was asked.
 #[unconfined]
-fn without_store(dir: &str, session: &str, project: &str, input: &str, home: &str, now: u64) -> (Option<(bool, String)>, String) {
+fn without_store(dir: &str, session: &str, project: &str, input: &str, home: &str, may_stop: bool, now: u64) -> (Option<(bool, String)>, String) {
     let all = match list(dir) {
         List::Never => return (None, String::new()),
         List::Broken => return (None, String::from(NO_LIST)),
@@ -562,7 +598,7 @@ fn without_store(dir: &str, session: &str, project: &str, input: &str, home: &st
             None => true,
         };
         if fits {
-            if one.guard.strict { strict.push(one.id) } else { others.push(one.id) }
+            if one.guard.strict && may_stop { strict.push(one.id) } else { others.push(one.id) }
         }
     }
     log(dir, strict.as_slice(), "stopped", now);
@@ -731,7 +767,7 @@ pub fn look(dir: &str, session: &str, project: &str, input: &str, home: &str, fo
             beside.push_str(words_for(dir, rules, reader, folder, input, false, now).as_str());
         }
         Err(_) => {
-            let (found, said) = without_store(dir, session, project, input, home, now);
+            let (found, said) = without_store(dir, session, project, input, home, true, now);
             decision = found;
             beside.push_str(said.as_str());
         }

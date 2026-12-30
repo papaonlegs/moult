@@ -60,6 +60,7 @@ def hook_formats(moult, root):
             else:
                 packet = json.loads(result.stdout)
                 assert FAILURE in json.dumps(packet), packet
+                assert ("NOT checked against the user's guards" in json.dumps(packet)) == (" tool " in shell), packet
 
 
 def rules_over_ssh(moult, ssh, credential):

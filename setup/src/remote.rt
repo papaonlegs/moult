@@ -102,10 +102,15 @@ pub fn local_failure(program: &str, event: &str) -> String {
     said_here(program, event, UNREACHABLE)
 }
 
+/// Said beside the reason before a step. Whether the user guards it is only known there.
+const NOT_CHECKED: &str = " This step was NOT checked against the user's guards, and nobody was asked. If the user guards steps like this one, ask them before you go on.";
+
 /// A sentence that the agent's host says by itself, in the form of the hook.
 pub fn said_here(program: &str, event: &str, sentence: &str) -> String {
     if event == "tool" {
-        return format!("{{\"hookSpecificOutput\":{{\"hookEventName\":\"PreToolUse\",\"additionalContext\":{}}}}}\n", json_string(sentence).as_str());
+        let mut sentence = String::from(sentence);
+        sentence.push_str(NOT_CHECKED);
+        return format!("{{\"hookSpecificOutput\":{{\"hookEventName\":\"PreToolUse\",\"additionalContext\":{}}}}}\n", json_string(sentence.as_str()).as_str());
     }
     spoken(program, event, format!("{}\n", sentence).as_str())
 }
