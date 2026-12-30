@@ -15,6 +15,8 @@ failed=0
 check() { local label=$1; shift; if "$@" >"$room/said" 2>&1; then echo "ok   $label"; else echo "FAIL $label"; head -c 2000 "$room/said"; failed=$((failed + 1)); fi; }
 
 echo "     system: $(uname -r); disk: $(stat -f -c %T "$room"), $(findmnt -no OPTIONS -T "$room" | cut -c1-200)"
+# What Moult asks of the folder of a store: to keep others out.
+mkdir "$room/mode"; chmod 700 "$room/mode"; echo "     chmod 700 here: exit $?, and the folder has $(stat -c '%a, owner %u' "$room/mode"); this is user $(id -u)"
 export MOULT_DIR=$room/store HOME=$room/home TMPDIR=$room/tmp
 mkdir "$HOME" "$TMPDIR"
 check "a new store" "$moult" init

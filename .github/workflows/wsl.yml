@@ -36,7 +36,10 @@ jobs:
           wsl.exe --version
           wsl.exe --install -d $env:DISTRO --no-launch
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          wsl.exe -d $env:DISTRO -u root -- useradd -m -s /bin/bash tester
+          wsl.exe -d $env:DISTRO -u root -- bash tests/wsl/user.sh make
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          wsl.exe --terminate $env:DISTRO
+          wsl.exe -d $env:DISTRO -- bash tests/wsl/user.sh check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           wsl.exe -d $env:DISTRO -u tester -- cp -r . /home/tester/moult
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
