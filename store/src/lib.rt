@@ -1182,7 +1182,7 @@ fn import_place(state: &State, id: u64) -> Result<Option<u64>, Error> {
 /// Which of the notes from a file name can be gone because the file that is brought in
 /// now lacks them. Two folders may each have a file of that name. `there` has the notes
 /// that this one has. One without a place counts as this file's if another of those is.
-fn from_here(state: &State, before: &[Import], here: Option<u64>, there: &dyn Fn(&Import) -> bool) -> Result<BTreeSet<u64>, Error> {
+fn from_here(state: &State, before: &[Import], here: Option<u64>, there: &BTreeSet<u64>) -> Result<BTreeSet<u64>, Error> {
     let mut out: BTreeSet<u64> = BTreeSet::new();
     let mut unknown: Vec<u64> = Vec::new();
     let mut is_same = here.is_none();
@@ -1193,7 +1193,7 @@ fn from_here(state: &State, before: &[Import], here: Option<u64>, there: &dyn Fn
         } else if place.is_none() {
             unknown.push(row.id);
         }
-        is_same = is_same || there(row) && (place.is_none() || place == here);
+        is_same = is_same || there.contains(&row.id) && (place.is_none() || place == here);
     }
     if is_same {
         for id in unknown {
@@ -1982,8 +1982,14 @@ impl Notes {
         let mut moved = out.iter().any(|saved| !matches!(saved.previous, Some(retry::Previous::Holds(_))));
         let mut turned: Vec<(u64, u64)> = Vec::new();
         let here = from.and_then(|arrival| arrival.place);
+        let mut seen: BTreeSet<u64> = BTreeSet::new();
+        for (_, (id, _, there)) in known.iter() {
+            if *there {
+                seen.insert(*id);
+            }
+        }
         let own_rows = match from {
-            Some(arrival) => from_here(writer.state(), arrival.before.as_slice(), here, &|row: &Import| known.get(&row.mark).is_some_and(|(_, _, there)| *there))?,
+            Some(arrival) => from_here(writer.state(), arrival.before.as_slice(), here, &seen)?,
             None => BTreeSet::new(),
         };
         for (mark, (id, gone, there)) in known.iter() {

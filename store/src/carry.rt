@@ -18,7 +18,7 @@ use crate::damage::names_with;
 use crate::projects;
 use crate::rules;
 use crate::{
-    ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, Import, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, Texts, clock_in, from_here, head_at, put_check,
+    ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, Texts, clock_in, from_here, head_at, put_check,
     imports, imports_from, int, int_in, is_searched, misfit, month_in, now, patience, put, put_import, private_folder, refusal, schema,
 };
 use moult_core::{decode_body, encode_body, encode_head};
@@ -324,7 +324,7 @@ impl Notes {
         let here: BTreeSet<&Vec<u8>> = arrival.marks.iter().collect();
         let before: BTreeSet<&Vec<u8>> = arrival.before.iter().map(|row| &row.mark).collect();
         let known = arrival.marks.iter().filter(|mark| before.contains(*mark)).count() as u64;
-        let own = from_here(self.store.state(), arrival.before.as_slice(), arrival.place, &|row: &Import| here.contains(&row.mark))?;
+        let own = from_here(self.store.state(), arrival.before.as_slice(), arrival.place, &arrival.before.iter().filter(|row| here.contains(&row.mark)).map(|row| row.id).collect())?;
         let gone = arrival.before.iter().filter(|row| !here.contains(&row.mark) && own.contains(&row.id)).count() as u64;
         Ok(Brought { added: (arrival.marks.len() as u64).saturating_sub(known), known, gone })
     }

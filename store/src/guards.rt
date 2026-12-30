@@ -8,6 +8,7 @@
 //! mark for each look that is under way. A mark that stays is of a look that
 //! didn't come to its end, and the next one says so.
 
+use std::os::unix::fs::PermissionsExt;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
