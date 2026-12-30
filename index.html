@@ -30,7 +30,7 @@
   <p class="lead">It was my Codex plan, and Claude Code went on from there. That worked because the decisions, the open problems and the next steps were written down, not stuck in one agent's chat.</p>
   <p>That day I did it with plain notes. I'm building Moult to make it the normal way: one shared memory for all your coding agents. One stops, and the next can read what it had written down: your rules, what was decided and what's still open. It's one program and one folder on your machine, and you need no server and no account.</p>
   <div class="actions">
-    <a class="button main" href="#download">Get Moult 0.6.2</a>
+    <a class="button main" href="#download">Get Moult 0.6.3</a>
     <a class="button" href="https://github.com/papaonlegs/moult">Read the code</a>
   </div>
 
@@ -67,7 +67,7 @@
 
   <section id="download">
     <h2>Download</h2>
-    <p>Version 0.6.2 has ready-made programs for 64-bit Linux (x86-64, processors since about 2013) and, as an <strong>experiment</strong>, for Macs with Apple silicon (macOS 15 or later).</p>
+    <p>Version 0.6.3 has ready-made programs for 64-bit Linux (x86-64, processors since about 2013) and, as an <strong>experiment</strong>, for Macs with Apple silicon (macOS 15 or later).</p>
     <div class="code" data-copy><span>Install it with one line</span><pre tabindex="0"><code>curl -fsSL https://raw.githubusercontent.com/papaonlegs/moult/main/install.sh \
   | sh</code></pre></div>
     <div class="code" data-copy><span>Or with Homebrew, on Linux or an Apple silicon Mac</span><pre tabindex="0"><code>brew install papaonlegs/tap/moult</code></pre></div>
@@ -82,9 +82,9 @@ moult search "cedar kettle"</code></pre></div>
     <p>Rattle itself makes no programs for Macs, so this one comes from <a href="https://github.com/xymoxy/rattle">xymoxy's unofficial fork of Rattle</a>, at commit <code>a841c50c11ee0b7308b79d8dcfe4cc46de33b1bd</code>. Moult's proofs are checked in that build too, but they stop before the machine code. The step to ARM instructions, the runtime and the calls to macOS are tested, not proved. <a href="https://github.com/papaonlegs/moult/blob/main/docs/proofs.md#the-program-for-macs">More about the proofs</a></p>
     <h3>Download by hand</h3>
     <ul class="lines">
-      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.6.2/moult-0.6.2-linux-x86_64.tar.gz">Linux, x86-64</a> (1.6 MB) <span>SHA-256 <code>a2455f3be9d4828cd1b2626f11da862a9ff65d595603840767e66adb78712647</code></span></li>
-      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.6.2/moult-0.6.2-macos-arm64.tar.gz">Mac with Apple silicon, experimental</a> (2.3 MB) <span>SHA-256 <code>28fcb607f8beeff2b0d0a938e8186db0e905c24cebc8a72424f824e3da3d51ab</code></span></li>
-      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.6.2/moult-0.6.2.mcpb">Bundle for programs that take <code>.mcpb</code></a> (11.5 MB) <span>SHA-256 <code>c6c5a9e558e68776bbc2be9c6f9ce555dc5b660950ee6495c64e91c2aa9a066d</code></span></li>
+      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.6.3/moult-0.6.3-linux-x86_64.tar.gz">Linux, x86-64</a> (1.6 MB) <span>SHA-256 <code>b65cad9e3abead2507cd2fabbebd4081c19c677c834a0d8248d83887487fb269</code></span></li>
+      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.6.3/moult-0.6.3-macos-arm64.tar.gz">Mac with Apple silicon, experimental</a> (2.4 MB) <span>SHA-256 <code>c414dd3b6634ee0717f98848152ca351a12e29cbfc1d89088e5eee2fb694d9a5</code></span></li>
+      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.6.3/moult-0.6.3.mcpb">Bundle for programs that take <code>.mcpb</code></a> (11.6 MB) <span>SHA-256 <code>22517882909c0b5dc3534b628d283e37a184b889176482db0b61eb13f79c1616</code></span></li>
     </ul>
     <p>You can also <a href="https://github.com/papaonlegs/moult/blob/main/docs/building.md">build it yourself</a>. That needs a Rattle compiler, and building one of those takes hours.</p>
     <h3>Bring the notes you have</h3>
@@ -194,7 +194,7 @@ Dates mended, all 5 tests pass. Next: review.</i></code></pre></div>
 common --registry=https://bcr.bazel.build</code></pre></div>
     <p>Then the module to your <code>MODULE.bazel</code>:</p>
     <div class="code" data-copy><pre tabindex="0"><code>bazel_dep(name = "rattle")
-bazel_dep(name = "moult", version = "0.6.2")
+bazel_dep(name = "moult", version = "0.6.3")
 
 local_path_override(module_name = "rattle", path = "/path/to/rattle/rattle")</code></pre></div>
     <p>And depend on the part you need:</p>
