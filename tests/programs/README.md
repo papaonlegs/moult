@@ -27,6 +27,11 @@ before the test:
 | Kimi Code 2.11.1 | 4 of 4 |
 | Crush 1.2.1 | 3 of 4, in two runs |
 
+In Qwen Code a hook gave the rule at the start. In the others it stood in `AGENTS.md`,
+written there by `moult agents-md --write`, below a line of our own that says to call
+`moult_context`. So for those, mark 2 shows that the file works, not that Moult's tools
+brought the rule, and the line helps with mark 1.
+
 **Why Crush has three.** The second session gave the right value both times, and it had
 called Moult. But Crush keeps its own sessions in `.crush/` in the project folder, so the
 value stood there too, and the test can't tell which of the two it came from. Running it
