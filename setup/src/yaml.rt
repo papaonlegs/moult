@@ -103,9 +103,83 @@ fn is_other(line: &str) -> bool {
     ["\"", "'", "{", "[", "?", "!", "&", "*", "<<"].iter().any(|sign| text.starts_with(*sign))
 }
 
+/// Whether this quote is still open at the end of the text.
+fn stays_open(text: &str, quote: char) -> bool {
+    let mut open = true;
+    let mut escaped = false;
+    for c in text.chars() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' && quote == '"' {
+            escaped = true;
+        } else if c == quote {
+            // Two of the single ones stand for one: closed and opened again.
+            open = !open;
+        }
+    }
+    open
+}
+
+/// What a line gives as the value, after its name and the signs of a list.
+fn value(line: &str) -> &str {
+    let mut text = line.trim();
+    for _ in 0..line.len() {
+        match text.strip_prefix("- ") {
+            Some(rest) => text = rest.trim_start(),
+            None => break,
+        }
+    }
+    if text.starts_with("\"") || text.starts_with("'") {
+        return text;
+    }
+    match text.split_once(": ") {
+        Some((_, rest)) => rest.trim_start(),
+        None => text,
+    }
+}
+
+/// Whether a string in quotes goes on at the very left of a later line. What stands
+/// there looks like a name and is none.
+fn is_torn(lines: &[&str]) -> bool {
+    let mut quote: Option<char> = None;
+    let mut block: Option<usize> = None;
+    for line in lines {
+        if let Some(sign) = quote {
+            if !line.trim().is_empty() && spaces(line) == 0 {
+                return true;
+            }
+            if !stays_open(line, sign) {
+                quote = None;
+            }
+            continue;
+        }
+        // The lines of a text after `|` or `>` are no names and no strings.
+        if block.is_some_and(|outer| line.trim().is_empty() || spaces(line) > outer) {
+            continue;
+        }
+        block = None;
+        if is_quiet(line) {
+            continue;
+        }
+        let said = value(line);
+        if said.starts_with("|") || said.starts_with(">") {
+            block = Some(spaces(line));
+        }
+        for sign in ['"', '\''] {
+            if said.strip_prefix(sign).is_some_and(|rest| stays_open(rest, sign)) {
+                quote = Some(sign);
+            }
+        }
+    }
+    false
+}
+
 /// Whether this is more than one document, or has names at the top, or right
 /// below the one asked for, that aren't written plainly.
 fn is_foreign(lines: &[&str], outer: Option<usize>) -> bool {
+    if lines.first().is_some_and(|line| line.starts_with('\u{feff}')) || is_torn(lines) {
+        return true;
+    }
     let mut said = false;
     for line in lines {
         if !is_quiet(line) && spaces(line) == 0 {
@@ -118,6 +192,11 @@ fn is_foreign(lines: &[&str], outer: Option<usize>) -> bool {
     let Some(at) = outer else {
         return false;
     };
+    // A list may stand as far left as the name that it belongs to.
+    let next = lines.iter().skip(at.saturating_add(1)).find(|line| !is_quiet(line));
+    if next.is_some_and(|line| line.trim_end() == "-" || line.starts_with("- ")) {
+        return true;
+    }
     let mut inside: Option<usize> = None;
     for i in at.saturating_add(1)..below(lines, at) {
         let line = lines.get(i).copied().unwrap_or("");

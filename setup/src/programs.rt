@@ -736,18 +736,26 @@ pub fn left(text: &str, name: &str) -> usize {
     text.lines().filter(|line| line.contains("hook ") && speaks(line, own.as_str())).count()
 }
 
-/// The lines that change from one text to the other, with what is taken out
-/// after `-` and what comes in after `+`. Only those: the rest of a settings file
-/// can hold what nobody wants on a screen.
-pub fn difference(old: &str, new: &str) -> String {
-    let before: Vec<&str> = old.lines().collect();
-    let after: Vec<&str> = new.lines().collect();
+/// How one list becomes the other: each part with ' ' if it stays, '-' if it is
+/// taken out and '+' if it comes in. `None` if that would take too long.
+fn steps<'a>(before: &[&'a str], after: &[&'a str]) -> Option<Vec<(char, &'a str)>> {
+    let mut out: Vec<(char, &'a str)> = Vec::new();
+    // What is the same at both ends needs no search.
+    let shorter = before.len().min(after.len());
+    let front = before.iter().zip(after.iter()).take_while(|(one, two)| one == two).count();
+    let back = before.iter().rev().zip(after.iter().rev()).take(shorter.saturating_sub(front)).take_while(|(one, two)| one == two).count();
+    for part in before.iter().take(front) {
+        out.push((' ', *part));
+    }
+    let tail = before.get(before.len().saturating_sub(back)..).unwrap_or(&[]);
+    let before = before.get(front..before.len().saturating_sub(back)).unwrap_or(&[]);
+    let after = after.get(front..after.len().saturating_sub(back)).unwrap_or(&[]);
     let (rows, columns) = (before.len(), after.len());
     if rows.saturating_mul(columns) > 4_000_000 {
-        return String::from("(the file is too long to show the changes)\n");
+        return None;
     }
     let wide = columns.saturating_add(1);
-    // The longest common part of what follows line i of the one and j of the other.
+    // The longest common part of what follows part i of the one and j of the other.
     let mut common: Vec<u32> = vec![0; rows.saturating_add(1).saturating_mul(wide)];
     let at = |i: usize, j: usize| i.saturating_mul(wide).saturating_add(j);
     for i in (0..rows).rev() {
@@ -763,36 +771,170 @@ pub fn difference(old: &str, new: &str) -> String {
             }
         }
     }
-    let mut out = String::new();
     let (mut i, mut j) = (0usize, 0usize);
     for _ in 0..rows.saturating_add(columns) {
         let (one, two) = (before.get(i).copied(), after.get(j).copied());
-        if one.is_some() && one == two {
-            i = i.saturating_add(1);
-            j = j.saturating_add(1);
-            continue;
-        }
         let down = common.get(at(i.saturating_add(1), j)).copied().unwrap_or(0);
         let right = common.get(at(i, j.saturating_add(1))).copied().unwrap_or(0);
         match (one, two) {
-            (Some(line), Some(_)) if down >= right => {
-                out.push_str("- ");
-                out.push_str(line);
+            (Some(part), Some(other)) if part == other => {
+                out.push((' ', part));
                 i = i.saturating_add(1);
-            }
-            (_, Some(line)) => {
-                out.push_str("+ ");
-                out.push_str(line);
                 j = j.saturating_add(1);
             }
-            (Some(line), None) => {
-                out.push_str("- ");
-                out.push_str(line);
+            (Some(part), Some(_)) if down >= right => {
+                out.push(('-', part));
                 i = i.saturating_add(1);
             }
-            (None, None) => return out,
+            (_, Some(part)) => {
+                out.push(('+', part));
+                j = j.saturating_add(1);
+            }
+            (Some(part), None) => {
+                out.push(('-', part));
+                i = i.saturating_add(1);
+            }
+            (None, None) => break,
         }
-        out.push_str("\n");
     }
+    for part in tail.iter() {
+        out.push((' ', *part));
+    }
+    Some(out)
+}
+
+fn push_line(out: &mut String, sign: char, line: &str) {
+    out.push(sign);
+    out.push(' ');
+    out.push_str(line);
+    out.push('\n');
+}
+
+/// The lines that change from one text to the other, with what is taken out
+/// after `-` and what comes in after `+`. Only those.
+pub fn difference(old: &str, new: &str) -> String {
+    let before: Vec<&str> = old.lines().collect();
+    let after: Vec<&str> = new.lines().collect();
+    let mut out = String::new();
+    match steps(before.as_slice(), after.as_slice()) {
+        Some(parts) => {
+            for (sign, line) in parts.iter() {
+                if *sign != ' ' {
+                    push_line(&mut out, *sign, *line);
+                }
+            }
+        }
+        None => out.push_str("(the text is too long to show the changes)\n"),
+    }
+    out
+}
+
+/// A text in its words: a string in quotes is one, and so is a run of letters.
+fn words(text: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    let mut from = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (at, c) in text.char_indices() {
+        let next = at.saturating_add(c.len_utf8());
+        if let Some(sign) = quote {
+            let ends = c == sign && !escaped;
+            escaped = c == '\\' && !escaped && sign == '"';
+            if ends {
+                out.push(text.get(from..next).unwrap_or(""));
+                from = next;
+                quote = None;
+            }
+            continue;
+        }
+        if c.is_whitespace() || "{}[],:=\"'".contains(c) {
+            if from < at {
+                out.push(text.get(from..at).unwrap_or(""));
+            }
+            from = at;
+            if c == '"' || c == '\'' {
+                quote = Some(c);
+                escaped = false;
+            } else {
+                out.push(text.get(from..next).unwrap_or(""));
+                from = next;
+            }
+        }
+    }
+    if from < text.len() {
+        out.push(text.get(from..).unwrap_or(""));
+    }
+    out
+}
+
+/// The words with this sign, and `…` for each run of those that stay.
+fn push_words(out: &mut String, sign: char, parts: &[(char, &str)]) {
+    if !parts.iter().any(|(which, word)| *which == sign && !word.trim().is_empty()) {
+        return;
+    }
+    let mut text = String::new();
+    for (which, word) in parts.iter() {
+        if *which == sign {
+            text.push_str(*word);
+        } else if *which == ' ' && !text.ends_with('…') {
+            text.push('…');
+        }
+    }
+    for line in text.lines() {
+        if !line.trim().is_empty() && line.trim() != "…" {
+            push_line(out, sign, line);
+        }
+    }
+}
+
+/// Lines that go and lines that come in their place, word by word.
+fn push_changed(out: &mut String, gone: &str, come: &str) {
+    if gone.is_empty() || come.is_empty() {
+        for (sign, text) in [('-', gone), ('+', come)] {
+            for line in text.lines() {
+                push_line(out, sign, line);
+            }
+        }
+        return;
+    }
+    match steps(words(gone).as_slice(), words(come).as_slice()) {
+        Some(parts) => {
+            push_words(out, '-', parts.as_slice());
+            push_words(out, '+', parts.as_slice());
+        }
+        None => out.push_str("(a line is too long to show what changes in it)\n"),
+    }
+}
+
+/// `difference` for a settings file. Of a line that changes only the words that
+/// change are shown: the rest of it can be a password, above all if the whole file is
+/// one line, and an agent may be reading along.
+pub fn changed(old: &str, new: &str) -> String {
+    let before: Vec<&str> = old.lines().collect();
+    let after: Vec<&str> = new.lines().collect();
+    let Some(parts) = steps(before.as_slice(), after.as_slice()) else {
+        return String::from("(the file is too long to show the changes)\n");
+    };
+    let mut out = String::new();
+    let mut gone = String::new();
+    let mut come = String::new();
+    for (sign, line) in parts.iter() {
+        match *sign {
+            '-' => {
+                gone.push_str(*line);
+                gone.push('\n');
+            }
+            '+' => {
+                come.push_str(*line);
+                come.push('\n');
+            }
+            _ => {
+                push_changed(&mut out, gone.as_str(), come.as_str());
+                gone.clear();
+                come.clear();
+            }
+        }
+    }
+    push_changed(&mut out, gone.as_str(), come.as_str());
     out
 }

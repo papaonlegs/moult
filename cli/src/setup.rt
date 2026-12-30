@@ -5,7 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Server, Want, any, applied, claude_server, count, difference, is_bare, left, plan, project_in, remains, started, strays, switched_off, taken_out, title, undo_by_hand};
+use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Server, Want, any, applied, changed, claude_server, count, is_bare, left, plan, project_in, remains, started, strays, switched_off, taken_out, title, undo_by_hand};
 use moult_setup::who::{above, dotted, lasting, under};
 use moult_core::show::decimal;
 use moult_store::Notes;
@@ -94,7 +94,9 @@ fn write(change: &Change) -> Result<(), Stop> {
     beside.push_str(".moult-new-");
     beside.push_str(decimal(std::process::id() as u64).as_str());
     let mut out = OpenOptions::new().write(true).create_new(true).mode(mode).open(beside.as_str()).map_err(failed)?;
-    let written = out.write_all(change.new.as_bytes()).and_then(|_| out.sync_all());
+    // The account's umask took its part of the mode away when the file was made.
+    let kept = fs::set_permissions(beside.as_str(), fs::Permissions::from_mode(mode));
+    let written = kept.and_then(|_| out.write_all(change.new.as_bytes())).and_then(|_| out.sync_all());
     // Once more, now that nothing is left but to put it in place.
     if text_of(file).ok() != Some(change.old.clone()) {
         let _ = fs::remove_file(beside.as_str());
@@ -507,7 +509,7 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
     for change in changes.iter() {
         text.push_str(change.file.as_str());
         text.push_str(if change.old.is_none() { " (new)\n" } else { "\n" });
-        text.push_str(difference(change.old.as_ref().map_or("", |old| old.as_str()), change.new.as_str()).as_str());
+        text.push_str(changed(change.old.as_ref().map_or("", |old| old.as_str()), change.new.as_str()).as_str());
         text.push_str("\n");
     }
     if missing {
