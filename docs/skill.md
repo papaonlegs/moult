@@ -8,7 +8,8 @@ that.
 
 The plugins for Claude Code, Codex and Copilot's terminal and the
 [common package](../packaging/plugins/common/README.md) carry the same file, in
-`skills/moult/`. No program was tried with it. `moult setup` doesn't install it:
+`skills/moult/`. The [weekly test](../tests/programs/README.md) checks that other programs
+show the skill to the model, not what a model makes of it. `moult setup` doesn't install it:
 copy the folder `skills/moult` to where your program looks for skills.
 
 Change all copies together. `python3 tools/ci/quick.py syntax` fails if they

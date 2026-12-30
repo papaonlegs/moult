@@ -246,8 +246,8 @@ with Moult. `moult setup` doesn't install it.
 `packaging/plugins/common/` is a fourth package, in the format Agent Plugins
 1.1.0: the server, the skill and three hooks. The format can't ask you before a
 step, and it can't add a reminder there, so it does less than the plugins above.
-Its server isn't told the project. [What it needs and what gets lost](../packaging/plugins/common/README.md). No
-program was tried with it.
+Its server isn't told the project. [What it needs and what gets lost](../packaging/plugins/common/README.md), and
+how far Qwen Code and OpenClaw take it.
 
 ## By hand
 
