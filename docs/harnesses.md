@@ -39,8 +39,9 @@ notes and rules are still readable from the second project, with their IDs marke
 
 **A submodule, or another repository inside of a project, is a project of its own:** it
 has its own rules and notes. The guards of the repositories around it act there too. Over
-SSH and HTTP they don't, because the folders are on the agent's machine; make the rule one
-for every project if it has to hold there.
+SSH and HTTP they don't, because the folders are on the agent's machine, and neither do
+they with `MOULT_PROJECT` or `--project`; make the rule one for every project if it has
+to hold there.
 
 **All worktrees of one Git repository are one project.** Their sessions share its
 notes and rules, which is what you want for most of them. Moult doesn't note the

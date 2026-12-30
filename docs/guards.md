@@ -148,7 +148,9 @@ A purge of a word that stands in the guard ends the guard too, and the rule stay
 If the store loses a rule that had a guard, by damage or because an older copy was put
 back, the step runs, but the session is told that you had a guard on it. That stays so
 until you end it: `moult guard` lists it as LOST, and `moult guard ID --off` at a terminal
-ends the reminder.
+ends the reminder. A Moult from 0.5.0 to 0.6.0 that still runs, such as the tool server
+of a session from before the upgrade, ends it with its next note: start such sessions
+anew after an upgrade.
 
 Moult 0.4.8 and older read the same store and only remind of such a rule. If one of them
 writes to it, such as one that a session started before you upgraded, the guards still

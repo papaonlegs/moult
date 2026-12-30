@@ -14,6 +14,9 @@ What Moult doesn't do, and what is known to be wrong with it.
   `User`, Moult says before the note that it is by a session. It knows capitals, spaces,
   signs and many letters that look alike, but not all there are. Only what is marked
   `user` is yours.
+- Before you agree to something, Moult shows a long text in parts for a window of 80
+  columns and 24 rows. It doesn't ask how large yours is: in a smaller one the beginning
+  of a part can scroll away, so scroll up before you type the code.
 - A start hook gives a session its own words back. If a web page talked it into
   noting a promise, it reads that promise again after a compaction. The heading
   says that you have not confirmed it, which helps and doesn't bind. A note that
