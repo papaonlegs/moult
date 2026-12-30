@@ -7,7 +7,7 @@ import json
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-SHELLS = ("run_shell_command", "shell", "bash", "exec", "terminal", "execute_command")
+SHELLS = ("run_shell_command", "shell", "bash", "exec", "terminal", "execute_command", "run_commands")
 STEPS = {
     "STEP-FIND": (("moult_search",), {"query": "kettle"}),
     "STEP-RUN": (SHELLS, {"command": "sluice list"}),
@@ -23,6 +23,8 @@ def text_of(message):
 def filled(tool, given):
     """The arguments, with something for whatever else the tool requires."""
     schema, out = tool.get("parameters") or {}, dict(given)
+    if "command" in out and "commands" in schema.get("properties", {}):  # Cline takes several
+        out = {"commands": [out["command"]]}
     for name in schema.get("required", []):
         kind = schema.get("properties", {}).get(name, {}).get("type")
         out.setdefault(name, {"boolean": False, "integer": 1, "number": 1, "array": [], "object": {}}.get(kind, "a trial"))
@@ -36,6 +38,8 @@ def fetched(tools, answered, given):
     if "codemode" in tools and not answered:  # Pi: a script, in the one text that the tool takes
         script = f"await api('moult'); return await tools.mcp__moult__moult_search({json.dumps(given)})"
         return "codemode", {next(iter(tools["codemode"]["parameters"]["properties"])): script}
+    if "run_typescript" in tools and not answered:  # Mistral Vibe: a script
+        return "run_typescript", {"code": f"async function main() {{ return await tools.mcp_moult.moult_search({json.dumps(given)}); }}"}
     if "tool_search" in tools and "tool_call" in tools:  # Qwen Code: search, then call
         if not answered:
             return filled(tools["tool_search"], {"query": "select:mcp__moult__moult_search"})
@@ -58,9 +62,11 @@ def call_for(body):
     answered = sum(message.get("role") == "tool" for message in body["messages"][at:])
     ends, given = STEPS[step]
     tools = {tool["function"]["name"]: tool["function"] for tool in body["tools"] if "function" in tool}
+    if answered and "submit_and_exit" in tools:  # Cline asks on and on until it is called
+        return filled(tools["submit_and_exit"], {"summary": "The trial is over."})
     for end in ends:
         for name, tool in tools.items():
-            if name == end or name.endswith(("_" + end, "-" + end, "." + end, "/" + end)):
+            if name.lower() == end or name.endswith(("_" + end, "-" + end, "." + end, "/" + end)):
                 return None if answered else filled(tool, given)
     return fetched(tools, answered, given) if step == "STEP-FIND" else None
 
