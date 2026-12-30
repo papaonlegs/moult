@@ -38,7 +38,9 @@ What Moult doesn't do, and what is known to be wrong with it.
   nothing if the very first write of a store is the damaged one, and of a damaged
   month of the archive it saves only what stands before the damage.
 - A hook and server without a verified shared identity use one name for the
-  program and project. These sessions share an author and status.
+  program and project. These sessions share an author and status. If a remote
+  credential has that name too, its agent can replace what they stored under a key;
+  `moult remote add` warns if the name is in the store already.
 - An identified session can continue an earlier run's work under the same name.
   Withdrawal, purge, import sign-off and use of a permission belong to the run
   that wrote the note.

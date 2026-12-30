@@ -225,7 +225,7 @@ def main():
             del env[name]
         loom = base / "loom"
         loom.mkdir()
-        here = lambda session: subprocess.run([MOULT, "hook", "start", "--as", "claude"], env=env, cwd=loom, input=json.dumps({"session_id": session, "cwd": str(loom)}), capture_output=True, text=True).stdout
+        here = lambda session: subprocess.run([MOULT, "hook", "start", "--as", "claude"], env=env | {"CLAUDE_CODE_SESSION_ID": session}, cwd=loom, input=json.dumps({"session_id": session, "cwd": str(loom)}), capture_output=True, text=True).stdout
         first = here("s-1")
         seen, code = typed(env, "remote", "add", "claude-loom", "--http")
         assert code == 0, seen
