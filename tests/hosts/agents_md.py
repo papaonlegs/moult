@@ -76,6 +76,8 @@ class Place:
             if not piece:
                 break
             seen += piece
+            if seen.endswith(b"Enter shows the next one: "):
+                os.write(end, b"\n")
             code = re.search(rb"Type (\d+) to agree:", seen)
             if code and not sent:
                 os.write(end, code[1] + b"\n")

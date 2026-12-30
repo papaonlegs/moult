@@ -25,6 +25,8 @@ def typed(env, at, *args):
         if not piece:
             break
         seen += piece
+        if seen.endswith("Enter shows the next one: "):
+            os.write(end, b"\n")
         code = re.search(r"Type (\d+)", seen)
         if code and "to agree:" in seen and not answered:
             os.write(end, (code[1] + "\n").encode())

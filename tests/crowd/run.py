@@ -47,6 +47,8 @@ def terminal(command, env):
             if not chunk:
                 break
             transcript.extend(chunk)
+            if transcript.endswith(b"Enter shows the next one: "):
+                os.write(fd, b"\n")
             prompt = re.search(rb"Type (\d{4}) to agree: ", transcript)
             if prompt and not replied:
                 os.write(fd, prompt[1] + b"\n")

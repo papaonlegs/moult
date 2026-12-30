@@ -33,6 +33,8 @@ def add(moult, name, *more):
         if not chunk:
             break
         output += chunk
+        if output.endswith(b"Enter shows the next one: "):
+            os.write(terminal, b"\n")
         code = re.search(rb"Type (\d+) to agree:", output)
         if code and not answered:
             os.write(terminal, code[1] + b"\n")

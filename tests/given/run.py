@@ -73,6 +73,8 @@ class Cases(unittest.TestCase):
                 if not data:
                     break
                 out += data
+                if out.endswith(b"Enter shows the next one: "):
+                    os.write(fd, b"\n")
                 match = re.search(rb"Type (\S+) to agree:", out)
                 if match and not sent:
                     os.write(fd, match[1] + b"\n")

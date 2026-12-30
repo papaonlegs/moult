@@ -93,7 +93,7 @@ fn typed(terminal: &mut File) -> String {
 
 /// So many rows of a text are shown at once. With the question, the code and what is
 /// between them that fits a window of 24.
-const ROWS: usize = 15;
+const ROWS: usize = 18;
 
 /// Shows what is about to be stored and asks for a code to be typed. A text that
 /// would push its own beginning out of the window comes in parts, and the code
