@@ -270,6 +270,10 @@ MUTATIONS = [
     ("an export's last id is believed", "core/src/page.rt", "if last_id > LAST_ID || last > LAST_TIME {", "if last_id > LAST_ID && last > LAST_TIME {", HOLDS),
     ("a long query is looked for whole", "core/src/seek.rt", "const MOST: usize = 256;", "const MOST: usize = 1 << 30;", HOLDS),
     ("a session takes a credential's name", "store/src/runs.rt", "if !asks.fixed && asks.remote.contains(&name) {", "if asks.fixed && asks.remote.contains(&name) {", HOLDS),
+    ("the preview shows whole lines", "cli/src/setup.rt", "text.push_str(changed(change.old", "text.push_str(moult_setup::programs::difference(change.old", HOLDS),
+    ("a settings file's mode is cut by the umask", "cli/src/setup.rt", "fs::Permissions::from_mode(mode));\n    let written", "fs::Permissions::from_mode(mode & 0o755));\n    let written", HOLDS),
+    ("a torn string in YAML is taken for names", "setup/src/yaml.rt", "|| is_torn(lines) {", "|| is_torn(&[]) {", HOLDS),
+    ("marks in a TOML string count", "setup/src/toml.rt", "let within = open.is_some();", "let within = false;", HOLDS),
 ]
 
 

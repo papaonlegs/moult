@@ -234,6 +234,43 @@ def main():
         check("control: the first session has the plain name", "session/claude-loom." in first, first)
         check("no new session gets the name of a credential", "session/claude-loom-3." in second, second)
         check("the one that had it keeps it", "session/claude-loom." in here("s-1"))
+
+        # Settings files of other programs.
+        def setup(name, program, file, text, *more, mode=0o600):
+            home = base / name
+            path = home / file
+            path.parent.mkdir(parents=True)
+            path.write_text(text)
+            path.chmod(mode)
+            env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "MOULT_DIR": str(home / "store")}
+            done = subprocess.run([MOULT, "setup", program, *more], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, umask=0o022)
+            return path, done
+
+        secret = "made-up-QUOLL-token"
+        one_line = '{"env":{"ANTHROPIC_AUTH_TOKEN":"' + secret + '"},"model":"m"}'
+        for name, text in [("one", one_line), ("last", '{\n  "env": {},\n  "token": "' + secret + '"\n}\n'),
+                           ("long", '{\n' + "".join(f'  "k{at}": {at},\n' for at in range(2500)) + '  "token": "' + secret + '"\n}\n')]:
+            path, done = setup("show-" + name, "claude", ".claude/settings.json", text)
+            shown = done.stdout + done.stderr
+            check(f"the preview shows Moult's hooks and no secret ({name})", "hook start" in shown and secret not in shown and "too long" not in shown, shown[:900])
+            check(f"control: without a yes the file stays ({name})", path.read_text() == text)
+        path, done = setup("mode", "claude", ".claude/settings.json", one_line, "--yes", mode=0o664)
+        check("a file's mode is kept", "hook start" in path.read_text() and path.stat().st_mode & 0o777 == 0o664, oct(path.stat().st_mode))
+
+        for name, text in [("bom", "\ufeffhooks:\n  pre_llm_call:\n    - command: bell\n"), ("left", "hooks:\n- command: bell\n"),
+                           ("torn", 'motto: "one\nhooks:\n  two"\n')]:
+            path, done = setup("yaml-" + name, "hermes", ".hermes/config.yaml", text, "--yes")
+            check(f"unusual YAML is left alone ({name})", path.read_text() == text and done.returncode != 0, (done, path.read_text()))
+        for name, text in [("plain", "model: m\n"), ("quoted", 'motto: "one\n  two"\nlist:\n- a\n- "b"\nit: \'can\'\'t\'\n'),
+                           ("block", 'text: |\n  say: "one\n  two\nmodel: m\n')]:
+            path, done = setup("yaml-" + name, "hermes", ".hermes/config.yaml", text, "--yes")
+            check(f"control: usual YAML gets its entry ({name})", "hook prompt" in path.read_text() and done.returncode == 0, done)
+        marks = 'note = """\n# moult setup: from here\nkeep me\n# moult setup: to here\n"""\n'
+        path, done = setup("toml-marks", "codex", ".codex/config.toml", marks, "--yes")
+        check("Moult's marks in a string are the user's text", path.read_text().startswith(marks) and done.returncode == 0 and "[mcp_servers.moult]" in path.read_text(), (done, path.read_text()))
+        hidden = '"mcp\\u005fservers" = { other = { command = "x" } }\n'
+        path, done = setup("toml-hidden", "codex", ".codex/config.toml", hidden, "--yes")
+        check("a name behind escapes is left alone", path.read_text() == hidden and done.returncode != 0, (done, path.read_text()))
     print("FAILED" if bad else "PASS")
     return 1 if bad else 0
 
