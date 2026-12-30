@@ -227,11 +227,11 @@ def main():
         loom.mkdir()
         here = lambda session: subprocess.run([MOULT, "hook", "start", "--as", "claude"], env=env | {"CLAUDE_CODE_SESSION_ID": session}, cwd=loom, input=json.dumps({"session_id": session, "cwd": str(loom)}), capture_output=True, text=True).stdout
         first = here("s-1")
-        seen, code = typed(env, "remote", "add", "claude-loom", "--http")
+        seen, code = typed(env, "remote", "add", "claude-loom-2", "--http")
         assert code == 0, seen
         second = here("s-2")
-        check("control: without a credential a session has the plain name", "session/claude-loom." in first, first)
-        check("with one of that name a new session gets another", "session/claude-loom-2." in second, second)
+        check("control: the first session has the plain name", "session/claude-loom." in first, first)
+        check("no new session gets the name of a credential", "session/claude-loom-3." in second, second)
         check("the one that had it keeps it", "session/claude-loom." in here("s-1"))
     print("FAILED" if bad else "PASS")
     return 1 if bad else 0
