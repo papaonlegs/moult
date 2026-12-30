@@ -260,6 +260,8 @@ MUTATIONS = [
     ("a variable inside of a name is passed over", "core/src/guard.rt", "    if says { Some(out) } else { None }\n", "    if says && out.is_empty() { Some(out) } else { None }\n", EDGES),
     ("a shell's text counts as a script", "core/src/guard.rt", '["python", "node",', '["bash", "python", "node",', EDGES),
     ("a guard's number is enough to know its rule", "store/src/guards.rt", "(self.made == 0 || self.made == recorded)", "(self.made <= recorded || recorded < self.made)", RESTORES),
+    ("what a stopped restore left stays", "store/src/carry.rt", "                if file.try_lock().is_ok() {\n                    take_away(ready);", "                if file.try_lock().is_ok() && now == 0 {\n                    take_away(ready);", RESTORES),
+    ("a restore that still asks loses its copy", "store/src/carry.rt", "                if file.try_lock().is_ok() {\n                    take_away(ready);", "                if file.try_lock().is_ok() || now > 0 {\n                    take_away(ready);", RESTORES),
 ]
 
 

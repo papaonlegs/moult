@@ -34,7 +34,7 @@ use moult_store::compare::compared;
 use moult_store::projects::{Choice, History, Registry};
 use moult_store::runs::mark_name;
 use moult_store::{
-    Act, Ask, Brought, Error, Notes, Ready, Told, UNPLACED, all_seen, busy, has_guards, look_soon, marked_in, now, read_rules, reset_given, scopes_of, session_compact, session_prompt, session_start, start_size, was_told_in,
+    Act, Ask, Brought, Error, Notes, Ready, Told, UNPLACED, all_seen, busy, clear_ready, has_guards, look_soon, marked_in, now, read_rules, reset_given, scopes_of, session_compact, session_prompt, session_start, start_size, was_told_in,
 };
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, session_name, under, usual_store};
@@ -694,6 +694,8 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir", "--text"]).map_err(Stop::Usage)?;
     let id = one_id(&args)?;
     let mut notes = open(&args)?;
+    // The copy that a stopped restore left can have the text too.
+    clear_ready(folder(&args)?.as_str(), now());
     let note = shown(&notes, id)?;
     let text = full(&note, now());
     let half: Option<String>;
@@ -1090,6 +1092,7 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
             return Err(Stop::Failed(String::from("the store is whole, so there is nothing to save; `moult backup` makes a copy")));
         }
         let mut notes = Notes::open(dir.as_str()).map_err(no_part)?;
+        clear_ready(dir.as_str(), now());
         // The queue is a thing beside the store: if it can't be worked off, the
         // rest is still said and done.
         let (done, stuck) = match notes.replay(now()) {

@@ -4,11 +4,12 @@ agrees; a guard whose rule was lost isn't forgotten; and sessions hear of a cut 
 
 Usage: python3 tests/hosts/restores.py MOULT
 """
-import json, os, pty, re, shutil, subprocess, sys, tempfile, time
+import json, os, pty, re, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 
 MOULT = os.path.abspath(sys.argv[1])
 bad = 0
+child = 0
 
 
 def check(what, good, seen=""):
@@ -19,9 +20,11 @@ def check(what, good, seen=""):
 
 def typed(env, *args, agree=True, meanwhile=None):
     """A command that wants the user's code, at a terminal. Gives what was shown and the exit code."""
+    global child
     pid, end = pty.fork()
     if pid == 0:
         os.execve(MOULT, [MOULT, *args], env)
+    child = pid
     seen, done = "", 0
     while True:
         try:
@@ -36,8 +39,15 @@ def typed(env, *args, agree=True, meanwhile=None):
             done = len(seen)
             if wait[2] and meanwhile:
                 meanwhile()
+            if meanwhile == stop:
+                break
             os.write(end, ((wait[2] or "") if agree or not wait[2] else "no").encode() + b"\n")
     return seen.replace("\r", ""), os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+
+
+def stop():
+    """The window is closed at the question."""
+    os.kill(child, signal.SIGKILL)
 
 
 def main():
@@ -105,6 +115,17 @@ def main():
         check("a folder that changes while the user reads isn't read again", code == 0 and "The heron may go" not in run("hook", "start").split("word for word")[-1].split("Reported")[0] or "permission user" not in run("list", "--kind", "permission"), run("list", "--kind", "permission"))
         check("and the guard is still there", '"deny"' in step("sluice flash"))
         check("nothing is left of what was made ready", not list(store.glob("restoring-*")), list(store.iterdir()))
+        # A window that is closed at the question leaves a whole copy.
+        left = lambda: sorted(path.name for path in store.glob("restoring-*"))
+        for what, clears in (("the next look at a restore", lambda: run("restore", str(good), "--show", code=None)), ("doctor", lambda: run("doctor"))):
+            typed(env, "restore", str(good), meanwhile=stop)
+            check("control: the copy is left", any(name.endswith(".guards") for name in left()), left())
+            clears()
+            check(f"{what} takes it away", left() == [], left())
+        during = []
+        typed(env, "restore", str(good), agree=False, meanwhile=lambda: (run("doctor"), during.extend(left())))
+        check("one that still asks keeps its own", len(during) >= 2, during)
+        check("until it ends", left() == [], left())
         # The list of projects comes along as well.
         joined = base / "joined"
         shutil.copytree(other, joined)

@@ -983,22 +983,50 @@ pub struct Ready {
     is_export: bool,
     /// `dir` wasn't there before.
     made: bool,
+    /// Locked for as long as this restore goes on, so that a folder nobody holds is known
+    /// to be left over.
+    held: Option<fs::File>,
 }
 
-/// How long what a restore made ready may lie there. One that was stopped at the
-/// question leaves it behind.
+/// How long what a restore of an older Moult made ready may lie there: it holds no lock.
 const READY_FOR: u64 = 24 * 60 * 60;
 
+fn held_name(ready: &str) -> String {
+    format!("{}.held", ready)
+}
+
+/// Locks what a restore makes ready. Without the lock it is only taken for one of an
+/// older Moult.
 #[unconfined]
-fn clear_ready(dir: &str, now: u64) {
+fn held(ready: &str) -> Option<fs::File> {
+    let file = fs::OpenOptions::new().write(true).create(true).open(held_name(ready).as_str()).ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
+/// Takes away what a restore left that was stopped at its question, by a closed window
+/// for example. It is a whole copy of a backup.
+#[unconfined]
+pub fn clear_ready(dir: &str, now: u64) {
     let Ok(entries) = fs::read_dir(dir) else { return; };
     for entry in entries {
         let Some(name) = entry.ok().and_then(|entry| entry.file_name().to_str().map(|name| String::from(name))) else { continue; };
         let Some(rest) = name.strip_prefix("restoring-") else { continue; };
         let rest = rest.strip_prefix("export-").unwrap_or(rest);
-        let made = rest.split(|c: char| !c.is_ascii_digit()).next().and_then(|digits| digits.parse::<u64>().ok());
-        if made.is_some_and(|made| made.saturating_add(READY_FOR) < now) {
-            let _ = fs::remove_dir_all(joined(dir, name.as_str()).as_str());
+        let whole = joined(dir, name.as_str());
+        let ready = whole.strip_suffix(".held").or(whole.strip_suffix(".guards")).unwrap_or(whole.as_str());
+        match fs::File::open(held_name(ready).as_str()) {
+            Ok(file) => {
+                if file.try_lock().is_ok() {
+                    take_away(ready);
+                }
+            }
+            Err(_) => {
+                let made = rest.split(|c: char| !c.is_ascii_digit()).next().and_then(|digits| digits.parse::<u64>().ok());
+                if made.is_some_and(|made| made.saturating_add(READY_FOR) < now) {
+                    take_away(ready);
+                }
+            }
         }
     }
 }
@@ -1019,6 +1047,7 @@ fn is_free_but_for_ready(dir: &str) -> Result<bool, Error> {
 fn take_away(ready: &str) {
     let _ = fs::remove_dir_all(ready);
     let _ = fs::remove_dir_all(crate::guards::folder(ready).as_str());
+    let _ = fs::remove_file(held_name(ready).as_str());
 }
 
 impl Ready {
@@ -1032,7 +1061,9 @@ impl Ready {
         let made = fs::symlink_metadata(dir).is_err();
         private_folder(dir)?;
         clear_ready(dir, now);
-        let ready = Ready { dir: String::from(dir), folder: new_folder(dir, "restoring-", own_end().as_str(), now)?, is_export, made };
+        let folder = new_folder(dir, "restoring-", own_end().as_str(), now)?;
+        let held = held(folder.as_str());
+        let ready = Ready { dir: String::from(dir), folder, is_export, made, held };
         match ready.fill(from, now) {
             Ok(()) => Ok(ready),
             Err(why) => {
@@ -1049,6 +1080,7 @@ impl Ready {
             return Notes::open(from)?.copy_to(self.folder.as_str()).map(|_| ());
         }
         let made = new_folder(self.dir.as_str(), "restoring-export-", own_end().as_str(), now)?;
+        let _held = held(made.as_str());
         let done = Notes::read_export(from, made.as_str()).and_then(|mut notes| notes.copy_to(self.folder.as_str()).map(|_| ()));
         take_away(made.as_str());
         done
