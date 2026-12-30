@@ -210,9 +210,12 @@ impl Registry {
             if self.root(target.scope.as_str()) == old.scope.as_str() {
                 return Some(format!("the project {} is the same one, so there is nothing to join", moult_core::show::safe(into, false)));
             }
-        } else if self.project(into).is_some_and(|there| there.scope.as_str() == old.scope.as_str()) {
-            return Some(format!("the project has the name {} already", named));
-        } else if self.project(into).is_some() {
+        } else if old.name.as_str() == into {
+            return Some(format!("the project has the name {} already", moult_core::show::safe(into, false)));
+        } else if let Some(there) = self.project(into).filter(|there| there.scope != old.scope) {
+            if self.root(there.scope.as_str()) == old.scope.as_str() {
+                return Some(format!("{} is a project that was joined to this one, so the name isn't free", moult_core::show::safe(into, false)));
+            }
             return Some(format!("there is a project {} already. `moult project join {} {}` makes one of the two", moult_core::show::safe(into, false), named, moult_core::show::safe(into, false)));
         }
         if name_ok(into) { None } else { Some(String::from("a project's name is one line of at most 120 bytes without a tab")) }
@@ -231,7 +234,8 @@ impl Registry {
         if self.root(old.scope.as_str()) != old.scope.as_str() || !name_ok(into) {
             return Err(Error::NotRead);
         }
-        if operation == "rename" && self.project(into).is_none() {
+        // Its first name stays its own after a rename, so the way back is open to it alone.
+        if operation == "rename" && old.name.as_str() != into && !self.project(into).is_some_and(|there| there.scope != old.scope) {
             for project in current.projects.iter_mut() {
                 if project.scope == old.scope {
                     project.name = String::from(into);
