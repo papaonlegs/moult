@@ -284,6 +284,7 @@ MUTATIONS = [
     ("a session signs off the notes of another too", "store/src/carry.rt", "        if has_own {\n            ids = own;\n        }\n", "        let channel = if has_own { Trust::User } else { channel };\n", EDGES),
     ("a renewing setup drops what stands below the server", "setup/src/toml.rt", "    if !below.is_empty() {", "    if below.is_empty() && !below.is_empty() {", EDGES),
     ("a key in a joined project stays held", "store/src/projects.rt", "one != other && self.root(one) == self.root(other)", "one == other && self.root(one) == self.root(other)", HISTORY),
+    ("setup writes into the folder it is called in", "cli/src/setup.rt", "if !plan.folder.starts_with(\"/\") {", "if plan.folder.is_empty() {", EDGES),
 ]
 
 

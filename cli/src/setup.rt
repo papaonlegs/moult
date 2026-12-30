@@ -509,7 +509,15 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
     let Some(plan) = plan(name.as_str(), &homes, &call) else {
         return Err(usage("setup doesn't know that program; `moult setup` lists those it knows, and `moult setup any` is for all others"));
     };
+    // One from here would be another file in every folder that setup is called in.
+    if !plan.folder.starts_with("/") {
+        return Err(stop(plan.folder.as_str(), "isn't a whole path, and it comes from a variable such as CODEX_HOME; setup needs one that begins with /"));
+    }
     let store = call.store.clone().unwrap_or(given_folder());
+    // The settings would name another folder.
+    if !undo && [call.program.as_str(), store.as_str()].iter().any(|path| path.chars().any(|c| c < ' ' || c == '\u{7f}')) {
+        return Err(stop("setup", "the path of the store or of Moult has a sign in it that settings can't hold, such as the end of a line"));
+    }
     // Only Claude Code's own step can be looked up.
     let server = if plan.name == "claude" { seen_server(&homes, &call) } else { None };
     if only_check {

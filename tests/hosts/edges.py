@@ -210,6 +210,13 @@ def main():
         run("setup", "codex", "--undo", "--yes", **alone)
         seen = there.read_text()
         check("undo takes the server and what is below it, and leaves the rest", "moult" not in seen and "# The mill.\n[projects.\"/mill\"]" in seen and "# Until spring." in seen, seen)
+        for name, program in (("CODEX_HOME", "codex"), ("COPILOT_HOME", "copilot"), ("HERMES_HOME", "hermes"), ("XDG_CONFIG_HOME", "opencode"), ("CLAUDE_CONFIG_DIR", "claude")):
+            work = base / f"work-{program}"
+            work.mkdir()
+            out = run("setup", program, "--yes", cwd=work, code=None, **alone | {name: "cfg"})
+            check(f"a relative {name} is refused", "isn't a whole path" in out and not list(work.iterdir()), out)
+        out = run("setup", "codex", "--yes", "--dir", str(base / "a\nb"), code=None, **alone)
+        check("so is a store whose path the settings can't hold", "can't hold" in out and "a?b" not in there.read_text(), out)
         (home / "same").symlink_to(home / ".claude")
         out = run("setup", "claude", "--check", code=None, **alone | {"CLAUDE_CONFIG_DIR": str(home / "same")})
         check("CLAUDE_CONFIG_DIR as a link to the usual folder is that folder", "takes those out" not in out, out)
