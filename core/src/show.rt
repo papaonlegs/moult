@@ -276,6 +276,12 @@ pub fn lines(notes: &[Note], now: u64) -> Vec<Line>
     out
 }
 
+/// Whether a session took this down as what the user wants, allows or corrected, in
+/// the user's words. Another session's doubt doesn't put that aside.
+pub fn quotes_user(head: &Head) -> bool {
+    [Kind::Rule, Kind::Permission, Kind::Correction].contains(&head.kind) && !head.trust.is_user() && head.spoken
+}
+
 /// Whether a record says what the user wants or allows, and nothing in it
 /// bears that out: neither their hand nor their words.
 fn is_bare(head: &Head) -> bool {
@@ -369,7 +375,7 @@ fn push_marks(out: &mut String, line: &Line) {
             out.push_str(if line.expired { " [questioned by" } else { " [holds; questioned by" });
             push_ids(out, " #", line.disputed_by.as_slice());
             out.push_str(", which is for the user to decide]");
-        } else if head.spoken {
+        } else if quotes_user(head) {
             out.push_str(" [quotes the user; questioned by");
             push_ids(out, " #", line.disputed_by.as_slice());
             let allows = head.kind == Kind::Permission && !line.denied;

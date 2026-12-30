@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 
-use moult_core::{Head, Place, closes, is_current};
+use moult_core::{Head, Place, closes, is_current, quotes_user};
 use rattle_journal::{lock_exclusive, scratch_name, write_atomically};
 use rattle_store::{Batch, State, Value};
 
@@ -55,7 +55,7 @@ fn change_of(line: &str) -> Option<Change> {
 /// What a dispute does to a note: nothing, if it's the user's. One that a session took
 /// down in the user's words isn't put aside by another session's word either.
 pub(crate) fn doubted(head: &Head) -> &'static str {
-    if head.trust.is_user() { "questioned" } else if head.spoken { "quoted" } else { "disputed" }
+    if head.trust.is_user() { "questioned" } else if quotes_user(head) { "quoted" } else { "disputed" }
 }
 
 fn put_changes(changes: &[Change]) -> String {

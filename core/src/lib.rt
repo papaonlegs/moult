@@ -60,7 +60,7 @@ pub use record::{
 };
 pub use secret::{clean, cleaned};
 pub use seek::{Among, Finder, fit, poor_fit, state_first};
-pub use show::{Line, age, full, is_expired, is_past, is_spent, line, lines, safe, said_from, said_in, scoped_line, screens};
+pub use show::{Line, age, full, is_expired, is_past, is_spent, line, lines, quotes_user, safe, said_from, said_in, scoped_line, screens};
 pub use state::{LORE_HOLDS, STATUS_HOLDS, beginnings, board, dated, holds_for, is_ahead, is_stale, is_under, last_look, may_check, no_state};
 
 /// The number a store carries to say how its records are laid out.
