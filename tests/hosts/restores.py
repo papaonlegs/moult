@@ -117,14 +117,14 @@ def main():
         check("nothing is left of what was made ready", not list(store.glob("restoring-*")), list(store.iterdir()))
         # A window that is closed at the question leaves a whole copy.
         left = lambda: sorted(path.name for path in store.glob("restoring-*"))
-        for what, clears in (("the next look at a restore", lambda: run("restore", str(good), "--show", code=None)), ("doctor", lambda: run("doctor"))):
-            typed(env, "restore", str(good), meanwhile=stop)
+        for what, clears in (("the next look at a restore", lambda: run("restore", str(other), "--show", code=None)), ("doctor", lambda: run("doctor"))):
+            typed(env, "restore", str(other), meanwhile=stop)
             check("control: the copy is left", any(name.endswith(".guards") for name in left()), left())
             clears()
             check(f"{what} takes it away", left() == [], left())
         during = []
-        typed(env, "restore", str(good), agree=False, meanwhile=lambda: (run("doctor"), during.extend(left())))
-        check("one that still asks keeps its own", len(during) >= 2, during)
+        typed(env, "restore", str(other), agree=False, meanwhile=lambda: (run("doctor"), during.extend(left())))
+        check("one that still asks keeps its own", len(during) >= 3, during)
         check("until it ends", left() == [], left())
         # The list of projects comes along as well.
         joined = base / "joined"
@@ -239,12 +239,12 @@ def main():
         # rule of the user's.
         store, env, run, say, step = world("between")
         rule = say("rule", "Ask before you flush the sluice.")
-        shutil.copytree(store, base / "between")
+        shutil.copytree(store, base / "from-between")
         time.sleep(1.1)
         guard = say("guard", rule, "--command", "sluice flush", "--stop", "--strict")
         check("control: the guard stops the step", '"deny"' in step("sluice flush --all"))
         shutil.rmtree(store)
-        shutil.copytree(base / "between", store)
+        shutil.copytree(base / "from-between", store)
         time.sleep(1.1)
         check("control: the user's next rule gets the guard's number", say("rule", "Oil the wheel.") == guard)
         check("the lost guard is told then too", "HAD A GUARD ON THIS STEP" in step("sluice flush --all"), step("sluice flush --all"))
