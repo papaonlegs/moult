@@ -56,15 +56,22 @@ it out again, names what you have to take back yourself, and leaves your notes. 
 
 ## Tested with
 
-- **Programs:** Claude Code, Codex, GitHub Copilot, OpenCode, Hermes Agent
+- **Programs:** Claude Code, Codex, GitHub Copilot, OpenCode, Hermes Agent,
+  Qwen Code, Goose, Pi, OpenClaw, Cline, Kilo Code, Mistral Vibe, Kimi Code
 - **Models:** Claude Haiku 5.5, Claude Sonnet 5.6, Claude Opus 5.6, GPT-6 Luna,
   GPT-6.2 Sol, MAI-Code-2-Flash, Qwen4-35B-A3B (4-bit), DeepSeek V4.1 Flash,
   Hy4.1 Flash, Muse Ember 1.1, MiMo V2.6 Flash
 
-Tested by us in two short sessions each, every model in one program only. DeepSeek V4.1
-Flash, Hy4.1 Flash, Muse Ember 1.1 and MiMo V2.6 Flash are the free ones that OpenCode
-offered under these names on 29 December 2026. The names and the badge belong to their
-owners, who haven't endorsed Moult.
+Tested by us in two short sessions each. DeepSeek V4.1 Flash, Hy4.1 Flash, Muse
+Ember 1.1 and MiMo V2.6 Flash are the free ones that OpenCode offered under these names
+on 29 December 2026. The names and the badge belong to their owners, who haven't
+endorsed Moult.
+
+The last eight programs were tested on 30 December 2026 with Moult 0.6.0 and one model,
+Qwen4-35B-A3B (4-bit), in two short sessions each: Qwen Code 0.34.0, Goose 1.64.0,
+Pi 1.12.0, OpenClaw 2026.12.23, Cline 3.0.77, Kilo Code 7.11.3, Mistral Vibe 3.2.9 and
+Kimi Code 2.11.1. `moult setup` doesn't know them yet; `moult setup any` prints the entry
+to paste. Whether a guard stops a step differs: see [docs/guards.md](docs/guards.md).
 
 <a href="https://opencode.ai">
   <picture>
