@@ -318,7 +318,8 @@ fn tell_of_usual(plan: &Plan, homes: &Homes) {
         return;
     }
     let file = under(homes.home.as_str(), ".claude/settings.json");
-    if plan.files.iter().any(|want| want.file == file) {
+    // Behind any links: with one to the usual folder it is the same file.
+    if plan.files.iter().any(|want| to_read(want.file.as_str()) == to_read(file.as_str())) {
         return;
     }
     if text_of(to_read(file.as_str()).as_str()).ok().and_then(|text| text).is_some_and(|text| left(text.as_str(), plan.name) > 0) {
@@ -410,13 +411,16 @@ fn overview(homes: &Homes, call: &Call) -> Result<(), Stop> {
             continue;
         };
         let mut set = 0usize;
+        let mut off = false;
         for want in plan.files.iter() {
+            let text = text_of(to_read(want.file.as_str()).as_str()).ok().and_then(|text| text);
+            off = off || text.is_some_and(|text| switched_off(text.as_str(), plan.name).is_some());
             // One that can't be read isn't set up, and setup says why.
             if state(want).is_ok_and(|found| found.0) {
                 set = set.saturating_add(1);
             }
         }
-        out.push_str(if set == plan.files.len() { "  set up     " } else if here(plan.folder.as_str()) { "  found      " } else { "  not found  " });
+        out.push_str(if set == plan.files.len() && off { "  hooks off  " } else if set == plan.files.len() { "  set up     " } else if here(plan.folder.as_str()) { "  found      " } else { "  not found  " });
         out.push_str(name);
         for _ in name.len()..13 {
             out.push(' ');

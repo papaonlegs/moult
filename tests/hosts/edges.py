@@ -165,8 +165,14 @@ def main():
             settings.write_text(text)
             out = run("setup", "claude", "--check", code=None, **alone)
             check(f"check doesn't pass with {what}", "isn't set up fully" in out, out)
-        settings.write_text(whole.replace('{"hooks": [', '{"matcher": "*", "hooks": ['))
-        check("control: a matcher for all is fine", run("setup", "claude", "--check", code=None, **alone).startswith("ok "))
+        for matcher in ("*", ".*"):
+            settings.write_text(whole.replace('{"hooks": [', '{"matcher": "%s", "hooks": [' % matcher))
+            check(f"control: a matcher for all is fine: {matcher}", run("setup", "claude", "--check", code=None, **alone).startswith("ok "))
+        settings.write_text(whole)
+        line = lambda: next(line for line in run("setup", **alone).splitlines() if "claude" in line.lower())
+        check("control: the list of programs says set up", "  set up  " in line(), line())
+        settings.write_text(whole.replace("{", '{\n  "disableAllHooks": true,', 1))
+        check("and with the hooks off it says so", "hooks off" in line() and "set up" not in line(), line())
         settings.write_text(whole)
         run("setup", "gemini", "--yes", **alone)
         there = home / ".gemini" / "settings.json"
@@ -174,8 +180,17 @@ def main():
         check("nor with Gemini's switch", "isn't set up fully" in run("setup", "gemini", "--check", code=None, **alone))
         run("setup", "codex", "--yes", **alone)
         there = home / ".codex" / "config.toml"
-        there.write_text(there.read_text() + "\n[features]\nhooks = false\n")
-        check("nor with that of Codex", "isn't set up fully" in run("setup", "codex", "--check", code=None, **alone))
+        plainly = there.read_text()
+        for front, back in (("", "\n[features]\nhooks = false\n"), ("features = { hooks = false }\n", ""), ('features = { other = true, "hooks" = false }\n', ""),
+                            ("", '\n["features"]\n"hooks" = false # off\n'), ('"features".hooks = false\n', "")):
+            there.write_text(front + plainly + back)
+            check(f"nor with that of Codex: {(front + back).strip()!r}", "isn't set up fully" in run("setup", "codex", "--check", code=None, **alone))
+        for front, back in (("features = { hooks = true, other = false }\n", ""), ("", "\n[features]\nother = false\n"), ("", "\n[others]\nhooks = false\n")):
+            there.write_text(front + plainly + back)
+            check(f"control: it does with {(front + back).strip()!r}", "isn't set up fully" not in run("setup", "codex", "--check", code=None, **alone))
+        (home / "same").symlink_to(home / ".claude")
+        out = run("setup", "claude", "--check", code=None, **alone | {"CLAUDE_CONFIG_DIR": str(home / "same")})
+        check("CLAUDE_CONFIG_DIR as a link to the usual folder is that folder", "takes those out" not in out, out)
         moved = alone | {"CLAUDE_CONFIG_DIR": str(home / "cfg")}
         check("with CLAUDE_CONFIG_DIR check looks there", "isn't set up fully" in run("setup", "claude", "--check", code=None, **moved))
         run("setup", "claude", "--yes", **moved)

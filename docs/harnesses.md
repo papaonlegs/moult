@@ -173,7 +173,8 @@ the line to a shell, as it needs.
 Below, `moult` stands for the full path of the program, which is what `setup`
 writes.
 
-**Claude Code.** Four hooks in `~/.claude/settings.json`. The tools are yours to
+**Claude Code.** Four hooks in `~/.claude/settings.json`, or in the folder that
+`CLAUDE_CONFIG_DIR` names. The tools are yours to
 add, because Claude Code writes that file itself all the time: `claude mcp add
 --scope user --transport stdio moult -- moult mcp --as claude`.
 

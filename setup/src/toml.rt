@@ -224,16 +224,22 @@ pub fn quoted(text: &str) -> String {
     out
 }
 
-/// Whether a name of this table is `false`, written plainly in either of the usual ways.
+/// Whether a name of this table is `false`: below `[table]`, as `table.name`, or in
+/// `table = { ... }`, with quotes around the names or without.
 pub fn is_false(text: &str, table: &str, name: &str) -> bool {
     let mut inside = String::new();
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
         if let Some(rest) = line.strip_prefix("[") {
-            inside = String::from(rest.trim_end_matches(']').trim());
+            inside = bare(rest.trim_end_matches(']'));
         } else if let Some((key, value)) = line.split_once('=') {
-            let key = key.trim();
-            let is_it = if inside.is_empty() { key.split_once('.').is_some_and(|(front, back)| front.trim() == table && back.trim() == name) } else { inside.as_str() == table && key == name };
+            let key = bare(key);
+            let key = key.as_str();
+            if inside.is_empty() && key == table && value.trim().starts_with("{") {
+                let within = value.trim().trim_start_matches('{').trim_end_matches('}');
+                return within.split(',').any(|part| part.split_once('=').is_some_and(|(key, value)| bare(key).as_str() == name && value.trim() == "false"));
+            }
+            let is_it = if inside.is_empty() { key.split_once('.') == Some((table, name)) } else { inside.as_str() == table && key == name };
             if is_it && value.trim() == "false" {
                 return true;
             }

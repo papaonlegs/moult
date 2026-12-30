@@ -477,7 +477,7 @@ fn without_own(text: &str, path: &[&str], item: &str) -> String {
 /// for every tool, and as a command.
 fn is_run(found: &str, item: &str) -> bool {
     let matcher = |text: &str| match jsonc::value_at(text, &["matcher"]).map(dense) {
-        Some(value) if value.as_str() != "\"\"" && value.as_str() != "\"*\"" => Some(value),
+        Some(value) if value.as_str() != "\"\"" && value.as_str() != "\"*\"" && value.as_str() != "\".*\"" => Some(value),
         _ => None,
     };
     let typed = |text: &str| -> Vec<(Vec<String>, Option<String>)> {
