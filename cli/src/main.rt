@@ -392,6 +392,14 @@ fn proposed(args: &Args, notes: &Notes, text: &str, replaces: &[u64]) -> Result<
         let note = shown(notes, id)?;
         out.push_str("\n\nIt takes the place of ");
         out.push_str(full(&note, now()).as_str());
+        if let Some(body) = note.body.as_ref().filter(|_| note.head.trust.is_user() && note.head.replaced_by == 0) {
+            if !body.trigger.is_empty() && args.option("--trigger").is_none() {
+                out.push_str("Its trigger ends with it. To keep one, give --trigger with the new text.\n");
+            }
+            if body.guard.is_some() {
+                out.push_str("Its guard ends with it. To keep one, set it for the new rule with `moult guard`.\n");
+            }
+        }
         shown_notes.push(note);
     }
     Ok((out, shown_notes))
@@ -466,6 +474,14 @@ fn confirm(given: Vec<String>) -> Result<(), Stop> {
             shown.push_str(full(other, now()).as_str());
         }
     }
+    if let Some(session) = notes.get(id).map_err(failed)? {
+        for &other in session.body.map(|body| body.disputes).unwrap_or(Vec::new()).iter() {
+            // It said so of these, and only the user ends their own.
+            if notes.get(other).map_err(failed)?.is_some_and(|note| note.head.trust.is_user() && note.head.replaced_by == 0) {
+                shown.push_str(format!("It speaks against your #{}, which still holds after this. To end that one: moult retire {}\n", other, other).as_str());
+            }
+        }
+    }
     match ask("Moult will keep this note as your own words, for every session:", shown.as_str()) {
         Consent::Given => {}
         Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
@@ -487,7 +503,7 @@ fn retire(given: Vec<String>) -> Result<(), Stop> {
     let Some(note) = notes.get(id).map_err(failed)? else {
         return Err(failed(Error::NoSuchNote(id)));
     };
-    match ask("This note will no longer hold, and nothing takes its place:", full(&note, now()).as_str()) {
+    match ask("This note will no longer hold, and nothing takes its place:", ends_too(&note).as_str()) {
         Consent::Given => {
             let time = now();
             notes.change_shown(Act::Withdraw, Trust::User, USER, &note, time).map_err(failed)?;
@@ -497,6 +513,23 @@ fn retire(given: Vec<String>) -> Result<(), Stop> {
         Consent::Refused => Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
         Consent::NobodyThere => Err(Stop::Failed(String::from("only the user at a terminal can retire a note"))),
     }
+}
+
+/// What of the user's stops holding when this note goes, for the question.
+fn ends_too(note: &Note) -> String {
+    let mut out = full(note, now());
+    if !note.head.trust.is_user() || note.head.replaced_by != 0 {
+        return out;
+    }
+    if let Some(body) = &note.body {
+        if body.guard.is_some() {
+            out.push_str("Its guard ends with it: no step is stopped or asked about for this rule any more.\n");
+        }
+        if body.denies {
+            out.push_str("It is a refusal of yours, and sessions aren't told of it any more.\n");
+        }
+    }
+    out
 }
 
 /// The user, if a code is typed at a terminal, and else the session.
@@ -665,7 +698,7 @@ fn put_away(given: Vec<String>) -> Result<(), Stop> {
     let id = one_id(&args)?;
     let mut notes = open(&args)?;
     let note = shown(&notes, id)?;
-    let (channel, author) = who(&args, "This note goes to the archive:", full(&note, now()).as_str())?;
+    let (channel, author) = who(&args, "This note goes to the archive:", ends_too(&note).as_str())?;
     notes.archive_shown(channel, author.as_str(), &note, now()).map_err(failed)?;
     say_done(id, " is in the archive");
     Ok(())
@@ -713,12 +746,15 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
             let mut question = text;
             question.push_str("\nThis piece of it goes:\n");
             question.push_str(secret);
+            if note.body.as_ref().and_then(|body| body.guard.as_ref()).is_some_and(|guard| guard.line().contains(secret)) {
+                question.push_str("\nIt stands in the rule's guard too, and that ends.");
+            }
             let (channel, author) = who(&args, "A piece of this note is destroyed for good:", question.as_str())?;
             half = not_everywhere(notes.blank_shown(channel, author.as_str(), &note, secret, now()))?;
             String::from(secret)
         }
         None => {
-            let (channel, author) = who(&args, "The text of this note is destroyed for good:", text.as_str())?;
+            let (channel, author) = who(&args, "The text of this note is destroyed for good:", ends_too(&note).as_str())?;
             let time = now();
             half = not_everywhere(notes.purge_shown(channel, author.as_str(), &note, time))?;
             note.body.map(|body| body.text).unwrap_or(String::new())

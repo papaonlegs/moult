@@ -312,7 +312,15 @@ impl Moult {
         body.disputes = ids_of(arguments, "disputes");
         body.covers = ids_of(arguments, "covers");
         body.also = texts_of(arguments, "also");
-        body.until = number_of(arguments, "until");
+        body.until = match arguments.get("until") {
+            // Some programs fill in every field.
+            None | Some(Json::Null) => 0,
+            Some(Json::Number(n)) => match n.as_i64() {
+                Some(n) if n >= 0 && n < FAR => n as u64,
+                _ => return Err(String::from(UNTIL)),
+            },
+            Some(_) => return Err(String::from(UNTIL)),
+        };
         body.denies = is_set(arguments, "denied");
         let said = text_of(arguments, "said");
         if !said.is_empty() {
@@ -848,6 +856,10 @@ fn scope(what: &str, name: &str) -> String {
     out.push_str(name);
     out
 }
+
+/// The year 3000. A time behind it was given in milliseconds, and the note would never end.
+const FAR: i64 = 32_503_680_000;
+const UNTIL: &str = "until is the Unix time in seconds when the note ends, like 1798761600; nothing was stored";
 
 /// A whole number from 0 up, or 0 for anything else.
 fn whole(value: &Json) -> u64 {

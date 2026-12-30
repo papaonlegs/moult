@@ -190,7 +190,7 @@ fn own_end() -> String {
 
 /// Whether nothing is there, or an empty folder.
 #[unconfined]
-fn is_free(dir: &str) -> Result<bool, Error> {
+pub(crate) fn is_free(dir: &str) -> Result<bool, Error> {
     match fs::read_dir(dir) {
         Ok(entries) => {
             for _ in entries {

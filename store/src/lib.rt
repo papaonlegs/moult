@@ -2495,7 +2495,24 @@ impl Notes {
     pub fn copy_to(&mut self, dir: &str) -> Result<Summary, Error> {
         let texts = self.settled()?;
         let out = summed(self.store.state(), &texts)?;
+        if !carry::is_free(dir)? {
+            let has_store = ["store.log", "store.snap"].iter().any(|name| fs::symlink_metadata(format!("{}/{}", dir, name).as_str()).is_ok());
+            return Err(if has_store { Error::Exists } else { Error::NotEmpty });
+        }
+        let known = fs::symlink_metadata(dir).is_ok();
         private_folder(dir)?;
+        let done = self.fill_copy(dir, texts);
+        if done.is_err() && !known {
+            // Half a copy looks like a backup.
+            let _ = fs::remove_dir_all(dir);
+            let _ = fs::remove_dir_all(guards::folder(dir).as_str());
+        }
+        done.map(|()| out)
+    }
+
+    #[unconfined]
+    fn fill_copy(&mut self, dir: &str, texts: Texts) -> Result<(), Error> {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|why| Error::Io(why.kind()))?;
         self.store.copy_to(dir, patience()).map_err(refusal)?;
         let mut by_month: BTreeMap<u64, Vec<(u64, Vec<u8>)>> = BTreeMap::new();
         for (id, (month, bytes)) in texts.into_iter() {
@@ -2507,7 +2524,7 @@ impl Notes {
         projects::copy_list(self.dir.as_str(), dir)?;
         rules::pass_cut(self.dir.as_str(), dir)?;
         rules::publish(dir, self.store.state(), &self.view);
-        Ok(out)
+        Ok(())
     }
 
     /// What decisions know of every record, in order of ids.

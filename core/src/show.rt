@@ -596,6 +596,7 @@ pub fn full(note: &Note, now: u64) -> String {
                 Some(guard) => push_named(&mut inside, "guard: ", guard.line().as_str()),
                 None => {}
             }
+            push_named(&mut inside, "trigger: ", body.trigger.as_str());
             if body.published {
                 push_named(&mut inside, "AGENTS.md: ", "marked to go into it");
             }

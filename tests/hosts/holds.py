@@ -144,6 +144,51 @@ def main():
         out = run("hook", "tool", "--as", "claude", given=json.dumps({"tool_name": "Bash", "tool_input": {"command": "sluice flash"}}))
         why = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
         check("nor in the reason of a guard", "ALLOWS ALL" in why and not any(line.startswith(("#9", "MOULT: THE USER ALLOWS")) for line in why.splitlines()), why)
+
+        # What ends with a note is said before the code.
+        store, env, run, say, step = world("ends")
+        rule = say("rule", "Warm the kettle first.", "--trigger", "kettle")
+        seen, code = typed(env, "rule", "Warm the kettle twice.", "--replaces", rule, agree=False)
+        check("a replaced rule's trigger is shown, and that it ends", "trigger: kettle" in seen and "Its trigger ends with it" in seen, seen)
+        seen, code = typed(env, "rule", "Warm the kettle twice.", "--replaces", rule, "--trigger", "kettle", agree=False)
+        check("not if the new one has a trigger", "ends with it" not in seen, seen)
+        guard = say("guard", say("rule", "Ask before you flash the sluice."), "--command", "sluice flash")
+        for args in (("rule", "Never flash it.", "--replaces", guard), ("archive", guard), ("retire", guard), ("purge", guard)):
+            seen, code = typed(env, *args, agree=False)
+            check(f"{args[0]}: that the guard ends", code != 0 and "Its guard ends with it" in seen.split("to agree:")[0], seen)
+        seen, code = typed(env, "purge", guard, "--text", "sluice flash", agree=False)
+        check("a purged piece: that the guard has it too", "stands in the rule's guard too" in seen.split("to agree:")[0], seen)
+        seen, code = typed(env, "purge", guard, "--text", "before", agree=False)
+        check("not for another piece", "guard too" not in seen, seen)
+        check("control: nothing was changed", step("sluice flash") == "ask", step("sluice flash"))
+        no = say("deny", "No sluice at night.")
+        seen, code = typed(env, "archive", no, agree=False)
+        check("a refusal: that sessions aren't told of it any more", "a refusal of yours" in seen, seen)
+        run("remember", "--kind", "correction", "--quote", "you may flash it", "--disputes", guard, "Flashing is allowed now.")
+        note = run("list", "--kind", "correction").split()[0].strip("#")
+        seen, code = typed(env, "confirm", note, agree=False)
+        check("confirming a correction: that the disputed rule still holds", f"#{guard}, which still holds" in seen, seen)
+
+        # A backup goes into a folder of its own.
+        full = base / "full"
+        full.mkdir()
+        (full / "rules").write_text("mine\n")
+        done = subprocess.run([MOULT, "backup", str(full)], env=env, capture_output=True, text=True)
+        check("a folder with other files gets no backup", done.returncode != 0 and [path.name for path in full.iterdir()] == ["rules"] and (full / "rules").read_text() == "mine\n", done)
+        empty = base / "empty"
+        empty.mkdir(mode=0o755)
+        done = subprocess.run([MOULT, "backup", str(empty)], env=env, capture_output=True, text=True)
+        check("an empty one does, and only the user can read it", done.returncode == 0 and empty.stat().st_mode & 0o77 == 0, (done, oct(empty.stat().st_mode)))
+        done = subprocess.run([MOULT, "backup", str(empty)], env=env, capture_output=True, text=True)
+        check("a second one doesn't go over the first", done.returncode != 0 and "Read back" not in done.stdout, done)
+
+        # When a note ends.
+        lines = [json.dumps({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}), json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})]
+        for at, until in enumerate((-5, 1798761600000, "soon", 1798761600, 0), 1):
+            lines.append(json.dumps({"jsonrpc": "2.0", "id": at, "method": "tools/call", "params": {"name": "moult_remember", "arguments": {"kind": "fact", "text": f"Mark {at} is on the weir.", "until": until}}}))
+        run("mcp", given="\n".join(lines) + "\n")
+        kept = run("list", "--kind", "fact")
+        check("a wrong end is refused and a right one taken", [f"Mark {at}" in kept for at in range(1, 6)] == [False, False, False, True, True], kept)
     print("FAILED" if bad else "PASS")
     return 1 if bad else 0
 
