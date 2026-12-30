@@ -747,7 +747,7 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
             let mut question = text;
             question.push_str("\nThis piece of it goes:\n");
             question.push_str(secret);
-            if note.body.as_ref().and_then(|body| body.guard.as_ref()).is_some_and(|guard| guard.line().contains(secret)) {
+            if note.body.as_ref().and_then(|body| body.guard.as_ref()).is_some_and(|guard| [&guard.command, &guard.tool, &guard.path].iter().any(|text| text.contains(secret))) {
                 question.push_str("\nIt stands in the rule's guard too, and that ends.");
             }
             let (channel, author) = who(&args, "A piece of this note is destroyed for good:", question.as_str())?;
