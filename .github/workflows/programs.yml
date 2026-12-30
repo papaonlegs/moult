@@ -1,0 +1,56 @@
+name: Other agent programs
+
+# Third-party programs with the released Moult and a stand-in for the model. Nothing here
+# has a secret, and a red run says that a program changed: it holds up nothing.
+on:
+  schedule:
+    - cron: '23 4 * * 3'
+  release:
+    types: [released]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    name: ${{ matrix.program }}, ${{ matrix.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        program: [qwen, qwen-package, goose, goose-block, pi, pi-direct, openclaw, openclaw-package]
+        version: [fixed, newest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          # A tag's own install.sh has the version before it; main's has the new one.
+          ref: ${{ github.event_name == 'release' && 'main' || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Install the program
+        env:
+          PROGRAM: ${{ matrix.program }}
+          VERSION: ${{ matrix.version }}
+        run: |
+          npm_install() {
+              if [ "$VERSION" = fixed ]; then npm install -g --ignore-scripts "$1@$2"; else npm install -g --ignore-scripts "$1@latest"; fi
+          }
+          case "$PROGRAM" in
+              qwen*) npm_install @qwen-code/qwen-code 0.34.0 ;;
+              pi*) npm_install @earendil-works/pi-coding-agent 1.12.0 ;;
+              openclaw*) npm_install openclaw 2026.12.23 ;;
+              goose*)
+                  if [ "$VERSION" = fixed ]; then export GOOSE_VERSION=v1.64.0; fi
+                  curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh |
+                      CONFIGURE=false GOOSE_BIN_DIR="$HOME/.local/bin" bash ;;
+          esac
+      - name: Install Moult and try both
+        env:
+          PROGRAM: ${{ matrix.program }}
+        run: |
+          MOULT_BIN="$RUNNER_TEMP/bin" sh install.sh
+          python3 -B tests/programs/run.py "$RUNNER_TEMP/bin/moult" "$PROGRAM"

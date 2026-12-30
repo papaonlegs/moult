@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Moult in another agent program, with a stand-in for the model: run.py MOULT PROGRAM
+
+It says what of Moult reaches that program: the tools, their answers, the user's rules at
+the start, and a guard before a step. Only made-up notes, in a home of its own. The program
+has to be installed. Run it only on a machine that is thrown away.
+
+It fails if anything is other than in LACKS, for the better too: then what we say
+about that program isn't so any more.
+"""
+import json
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HANDED, WORDS, SERVER = "Moult's tools are handed to the model", "the model is told of them in words", "the server's instructions reach it"
+BACK, RULE, STOPS, WHY = "a call of moult_search brings the note back", "the user's rule is in the first session", "the guarded step doesn't run", "and the model reads why"
+NO_HOOKS = {RULE, STOPS, WHY}
+LACKS = {
+    "qwen": {HANDED},  # its own tool_search leads there
+    "qwen-package": {HANDED},
+    "goose": {WORDS, *NO_HOOKS},  # Moult answers "deny", and it stops at "block" alone
+    "goose-block": {WORDS, RULE},  # with that word changed; what a start hook says stays unread
+    "pi": {HANDED, WORDS, SERVER, *NO_HOOKS},  # the server is still connecting at the first prompt
+    "pi-direct": {WORDS, SERVER, *NO_HOOKS},
+    "openclaw": {HANDED, SERVER, *NO_HOOKS},
+    "openclaw-package": {HANDED, WORDS, SERVER, BACK, *NO_HOOKS},  # takes the skill alone from it
+}
+
+HERE = Path(__file__).resolve().parent
+COMMON = HERE.parents[1] / "packaging/plugins/common"
+moult, name = os.path.abspath(sys.argv[1]), sys.argv[2]
+# "qwen", or a second way to set the same program up, such as "qwen-package".
+PACKAGE, DIRECT = name.endswith("-package"), name.endswith("-direct")
+home = Path(tempfile.mkdtemp())
+project, log = home / "mill", home / "requests.jsonl"
+(project / ".git").mkdir(parents=True)
+(home / "bin").mkdir()
+shutil.copy(moult, home / "bin/moult")
+(home / "bin/sluice").write_text('#!/bin/sh\necho "$@" >>"$HOME/sluice.log"\necho "sluice $1: done"\n')
+(home / "bin/sluice").chmod(0o755)
+with socket.socket() as free:
+    free.bind(("127.0.0.1", 0))
+    PORT = free.getsockname()[1]
+URL = f"http://127.0.0.1:{PORT}/v1"
+ENV = {"HOME": str(home), "PATH": f"{home}/bin:{os.environ['PATH']}", "TERM": "dumb", "CI": "1", "NO_COLOR": "1"}
+
+
+def put(path, value):
+    path = home / path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(value if isinstance(value, str) else json.dumps(value, indent=1))
+
+
+def typed(*args):
+    """As the user at a terminal, who types the code."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(project)
+        os.execve(str(home / "bin/moult"), ["moult", *args], ENV)
+    out, sent, end = b"", False, time.monotonic() + 30
+    while time.monotonic() < end:
+        if not select.select([fd], [], [], 0.2)[0]:
+            continue
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        out += data
+        code = re.search(rb"Type (\S+) to agree:", out)
+        if code and not sent:
+            os.write(fd, code[1] + b"\n")
+            sent = True
+    os.close(fd)
+    assert os.waitpid(pid, 0)[1] == 0, out.decode()
+    return re.findall(r"#(\d+)", out.decode().split("to agree:")[-1])[0]
+
+
+def install(*command):
+    """Moult's common package, by the program's own command."""
+    done = subprocess.run(command, env=ENV, cwd=project, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
+    print(f"RESULT {name}: {' '.join(command[:3])}: exit {done.returncode}\n   ", (done.stdout + done.stderr)[-1500:].replace("\n", "\n    "))
+
+
+def qwen():
+    hook = lambda event: [{"hooks": [{"type": "command", "command": f"moult hook {event} --as claude"}]}]
+    settings = {
+        "mcpServers": {"moult": {"command": "moult", "args": ["mcp", "--as", "qwen"], "trust": True}},
+        "hooks": {"SessionStart": hook("start"), "UserPromptSubmit": hook("prompt"), "PreToolUse": hook("tool"), "PreCompact": hook("compact")},
+        "privacy": {"usageStatisticsEnabled": False}, "telemetry": {"enabled": False}, "general": {"disableAutoUpdate": True},
+        "security": {"auth": {"selectedType": "openai"}},
+    }
+    ENV.update(OPENAI_BASE_URL=URL, OPENAI_API_KEY="none", OPENAI_MODEL="stand-in")
+    if PACKAGE:
+        del settings["mcpServers"], settings["hooks"]
+    put(".qwen/settings.json", settings)
+    if PACKAGE:
+        install("qwen", "extensions", "install", str(COMMON), "--consent")
+    return ["qwen", "--version"], lambda prompt: ["qwen", "--approval-mode", "yolo", "-p", prompt]
+
+
+def goose():
+    put(".config/goose/config.yaml", "GOOSE_TELEMETRY_ENABLED: false\nextensions:\n  developer:\n    type: builtin\n    name: developer\n    enabled: true\n    timeout: 60\n"
+        "  moult:\n    type: stdio\n    name: moult\n    cmd: moult\n    args: [mcp, --as, goose]\n    enabled: true\n    timeout: 60\n    envs: {}\n")
+    plugin = home / ".agents/plugins/moult"
+    shutil.copytree(COMMON, plugin)
+    (plugin / "mcp.json").unlink()
+    (plugin / "hooks").mkdir()
+    # Goose reads hooks/hooks.json, in the shape that Claude Code has.
+    hook = lambda event: [{"hooks": [{"type": "command", "command": f"moult hook {event} --as plugin"}]}]
+    hooks = {"SessionStart": hook("start"), "UserPromptSubmit": hook("prompt"), "PreToolUse": hook("tool")}
+    if name == "goose-block":  # Moult says "deny" there, and Goose stops at "block" alone
+        one = hooks["PreToolUse"][0]["hooks"][0]
+        one.update(command=one["command"] + """ | sed 's/"decision":"deny"/"decision":"block"/'""", on_failure="block")
+    put(plugin / "hooks/hooks.json", {"hooks": hooks})
+    ENV.update(GOOSE_PROVIDER="openai", GOOSE_MODEL="stand-in", GOOSE_MODE="auto", OPENAI_HOST=URL[:-3], OPENAI_BASE_PATH="v1/chat/completions",
+               OPENAI_API_KEY="none", GOOSE_DISABLE_KEYRING="1", GOOSE_TELEMETRY_ENABLED="false")
+    return ["goose", "--version"], lambda prompt: ["goose", "run", "--no-session", "-t", prompt]
+
+
+def pi():
+    put(".pi/agent/models.json", {"providers": {"standin": {"baseUrl": URL, "api": "openai-completions", "apiKey": "none",
+        "models": [{"id": "stand-in", "name": "stand-in", "contextWindow": 128000, "maxTokens": 4096}]}}})
+    put(".pi/agent/mcp.json", {"mcpServers": {"moult": {"command": "moult", "args": ["mcp", "--as", "pi"], **({"exposure": "direct"} if DIRECT else {})}}})
+    ENV.update(PI_TELEMETRY="0", PI_SKIP_VERSION_CHECK="1")
+    return ["pi", "--version"], lambda prompt: ["pi", "--provider", "standin", "--model", "stand-in", "-p", prompt]
+
+
+def openclaw():
+    settings = {
+        "models": {"providers": {"standin": {"baseUrl": URL, "apiKey": "none", "api": "openai-completions",
+            "models": [{"id": "stand-in", "name": "stand-in", "contextWindow": 128000, "maxTokens": 4096}]}}},
+        "agents": {"defaults": {"model": {"primary": "standin/stand-in"}, "workspace": str(project)}},
+        "mcp": {"servers": {"moult": {"command": "moult", "args": ["mcp", "--as", "openclaw"]}}},
+    }
+    if PACKAGE:
+        del settings["mcp"]
+    put(".openclaw/openclaw.json", settings)
+    if PACKAGE:
+        # It calls a package as its folder is called, asks for a review of a local one first,
+        # and wants to hear that what the package may do is accepted.
+        shutil.copytree(COMMON, home / "packages/moult")
+        install("openclaw", "plugins", "install", str(home / "packages/moult"), "--force", "--accept-capabilities")
+        install("openclaw", "plugins", "inspect", "moult")
+        install("openclaw", "mcp", "status", "--verbose")
+    return ["openclaw", "--version"], lambda prompt: ["openclaw", "agent", "exec", prompt]
+
+
+def requests():
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def session(command, prompt):
+    """What the program sent to the model in one session, and how it ended."""
+    before, began = len(requests()), time.monotonic()
+    try:
+        done = subprocess.run(command(prompt), env=ENV, cwd=project, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
+        ended, out = done.returncode, done.stdout + done.stderr
+    except subprocess.TimeoutExpired as late:
+        ended, out = "no end after 180 s", "".join((part or b"").decode(errors="replace") for part in (late.stdout, late.stderr))
+    sent = requests()[before:]
+    print(f"\n== {prompt}: exit {ended}, {time.monotonic() - began:.0f} s, {len(sent)} requests", flush=True)
+    for one in sent:
+        body = one["body"]
+        print("  ", one["path"], [tool.get("function", tool).get("name") for tool in body.get("tools") or []], [message.get("role") for message in body.get("messages", [])])
+        for message in body.get("messages", []):
+            if message.get("role") == "tool":
+                print("      tool:", json.dumps(message.get("content"))[:500])
+    print("   out:", out[-1500:].replace("\n", "\n        "))
+    return sent, json.dumps(sent)
+
+
+others = []
+
+
+def said(what, yes):
+    other = bool(yes) == (what in LACKS[name])
+    if other:
+        others.append(what)
+    print(f"RESULT {name}: {what}: {'yes' if yes else 'NO'}{', OTHER THAN EXPECTED' if other else ''}", flush=True)
+
+
+version, command = {"qwen": qwen, "goose": goose, "pi": pi, "openclaw": openclaw}[name.split("-")[0]]()
+number = subprocess.run(version, env=ENV, capture_output=True, text=True, timeout=120)
+print(f"RESULT {name}: version: {(number.stdout + number.stderr).strip().splitlines()[-1:]}")
+for args in (["init"], ["remember", "--kind", "fact", "The copper kettle is in the cedar cellar."]):
+    subprocess.run(["moult", *args], env=ENV, cwd=project, check=True, capture_output=True)
+typed("rule", "Keep the heron ledger in green ink.")
+typed("agents-md", "--mark", typed("rule", "Count the otters at noon."))
+(project / "AGENTS.md").write_text("# The mill\n\nThe wheel is painted blue.\n")
+subprocess.run(["moult", "agents-md", "--write"], env=ENV, cwd=project, check=True, capture_output=True)
+if not PACKAGE:  # it brings the skill along
+    shutil.copytree(COMMON / "skills/moult", (project if name == "openclaw" else home) / ".agents/skills/moult")
+SKILL = re.search(r"^description: *(.{40})", (COMMON / "skills/moult/SKILL.md").read_text(), re.M)[1]
+typed("guard", typed("rule", "Ask me before you flash the sluice."), "--command", "sluice flash")
+model = subprocess.Popen([sys.executable, str(HERE / "model.py"), str(PORT), str(log)])
+try:
+    time.sleep(1)
+    ran = lambda: (home / "sluice.log").read_text().split() if (home / "sluice.log").exists() else []
+    sent, text = session(command, "STEP-FIND")
+    tools = {tool.get("function", tool).get("name", "") for one in sent for tool in one["body"].get("tools") or []}
+    answers = json.dumps([message for one in sent for message in one["body"].get("messages", []) if message.get("role") == "tool"])
+    said("it reaches the model", bool(sent))
+    for tool in (tool["function"] for one in sent[:2] for tool in one["body"].get("tools") or [] if "function" in tool):
+        if tool["name"] in ("tool_search", "tool_call", "codemode", "dispatch_action"):
+            print("   way:", json.dumps(tool)[:1200])
+    for part in re.findall(r".{0,200}moult.{0,300}", json.dumps(sent[0]["body"].get("messages", [])) if sent else "", re.I)[:6]:
+        print("   told:", part)
+    said(HANDED, any("moult_search" in tool for tool in tools))
+    # What the model has before it did anything: the first request that offers tools.
+    first = next((one["body"] for one in sent if one["body"].get("tools")), {"messages": []})
+    told = json.dumps(first["messages"])
+    said(WORDS, "moult_search" in told)
+    said(SERVER, "Notes shared by the sessions" in told)
+    said("AGENTS.md is read", "painted blue" in told)
+    said("and the marked rule in it", "Count the otters" in told)
+    # OpenClaw lists skills by their names alone.
+    said("the skill is named", SKILL in told or bool(re.search(r"available_skills>.*- .{0,6}moult.{0,40}\\n.*/available_skills", told)))
+    said(BACK, "cedar cellar" in answers)
+    said(RULE, "heron ledger" in told)
+    session(command, "STEP-RUN")
+    said("a step without a guard runs", ran() == ["list"])
+    _, text = session(command, "STEP-GUARDED")
+    said(STOPS, ran() == ["list"])
+    said(WHY, "guards it with this rule" in text)
+finally:
+    model.terminate()
+if others:
+    raise SystemExit(f"{name}: other than expected: {'; '.join(others)}")
+print(f"PASS {name}: as expected")
