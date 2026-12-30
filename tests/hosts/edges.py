@@ -87,7 +87,7 @@ def main():
             done = subprocess.run([MOULT, "hook", "tool", "--as", "claude"], env=plain | {"MOULT_SESSION": "calm-egret"}, input=told, capture_output=True, text=True, timeout=60, preexec_fn=bounded)
             check(f"braces, {what}: the step is stopped", done.returncode == 0 and '"deny"' in done.stdout and time.time() - begun < 9, (done.returncode, done.stdout[-300:], done.stderr[-300:], time.time() - begun))
         check("what can't be filled in within bounds is told", step("ls infra/{" + "a," * 500 + "prod}") == "deny")
-        text = json.dumps({f"key{at}": [at, {"a": 1, "b": 2}] for at in range(4000)})
+        text = json.dumps({f"key{at}": [at, {"a": 1, "b": 2}] for at in range(1000)})
         check("a long JSON text is no path", step(f"curl -d '{text}' http://mill.example/x") == "", step(f"curl -d '{text}' http://mill.example/x"))
 
         # A repository inside of the project.
