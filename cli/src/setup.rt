@@ -3,7 +3,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
 use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Server, Want, any, applied, changed, claude_server, count, is_bare, left, plan, project_in, remains, started, strays, switched_off, taken_out, title, undo_by_hand};
 use moult_setup::who::{above, dotted, lasting, under};
@@ -310,6 +310,16 @@ fn seen_server(homes: &Homes, call: &Call) -> Option<(String, Server)> {
     Some((file, claude_server(text.as_str(), call)))
 }
 
+/// Whether both names lead to the same file, through links as well. By its number,
+/// because Rattle's library can't read a link on a Mac.
+#[unconfined]
+fn is_one_file(one: &str, other: &str) -> bool {
+    match (fs::metadata(one), fs::metadata(other)) {
+        (Ok(one), Ok(other)) => one.dev() == other.dev() && one.ino() == other.ino(),
+        _ => false,
+    }
+}
+
 /// With `CLAUDE_CONFIG_DIR` set, the hooks that an older Moult put into `~/.claude` aren't
 /// this Claude Code's, and may be another's.
 #[unconfined]
@@ -318,8 +328,7 @@ fn tell_of_usual(plan: &Plan, homes: &Homes) {
         return;
     }
     let file = under(homes.home.as_str(), ".claude/settings.json");
-    // Behind any links: with one to the usual folder it is the same file.
-    if plan.files.iter().any(|want| to_read(want.file.as_str()) == to_read(file.as_str())) {
+    if plan.files.iter().any(|want| want.file == file || is_one_file(want.file.as_str(), file.as_str())) {
         return;
     }
     if text_of(to_read(file.as_str()).as_str()).ok().and_then(|text| text).is_some_and(|text| left(text.as_str(), plan.name) > 0) {
