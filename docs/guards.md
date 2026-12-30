@@ -94,6 +94,10 @@ guard on. It has the patterns and numbers of the guards, not your rules' words, 
 the times at which they acted, not the commands. If you renamed the project, only guards
 under its present name are known then.
 
+If the store's list of projects is damaged or gone, nobody can tell whose guards are
+meant. Then the guards of every project hold in every folder, and the session is told
+why. `moult doctor` says how to mend it.
+
 The check ends by itself after about ten seconds at the most, and the session is told that
 it wasn't done. `--strict` stops the step then too, by the list in that folder. **If the
 disk with that folder doesn't answer at all, the step runs, with `--strict` too.** If a check was cut off half way, the next one tells the session. A step with more than 200

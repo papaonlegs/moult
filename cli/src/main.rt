@@ -1081,7 +1081,7 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
         out.push_str(notes.summary().map_err(failed)?.line().as_str());
         out.push_str(".\n");
         if Registry::read(dir.as_str()).is_err() {
-            out.push_str("THE LIST OF PROJECTS CAN'T BE READ. It is the file `projects` in the store's folder, and says which notes are of which project of the same name. Put back the one of the last backup. Without it Moult makes a new one, and two projects of one name may change places.\n");
+            out.push_str("THE LIST OF PROJECTS CAN'T BE READ, OR IT IS GONE. It is the file `projects` in the store's folder, and says which notes are of which project of the same name. Until it is back, the guards of every project hold everywhere. Put back the one of the last backup. If there is none, delete `projects` and `store.projects`: Moult then makes a new list, and two projects of one name may change places.\n");
         }
         out.push_str(guard::examined(dir.as_str())?.as_str());
         if let Some(line) = &lost {
@@ -1326,7 +1326,18 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     if !is_portable && (which == "tool" || has_input && !is_typed()) {
         let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input);
     }
-    let run = match session::claim(dir.as_str(), program, Some(input.as_str()), session.as_str(), project.as_str(), false) {
+    let claimed = if unsure {
+        let held = session::held(dir.as_str(), program, input.as_str());
+        if held.is_none() && which == "tool" {
+            // The guards of every project then, for one of them may be this one's.
+            session = String::from(UNPLACED);
+            project = String::new();
+        }
+        held.map(|lease| Ok(Some(lease))).unwrap_or(Err(usage("the project can't be told")))
+    } else {
+        session::claim(dir.as_str(), program, Some(input.as_str()), session.as_str(), project.as_str(), false)
+    };
+    let run = match claimed {
         Ok(Some(lease)) => {
             session = lease.name.clone();
             project = lease.project.clone();

@@ -76,6 +76,11 @@ fn is_hidden(c: char) -> bool {
         || c == '\u{feff}'
         || c == '\u{ffa0}'
         || (c >= '\u{fff0}' && c <= '\u{fffb}')
+        || c == '\u{2800}'
+        || c == '\u{110bd}'
+        || c == '\u{110cd}'
+        || (c >= '\u{13430}' && c <= '\u{1343f}')
+        || (c >= '\u{1bca0}' && c <= '\u{1bca3}')
         || (c >= '\u{1d173}' && c <= '\u{1d17a}')
         || (c >= '\u{e0000}' && c <= '\u{e0fff}')
 }
@@ -83,6 +88,45 @@ fn is_hidden(c: char) -> bool {
 pub fn safe(text: &str, lines: bool) -> String {
     let mut out = String::new();
     push_safe(&mut out, text, lines);
+    out
+}
+
+/// A text in pieces that a small window shows whole: each has at most `rows` rows of
+/// 80 columns. A character outside of ASCII counts as two columns, a tab as eight.
+/// Together they are the text, with a line end more where one ends within a line.
+pub fn pieces(text: &str, rows: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut piece = String::new();
+    let mut row: usize = 1;
+    let mut column: usize = 0;
+    for c in text.chars() {
+        let wide: usize = if c == '\t' { 8 } else if c.is_ascii() { 1 } else { 2 };
+        if c != '\n' && column.saturating_add(wide) > 80 {
+            row = row.saturating_add(1);
+            column = 0;
+        }
+        if row > rows {
+            out.push(piece);
+            piece = String::new();
+            row = 1;
+        }
+        if c == '\n' {
+            row = row.saturating_add(1);
+            column = 0;
+            if row > rows {
+                out.push(piece);
+                piece = String::new();
+                row = 1;
+                continue;
+            }
+        } else {
+            column = column.saturating_add(wide);
+        }
+        piece.push(c);
+    }
+    if !piece.is_empty() || out.is_empty() {
+        out.push(piece);
+    }
     out
 }
 

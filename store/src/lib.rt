@@ -117,6 +117,8 @@ pub enum Error {
     /// The store has no format number, so Moult didn't make it.
     NotRead,
     ProjectsChanged,
+    /// The list of projects is damaged, or there was one and it is gone.
+    NoProjects,
     /// Whether this note is of two projects can't be told.
     ProjectsUnread(u64),
     /// The id of a note from before two projects were told apart.
@@ -186,6 +188,7 @@ impl Error {
             Error::EarlierRun(id) => with_number("an earlier session wrote #", *id),
             Error::ProjectsUnread(id) => format!("the list of projects can't be read, so it can't be told whether #{} holds in two of them, and nothing took its place. `moult doctor` says more", id),
             Error::SharedPast(id) => format!("#{} is from before two projects of one name were told apart, and holds in both, so nothing outside its own project can take its place. Either replace it there, with the scope it has; the other project then keeps the old one. Or withdraw it, which holds for both, and store a new note for each", id),
+            Error::NoProjects => String::from("the list of projects, the file `projects` in the store's folder, is damaged or gone. `moult doctor` says more"),
             Error::ProjectsChanged => String::from("the project registry changed while you were asked"),
             Error::NotRead => String::from("the store has no format number; Moult didn't make it"),
             Error::OtherFormat(found) => with_number("the store has a format this version can't read: ", *found),

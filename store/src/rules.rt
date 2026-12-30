@@ -169,6 +169,7 @@ pub(crate) fn publish(dir: &str, state: &State, view: &View) {
     given::publish(dir, state, view);
     guards::publish(dir, state, view);
     let path = joined(dir, RULES);
+    crate::projects::note_list(dir);
     let projects = Registry::read(dir).ok();
     let written = match records_for(state, view, projects.as_ref()).and_then(|records| frame_all(&records).ok_or(Error::Full)) {
         Ok(bytes) => {

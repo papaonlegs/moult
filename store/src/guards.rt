@@ -22,7 +22,7 @@ use rattle_store::State;
 
 use crate::host::real_folder;
 use crate::hooks::{UNPLACED, apply_history, history_of, reach_all, scopes_of, words_for};
-use crate::projects::Everywhere;
+use crate::projects::{Everywhere, is_list_lost};
 use crate::{Error, View, body_of, rules_now};
 
 const LIST: &str = "list";
@@ -49,6 +49,7 @@ const TOO_LATE: &str = "MOULT: the store or a disk didn't answer in time, so thi
 const NOT_READ: &str = "MOULT: the user has guards on some steps, and what this step does couldn't be read, so it wasn't checked against them.\n";
 const NOT_WHOLE: &str = "MOULT: the user has guards on some steps, and this one couldn't be checked whole against them: it is too long or too deeply nested, or a disk didn't answer in time. Tell the user, and take smaller steps.\n";
 const UNSURE: &str = "MOULT: the user has or had guards on some steps, and the list of them can't be read, so this step may be guarded without anybody being asked. Tell the user. The next note that Moult stores writes the list anew.\n";
+const NO_PROJECTS: &str = "MOULT: ITS LIST OF PROJECTS CAN'T BE READ, so the guards of every project hold here for now. `moult doctor` says more. Tell the user.\n";
 const NO_LIST: &str = "MOULT: the user has guards on some steps, but neither the store nor the list beside it can be read, so this step wasn't checked against them. Tell the user.\n";
 
 /// The folder beside the store.
@@ -581,7 +582,11 @@ fn strict_listed(dir: &str, session: &str, project: &str, now: u64) -> Vec<Liste
 /// as far as the list beside the store did answer.
 #[unconfined]
 pub fn look_soon(dir: &str, session: &str, project: &str, input: &str, home: &str, form: Form, now: u64) -> Looked {
-    let (at, who, of) = (String::from(dir), String::from(session), String::from(project));
+    // Which project this is can't be told then, so a guard of any may be meant.
+    let at = String::from(dir);
+    let is_lost = within(LIST_MILLIS, move || is_list_lost(at.as_str())).unwrap_or(false);
+    let guarded = if is_lost { UNPLACED } else { session };
+    let (at, who, of) = (String::from(dir), String::from(guarded), String::from(if is_lost { "" } else { project }));
     let strict = within(LIST_MILLIS, move || strict_listed(at.as_str(), who.as_str(), of.as_str(), now)).unwrap_or(Vec::new());
     let call = if strict.is_empty() { None } else { call_of(input, home) };
     let (dir, session, project, input, home) = (String::from(dir), String::from(session), String::from(project), String::from(input), String::from(home));
@@ -607,6 +612,9 @@ pub fn look_soon(dir: &str, session: &str, project: &str, input: &str, home: &st
 pub fn look(dir: &str, session: &str, project: &str, input: &str, home: &str, form: Form, now: u64) -> Looked {
     let mut mark = None;
     let mut missed: u64 = 0;
+    let is_lost = is_list_lost(dir);
+    let (reader, folder) = (session, project);
+    let (session, project) = if is_lost { (UNPLACED, "") } else { (session, project) };
     if has_guards(dir) {
         missed = unfinished(dir, now);
         mark = begin(dir, now);
@@ -643,6 +651,9 @@ pub fn look(dir: &str, session: &str, project: &str, input: &str, home: &str, fo
                         if one.guard().strict { strict.push(one.id()) } else { unsure.push(one.id()) }
                     }
                 }
+                if is_lost && !(found.is_empty() && strict.is_empty() && unsure.is_empty()) {
+                    beside.push_str(NO_PROJECTS);
+                }
                 if !unsure.is_empty() {
                     beside.push_str(if call.is_some() { NOT_WHOLE } else { NOT_READ });
                 }
@@ -667,7 +678,7 @@ pub fn look(dir: &str, session: &str, project: &str, input: &str, home: &str, fo
                     decision = Some((true, why));
                 }
             }
-            beside.push_str(words_for(dir, rules, session, project, input, false, now).as_str());
+            beside.push_str(words_for(dir, rules, reader, folder, input, false, now).as_str());
         }
         Err(_) => {
             let (found, said) = without_store(dir, session, project, input, home, now);
