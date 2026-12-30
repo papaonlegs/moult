@@ -1165,6 +1165,8 @@ struct Arrival<'a> {
     source: Option<(&'a str, &'a str)>,
     /// A checksum of where the file lies, if that is known.
     place: Option<u64>,
+    /// The same for what that place was called before.
+    former: Option<u64>,
 }
 
 /// Where the rows of `ABOUT` begin that say where the file of an imported note lies. An
@@ -1182,12 +1184,15 @@ fn import_place(state: &State, id: u64) -> Result<Option<u64>, Error> {
 /// Which of the notes from a file name can be gone because the file that is brought in
 /// now lacks them. Two folders may each have a file of that name. `there` has the notes
 /// that this one has. One without a place counts as this file's if another of those is.
-fn from_here(state: &State, before: &[Import], here: Option<u64>, there: &BTreeSet<u64>) -> Result<BTreeSet<u64>, Error> {
+fn from_here(state: &State, before: &[Import], here: Option<u64>, former: Option<u64>, there: &BTreeSet<u64>) -> Result<BTreeSet<u64>, Error> {
     let mut out: BTreeSet<u64> = BTreeSet::new();
     let mut unknown: Vec<u64> = Vec::new();
     let mut is_same = here.is_none();
     for row in before {
-        let place = import_place(state, row.id)?;
+        let place = match import_place(state, row.id)? {
+            Some(place) if Some(place) == former => here,
+            other => other,
+        };
         if here.is_none() || place == here {
             out.insert(row.id);
         } else if place.is_none() {
@@ -1570,6 +1575,8 @@ pub struct Notes {
     reader: String,
     /// Where the file lies that is brought in, for `bring_from`.
     place: String,
+    /// What that place was called before.
+    former: String,
     store: Store,
     view: View,
     /// The restore marker read before the store was opened or refreshed.
@@ -1614,7 +1621,7 @@ impl Notes {
             writer.commit(&batch).map_err(refusal)?;
         }
         let view = View::read(store.state())?;
-        let mut notes = Notes { dir: String::from(dir), reader: String::new(), place: String::new(), store, view, restored, damaged: false, run: 0 };
+        let mut notes = Notes { dir: String::from(dir), reader: String::new(), place: String::new(), former: String::new(), store, view, restored, damaged: false, run: 0 };
         notes.republish()?;
         Ok(notes)
     }
@@ -1640,7 +1647,7 @@ impl Notes {
             None => return Err(Error::NotRead),
         }
         let view = View::read(store.state())?;
-        Ok(Notes { dir: String::from(dir), reader: String::new(), place: String::new(), store, view, restored, damaged: false, run: 0 })
+        Ok(Notes { dir: String::from(dir), reader: String::new(), place: String::new(), former: String::new(), store, view, restored, damaged: false, run: 0 })
     }
 
     /// The run is fixed by the shell when it opens the store for a session.
@@ -1989,13 +1996,13 @@ impl Notes {
             }
         }
         let own_rows = match from {
-            Some(arrival) => from_here(writer.state(), arrival.before.as_slice(), here, &seen)?,
+            Some(arrival) => from_here(writer.state(), arrival.before.as_slice(), here, arrival.former, &seen)?,
             None => BTreeSet::new(),
         };
         for (mark, (id, gone, there)) in known.iter() {
             if let (Some(here), true) = (here, *there && *id < PLACED_AT) {
                 let place = match import_place(writer.state(), *id)? {
-                    Some(place) if place != here => SEVERAL,
+                    Some(place) if place != here && Some(place) != from.and_then(|arrival| arrival.former) => SEVERAL,
                     _ => here,
                 };
                 if import_place(writer.state(), *id)? != Some(place) {

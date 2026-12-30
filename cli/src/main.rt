@@ -1059,7 +1059,8 @@ fn brought_from(notes_dir: &str, notes: &mut Notes, path: &str, name: &str, auth
         Err(_) => return Err(String::from("can't be read")),
     }
     let recorded = changed_at(path);
-    notes.bring_from(project::place_of_file(notes_dir, path).as_str());
+    let (place, former) = project::place_of_file(notes_dir, path);
+    notes.bring_from(place.as_str(), former.as_str());
     let Ok(bytes) = std::fs::read(path) else {
         return Err(String::from("can't be read"));
     };

@@ -280,6 +280,7 @@ MUTATIONS = [
     ("a name that poses as the user's has no mark", "core/src/show.rt", "if !head.trust.is_user() && poses(line.author.as_str()) {", "if head.trust.is_user() && poses(line.author.as_str()) {", HOLDS),
     ("a switch in one line isn't seen", "setup/src/toml.rt", "if inside.is_empty() && key == table && value.trim().starts_with(\"{\") {", "if !inside.is_empty() && key == table && value.trim().starts_with(\"{\") {", EDGES),
     ("the list says set up with the hooks off", "cli/src/setup.rt", "if set == plan.files.len() && off {", "if set == plan.files.len() && !off && off {", EDGES),
+    ("a repository that gets an address is another place", "store/src/lib.rt", "Some(place) if Some(place) == former => here,", "Some(place) if Some(place) == former && here.is_none() => here,", EDGES),
 ]
 
 

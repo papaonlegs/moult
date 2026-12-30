@@ -267,6 +267,23 @@ def main():
         check("what both had stays", "gone from its file" not in run("search", "Both say this"), run("search", "Both say this"))
         check("nor is the other file touched", "gone from its file" not in run("search", "kettle copper"))
         check("the same again changes nothing", "0 new, 1 known" in run("import", "docs/mill.md", cwd=base / "p1"))
+        # A repository that gets an address, and another one with a file of that name.
+        repo, other = base / "p3", base / "p4"
+        for place, name in ((repo, "p3"), (other, "p4")):
+            (place / ".git").mkdir(parents=True)
+            (place / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+            (place / ".git" / "config").write_text("[core]\n\tbare = false\n")
+            (place / "dyke.md").write_text(f"The dyke of {name} is of clay.\n\nThe dyke of {name} is steep.\n")
+        run("import", "dyke.md", cwd=repo)
+        run("import", "dyke.md", cwd=other)
+        (repo / ".git" / "config").write_text('[core]\n\tbare = false\n[remote "origin"]\n\turl = https://forge.example.test/mill/p3.git\n')
+        (repo / "dyke.md").write_text("The dyke of p3 is of clay.\n")
+        out = run("import", "dyke.md", cwd=repo)
+        check("what left the file is marked after the repository got an address too", "0 new, 1 known, 1 no longer in it" in out, out)
+        check("control: not what is in the other repository", "gone from its file" not in run("search", "dyke p4 steep").split("p4 is steep")[0], run("search", "dyke p4 steep"))
+        (repo / "dyke.md").write_text("Nothing is left.\n")
+        out = run("import", "dyke.md", cwd=repo)
+        check("and at the next import as well", "1 new, 0 known, 2 no longer in it" in out, out)
         check("the store is whole", run("check") is not None)
 
         # Texts for AGENTS.md.
