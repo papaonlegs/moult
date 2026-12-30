@@ -246,10 +246,13 @@ def hooks(moult, it, mill, room):
     try:
         for part in parts:
             (log / part).write_bytes(b"nonsense\n")
-        assert "GUARD ON THIS STEP" in step("sluice flash"), step("sluice flash")
+        assert "THE USER GUARDS THIS STEP" in step("sluice flash"), step("sluice flash")
     finally:
         for part, held in parts.items():
             (log / part).write_bytes(held)
+        # The mark that the store was found damaged stays until somebody looks.
+        run(moult, "doctor")
+    assert not (log / "damaged").exists()
     passed("over HTTP a guard that couldn't look says so")
     key.write_text("moult_http_" + "0" * 64)
     assert "refused this host's credential" in hook("start")
@@ -312,7 +315,8 @@ def hooks(moult, it, mill, room):
     confirm(moult, "rule", "Wind the clock on Sunday.")
     for conversation in ("one", "two"):
         given = json.dumps(dict(session_id=conversation, prompt="x" * (1024 * 1024 + 5)))
-        assert "Wind the clock" in hook("prompt", text=given), conversation
+        said = hook("prompt", text=given)
+        assert "Wind the clock" in said, (conversation, said)
         assert "Wind the clock" not in hook("prompt", text=given), conversation
     passed("two conversations with one credential both hear a new rule, and no prompt leaves the host")
     # Whoever answers at that address can only show the model a text.
