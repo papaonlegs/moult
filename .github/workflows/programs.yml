@@ -1,7 +1,9 @@
 name: Other agent programs
 
 # Third-party programs with the released Moult and a stand-in for the model. Nothing here
-# has a secret, and a red run says that a program changed: it holds up nothing.
+# has a secret, and a red run says that a program changed: it holds up nothing. These
+# programs could write into the build cache: take nothing from it without a checksum
+# that stands in this repository.
 on:
   schedule:
     - cron: '23 4 * * 3'
@@ -18,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        program: [qwen, qwen-package, goose, goose-block, pi, pi-direct, openclaw, openclaw-package]
+        program: [qwen, qwen-package, goose, goose-block, pi, pi-direct, openclaw, openclaw-package, crush, cline, kilo, vibe, kimi]
         version: [fixed, newest]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -39,10 +41,21 @@ jobs:
           npm_install() {
               if [ "$VERSION" = fixed ]; then npm install -g --ignore-scripts "$1@$2"; else npm install -g --ignore-scripts "$1@latest"; fi
           }
+          npm_scripts() {
+              if [ "$VERSION" = fixed ]; then npm install -g "$1@$2"; else npm install -g "$1@latest"; fi
+          }
           case "$PROGRAM" in
               qwen*) npm_install @qwen-code/qwen-code 0.34.0 ;;
               pi*) npm_install @earendil-works/pi-coding-agent 1.12.0 ;;
               openclaw*) npm_install openclaw 2026.12.23 ;;
+              # These bring their program along by a script of the package.
+              crush) npm_scripts @charmland/crush 1.2.1 ;;
+              cline) npm_scripts cline 3.0.77 ;;
+              kilo) npm_scripts @kilocode/cli 7.11.3 ;;
+              kimi) npm_scripts @moonshot-ai/kimi-code 2.11.1 ;;
+              vibe)
+                  pipx install uv
+                  if [ "$VERSION" = fixed ]; then uv tool install --python 3.14 mistral-vibe==3.2.9; else uv tool install --python 3.14 mistral-vibe; fi ;;
               goose*)
                   if [ "$VERSION" = fixed ]; then export GOOSE_VERSION=v1.64.0; fi
                   curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh |

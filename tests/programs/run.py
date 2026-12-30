@@ -32,6 +32,11 @@ LACKS = {
     "pi": {HANDED, WORDS, SERVER, *NO_HOOKS},  # the server is still connecting at the first prompt
     "pi-direct": {WORDS, SERVER, *NO_HOOKS},
     "openclaw": {HANDED, SERVER, *NO_HOOKS},
+    "crush": {WORDS, RULE},  # its start hook only observes
+    "cline": {WORDS, SERVER, *NO_HOOKS},  # its hooks want an answer that Moult doesn't have
+    "kilo": {WORDS, *NO_HOOKS},
+    "vibe": {HANDED, WORDS, SERVER},  # its run_typescript leads there
+    "kimi": {WORDS, SERVER},
     "openclaw-package": {HANDED, WORDS, SERVER, BACK, *NO_HOOKS},  # takes the skill alone from it
 }
 
@@ -156,6 +161,90 @@ def openclaw():
     return ["openclaw", "--version"], lambda prompt: ["openclaw", "agent", "exec", prompt]
 
 
+def crush():
+    hook = lambda event: [{"command": f"moult hook {event} --as plugin"}]
+    put(".config/crush/crush.json", {
+        "providers": {"standin": {"name": "standin", "type": "openai-compat", "base_url": URL, "api_key": "none",
+                                  "models": [{"id": "stand-in", "name": "stand-in", "context_window": 128000, "default_max_tokens": 4096}]}},
+        "models": {size: {"provider": "standin", "model": "stand-in"} for size in ("large", "small")},
+        "mcp": {"moult": {"type": "stdio", "command": "moult", "args": ["mcp", "--as", "crush"]}},
+        "hooks": {"SessionStart": hook("start"), "PreToolUse": hook("tool")},
+        "permissions": {"allowed_tools": ["bash", "mcp_moult_moult_search"]},
+        "options": {"disable_metrics": True, "disable_provider_auto_update": True},
+    })
+    ENV.update(CRUSH_DISABLE_METRICS="1", DO_NOT_TRACK="1")
+    return ["crush", "--version"], lambda prompt: ["crush", "run", "--quiet", prompt]
+
+
+def cline():
+    """Without an account. Its hooks take an answer that Moult doesn't have, `cancel`."""
+    put(".cline/data/settings/cline_mcp_settings.json", {"mcpServers": {"moult": {"command": "moult", "args": ["mcp", "--as", "cline"], "type": "stdio"}}})
+    ENV.update(CLINE_TRUST_WORKSPACE="1", CLINE_TELEMETRY_DISABLED="1", DO_NOT_TRACK="1", CLINE_SESSION_BACKEND_MODE="local")
+    install("cline", "auth", "-p", "openai-compatible", "-k", "none", "-m", "stand-in", "-b", URL)
+    return ["cline", "--version"], lambda prompt: ["cline", "-P", "openai-compatible", "-m", "stand-in", f"Take {prompt} now"]
+
+
+def kilo():
+    put(".config/kilo/kilo.jsonc", {
+        "provider": {"standin": {"npm": "@ai-sdk/openai-compatible", "models": {"stand-in": {"name": "stand-in", "limit": {"context": 128000, "output": 4096}}},
+                                 "options": {"apiKey": "none", "baseURL": URL}}},
+        "model": "standin/stand-in", "small_model": "standin/stand-in", "autoupdate": False,
+        "mcp": {"moult": {"type": "local", "command": ["moult", "mcp", "--as", "kilo"], "enabled": True}},
+    })
+    ENV.update(KILO_TELEMETRY_LEVEL="off", DO_NOT_TRACK="1")
+    return ["kilo", "--version"], lambda prompt: ["kilo", "run", "--auto", prompt]
+
+
+def vibe():
+    put(".vibe/config.toml", f"""active_model = "stand-in"
+enable_telemetry = false
+enable_update_checks = false
+[[providers]]
+name = "local"
+api_base = "{URL}"
+api_style = "openai"
+backend = "generic"
+[[models]]
+name = "stand-in"
+provider = "local"
+alias = "stand-in"
+[[mcp_servers]]
+name = "moult"
+transport = "stdio"
+command = "moult"
+args = ["mcp", "--as", "vibe"]
+""")
+    # It wants the start hook's text one level deeper than the plugin format has it.
+    turned = """ | sed 's/^{"additional_context": \\(.*\\)}$/{"hook_specific_output": {"additional_context": \\1}}/'"""
+    put(".vibe/hooks.toml", "".join(f"""[[hooks]]
+name = "moult-{event}"
+type = "{kind}"
+command = '''moult hook {event} --as plugin{turned if event != "tool" else ""}'''
+""" for kind, event in (("session_start", "start"), ("pre_agent", "prompt"), ("pre_tool", "tool"))))
+    return ["vibe", "--version"], lambda prompt: ["vibe", "--trust", "--auto-approve", "--prompt", prompt]
+
+
+def kimi():
+    """It takes Claude Code's answers, and the start hook's text as Gemini CLI does."""
+    put(".kimi-code/config.toml", f"""default_model = "stand-in"
+telemetry = false
+[providers.standin]
+type = "openai"
+base_url = "{URL}"
+api_key = "none"
+[models."stand-in"]
+provider = "standin"
+model = "stand-in"
+max_context_size = 128000
+capabilities = ["tool_use"]
+""" + "".join(f"""[[hooks]]
+event = "{kind}"
+command = "moult hook {event} --as {'gemini' if event == 'start' else 'kimi'}"
+""" for kind, event in (("SessionStart", "start"), ("UserPromptSubmit", "prompt"), ("PreToolUse", "tool"))))
+    put(".kimi-code/mcp.json", {"mcpServers": {"moult": {"command": "moult", "args": ["mcp", "--as", "kimi"]}}})
+    return ["kimi", "--version"], lambda prompt: ["kimi", "--prompt", prompt]
+
+
 def requests():
     return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
@@ -190,7 +279,8 @@ def said(what, yes):
     print(f"RESULT {name}: {what}: {'yes' if yes else 'NO'}{', OTHER THAN EXPECTED' if other else ''}", flush=True)
 
 
-version, command = {"qwen": qwen, "goose": goose, "pi": pi, "openclaw": openclaw}[name.split("-")[0]]()
+version, command = {"qwen": qwen, "goose": goose, "pi": pi, "openclaw": openclaw,
+                    "crush": crush, "cline": cline, "kilo": kilo, "vibe": vibe, "kimi": kimi}[name.split("-")[0]]()
 number = subprocess.run(version, env=ENV, capture_output=True, text=True, timeout=120)
 print(f"RESULT {name}: version: {(number.stdout + number.stderr).strip().splitlines()[-1:]}")
 for args in (["init"], ["remember", "--kind", "fact", "The copper kettle is in the cedar cellar."]):
@@ -200,7 +290,7 @@ typed("agents-md", "--mark", typed("rule", "Count the otters at noon."))
 (project / "AGENTS.md").write_text("# The mill\n\nThe wheel is painted blue.\n")
 subprocess.run(["moult", "agents-md", "--write"], env=ENV, cwd=project, check=True, capture_output=True)
 if not PACKAGE:  # it brings the skill along
-    shutil.copytree(COMMON / "skills/moult", (project if name == "openclaw" else home) / ".agents/skills/moult")
+    shutil.copytree(COMMON / "skills/moult", (project if name == "openclaw" else home) / (".cline" if name == "cline" else ".agents") / "skills/moult")
 SKILL = re.search(r"^description: *(.{40})", (COMMON / "skills/moult/SKILL.md").read_text(), re.M)[1]
 typed("guard", typed("rule", "Ask me before you flash the sluice."), "--command", "sluice flash")
 model = subprocess.Popen([sys.executable, str(HERE / "model.py"), str(PORT), str(log)])
@@ -212,8 +302,8 @@ try:
     answers = json.dumps([message for one in sent for message in one["body"].get("messages", []) if message.get("role") == "tool"])
     said("it reaches the model", bool(sent))
     for tool in (tool["function"] for one in sent[:2] for tool in one["body"].get("tools") or [] if "function" in tool):
-        if tool["name"] in ("tool_search", "tool_call", "codemode", "dispatch_action"):
-            print("   way:", json.dumps(tool)[:1200])
+        if tool["name"] in ("tool_search", "tool_call", "codemode", "dispatch_action", "run_commands", "execute_command", "select_tools", "run_typescript") or "earch" in tool["name"] and "moult" not in tool["name"]:
+            print("   way:", json.dumps(tool)[:3500])
     for part in re.findall(r".{0,200}moult.{0,300}", json.dumps(sent[0]["body"].get("messages", [])) if sent else "", re.I)[:6]:
         print("   told:", part)
     said(HANDED, any("moult_search" in tool for tool in tools))
@@ -225,7 +315,7 @@ try:
     said("AGENTS.md is read", "painted blue" in told)
     said("and the marked rule in it", "Count the otters" in told)
     # OpenClaw lists skills by their names alone.
-    said("the skill is named", SKILL in told or bool(re.search(r"available_skills>.*- .{0,6}moult.{0,40}\\n.*/available_skills", told)))
+    said("the skill is named", SKILL in told + json.dumps(first.get("tools")) or bool(re.search(r"available_skills>.*- .{0,6}moult.{0,40}\\n.*/available_skills", told)))
     said(BACK, "cedar cellar" in answers)
     said(RULE, "heron ledger" in told)
     session(command, "STEP-RUN")
