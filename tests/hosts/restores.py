@@ -159,6 +159,19 @@ def main():
         run("remember", "--kind", "log", "The heron sleeps.")
         check("the user does, at a terminal", code == 0 and step("sluice flush --all") == "", seen)
 
+        # The whole folder is put back as it was before the guard, and the guard's number
+        # goes to another note.
+        store, env, run, say, step = world("copied")
+        run("remember", "--kind", "log", "The miller sleeps.")
+        shutil.copytree(store, base / "earlier")
+        guard = say("guard", say("rule", "Ask before you flush the sluice."), "--command", "sluice flush", "--stop", "--strict")
+        shutil.rmtree(store)
+        shutil.copytree(base / "earlier", store)
+        for at in range(4):
+            run("remember", "--kind", "log", f"The heron flew {at} times.")
+        check("control: the number is another note's now", "The heron flew" in run("get", guard), run("get", guard))
+        check("the lost guard is still told", "HAD A GUARD ON THIS STEP" in step("sluice flush --all"), step("sluice flush --all"))
+
         # An older copy of the log is put back.
         store, env, run, say, step = world("cut")
         grant = say("allow", "The sluice may be opened.")
