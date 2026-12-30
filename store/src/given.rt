@@ -3,12 +3,15 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::time::{Duration, Instant};
 
 use moult_core::{Head, Place, closes, is_current, quotes_user};
-use rattle_journal::{lock_exclusive, scratch_name, write_atomically};
+use rattle_journal::{scratch_name, write_atomically};
 use rattle_store::{Batch, State, Value};
 
-use crate::rules::{joined, mark_file, state_of};
+use crate::rules::{is_marked, joined, mark_file, state_of};
 use crate::{ABOUT, DISPUTES, Error, Rows, View, about, head_at, int, int_in, put};
 
 const GIVEN: &str = ".given";
@@ -193,6 +196,22 @@ fn write_session(path: &str, text: &str) {
     }
 }
 
+/// The lock, if it is free within a moment. Whoever holds it is done at once, unless it
+/// hangs, and then the rules matter more than the mark: without one a session is told of
+/// the same change twice.
+#[unconfined]
+fn lock_soon(path: &str) -> io::Result<File> {
+    let file = OpenOptions::new().write(true).create(true).truncate(false).open(path)?;
+    let start = Instant::now();
+    while file.try_lock().is_err() {
+        if start.elapsed() >= Duration::from_millis(400) {
+            return Err(io::Error::from(io::ErrorKind::WouldBlock));
+        }
+        std::thread::try_sleep(Duration::from_millis(5))?;
+    }
+    Ok(file)
+}
+
 /// Record the actual order in which the notes were given. Take the same
 /// session's lock for read-modify-write, even when hook and server overlap.
 #[unconfined]
@@ -206,7 +225,7 @@ fn mark_read(dir: &str, session: &str, ids: &[u64], known: &[Change]) {
         return;
     }
     let lock = folder_for_lock(dir, session);
-    let Ok(_held) = lock_exclusive(lock.as_str()) else { return; };
+    let Ok(_held) = lock_soon(lock.as_str()) else { return; };
     let mut given = ids_of(dir, session);
     for &id in ids {
         given.retain(|old| *old != id);
@@ -234,7 +253,7 @@ pub fn reset_given(dir: &str, session: &str) {
         return;
     }
     let lock = folder_for_lock(dir, session);
-    let Ok(_held) = lock_exclusive(lock.as_str()) else { return; };
+    let Ok(_held) = lock_soon(lock.as_str()) else { return; };
     let _ = fs::remove_file(mark_file(dir, session, GIVEN).as_str());
     let _ = fs::remove_file(mark_file(dir, session, TOLD).as_str());
 }
@@ -335,7 +354,7 @@ pub(crate) fn mark_own(dir: &str, session: &str, changes: &[Change]) {
         return;
     }
     let lock = folder_for_lock(dir, session);
-    let Ok(_held) = lock_exclusive(lock.as_str()) else { return; };
+    let Ok(_held) = lock_soon(lock.as_str()) else { return; };
     let ids = ids_of(dir, session);
     let mut told = read_told(dir, session);
     for change in changes {
@@ -438,11 +457,11 @@ pub struct Reader<'a> {
 
 #[unconfined]
 pub(crate) fn notice(dir: &str, session: &str, changes: &[Change], room: usize, who: &Reader<'_>) -> String {
-    if changes.is_empty() || fs::metadata(joined(dir, "damaged").as_str()).is_ok() {
+    if changes.is_empty() || is_marked(dir) {
         return String::new();
     }
     let lock = folder_for_lock(dir, session);
-    let Ok(_held) = lock_exclusive(lock.as_str()) else { return String::new(); };
+    let Ok(_held) = lock_soon(lock.as_str()) else { return String::new(); };
     let mut ids: BTreeSet<u64> = BTreeSet::new();
     for id in ids_of(dir, session) {
         ids.insert(id);

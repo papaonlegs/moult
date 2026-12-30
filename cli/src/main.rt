@@ -1073,7 +1073,13 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
         return Err(usage("doctor takes only options"));
     }
     let dir = folder(&args)?;
-    let mut notes = Notes::open_anyway(dir.as_str()).map_err(failed)?;
+    let mut notes = Notes::open_anyway(dir.as_str()).map_err(|why| if moult_store::is_damage(&why) {
+        let mut out = why.message();
+        out.push_str(". THE STORE IS DAMAGED, so far that no part of it can be read. Put back your last backup with `moult restore FOLDER`; it shows what comes and goes before you agree. What is there now is kept in a folder `replaced-...`");
+        Stop::Failed(out)
+    } else {
+        failed(why)
+    })?;
     let lacking = if notes.is_damaged() { None } else { error_of(notes.summary()) };
     if !notes.is_damaged() && lacking.is_none() {
         if args.option("--into").is_some() {

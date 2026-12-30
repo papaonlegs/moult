@@ -10,7 +10,7 @@ use coilson::{Json, read, write};
 use crate::draft::Note;
 use crate::head::{Origin, closes, is_current, is_restriction};
 use crate::record::{Body, Kind};
-use crate::show::{decimal, is_expired, push_safe};
+use crate::show::{decimal, is_expired, push_entry, push_safe};
 
 /// The whole text of a hook is never longer than this, in bytes.
 pub const HOOK_CAP: usize = 10000;
@@ -344,7 +344,7 @@ pub fn print(parts: &[Part]) -> String {
         match part {
             Part::Fixed(label) => out.push_str(label.text()),
             Part::Number(n) => out.push_str(decimal(*n).as_str()),
-            Part::Said(words) => push_safe(&mut out, words.text.as_str(), true),
+            Part::Said(words) => push_entry(&mut out, words.text.as_str()),
             // On one line, so that it can't make one that looks like the hook's.
             Part::Mine(own) => push_safe(&mut out, own.text.as_str(), false),
         }

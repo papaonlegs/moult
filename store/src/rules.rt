@@ -10,13 +10,14 @@
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 
 use moult_core::show::decimal;
 use moult_core::{Head, Kind, Note, Origin, Place, closes, decode_body, decode_head, encode_body, encode_head, is_current, is_restriction};
 use rattle_crypto::sha256;
 use rattle_journal::{Stopped, crc32c, frame_all, read_first, read_from, scratch_name, sync_dir, write_atomically};
-use rattle_store::State;
+use rattle_store::{State, StoreError};
 
 use crate::{carry, given, guards};
 use crate::projects::{History, Registry};
@@ -315,11 +316,54 @@ pub(crate) fn sweep(dir: &str) -> Result<(), Error> {
 pub(crate) fn note_damage(dir: &str, damaged: bool) {
     let path = joined(dir, DAMAGED);
     if damaged {
-        if fs::metadata(path.as_str()).is_err() {
-            let _ = fs::write(path.as_str(), "The hooks read this. `moult doctor` takes it away once the store is whole.\n".as_bytes());
+        if !is_marked(dir) {
+            let mut text = String::from("The hooks read this. `moult doctor` takes it away once the store is whole.\n");
+            text.push_str(stamp_of(dir).as_str());
+            let _ = fs::write(path.as_str(), text.as_bytes());
         }
     } else {
         let _ = fs::remove_file(path.as_str());
+    }
+}
+
+/// What the files of the store look like from outside: any change shows in it.
+#[unconfined]
+fn stamp_of(dir: &str) -> String {
+    let mut out = String::from("of");
+    for name in ["store.snap", "store.log"] {
+        match fs::metadata(joined(dir, name).as_str()) {
+            Ok(about) => out.push_str(format!(" {} {} {} {}", about.ino(), about.len(), about.mtime(), about.mtime_nsec()).as_str()),
+            Err(_) => out.push_str(" none"),
+        }
+    }
+    out.push_str("\n");
+    out
+}
+
+/// Whether the store was found damaged and its files are still the same ones. If they
+/// have changed since, somebody has to look again. An older Moult's mark says nothing of
+/// the files, and holds until `moult doctor` was run.
+#[unconfined]
+pub(crate) fn is_marked(dir: &str) -> bool {
+    match fs::read_to_string(joined(dir, DAMAGED).as_str()) {
+        Ok(text) => match text.lines().last() {
+            Some(line) if line.starts_with("of ") => stamp_of(dir).trim_end() == line,
+            _ => true,
+        },
+        Err(why) => why.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+/// Whether this refusal means that the store itself is wrong, and not that somebody has
+/// it, that this account may not read it, or that a newer Moult made it.
+pub fn is_damage(why: &Error) -> bool {
+    match why {
+        Error::NotRead => true,
+        Error::Damage => true,
+        Error::Damaged(_) => true,
+        Error::Store(StoreError::Corrupt) => true,
+        Error::Store(StoreError::Undecodable) => true,
+        _ => false,
     }
 }
 
@@ -418,7 +462,8 @@ pub fn rules_now(dir: &str) -> Result<Rules, Error> {
 fn rules_at_once(dir: &str) -> Result<Rules, Error> {
     // Looked at before the file is read, so that a file that is changed in
     // between is a newer one.
-    if fs::metadata(joined(dir, DAMAGED).as_str()).is_ok() || is_of_now(dir) {
+    // With a mark that is out of date the store itself has to say how it is.
+    if is_marked(dir) || fs::metadata(joined(dir, DAMAGED).as_str()).is_err() && is_of_now(dir) {
         return read_rules(dir);
     }
     let opened = open_for_hook(dir);
@@ -431,7 +476,12 @@ fn rules_at_once(dir: &str) -> Result<Rules, Error> {
         }
         Err(Error::Busy) => {}
         // This leaves word if the store is damaged.
-        Err(_) => drop(Notes::open_anyway_within(dir, hook_waits())),
+        Err(_) => if let Err(why) = Notes::open_anyway_within(dir, hook_waits()) {
+            // Not even a part of it can be read.
+            if is_damage(&why) {
+                note_damage(dir, true);
+            }
+        },
     }
     let mut rules = read_rules(dir)?;
     rules.behind = !rules.damaged;
@@ -457,11 +507,13 @@ fn open_for_hook(dir: &str) -> Result<Notes, Error> {
 /// longer matches. Never report or acknowledge events from a damaged store.
 #[unconfined]
 pub(crate) fn changes_now(dir: &str) -> Option<Vec<given::Change>> {
-    if fs::metadata(joined(dir, DAMAGED).as_str()).is_ok() {
+    if is_marked(dir) {
         return None;
     }
-    if let Some(changes) = given::current(dir) {
-        return Some(changes);
+    if fs::metadata(joined(dir, DAMAGED).as_str()).is_err() {
+        if let Some(changes) = given::current(dir) {
+            return Some(changes);
+        }
     }
     let mut notes = match open_for_hook(dir) {
         Ok(notes) => notes,

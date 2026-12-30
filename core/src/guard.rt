@@ -15,7 +15,7 @@ use crate::draft::{Draft, Note};
 use crate::head::is_current;
 use crate::hook::{Words, folder_in, profile_of};
 use crate::record::{Body, Kind, MAX_LINE_BYTES, is_line};
-use crate::show::{decimal, is_expired, push_safe};
+use crate::show::{decimal, is_expired, push_entry, push_safe};
 
 /// So deep a command inside a command in quotes is looked at.
 const DEEP: usize = 5;
@@ -1031,7 +1031,7 @@ pub fn reason(caught: &[Standing], form: Form) -> String {
         out.push_str(decimal(one.id()).as_str());
         if told < TOLD {
             out.push_str(": ");
-            push_safe(&mut out, one.text(), true);
+            push_entry(&mut out, one.text());
             told = told.saturating_add(1);
         }
         out.push_str("\n");

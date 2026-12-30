@@ -58,6 +58,19 @@ pub(crate) fn push_safe(out: &mut String, text: &str, lines: bool) {
     }
 }
 
+/// The user's words among other lines: what follows a line end of theirs is set in, so that
+/// it can't be taken for an entry or a notice of its own.
+pub(crate) fn push_entry(out: &mut String, text: &str) {
+    let mut first = true;
+    for line in text.split('\n') {
+        if !first {
+            out.push_str("\n    ");
+        }
+        push_safe(out, line, true);
+        first = false;
+    }
+}
+
 /// Characters that show nothing, or reorder what is around them, or that can
 /// carry a hidden text along. The two that only choose how an emoji is drawn
 /// (U+FE0E and U+FE0F) stay.

@@ -53,13 +53,44 @@ const UNSURE: &str = "MOULT: the user has or had guards on some steps, and the l
 const NO_PROJECTS: &str = "MOULT: ITS LIST OF PROJECTS CAN'T BE READ, so the guards of every project hold here for now. `moult doctor` says more. Tell the user.\n";
 const NO_LIST: &str = "MOULT: the user has guards on some steps, but neither the store nor the list beside it can be read, so this step wasn't checked against them. Tell the user.\n";
 
-/// The folder beside the store.
+/// The folder beside the store itself, also if `dir` is a link to it: there is one for
+/// each store, whoever comes by whichever name.
+#[unconfined]
 pub fn folder(dir: &str) -> String {
+    beside(led(dir).as_str())
+}
+
+fn beside(dir: &str) -> String {
     let mut out = String::from(dir.trim_end_matches('/'));
     out.push_str(".guards");
     out
 }
 
+/// Where the links lead, a few in a row at most. The store itself needn't be there.
+#[unconfined]
+fn led(dir: &str) -> String {
+    let mut at = String::from(dir.trim_end_matches('/'));
+    for _ in 0..8 {
+        let Ok(to) = fs::read_link(at.as_str()) else {
+            break;
+        };
+        let Some(to) = to.to_str().map(String::from) else {
+            break;
+        };
+        let to = String::from(to.as_str().trim_end_matches('/'));
+        at = if to.as_str().starts_with('/') {
+            to
+        } else {
+            match at.as_str().rsplit_once('/') {
+                Some((front, _)) => format!("{}/{}", front, to),
+                None => to,
+            }
+        };
+    }
+    at
+}
+
+#[unconfined]
 fn inside(dir: &str, name: &str) -> String {
     let mut out = folder(dir);
     out.push_str("/");
@@ -189,7 +220,17 @@ fn list(dir: &str) -> List {
         Ok(text) => text,
         Err(why) => {
             let never = why.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(folder(dir).as_str()).is_err();
-            return if never { List::Never } else { List::Broken };
+            if !never {
+                return List::Broken;
+            }
+            // An older Moult put it beside the link. The next note writes it anew.
+            let mut old = beside(dir);
+            old.push_str("/");
+            old.push_str(LIST);
+            match fs::read_to_string(old.as_str()) {
+                Ok(text) => text,
+                Err(_) => return List::Never,
+            }
         }
     };
     let mut all: Vec<Listed> = Vec::new();
