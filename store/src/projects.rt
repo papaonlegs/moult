@@ -322,6 +322,15 @@ impl Registry {
     }
 
     /// Whether anything in the list goes by this name.
+    /// The project that `resolve` would give, as far as that needs nothing written.
+    pub fn known(&self, identity: &str, base: &str) -> Option<Choice> {
+        let key = checksum(identity);
+        match self.projects.iter().find(|p| p.identity == key) {
+            Some(project) => Some(self.named(project.name.as_str())),
+            None => if self.is_taken(base) { None } else { Some(self.named(base)) },
+        }
+    }
+
     fn is_taken(&self, name: &str) -> bool {
         self.project(name).is_some() || self.folders.iter().any(|(_, chosen)| chosen.as_str() == name)
             || self.joins.iter().any(|(from, into)| from.as_str() == name || into.as_str() == name)

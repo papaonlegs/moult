@@ -552,13 +552,13 @@ pub(crate) fn warned(dir: &str, rules: Option<&crate::Rules>, session: &str, pro
     let is_lost = is_list_lost(dir);
     let (session, project) = if is_lost { (UNPLACED, "") } else { (session, project) };
     let Some(rules) = rules else {
-        return without_store(dir, session, project, input, "", false, now).1;
+        return without_store(dir, session, project, &[], input, "", false, now).1;
     };
     let mut out = String::new();
     match list(dir) {
         List::Never => {}
         List::Broken => out.push_str(UNSURE),
-        List::Whole(all) => out.push_str(gone(all.as_slice(), rules, session, project, input, "", now).as_str()),
+        List::Whole(all) => out.push_str(gone(all.as_slice(), rules, session, project, &[], input, "", now).as_str()),
     }
     let guards = guards_in(dir, rules, session, project, now);
     if guards.is_empty() {
@@ -584,13 +584,13 @@ pub(crate) fn warned(dir: &str, rules: Option<&crate::Rules>, session: &str, pro
 /// store. A guard that is strict stops the step, the others only say that nobody
 /// was asked.
 #[unconfined]
-fn without_store(dir: &str, session: &str, project: &str, input: &str, home: &str, may_stop: bool, now: u64) -> (Option<(bool, String)>, String) {
+fn without_store(dir: &str, session: &str, project: &str, around: &[String], input: &str, home: &str, may_stop: bool, now: u64) -> (Option<(bool, String)>, String) {
     let all = match list(dir) {
         List::Never => return (None, String::new()),
         List::Broken => return (None, String::from(NO_LIST)),
         List::Whole(all) => all,
     };
-    let scopes = scopes_of(session, project);
+    let scopes = scopes_around(session, project, around);
     let call = call_of(input, home).map(looked_up_soon);
     let mut strict: Vec<u64> = Vec::new();
     let mut others: Vec<u64> = Vec::new();
@@ -627,9 +627,9 @@ fn without_store(dir: &str, session: &str, project: &str, input: &str, home: &st
 /// What is said of guards whose rule isn't there, if this step would be caught. Moult
 /// writes the list when it ends a rule, so an older one did it, or the store lost it.
 #[unconfined]
-fn gone(all: &[Listed], rules: &crate::Rules, session: &str, project: &str, input: &str, home: &str, now: u64) -> String {
+fn gone(all: &[Listed], rules: &crate::Rules, session: &str, project: &str, around: &[String], input: &str, home: &str, now: u64) -> String {
     let mut out = String::new();
-    let scopes = scopes_of(session, project);
+    let scopes = scopes_around(session, project, around);
     let lost: Vec<&Listed> = all.iter().filter(|one| is_for(one, session, scopes.as_slice()) && !is_past(one.until, now) && (one.lost || !rules.notes.iter().any(|note| note.head.id == one.id))).collect();
     if lost.is_empty() {
         return out;
@@ -657,10 +657,10 @@ fn push_numbers(out: &mut String, ids: &[u64]) {
 
 /// The strict guards of the list that hold for a session.
 #[unconfined]
-fn strict_listed(dir: &str, session: &str, project: &str, now: u64) -> Vec<Listed> {
+fn strict_listed(dir: &str, session: &str, project: &str, around: &[String], now: u64) -> Vec<Listed> {
     let mut out: Vec<Listed> = Vec::new();
     if let List::Whole(all) = list(dir) {
-        let scopes = scopes_of(session, project);
+        let scopes = scopes_around(session, project, around);
         for one in all {
             if one.guard.strict && is_for(&one, session, scopes.as_slice()) && !is_past(one.until, now) {
                 out.push(one);
@@ -674,16 +674,16 @@ fn strict_listed(dir: &str, session: &str, project: &str, now: u64) -> Vec<Liste
 /// without a word. If the store doesn't answer in time, a strict guard stops the step,
 /// as far as the list beside the store did answer.
 #[unconfined]
-pub fn look_soon(dir: &str, session: &str, project: &str, input: &str, home: &str, form: Form, now: u64) -> Looked {
+pub fn look_soon(dir: &str, session: &str, project: &str, around: &[String], input: &str, home: &str, form: Form, now: u64) -> Looked {
     // Which project this is can't be told then, so a guard of any may be meant.
     let at = String::from(dir);
     let is_lost = within(LIST_MILLIS, move || is_list_lost(at.as_str())).unwrap_or(false);
     let guarded = if is_lost { UNPLACED } else { session };
-    let (at, who, of) = (String::from(dir), String::from(guarded), String::from(if is_lost { "" } else { project }));
-    let strict = within(LIST_MILLIS, move || strict_listed(at.as_str(), who.as_str(), of.as_str(), now)).unwrap_or(Vec::new());
+    let (at, who, of, others) = (String::from(dir), String::from(guarded), String::from(if is_lost { "" } else { project }), around.to_vec());
+    let strict = within(LIST_MILLIS, move || strict_listed(at.as_str(), who.as_str(), of.as_str(), others.as_slice(), now)).unwrap_or(Vec::new());
     let call = if strict.is_empty() { None } else { call_of(input, home) };
-    let (dir, session, project, input, home) = (String::from(dir), String::from(session), String::from(project), String::from(input), String::from(home));
-    let looked = within(WHOLE_MILLIS, move || look(dir.as_str(), session.as_str(), project.as_str(), input.as_str(), home.as_str(), form, now));
+    let (dir, session, project, others, input, home) = (String::from(dir), String::from(session), String::from(project), around.to_vec(), String::from(input), String::from(home));
+    let looked = within(WHOLE_MILLIS, move || look_around(dir.as_str(), session.as_str(), project.as_str(), others.as_slice(), input.as_str(), home.as_str(), form, now));
     if let Some(looked) = looked {
         return looked;
     }
@@ -703,6 +703,13 @@ pub fn look_soon(dir: &str, session: &str, project: &str, input: &str, home: &st
 /// whole answer or none.
 #[unconfined]
 pub fn look(dir: &str, session: &str, project: &str, input: &str, home: &str, form: Form, now: u64) -> Looked {
+    look_around(dir, session, project, &[], input, home, form, now)
+}
+
+/// The same in a repository that lies inside of others: the guards of those projects,
+/// `around`, act too. Their reminders don't come, as this is another project.
+#[unconfined]
+pub fn look_around(dir: &str, session: &str, project: &str, around: &[String], input: &str, home: &str, form: Form, now: u64) -> Looked {
     let mut mark = None;
     let mut missed: u64 = 0;
     let is_lost = is_list_lost(dir);
@@ -716,7 +723,14 @@ pub fn look(dir: &str, session: &str, project: &str, input: &str, home: &str, fo
     let mut beside = String::new();
     match rules_now(dir) {
         Ok(rules) => {
-            let guards = guards_in(dir, &rules, session, project, now);
+            let mut guards = guards_in(dir, &rules, session, project, now);
+            for outer in around {
+                for one in guards_in(dir, &rules, "", outer.as_str(), now) {
+                    if !guards.iter().any(|other| other.id() == one.id()) {
+                        guards.push(one);
+                    }
+                }
+            }
             // With a guard in the file of the rules, a Moult wrote it that knows them all.
             match list(dir) {
                 List::Never => {}
@@ -725,7 +739,7 @@ pub fn look(dir: &str, session: &str, project: &str, input: &str, home: &str, fo
                         beside.push_str(UNSURE);
                     }
                 }
-                List::Whole(all) => beside.push_str(gone(all.as_slice(), &rules, session, project, input, home, now).as_str()),
+                List::Whole(all) => beside.push_str(gone(all.as_slice(), &rules, session, project, around, input, home, now).as_str()),
             }
             if !guards.is_empty() {
                 let call = call_of(input, home).map(looked_up_soon);
@@ -774,7 +788,7 @@ pub fn look(dir: &str, session: &str, project: &str, input: &str, home: &str, fo
             beside.push_str(words_for(dir, rules, reader, folder, input, false, now).as_str());
         }
         Err(_) => {
-            let (found, said) = without_store(dir, session, project, input, home, true, now);
+            let (found, said) = without_store(dir, session, project, around, input, home, true, now);
             decision = found;
             beside.push_str(said.as_str());
         }
@@ -788,6 +802,15 @@ pub fn look(dir: &str, session: &str, project: &str, input: &str, home: &str, fo
         None => answer(None, beside.as_str()),
     };
     Looked { text, mark }
+}
+
+/// The scopes of a session, and those of the projects around its own.
+fn scopes_around(session: &str, project: &str, around: &[String]) -> Vec<String> {
+    let mut out = scopes_of(session, project);
+    for outer in around {
+        out.push(format!("project:{}", outer));
+    }
+    out
 }
 
 /// Whether a guard of the list is for this session. One that isn't told its project

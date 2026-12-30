@@ -28,12 +28,13 @@ use args::{Args, number};
 use moult_mcp::{TOOLS_SIZE, VERSION};
 use moult_core::hook::fresh_session;
 use moult_core::show::{date, decimal, safe};
+use moult_core::scoped_line;
 use moult_core::{Body, Draft, cwd_of, form_of, only_stops, told_as, EXCHANGE, FORGETTING_KEY, Foreign, Given, Kind, MOST_NOTES, Taken, Line, NEVER, Note, Stays, Trust, USER, age, board, from_exchange, full, line, no_state, poor_fit, said_from};
 use moult_store::compare::compared;
 use moult_store::projects::{Choice, History, Registry};
 use moult_store::runs::mark_name;
 use moult_store::{
-    Act, Ask, Brought, Error, Notes, Ready, Told, UNPLACED, all_seen, busy, has_guards, look_soon, marked_in, now, read_rules, reset_given, session_compact, session_prompt, session_start, start_size, was_told_in,
+    Act, Ask, Brought, Error, Notes, Ready, Told, UNPLACED, all_seen, busy, has_guards, look_soon, marked_in, now, read_rules, reset_given, scopes_of, session_compact, session_prompt, session_start, start_size, was_told_in,
 };
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, session_name, under, usual_store};
@@ -298,6 +299,13 @@ fn store(args: &Args, draft: Draft) -> Result<(), Stop> {
 #[unconfined]
 fn store_in(mut notes: Notes, draft: Draft, shown: &[Note]) -> Result<(), Stop> {
     let time = now();
+    let (mut scopes, history) = session::scopes(notes.dir()).unwrap_or((Vec::new(), History::empty()));
+    if scopes.is_empty() {
+        scopes = scopes_of(draft.author.as_str(), "");
+    }
+    if !scopes.contains(&draft.scope) {
+        scopes.push(draft.scope.clone());
+    }
     let saved = notes.remember_shown(draft, shown, time).map_err(failed)?;
     let reader = notes.reader();
     notes.gave(reader.as_str(), &[saved.id]);
@@ -310,7 +318,7 @@ fn store_in(mut notes: Notes, draft: Draft, shown: &[Note]) -> Result<(), Stop> 
         out.push_str(decimal(id).as_str());
         complain(out.as_str());
     }
-    let near = notes.on_the_matter(saved.id).unwrap_or(Vec::new());
+    let near = notes.on_the_matter(saved.id, &scopes, &history).unwrap_or(Vec::new());
     if !near.is_empty() {
         let ids: Vec<u64> = near.iter().map(|note| note.head.id).collect();
         notes.gave(reader.as_str(), ids.as_slice());
@@ -318,7 +326,7 @@ fn store_in(mut notes: Notes, draft: Draft, shown: &[Note]) -> Result<(), Stop> 
         let mut out = String::from("on the same matter, and still current; if yours changes what one says, use --replaces or --disputes:");
         for note in near.iter() {
             out.push_str("\n");
-            out.push_str(line(&Line::of(note, now()), now()).as_str().trim_end());
+            out.push_str(scoped_line(note, now()).as_str().trim_end());
         }
         complain(out.as_str());
     }
@@ -1371,9 +1379,16 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
         Some("prompt") => session_prompt(dir, session, project, run, talk, now()),
         Some("tool") => {
             let home = variable("HOME").unwrap_or(String::new());
+            // A guard of the repository that this one lies in is meant here too.
+            let around = if is_unplaced || unsure || args.option("--project").is_some() || variable("MOULT_PROJECT").is_some() || !has_guards(dir) {
+                Vec::new()
+            } else {
+                let told = if is_told(&args) { cwd_of(input.as_str()) } else { None };
+                project::around(dir, told.as_deref())
+            };
             // The look may leave the program in another folder.
             let dir = absolute(dir);
-            let looked = look_soon(dir.as_str(), session, project, input.as_str(), home.as_str(), form_of(program), now());
+            let looked = look_soon(dir.as_str(), session, project, around.as_slice(), input.as_str(), home.as_str(), form_of(program), now());
             if program == PLUGIN {
                 say(only_stops(looked.text.as_str()).as_str());
             } else {

@@ -231,6 +231,43 @@ pub fn of_folder(dir: &str, folder: &str, wait: Duration) -> Result<Choice, Stop
     placed(dir, &registry, place, wait)
 }
 
+/// The projects of the repositories that a folder's own repository lies in, such as
+/// that of a submodule. Nothing is written. Without a folder it is the one here.
+#[unconfined]
+pub fn around(dir: &str, folder: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let first = match folder {
+        Some(folder) => canonical(folder).and_then(place_of),
+        None => place(),
+    };
+    let Some(first) = first.filter(|place| place.git.is_some()) else { return out; };
+    let mut at = first.path;
+    let mut registry: Option<Registry> = None;
+    for _ in 0..8 {
+        let Some(outer) = above(at.as_str()).and_then(|up| place_of(String::from(up))).filter(|place| place.git.is_some()) else { break; };
+        if registry.is_none() {
+            registry = Registry::read(dir).ok();
+        }
+        let Some(list) = &registry else { break; };
+        let choice = match local(dir, outer.path.as_str()).and_then(|key| list.folder(key.as_str())) {
+            Some(name) => Some(list.named(name.as_str())),
+            None => {
+                let git = outer.git.as_deref().unwrap_or("");
+                let identity = text(under(git, "config").as_str()).and_then(|config| origin(config.as_str()).and_then(address)).or_else(|| local(dir, git));
+                let name = project_name(git.strip_suffix("/.git").unwrap_or(outer.path.as_str()), variable("HOME").unwrap_or(String::new()).as_str());
+                identity.and_then(|identity| list.known(identity.as_str(), name.as_str()))
+            }
+        };
+        if let Some(scope) = choice.and_then(|choice| choice.scope) {
+            if !scope.is_empty() && !out.contains(&scope) {
+                out.push(scope);
+            }
+        }
+        at = outer.path;
+    }
+    out
+}
+
 /// Where a file lies: in which repository or folder, and where in it. All worktrees of
 /// a repository count as one place.
 #[unconfined]

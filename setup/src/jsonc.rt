@@ -410,9 +410,43 @@ fn without(text: &str, at: usize, which: usize) -> Option<String> {
             None => (at.saturating_add(1), close),
         },
     };
+    // A comment beside the entry is somebody's. Only the entry and its comma go then.
+    let (front, back) = (between(text, from, part.name), between(text, part.to, to));
     let mut out = String::from(between(text, 0, from));
+    if has_comment(front) || has_comment(back) {
+        let goes_on = which.saturating_add(1) < inside.len();
+        out.push_str(if goes_on { front.to_string() } else { without_comma(front) }.as_str());
+        let back = without_comma(back);
+        // The line that the entry had to itself goes with it.
+        let own_line = text.get(..part.name).is_some_and(|before| before.trim_end_matches(|c: char| c == ' ' || c == '\t').ends_with("\n"));
+        let rest = back.trim_start_matches(|c: char| c == ' ' || c == '\t');
+        out.push_str(if own_line && rest.starts_with(|c: char| c == '\n' || c == '\r') { rest.trim_start() } else { back.as_str() });
+    }
     out.push_str(between(text, to, text.len()));
     Some(out)
+}
+
+fn has_comment(text: &str) -> bool {
+    without_comments(text).as_str() != text
+}
+
+/// What stands between two entries, without the comma outside of its comments.
+fn without_comma(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut at: usize = 0;
+    for _ in 0..bytes.len() {
+        match bytes.get(at).copied() {
+            Some(b'/') => at = after_comment(bytes, at).unwrap_or(bytes.len()),
+            Some(b',') => {
+                let mut out = String::from(between(text, 0, at));
+                out.push_str(between(text, at.saturating_add(1), text.len()));
+                return out;
+            }
+            Some(_) => at = at.saturating_add(1),
+            None => break,
+        }
+    }
+    String::from(text)
 }
 
 /// The text without the entry under these names, and without the objects on
@@ -433,7 +467,7 @@ pub fn remove(text: &str, path: &[&str]) -> String {
             return out;
         };
         let left = parts(out.as_bytes(), part.from).map_or(0, |found| found.0.len());
-        if length < path.len() && left > 0 {
+        if length < path.len() && (left > 0 || has_comment(between(out.as_str(), part.from, part.to))) {
             return out;
         }
         let which = inside.iter().position(|other| *other == part).unwrap_or(0);

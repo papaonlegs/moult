@@ -2889,18 +2889,25 @@ impl Notes {
         Ok(out)
     }
 
+    pub fn dir(&self) -> &str {
+        self.dir.as_str()
+    }
+
     /// Up to three other records whose one line is much like this record's, of
     /// those that are current and not gone from their file. It is
     /// for the writer to say whether one of them is replaced; the store never
-    /// takes likeness for sameness.
+    /// takes likeness for sameness. Only those within the writer's reach, as in a search.
     #[unconfined]
-    pub fn similar(&mut self, id: u64) -> Result<Vec<Note>, Error> {
+    pub fn similar(&mut self, id: u64, scopes: &Vec<String>, history: &projects::History) -> Result<Vec<Note>, Error> {
         let Some(gist) = self.get(id)?.and_then(|note| note.body).map(|body| body.gist) else {
             return Ok(Vec::new());
         };
         let own = trigrams(gist.as_str());
         let mut out: Vec<Note> = Vec::new();
-        for note in self.search(&Ask::new(gist.as_str(), 8))? {
+        let mut ask = Ask::new(gist.as_str(), 8);
+        ask.scopes = scopes.clone();
+        ask.history = history.clone();
+        for note in self.search(&ask)? {
             let alike = match &note.body {
                 Some(body) => note.head.id != id && is_current(&note.head) && note.gone == 0 && likeness(&own, &trigrams(body.gist.as_str())) >= ALIKE,
                 None => false,
@@ -2952,7 +2959,7 @@ impl Notes {
     /// it. None for a record of another kind. As with `similar`, it is for the
     /// writer to say what that means.
     #[unconfined]
-    pub fn on_the_matter(&mut self, id: u64) -> Result<Vec<Note>, Error> {
+    pub fn on_the_matter(&mut self, id: u64, scopes: &Vec<String>, history: &projects::History) -> Result<Vec<Note>, Error> {
         let mut out: Vec<Note> = Vec::new();
         let Some(own) = self.get(id)? else {
             return Ok(out);
@@ -2965,6 +2972,8 @@ impl Notes {
         };
         let mut ask = Ask::new(gist.as_str(), 12);
         ask.kinds = BINDING.to_vec();
+        ask.scopes = scopes.clone();
+        ask.history = history.clone();
         for note in self.search(&ask)? {
             let shared = match &note.body {
                 Some(body) => shares(fit(gist.as_str(), &note)) || shares(fit(body.gist.as_str(), &own)),

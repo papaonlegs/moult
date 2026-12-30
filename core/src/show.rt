@@ -453,6 +453,24 @@ pub(crate) fn keyed_line(note: &Note, now: u64) -> String {
     out
 }
 
+/// A record in a list, with its scope if that isn't the shared one.
+pub fn scoped_line(note: &Note, now: u64) -> String {
+    let line = Line::of(note, now);
+    let mut out = String::new();
+    push_facts(&mut out, &line, now);
+    out.push_str("\n");
+    let mut inside = String::new();
+    if note.scope.as_str() != "shared" {
+        inside.push_str("scope: ");
+        push_safe(&mut inside, note.scope.as_str(), false);
+        inside.push_str("\n");
+    }
+    push_safe(&mut inside, line.author.as_str(), false);
+    push_gist(&mut inside, &line);
+    push_framed(&mut out, inside.as_str());
+    out
+}
+
 /// The date of a text as somebody writes it down: a day, a time in UTC, or the
 /// word unknown. Today is now, and so is a day that has begun somewhere but not yet in
 /// UTC.

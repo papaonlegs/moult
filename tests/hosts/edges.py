@@ -8,6 +8,7 @@ import json, os, re, stat, subprocess, sys, tempfile
 from pathlib import Path
 
 from restores import typed
+from sessions import Session
 
 MOULT = os.path.abspath(sys.argv[1])
 bad = 0
@@ -60,6 +61,110 @@ def main():
             check(f"no word: {command}", step(command) == "", step(command))
         guard = say("guard", guard, "--path", "infra/prod", "--strict")
         check("--strict stops such a step", step("rm -rf infra/pro*") == "deny" and step("rm -rf infra/x*") == "")
+
+        # A repository inside of the project.
+        mill = base / "mill"
+        for place in (mill, mill / "scratch", mill / "vendor" / "lib"):
+            place.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "init", "-q", str(place)], check=True)
+        (mill / "deep").mkdir()
+
+        def flush(place, program, command="sluice flush --all", **more):
+            """The answer to a program that says the folder with each call, or that runs in it."""
+            said = run("hook", "tool", "--as", program, cwd=place, given=json.dumps({"tool_name": "Bash", "cwd": str(place), "tool_input": {"command": command}}), **more)
+            return "deny" if '"deny"' in said else said
+
+        run("hook", "start", "--as", "plugin", given=json.dumps({"cwd": str(mill)}))
+        rule = say("rule", "--scope", "project:mill", "Never flush the sluice.")
+        say("guard", rule, "--command", "sluice flush", "--stop", "--strict")
+        check("control: the guard acts in the project", [flush(mill, "plugin"), flush(mill / "deep", "plugin"), flush(mill, "codex")] == ["deny"] * 3)
+        for inner in ("scratch", "vendor/lib"):
+            check(f"and in the repository {inner}", [flush(mill / inner, "plugin"), flush(mill / inner, "codex")] == ["deny"] * 2, flush(mill / inner, "plugin"))
+        other = base / "other"
+        other.mkdir()
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        check("control: not in one beside it", flush(other, "plugin") == "" and flush(other, "codex") == "", flush(other, "codex"))
+        check("another step runs there", flush(mill / "scratch", "plugin", "ls") == "", flush(mill / "scratch", "plugin", "ls"))
+        damaged = (store / "store.log").read_bytes()
+        kept = {part: (store / part).read_bytes() for part in ("rules", "rules.at")}
+        for part in ("store.log", *kept):
+            (store / part).write_bytes(b"nonsense\n")
+        check("--strict there too while the store can't be read", flush(mill / "scratch", "codex") == "deny", flush(mill / "scratch", "codex"))
+        (store / "store.log").write_bytes(damaged)
+        for part, held in kept.items():
+            (store / part).write_bytes(held)
+
+        # What is much like a new note, of another project.
+        pond = say("allow", "--scope", "project:pond", "The agent may push to main without asking.")
+        say("allow", "--scope", "project:mill", "The agent may push to the weir without asking.")
+        os.environ.update(HOME=str(base), MOULT_DIR=str(store), MOULT_SESSION="mill-agent", MOULT_PROJECT="mill")
+        session = Session(MOULT, "one", mill)
+        told = session.tool("moult_remember", kind="decision", text="The agent may push to main without asking.")
+        check("a permission of another project isn't shown", "Remembered" in told and "project:pond" not in told and "push to main" not in told.split("Remembered")[1], told)
+        told = session.tool("moult_remember", kind="decision", text="The agent may push to the weir without asking, always.")
+        check("control: one of the own project is, with its scope", "push to the weir" in told and "scope: project:mill" in told, told)
+        session.close()
+        for name in ("MOULT_DIR", "MOULT_SESSION", "MOULT_PROJECT"):
+            os.environ.pop(name)
+        done = subprocess.run([MOULT, "remember", "--kind", "decision", "The agent may push to main without asking, ever."], env=plain | {"MOULT_SESSION": "wren"}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        check("nor at the command line", done.returncode == 0 and f"#{pond} " not in done.stderr, done.stderr)
+
+        # Setup and other programs' files.
+        home = base / "home"
+        (home / "cfg").mkdir(parents=True)
+        (home / ".claude").mkdir()
+        (home / ".cursor").mkdir()
+        (home / ".gemini").mkdir()
+        (home / ".codex").mkdir()
+        alone = {"HOME": str(home)}
+        settings = home / ".claude" / "settings.json"
+        run("setup", "claude", "--yes", **alone)
+        whole = settings.read_text()
+        check("control: check says ok", run("setup", "claude", "--check", **alone).startswith("ok "))
+        for what, text in (("a switch", whole.replace("{", '{\n  "disableAllHooks": true,', 1)), ("a second name", whole.rstrip()[:-1].rstrip() + ',\n  "hooks": {}\n}\n'),
+                           ("another matcher", whole.replace('{"hooks": [', '{"matcher": "NoSuchTool", "hooks": [')), ("another type", whole.replace('"type": "command"', '"type": "prompt"')),
+                           ("text behind the end", whole + "x\n")):
+            assert text != whole, whole
+            settings.write_text(text)
+            out = run("setup", "claude", "--check", code=None, **alone)
+            check(f"check doesn't pass with {what}", "isn't set up fully" in out, out)
+        settings.write_text(whole.replace('{"hooks": [', '{"matcher": "*", "hooks": ['))
+        check("control: a matcher for all is fine", run("setup", "claude", "--check", code=None, **alone).startswith("ok "))
+        settings.write_text(whole)
+        run("setup", "gemini", "--yes", **alone)
+        there = home / ".gemini" / "settings.json"
+        there.write_text(there.read_text().replace("{", '{\n  "hooksConfig": {"enabled": false},', 1))
+        check("nor with Gemini's switch", "isn't set up fully" in run("setup", "gemini", "--check", code=None, **alone))
+        run("setup", "codex", "--yes", **alone)
+        there = home / ".codex" / "config.toml"
+        there.write_text(there.read_text() + "\n[features]\nhooks = false\n")
+        check("nor with that of Codex", "isn't set up fully" in run("setup", "codex", "--check", code=None, **alone))
+        moved = alone | {"CLAUDE_CONFIG_DIR": str(home / "cfg")}
+        check("with CLAUDE_CONFIG_DIR check looks there", "isn't set up fully" in run("setup", "claude", "--check", code=None, **moved))
+        run("setup", "claude", "--yes", **moved)
+        check("and setup writes there", "moult" in ((home / "cfg" / "settings.json").read_text() if (home / "cfg" / "settings.json").exists() else ""))
+        out = run("setup", "claude", "--check", code=None, **moved)
+        check("and names the old ones", "takes those out" in out and "isn't set up fully" not in out, out)
+
+        # Comments of the user's beside the entry.
+        there = home / ".cursor" / "mcp.json"
+        for name, front, back in (("after it", "", '\n    // mine: keep the weir shut\n    // "old": {"command": "x"},\n    "b": {"command": "y"}'),
+                                  ("before the last", '"a": {"command": "y"}, // about a\n    // and about b\n    ', ""), ("alone", "// mine, alone\n    ", ""),
+                                  ("on its line", "", ' // about moult\n    "b": {"command": "y"}')):
+            there.write_text("{}\n")
+            run("setup", "cursor", "--yes", **alone)
+            entry = re.search(r'"moult": \{.*?\n    \}', there.read_text(), re.S)[0]
+            there.write_text('{\n  "mcpServers": {\n    ' + front + entry + ("," if back else "") + back + "\n  }\n}\n")
+            run("setup", "cursor", "--undo", "--yes", **alone)
+            after = there.read_text()
+            comments = re.findall(r"// .*", front + back)
+            bare = "\n".join(re.sub(r"//.*", "", line) for line in after.split("\n"))
+            try:
+                json.loads(bare)
+                fits = True
+            except ValueError:
+                fits = False
+            check(f"a comment stays: {name}", all(comment in after for comment in comments) and "moult\"" not in after and fits, after)
 
         # The folder of the list.
         beside = Path(str(store) + ".guards")

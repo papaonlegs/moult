@@ -350,9 +350,9 @@ fn scopes(t: &mut Tally, dir: &str) -> Result<(), Error> {
     ask.author = String::from("amber-otter");
     t.check(notes.search(&ask)?.len() == 3, "control: the one who did has");
     let near = notes.remember(note(Kind::Fact, "The weir gate is open."), TIME)?.id;
-    t.check(notes.similar(near)?.len() == 3, "notes much like a new one are pointed out");
+    t.check(notes.similar(near, &Vec::new(), &moult_store::projects::History::empty())?.len() == 3, "notes much like a new one are pointed out");
     let far = notes.remember(note(Kind::Fact, "Copper kettles need polish near the weir."), TIME)?.id;
-    t.check(notes.similar(far)?.is_empty(), "others are not");
+    t.check(notes.similar(far, &Vec::new(), &moult_store::projects::History::empty())?.is_empty(), "others are not");
     Ok(())
 }
 

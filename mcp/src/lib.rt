@@ -13,6 +13,7 @@ use mcp_core::schema::validate;
 use mcp_core::{MAX_SCHEMA_DEPTH, Annotations, CallOutcome, HttpResponse, Json, RegisterError, Server, ServerInfo, Session, Tool, ToolResult, read};
 use mcp_io::{CallContext, Tools, handle_http, serve_stdio};
 use moult_core::show::{date, decimal, safe};
+use moult_core::scoped_line;
 use moult_core::{Body, Class, Draft, IDS_NAMED, Kind, Line, Note, Origin, Trust, board, class_of, context, full, gist_of, is_expired, is_spent, left_out, line, no_state, poor_fit, push_framed, said_from};
 use moult_store::credentials::Grant;
 use moult_store::projects::{Everywhere, History};
@@ -441,17 +442,25 @@ impl Moult {
             out.push_str(LEFT_OUT);
         }
         // The note is stored, so nothing that fails from here on is an error.
-        let near = notes.similar(saved.id).unwrap_or(Vec::new());
-        let mut matter = notes.on_the_matter(saved.id).unwrap_or(Vec::new());
+        // What the user permits in one project isn't shown to a session of another.
+        let mut scopes = self.scopes();
+        let history = self.history().unwrap_or(History::empty());
+        history.add_scopes(&mut scopes);
+        let near = notes.similar(saved.id, &scopes, &history).unwrap_or(Vec::new());
+        let mut matter = notes.on_the_matter(saved.id, &scopes, &history).unwrap_or(Vec::new());
         self.notes = Some(notes);
         matter.retain(|note| !near.iter().any(|other| other.head.id == note.head.id));
         if !near.is_empty() {
             out.push_str("\nMuch like it, and still current. If yours takes the place of one, say so with replaces or disputes:\n");
-            out.push_str(lines(&near, time).as_str());
+            for note in near.iter() {
+                out.push_str(scoped_line(note, time).as_str());
+            }
         }
         if !matter.is_empty() {
             out.push_str("\nOn the same matter, and still current. If yours changes what one says, tell the readers with replaces or disputes:\n");
-            out.push_str(lines(&matter, time).as_str());
+            for note in matter.iter() {
+                out.push_str(scoped_line(note, time).as_str());
+            }
         }
         if keyless {
             out.push_str("\nIt has no key. With one, like deploy/day, your next decision on it takes its place by itself.");
