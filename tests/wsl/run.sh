@@ -39,7 +39,7 @@ unset MOULT_DIR
 for suite in "bash tests/terminal/run.sh" "python3 tests/hosts/sessions.py" "python3 tests/hosts/standing.py" "bash tests/setup/run.sh"; do
     began=$SECONDS
     # shellcheck disable=SC2086
-    (cd "$here" && timeout -k 10 240 $suite "$moult") </dev/null >"$room/suite" 2>&1; ended=$?
+    (cd "$here" && timeout -k 10 150 $suite "$moult") </dev/null >"$room/suite" 2>&1; ended=$?
     if [ $ended = 0 ]; then echo "ok   $suite, $((SECONDS - began)) s: $(tail -n 1 "$room/suite" | cut -c1-120)"
     else echo "FAIL $suite, exit $ended"; grep -aE 'FAIL|Error' "$room/suite" | head -n 20 | cut -c1-300; tail -n 5 "$room/suite" | cut -c1-300; failed=$((failed + 1)); fi
 done
