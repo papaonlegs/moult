@@ -512,6 +512,11 @@ pub fn read_page(page: &str) -> Option<Vec<Entry>> {
     None
 }
 
+/// The highest id that is believed. Even a store that lost its ids goes on far below it.
+pub const LAST_ID: u64 = 1 << 56;
+/// The year 3000.
+const LAST_TIME: u64 = 32_503_680_000;
+
 /// What the page about the export says.
 pub fn read_cover(page: &str) -> Option<Cover> {
     let mut rest = page;
@@ -523,11 +528,16 @@ pub fn read_cover(page: &str) -> Option<Cover> {
             if number_at(&json, "format")? != 1 {
                 return None;
             }
+            let (last_id, last) = (number_at(&json, "last_id")?, number_at(&json, "last")?);
+            // No store gets there. A restore would go on from these, and the next ones too.
+            if last_id > LAST_ID || last > LAST_TIME {
+                return None;
+            }
             return Some(Cover {
                 notes: number_at(&json, "notes")?,
-                last_id: number_at(&json, "last_id")?,
+                last_id,
                 salt: text_at(&json, "salt")?,
-                last: number_at(&json, "last")?,
+                last,
                 jumped: number_at(&json, "jumped")?,
                 export: text_at(&json, "export")?,
             });

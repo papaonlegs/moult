@@ -848,8 +848,8 @@ pub(crate) fn restore_stamp(dir: &str) -> Option<Reserved> {
 fn reserved(dir: &str) -> Result<Reserved, Error> {
     match fs::read_to_string(joined(dir, IDS).as_str()) {
         Ok(text) => Ok(match text.strip_suffix("\n").and_then(|digits| digits.parse::<u64>().ok()) {
-            Some(up_to) => Reserved::From(up_to),
-            None => Reserved::Unreadable,
+            Some(up_to) if up_to <= moult_core::page::LAST_ID => Reserved::From(up_to),
+            _ => Reserved::Unreadable,
         }),
         Err(why) => match why.kind() {
             io::ErrorKind::NotFound => Ok(Reserved::Nothing),

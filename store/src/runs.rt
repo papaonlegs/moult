@@ -10,7 +10,8 @@ use rattle_crypto::sha256;
 use rattle_journal::{scratch_name, write_atomically};
 use rattle_store::State;
 
-use crate::{Error, archived_body, body_of, carry, private_folder, random};
+use crate::host::real_folder;
+use crate::{Error, archived_body, body_of, carry, credentials, private_folder, random};
 
 #[derive(Drop)]
 pub struct Lease {
@@ -111,6 +112,9 @@ struct Asks {
     project: String,
     process: String,
     fixed: bool,
+    /// The names of the store's HTTP credentials. An agent on another machine writes
+    /// under them, and one name is one author.
+    remote: Vec<String>,
 }
 
 impl Asks {
@@ -138,6 +142,16 @@ impl Asks {
             (tag(name.as_str()), name)
         }
     }
+}
+
+#[unconfined]
+fn remote_names(dir: &str) -> Vec<String> {
+    let Ok(store) = real_folder(dir) else { return Vec::new(); };
+    let folder = credentials::http_folder(store.as_str());
+    if fs::metadata(folder.as_str()).is_err() {
+        return Vec::new();
+    }
+    credentials::list(folder.as_str()).unwrap_or(Vec::new()).into_iter().map(|one| one.author).collect()
 }
 
 #[unconfined]
@@ -210,7 +224,7 @@ pub fn claim(dir: &str, hint: &str, base: &str, project: &str, process: &str, se
         clear_away(folder.as_str(), now);
         clear_away(joined(dir, "seen").as_str(), now);
     }
-    let asks = Asks { hint: tag(hint), base: String::from(base), project: String::from(project), process: String::from(process), fixed };
+    let asks = Asks { hint: tag(hint), base: String::from(base), project: String::from(project), process: String::from(process), fixed, remote: remote_names(dir) };
     seat(folder.as_str(), asks, server, now)
 }
 
@@ -242,6 +256,9 @@ fn seat(folder: &str, mut asks: Asks, server: bool, now: u64) -> Result<Lease, E
     if found.is_none() {
         for number in 1..=10000 {
             let (key, name) = asks.slot(number);
+            if !asks.fixed && asks.remote.contains(&name) {
+                continue;
+            }
             if let Some(lease) = try_slot(folder, key.as_str(), name.as_str(), &asks, server, now)? {
                 found = Some((key, lease));
                 break;

@@ -515,6 +515,18 @@ fn retire(given: Vec<String>) -> Result<(), Stop> {
     }
 }
 
+/// The names of a note that have this in them. A purge reaches texts, not names.
+fn names_with(note: &Note, piece: &str) -> String {
+    let mut out = String::new();
+    for (what, name) in [("key", &note.key), ("scope", &note.scope), ("addressee", &note.to), ("author", &note.author)] {
+        if !piece.is_empty() && name.contains(piece) {
+            out.push_str(if out.is_empty() { "" } else { ", " });
+            out.push_str(what);
+        }
+    }
+    out
+}
+
 /// What of the user's stops holding when this note goes, for the question.
 #[unconfined]
 fn ends_too(note: &Note) -> String {
@@ -742,6 +754,17 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
         other => other,
     };
     let marked = mark::after_purge(&note);
+    let kept = match piece {
+        Some(secret) => {
+            let names = names_with(&note, secret);
+            if !names.is_empty() {
+                complain(format!("A purge doesn't reach names, and this piece stands in the note's {}. It stays there.", names).as_str());
+            }
+            String::new()
+        }
+        None if !note.key.is_empty() || !note.to.is_empty() => String::from("Its names stay in the store, such as the key and the addressee: a purge reaches only texts.\n"),
+        None => String::new(),
+    };
     let gone = match piece {
         Some(secret) => {
             let mut question = text;
@@ -816,6 +839,7 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
         out.push_str("\n");
         say(out.as_str());
     }
+    say(kept.as_str());
     say(marked);
     tell_of_server(folder(&args)?.as_str());
     match half {
