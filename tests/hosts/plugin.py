@@ -95,8 +95,8 @@ def main():
             assert "flash the sluice" in lost and "Keep the log." in lost, (at, lost)
             # Nor is a guard off: which project's it is can't be known, so it stops.
             assert step("sluice flash", at)["decision"] == "deny" and step("ls", at) is None, at
-        listed = subprocess.run([MOULT, "projects"], env=env, cwd=base, capture_output=True, text=True).stdout
-        assert "common" not in listed, listed
+        listed = subprocess.run([MOULT, "project"], env=env, cwd=base, capture_output=True, text=True, check=True).stdout
+        assert "mill" in listed and "common" not in listed, listed
         groups += 1
 
         # At a prompt it is told what changed, once.
@@ -133,8 +133,8 @@ def main():
         done = subprocess.run([SERVER["command"], *SERVER["args"]], cwd=ROOT, env=env | {"MOULT_SESSION": "agent-7"}, input="\n".join([*lines[:2], ask]) + "\n",
                               capture_output=True, text=True, timeout=30)
         assert "Remembered as" not in done.stdout, done
-        listed = subprocess.run([MOULT, "projects"], env=env, cwd=base, capture_output=True, text=True).stdout
-        assert "common" not in listed, listed
+        listed = subprocess.run([MOULT, "project"], env=env, cwd=base, capture_output=True, text=True, check=True).stdout
+        assert "mill" in listed and "common" not in listed, listed
         groups += 1
 
         # No store and no folder of Moult's: nothing breaks the format.

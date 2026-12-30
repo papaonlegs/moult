@@ -28,7 +28,7 @@ use args::{Args, number};
 use moult_mcp::{TOOLS_SIZE, VERSION};
 use moult_core::hook::fresh_session;
 use moult_core::show::{date, decimal, safe};
-use moult_core::{Body, Draft, cwd_of, form_of, only_stops, EXCHANGE, FORGETTING_KEY, Foreign, Given, Kind, MOST_NOTES, Taken, Line, NEVER, Note, Stays, Trust, USER, age, board, from_exchange, full, line, no_state, poor_fit, said_from};
+use moult_core::{Body, Draft, cwd_of, form_of, only_stops, told_as, EXCHANGE, FORGETTING_KEY, Foreign, Given, Kind, MOST_NOTES, Taken, Line, NEVER, Note, Stays, Trust, USER, age, board, from_exchange, full, line, no_state, poor_fit, said_from};
 use moult_store::projects::{Choice, History, Registry};
 use moult_store::runs::mark_name;
 use moult_store::{
@@ -1233,6 +1233,16 @@ fn is_plugin(args: &Args) -> bool {
     args.option("--as") == Some(PLUGIN) && args.option("--project").is_none() && variable("MOULT_PROJECT").is_none()
 }
 
+/// Goose reads the format's answers in a word of its own. Its hooks belong to a plugin
+/// too, but its settings start the server in the folder where the agent works.
+const GOOSE: &str = "goose";
+
+/// Whether only what the hook is told says where the agent works.
+#[unconfined]
+fn is_told(args: &Args) -> bool {
+    is_plugin(args) || args.option("--as") == Some(GOOSE) && args.option("--project").is_none() && variable("MOULT_PROJECT").is_none()
+}
+
 /// The project of the folder where the agent works, as a hook of such a plugin is
 /// told, or nothing if it isn't told one that is there.
 #[unconfined]
@@ -1258,7 +1268,8 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     let which = args.only().unwrap_or("");
     let mut input = String::new();
     let mut is_lost = false;
-    if program == PLUGIN && !is_typed() {
+    let is_portable = program == PLUGIN || program == GOOSE;
+    if is_portable && !is_typed() {
         let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input);
     }
     let Ok(dir) = folder(&args) else {
@@ -1285,7 +1296,7 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     // Whatever goes wrong with names, the rules are given: a session that hears
     // only of a fault would go on as if there were none.
     let mut unsure = false;
-    let (session, choice) = if is_plugin(&args) {
+    let (session, choice) = if is_told(&args) {
         match told_project(dir.as_str(), input.as_str()) {
             Some(choice) => (variable("MOULT_SESSION").or_else(|| choice.name.as_ref().map(|name| session_name(program, name.as_str()))), choice),
             None => {
@@ -1312,7 +1323,7 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     // might never close it, and the session would wait here for its rules.
     let says_why = ["", "claude", "codex", "gemini", "copilot"].contains(&program);
     let has_input = program == "claude" || program == "hermes" && which == "prompt" || which == "start" && says_why;
-    if program != PLUGIN && (which == "tool" || has_input && !is_typed()) {
+    if !is_portable && (which == "tool" || has_input && !is_typed()) {
         let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input);
     }
     let run = match session::claim(dir.as_str(), program, Some(input.as_str()), session.as_str(), project.as_str(), false) {
@@ -1331,7 +1342,7 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
         reset_given(dir.as_str(), mark_name(session.as_str(), run).as_str());
     }
     // One program serves all conversations of Hermes, so each needs a mark of its own.
-    let talk = if program == "hermes" || program == PLUGIN { moult_mcp::hook_session(input.as_str()).unwrap_or(String::new()) } else { String::new() };
+    let talk = if program == "hermes" || is_portable { moult_mcp::hook_session(input.as_str()).unwrap_or(String::new()) } else { String::new() };
     let talk = talk.as_str();
     let (dir, session, project) = (dir.as_str(), session.as_str(), project.as_str());
     let mut out = match args.only() {
@@ -1347,7 +1358,7 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
             if program == PLUGIN {
                 say(only_stops(looked.text.as_str()).as_str());
             } else {
-                say(looked.text.as_str());
+                say(told_as(program, looked.text.clone()).as_str());
             }
             looked.is_given();
             return Ok(());

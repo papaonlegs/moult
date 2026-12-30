@@ -27,8 +27,7 @@ NO_HOOKS = {RULE, STOPS, WHY}
 LACKS = {
     "qwen": {HANDED},  # its own tool_search leads there
     "qwen-package": {HANDED},
-    "goose": {WORDS, *NO_HOOKS},  # Moult answers "deny", and it stops at "block" alone
-    "goose-block": {WORDS, RULE},  # with that word changed; what a start hook says stays unread
+    "goose": {WORDS, RULE},  # what a start hook says stays unread
     "pi": {HANDED, WORDS, SERVER, *NO_HOOKS},  # the server is still connecting at the first prompt
     "pi-direct": {WORDS, SERVER, *NO_HOOKS},
     "openclaw": {HANDED, SERVER, *NO_HOOKS},
@@ -43,6 +42,8 @@ LACKS = {
 HERE = Path(__file__).resolve().parent
 COMMON = HERE.parents[1] / "packaging/plugins/common"
 moult, name = os.path.abspath(sys.argv[1]), sys.argv[2]
+if subprocess.run([moult, "--version"], capture_output=True, text=True).stdout.split()[-1:] == ["0.6.0"]:
+    LACKS["goose"] = {WORDS, *NO_HOOKS}  # it can't tell Goose to stop; the next version can
 # "qwen", or a second way to set the same program up, such as "qwen-package".
 PACKAGE, DIRECT = name.endswith("-package"), name.endswith("-direct")
 home = Path(tempfile.mkdtemp())
@@ -122,11 +123,8 @@ def goose():
     (plugin / "mcp.json").unlink()
     (plugin / "hooks").mkdir()
     # Goose reads hooks/hooks.json, in the shape that Claude Code has.
-    hook = lambda event: [{"hooks": [{"type": "command", "command": f"moult hook {event} --as plugin"}]}]
+    hook = lambda event: [{"hooks": [{"type": "command", "command": f"moult hook {event} --as goose", **({"on_failure": "block"} if event == "tool" else {})}]}]
     hooks = {"SessionStart": hook("start"), "UserPromptSubmit": hook("prompt"), "PreToolUse": hook("tool")}
-    if name == "goose-block":  # Moult says "deny" there, and Goose stops at "block" alone
-        one = hooks["PreToolUse"][0]["hooks"][0]
-        one.update(command=one["command"] + """ | sed 's/"decision":"deny"/"decision":"block"/'""", on_failure="block")
     put(plugin / "hooks/hooks.json", {"hooks": hooks})
     ENV.update(GOOSE_PROVIDER="openai", GOOSE_MODEL="stand-in", GOOSE_MODE="auto", OPENAI_HOST=URL[:-3], OPENAI_BASE_PATH="v1/chat/completions",
                OPENAI_API_KEY="none", GOOSE_DISABLE_KEYRING="1", GOOSE_TELEMETRY_ENABLED="false")

@@ -27,6 +27,7 @@ GIVEN = ["python3", "tests/given/run.py"]
 SWAPPED = ["python3", "tests/hosts/swapped.py"]
 AGENTS_MD = ["python3", "tests/hosts/agents_md.py"]
 PLUGIN = ["python3", "tests/hosts/plugin.py"]
+GOOSE = ["python3", "tests/hosts/goose.py"]
 SETUP = ["bash", "tests/setup/run.sh"]
 TERMINAL = ["bash", "tests/terminal/run.sh"]
 # A fault that the build itself has to refuse, at the proof that is named beside this.
@@ -187,6 +188,8 @@ MUTATIONS = [
      "say(only_stops(looked.text.as_str()).as_str());", "say(only_stops(\"\").as_str());", PLUGIN),
     ("a store that was cut writes AGENTS.md all the same", "cli/src/agents.rt",
      "if let Some(line) = cut_line(folder(args)?.as_str()) {", "if let Some(line) = cut_line(folder(args)?.as_str()).filter(|_| false) {", AGENTS_MD),
+    ("Goose is told to stop in a word that it doesn't obey", "core/src/guard.rt",
+     '"goose" => stops_with(answer.as_str(), "block"),', '"goose" => stops_with(answer.as_str(), "deny"),', GOOSE),
 ]
 
 

@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use moult_core::{Body, Draft, Form, Guard, Kind, Note, Refusal, Standing, Trust, answer, call_of, call_text, catches, check, decode_body, encode_body, form_of, is_stop, may_catch, reason, without};
+use moult_core::{Body, Draft, Form, Guard, Kind, Note, Refusal, Standing, Trust, answer, call_of, call_text, catches, check, decode_body, encode_body, form_of, told_as, is_stop, may_catch, reason, without};
 use moult_store::{Act, Error, Notes, acted, all_guards, guards_folder, has_guards, hook_prompt, look, tool_words, try_all, within};
 
 use crate::hook_cases::{by, users};
@@ -298,6 +298,15 @@ fn answers(t: &mut Tally) {
     let one = vec![asks];
     t.check(!is_stop(one.as_slice(), Form::Asks) && is_stop(both.as_slice(), Form::Asks), "a stop comes before a question");
     t.check(is_stop(one.as_slice(), Form::Stops), "where the program can't ask, a question is a stop");
+    let whole = answer(Some((true, "Ask first.")), "Oil the wheel.");
+    t.check(["", "claude", "codex", "gemini", "copilot", "Goose"].iter().all(|name| told_as(name, whole.clone()) == whole), "the answer to Claude Code, Codex and the others stays as it is, byte for byte");
+    t.check(told_as("plugin", whole.clone()).trim() == "{\"decision\":\"deny\",\"reason\":\"Ask first.\"}", "the format's own word for a stop");
+    t.check(told_as("goose", whole.clone()).trim() == "{\"decision\":\"block\",\"reason\":\"Ask first.\"}", "and Goose's, which runs the step at any other");
+    t.check(told_as("goose", answer(None, "Oil the wheel.")).is_empty() && told_as("goose", String::new()).is_empty(), "a reminder alone is no answer there");
+    let flash = guard("", "", "infra/prod");
+    let there = |names: &str| format!("{{\"tool_name\":\"shell\",{},\"tool_input\":{{\"command\":\"rm ./gate.tf\"}}}}", names);
+    t.check(hits(&flash, there("\"working_dir\":\"/m/infra/prod\"").as_str()) && !hits(&flash, there("\"working_dir\":\"/m/web\"").as_str()), "Goose's name for the folder");
+    t.check(hits(&flash, there("\"cwd\":\"/m/infra/prod\",\"working_dir\":\"/m/web\"").as_str()) && !hits(&flash, there("\"cwd\":\"/m/web\",\"working_dir\":\"/m/infra/prod\"").as_str()), "which counts only where there is no cwd");
     t.check(form_of("claude") == Form::Asks && ["codex", "", "gemini", "Claude"].iter().all(|name| form_of(name) == Form::Stops), "only Claude Code is told to ask");
     let why = reason(one.as_slice(), Form::Stops);
     t.check(has(why.as_str(), "#7: Ask before a flash.") && has(why.as_str(), "Ask the user") && has(why.as_str(), "hasn't run"), "the session reads the user's words, and that it has to ask");
