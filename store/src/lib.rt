@@ -2500,12 +2500,17 @@ impl Notes {
             return Err(if has_store { Error::Exists } else { Error::NotEmpty });
         }
         let known = fs::symlink_metadata(dir).is_ok();
+        // It can be there without its store, and then it is all that is left of its guards.
+        let beside = guards::folder(dir);
+        let guarded = fs::symlink_metadata(beside.as_str()).is_ok();
         private_folder(dir)?;
         let done = self.fill_copy(dir, texts);
         if done.is_err() && !known {
             // Half a copy looks like a backup.
             let _ = fs::remove_dir_all(dir);
-            let _ = fs::remove_dir_all(guards::folder(dir).as_str());
+            if !guarded {
+                let _ = fs::remove_dir_all(beside.as_str());
+            }
         }
         done.map(|()| out)
     }

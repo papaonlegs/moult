@@ -206,6 +206,8 @@ struct Plain {
     still: BTreeSet<String>,
     /// The words with a brace outside of quotes.
     filled: BTreeSet<String>,
+    /// `eval` is among its words: a shell reads the others once more, without the quotes.
+    again: bool,
     /// How many brackets were closed before it, and then opened.
     closed: usize,
     opened: usize,
@@ -213,12 +215,12 @@ struct Plain {
 
 impl Plain {
     fn new() -> Plain {
-        Plain { words: Vec::new(), written: Vec::new(), read: Vec::new(), inside: Vec::new(), still: BTreeSet::new(), filled: BTreeSet::new(), closed: 0, opened: 0 }
+        Plain { words: Vec::new(), written: Vec::new(), read: Vec::new(), inside: Vec::new(), still: BTreeSet::new(), filled: BTreeSet::new(), again: false, closed: 0, opened: 0 }
     }
 
     /// Whether no shell fills in the braces of this word of it.
     fn is_still(&self, word: &String) -> bool {
-        self.still.contains(word) && !self.filled.contains(word)
+        !self.again && self.still.contains(word) && !self.filled.contains(word)
     }
 }
 
@@ -257,6 +259,7 @@ impl Split {
             } else if self.into == '<' {
                 self.now.read.push(word);
             } else {
+                self.now.again = self.now.again || word.as_str() == "eval";
                 self.now.words.push(word);
             }
             self.into = ' ';

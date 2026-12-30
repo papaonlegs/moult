@@ -181,6 +181,23 @@ def main():
         done = subprocess.run([MOULT, "backup", str(empty)], env=env, capture_output=True, text=True)
         check("a second one doesn't go over the first", done.returncode != 0 and "Read back" not in done.stdout, done)
 
+        # A copy that fails takes only its own things with it.
+        listed = store / "projects"
+        kept = listed.read_bytes() if listed.exists() else None
+        listed.unlink(missing_ok=True)
+        listed.mkdir()
+        beside = base / "gone.guards"
+        beside.mkdir(mode=0o700)
+        (beside / "list").write_text("all that is left\n")
+        for name in ("gone", "fresh"):
+            done = subprocess.run([MOULT, "backup", str(base / name)], env=env, capture_output=True, text=True)
+            check(f"control: that backup fails ({name})", done.returncode != 0, done)
+            check(f"and leaves no half copy ({name})", not (base / name).exists() and not (base / "fresh.guards").exists(), done)
+        check("a guards' folder that was there stays", (beside / "list").exists(), list(base.glob("*.guards")))
+        listed.rmdir()
+        if kept is not None:
+            listed.write_bytes(kept)
+
         # When a note ends.
         lines = [json.dumps({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}), json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})]
         for at, until in enumerate((-5, 1798761600000, "soon", 1798761600, 0), 1):
