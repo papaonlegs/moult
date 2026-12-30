@@ -136,6 +136,10 @@ that the program itself lists the entry, or connects to it, without a model. The
 rest follows the program's documentation as of 27 December 2026 and was run by
 nobody here. If one of those doesn't work for you, please say so in an issue.
 
+**Eight more, with settings written by hand:** Qwen Code, Goose, Pi, OpenClaw, Cline,
+Kilo Code, Mistral Vibe and Kimi Code, each in a session with one model. What was tried,
+and why Crush isn't among them: [tests/programs](../tests/programs/README.md).
+
 **Two programs on one store.** Claude Code and Copilot's terminal worked on one made-up
 store, once, in turns and with three prompts to one and two to the other. Copilot went
 on from what Claude Code had left it. It gave the new port after Claude Code had
