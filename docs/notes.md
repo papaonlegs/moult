@@ -146,6 +146,9 @@ Stored text is shown between fences that it can't close, as data. One call of
 refused doesn't keep the others out, and the answer names it. Only if the first
 isn't in the right form, such as a kind that doesn't exist, is none of them stored.
 
+**Suggested notes.** If you turn it on, an agent may offer you a note to keep: seldom,
+the same not again within 90 days, and never after a skip. [How that works](suggestions.md).
+
 **Four hooks.** At its start and after a compaction a session is given your
 rules word for word. In the room that they leave come the rules and refusals that it
 reported itself and then its own open promises and questions, under a heading that

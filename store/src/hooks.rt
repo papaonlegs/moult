@@ -13,6 +13,7 @@ use rattle_journal::crc32c;
 
 use crate::guards::{caught, guards_in, warned};
 use crate::rules_now;
+use crate::suggested::is_on;
 use crate::rules::{OWN, Rules, Seen, keep_latest, mark_seen_for, mark_warned, seen, was_warned};
 use crate::given::{changes_for, mark_given, notice};
 use crate::Error;
@@ -365,8 +366,15 @@ pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &s
     if is_new {
         keep_latest(dir, session);
     }
+    if !rules.damaged && out.len().saturating_add(MAY_OFFER.len()) <= HOOK_CAP && is_on(dir) {
+        out.push_str(MAY_OFFER);
+    }
     out
 }
+
+/// At a start, and so after a compaction too. Some programs load a tool only when it is
+/// looked for, so its own description wouldn't be read.
+const MAY_OFFER: &str = "MOULT: the user lets you suggest notes. After an important decision or a repaired bug that later sessions should know of, you may offer to keep a note: call moult_suggest first, it says whether to.\n";
 
 /// How many bytes `session_start` gives a session of this project that is new
 /// here and has no notes of its own, by a name as long as `NEWCOMER`. It only
@@ -381,7 +389,8 @@ pub fn start_size(rules: &Rules, dir: &str, project: &str, now: u64) -> usize {
     notes.retain(|note| !is_spent(note, now));
     let start = warning.len().saturating_add(hook(notes.as_slice(), NEWCOMER, scopes.as_slice(), now, HOOK_BUDGET).len());
     let whole = start.saturating_add(status_part(rules, NEWCOMER, 0, now).len());
-    if whole <= HOOK_CAP { whole } else { start }
+    let size = if whole <= HOOK_CAP { whole } else { start };
+    if size.saturating_add(MAY_OFFER.len()) <= HOOK_CAP && is_on(dir) { size.saturating_add(MAY_OFFER.len()) } else { size }
 }
 
 /// Stands for a session that is new here.

@@ -16,6 +16,7 @@ mod sample;
 mod selftest;
 mod serve;
 mod session;
+mod suggestions;
 mod setup;
 mod terminal;
 
@@ -25,7 +26,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::time::Duration;
 
 use args::{Args, number};
-use moult_mcp::{TOOLS_SIZE, VERSION};
+use moult_mcp::{SUGGEST_SIZE, TOOLS_SIZE, VERSION};
 use moult_core::hook::fresh_session;
 use moult_core::show::{date, decimal, safe};
 use moult_core::scoped_line;
@@ -1193,6 +1194,9 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
         } else if listed.is_err() {
             out.push_str("THE LIST OF PROJECTS CAN'T BE READ, OR IT IS GONE. It is the file `projects` in the store's folder, and says which notes are of which project of the same name. Until it is back, the guards of every project hold everywhere. Put back the one of the last backup. If there is none, delete `projects`, `projects.apart` and `store.projects`: Moult then makes a new list, and two projects of one name may change places. After that `moult guard` says which guards have no folder.\n");
         }
+        if moult_store::suggested::Suggested::read(dir.as_str()).is_err() {
+            out.push_str("THE FILE `suggested` IN THE STORE'S FOLDER CAN'T BE READ, so agents offer you no notes. `moult suggestions clear` makes a new one.\n");
+        }
         out.push_str(others_may_read(dir.as_str()).as_str());
         out.push_str(guard::examined(dir.as_str())?.as_str());
         if let Some(line) = &lost {
@@ -1582,8 +1586,13 @@ fn status(given: Vec<String>) -> Result<(), Stop> {
     out.push_str("\nWhat Moult adds to a new session here: about ");
     out.push_str(decimal(start_size(&rules, dir.as_str(), project.as_str(), time) as u64).as_str());
     out.push_str(" bytes at its start, and ");
-    out.push_str(decimal(TOOLS_SIZE as u64).as_str());
-    out.push_str(" that describe the tools\n");
+    let may_suggest = moult_store::suggested::is_on(dir.as_str());
+    out.push_str(decimal(TOOLS_SIZE.saturating_add(if may_suggest { SUGGEST_SIZE } else { 0 }) as u64).as_str());
+    out.push_str(" that describe the tools");
+    if may_suggest {
+        out.push_str(format!(" ({} with suggestions off)", TOOLS_SIZE).as_str());
+    }
+    out.push_str("\n");
     let mut waiting: u64 = 0;
     for source in notes.sources().map_err(failed)? {
         waiting = waiting.saturating_add(source.waiting);
@@ -1651,6 +1660,7 @@ fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
         }
         Err(_) => question.push_str("\n\nWhich notes in it are marked for AGENTS.md can't be read."),
     }
+    question.push_str(suggestions::after_restore(from, dir.as_str()));
     if only_show {
         ready.leave();
         question.push_str("\n");
@@ -2137,6 +2147,7 @@ fn run() -> Result<(), Stop> {
         "retire" => retire(rest),
         "forget" => forget(rest),
         "forgetting" => forgetting(rest),
+        "suggestions" => suggestions::command(rest),
         "unarchive" => put_back(rest),
         "import" => bring(rest),
         "files" => files(rest),

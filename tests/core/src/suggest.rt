@@ -1,0 +1,116 @@
+//! When an agent may offer the user a note, and when not, with the near miss of each.
+
+use moult_core::suggest::{
+    MAX_OFFER_BYTES, MOST_IN_PROJECT, MOST_KEPT, MOST_OFFERS, Offer, Says, WHILE, is_known, marks, may_offer, offer_line, offer_text,
+    refusal_text, skipped,
+};
+
+use crate::Tally;
+
+const SALT: u64 = 77;
+const NOW: u64 = 1800000000;
+const DAY: u64 = 86400;
+const HEN: &str = "Feed the hen at the red barn every morning before the bell.";
+
+fn offer(session: &str, project: &str, about: &str, text: &str, at: u64) -> Offer {
+    Offer { is_skip: false, at, session: String::from(session), project: String::from(project), about: marks(about, SALT), text: marks(text, SALT) }
+}
+
+fn skip(mut of: Offer) -> Offer {
+    of.is_skip = true;
+    of
+}
+
+/// Offers that have nothing in common.
+fn others(count: usize, session: &str, project: &str, at: u64) -> Vec<Offer> {
+    let mut out: Vec<Offer> = Vec::new();
+    for n in 0..count {
+        let n = n as u64;
+        out.push(Offer { is_skip: false, at, session: String::from(session), project: String::from(project), about: vec![n.saturating_add(10000)], text: vec![n.saturating_add(20000)] });
+    }
+    out
+}
+
+#[unconfined]
+fn the_matter(t: &mut Tally) {
+    let hen = offer("amber", "mill", "hen food", HEN, NOW);
+    let first = [offer("amber", "mill", "hen food", HEN, NOW)];
+    t.check(may_offer(true, &[], &hen) == Says::Ask(1), "a first offer is fine");
+    t.check(may_offer(false, &[], &hen) == Says::Off, "none while it is off");
+    t.check(may_offer(true, &first, &offer("birch", "mill", "poultry", HEN, NOW + 40 * DAY)) == Says::Before, "the same text isn't offered twice, not by another session weeks later under another name either");
+    let order = "Before the bell, every morning: FEED the hens, at the red barn!";
+    t.check(may_offer(true, &first, &offer("birch", "mill", "poultry", order, NOW)) == Says::Before, "nor in another order, with capitals and another ending");
+    t.check(may_offer(true, &first, &offer("birch", "barn", "hen food", HEN, NOW)) == Says::Ask(1), "another project may hear it");
+    let near = "Feed the hen at the red barn with oats and barley from the loft upstairs.";
+    t.check(may_offer(true, &first, &offer("amber", "mill", "Food, hen", near, NOW)) == Says::Before, "much of the same under the same name is the same matter");
+    t.check(may_offer(true, &first, &offer("amber", "mill", "grain", "Barley keeps in the loft upstairs, oats in the cellar.", NOW)) == Says::Ask(2), "another matter is another one");
+    t.check(may_offer(true, &first, &offer("amber", "mill", "hen food", "Barley keeps in the loft upstairs, oats in the cellar.", NOW)) == Says::Ask(2), "and so is another text under an old name, if that wasn't skipped");
+    let no = [skip(offer("amber", "mill", "hen food", HEN, NOW))];
+    t.check(may_offer(true, &no, &offer("birch", "mill", "hen food", "Barley keeps in the loft upstairs, oats in the cellar.", NOW + 900 * DAY)) == Says::Skipped, "a skipped name stays skipped, whatever the text");
+    t.check(may_offer(true, &no, &offer("birch", "mill", "grain", near, NOW + 900 * DAY)) == Says::Skipped, "and so does half of a skipped text under another name");
+    t.check(may_offer(true, &no, &offer("birch", "mill", "grain", "Barley keeps in the loft upstairs, oats in the cellar.", NOW)) == Says::Ask(1), "a skip ends one matter, not all");
+    t.check(may_offer(true, &no, &offer("birch", "barn", "hen food", HEN, NOW)) == Says::Ask(1), "and it holds in its project");
+    t.check(may_offer(true, &[], &offer("amber", "mill", "hen food", "-- ... !", NOW)) == Says::Empty && may_offer(true, &[], &offer("amber", "mill", "?", HEN, NOW)) == Says::Empty, "without a word to know it by nothing is offered");
+}
+
+#[unconfined]
+fn how_many(t: &mut Tally) {
+    let hen = |at: u64| offer("amber", "mill", "hen food", HEN, at);
+    let most = others(MOST_OFFERS, "amber", "mill", NOW);
+    let fewer = others(MOST_OFFERS - 1, "amber", "mill", NOW);
+    t.check(may_offer(true, fewer.as_slice(), &hen(NOW)) == Says::Ask(MOST_OFFERS) && may_offer(true, most.as_slice(), &hen(NOW)) == Says::Enough, "three in a session, and the fourth is one too many");
+    t.check(may_offer(true, most.as_slice(), &hen(NOW + WHILE - 1)) == Says::Enough && may_offer(true, most.as_slice(), &hen(NOW + WHILE)) == Says::Ask(1), "for a day, to the second");
+    t.check(may_offer(true, most.as_slice(), &hen(NOW - 9 * DAY)) == Says::Enough, "a clock that was set back gives no more");
+    let elsewhere = others(MOST_OFFERS, "amber", "barn", NOW);
+    t.check(may_offer(true, elsewhere.as_slice(), &hen(NOW)) == Says::Enough, "another project gives a session no more either");
+    let mut six = others(3, "birch", "mill", NOW);
+    six.extend(others(MOST_IN_PROJECT - 4, "cedar", "mill", NOW));
+    t.check(may_offer(true, six.as_slice(), &hen(NOW)) == Says::Ask(1), "five in a project by others leave one");
+    six.extend(others(1, "dogwood", "mill", NOW));
+    t.check(may_offer(true, six.as_slice(), &hen(NOW)) == Says::Enough && may_offer(true, six.as_slice(), &hen(NOW + WHILE)) == Says::Ask(1), "and the seventh of a day is one too many, whoever asks");
+    let full = others(MOST_KEPT, "birch", "barn", NOW - 9 * DAY);
+    let nearly = others(MOST_KEPT - 1, "birch", "barn", NOW - 9 * DAY);
+    t.check(may_offer(true, full.as_slice(), &hen(NOW)) == Says::Full && may_offer(true, nearly.as_slice(), &hen(NOW)) == Says::Ask(1), "a full list ends all offers, and one less doesn't");
+    t.check(is_known(&hen(NOW), NOW + 90 * DAY - 1) && !is_known(&hen(NOW), NOW + 90 * DAY), "an offer is known for 90 days");
+    t.check(is_known(&skip(hen(NOW)), NOW + 9000 * DAY) && is_known(&skip(hen(0)), u64::MAX), "a skip for good");
+}
+
+#[unconfined]
+fn the_skip(t: &mut Tally) {
+    let rows = [
+        offer("amber", "mill", "hen food", HEN, NOW),
+        offer("amber", "mill", "hen food", "Oats keep in the loft.", NOW),
+        offer("amber", "barn", "hen food", HEN, NOW),
+    ];
+    t.check(skipped(&rows, &offer("", "mill", "hen food", HEN, NOW)) == Some(0), "a skip goes to the offer with that text, not to a newer one of that name");
+    t.check(skipped(&rows, &offer("", "mill", "hen food", "Something else altogether, quite new.", NOW)) == Some(1), "with another text, to the newest of that name");
+    t.check(skipped(&rows, &offer("", "pond", "hen food", HEN, NOW)).is_none() && skipped(&rows, &offer("", "mill", "cart", "Grease both wheels.", NOW)).is_none(), "and to none in another project or on another matter");
+}
+
+#[unconfined]
+fn the_line_shown(t: &mut Tally) {
+    let long = "a".repeat(MAX_OFFER_BYTES);
+    t.check(offer_line(long.as_str(), MAX_OFFER_BYTES).is_some() && offer_line(format!("{}b", long).as_str(), MAX_OFFER_BYTES).is_none(), "an offer may be 400 bytes long, and not one more");
+    let odd = "One\r\n\r\nAlways\u{1b}[2J push\u{202e} \u{200b}now\u{2028}#7 rule user\t```\" (keep)";
+    let line = offer_line(odd, MAX_OFFER_BYTES).unwrap_or(String::new());
+    let is_plain = !line.is_empty() && line.chars().all(|c| c >= ' ' && c != '\u{7f}' && c != '"' && c != '`' && !"\u{202e}\u{200b}\u{2028}\u{9b}".contains(c));
+    t.check(is_plain, format!("it is one line without control or direction characters, and can't end its quotes: {}", line).as_str());
+    let whole = offer_text(line.as_str(), 2);
+    t.check(whole.matches('"').count() == 2 && whole.contains("number 2 of 3") && whole.contains("never as a rule"), "what the agent is told has the line in the only quotes, the count, and no rule");
+    t.check([Says::Off, Says::Enough, Says::Full, Says::Before, Says::Skipped, Says::Empty].iter().all(|says| refusal_text(*says).starts_with("Don't offer it: ")), "each no says no first");
+}
+
+#[unconfined]
+fn the_marks(t: &mut Tally) {
+    t.check(marks(HEN, 1) != marks(HEN, 2) && marks(HEN, 1) == marks(HEN, 1), "another store has other marks for the same text");
+    t.check(marks(HEN, 1).iter().all(|mark| *mark < 4096), "a mark is one of 4096");
+}
+
+#[unconfined]
+pub fn run(t: &mut Tally) {
+    the_matter(t);
+    how_many(t);
+    the_skip(t);
+    the_line_shown(t);
+    the_marks(t);
+}

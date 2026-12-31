@@ -7,6 +7,10 @@ What Moult doesn't do, and what is known to be wrong with it.
 - What `moult agents-md` wrote into a file stays there until its next `--write`, and in
   the history of git for good. A purge reaches neither. Its `--read` compares words, so
   it misses most contradictions. [More on AGENTS.md](agents-md.md)
+- With [suggested notes](suggestions.md) turned on, whether an agent offers something, asks
+  Moult first and passes on your skip is up to the model. Marks of an offer's words stay in the store's
+  folder, and whoever has it can test a guess against them. A purge doesn't reach them;
+  `moult suggestions clear` does.
 - A purge reaches texts, not names: a password in a note's key, scope or addressee
   stays in the store. `moult purge` says so.
 - Of a very long query only the first 256 words or so are looked for.

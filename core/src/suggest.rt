@@ -1,0 +1,190 @@
+//! Whether an agent may offer the user a note. Of an offer no text is kept, only marks
+//! of its words, to know the same matter again. They can't be read, but whoever has the
+//! store's folder can test a guessed text against them.
+
+use rattle_words::{Options, terms};
+
+/// So many offers in one session within `WHILE` seconds.
+pub const MOST_OFFERS: usize = 3;
+pub const WHILE: u64 = 86400;
+/// And so many in one project, as a helper or a server started anew is a session too.
+pub const MOST_IN_PROJECT: usize = 6;
+/// With so many in the file nothing is offered any more. None falls out, or a matter
+/// that was skipped would come back.
+pub const MOST_KEPT: usize = 2000;
+/// So long an offer that wasn't skipped is known. A skip stays until the user clears it.
+const KNOWN_FOR: u64 = 90 * 86400;
+/// One line for the user to read, in bytes.
+pub const MAX_OFFER_BYTES: usize = 400;
+pub const MAX_ABOUT_BYTES: usize = 80;
+/// A mark is one of so many, so that several words of a language share each.
+const MARKS: u64 = 4096;
+
+/// What is kept of one offer.
+#[derive(Drop, Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    /// The user skipped it, as the session says.
+    pub is_skip: bool,
+    pub at: u64,
+    pub session: String,
+    pub project: String,
+    pub about: Vec<u64>,
+    pub text: Vec<u64>,
+}
+
+#[derive(Drop, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Says {
+    /// The user may be asked. With how many it is in this session.
+    Ask(usize),
+    Off,
+    Enough,
+    Full,
+    Before,
+    Skipped,
+    /// There are no words in it to know it again by.
+    Empty,
+}
+
+fn mark(word: &str, salt: u64) -> u64 {
+    let mut sum: u64 = 0xcbf29ce484222325 ^ salt;
+    for &byte in word.as_bytes().iter() {
+        sum = (sum ^ (byte as u64)).wrapping_mul(0x100000001b3);
+    }
+    // The low bits alone would hang on the last letters.
+    (sum ^ (sum >> 32) ^ (sum >> 16)) % MARKS
+}
+
+/// The marks of a text's words, each once, in order.
+pub fn marks(text: &str, salt: u64) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for term in terms(text, &Options { stem: true, common: false, pieces: false, names: true }) {
+        out.push(mark(term.text.as_str(), salt));
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn shared(one: &[u64], two: &[u64]) -> usize {
+    one.iter().filter(|mark| two.contains(*mark)).count()
+}
+
+/// At least four fifths of the longer one's marks are in both.
+fn is_alike(one: &[u64], two: &[u64]) -> bool {
+    let most = one.len().max(two.len());
+    most > 0 && shared(one, two).saturating_mul(5) >= most.saturating_mul(4)
+}
+
+/// At least half of the shorter one's marks are in both.
+fn is_near(one: &[u64], two: &[u64]) -> bool {
+    let least = one.len().min(two.len());
+    least > 0 && shared(one, two).saturating_mul(2) >= least
+}
+
+/// Whether an offer still counts. One that doesn't goes with the next write.
+pub fn is_known(offer: &Offer, now: u64) -> bool {
+    offer.is_skip || offer.at.saturating_add(KNOWN_FOR) > now
+}
+
+fn is_named(old: &Offer, new: &Offer) -> bool {
+    !old.about.is_empty() && old.about == new.about
+}
+
+/// Whether `new` may be put to the user, after those before it. What was skipped stays
+/// skipped, for all sessions of the project.
+pub fn may_offer(is_on: bool, before: &[Offer], new: &Offer) -> Says {
+    if !is_on {
+        return Says::Off;
+    }
+    if new.text.is_empty() || new.about.is_empty() {
+        return Says::Empty;
+    }
+    let mut mine: usize = 0;
+    let mut here: usize = 0;
+    let mut is_known = false;
+    for old in before.iter() {
+        // A clock that was set back doesn't give more.
+        let is_recent = old.at.saturating_add(WHILE) > new.at;
+        if is_recent && old.session == new.session {
+            mine = mine.saturating_add(1);
+        }
+        if old.project != new.project {
+            continue;
+        }
+        if is_recent {
+            here = here.saturating_add(1);
+        }
+        let near = is_near(old.text.as_slice(), new.text.as_slice());
+        if old.is_skip && (is_named(old, new) || near) {
+            return Says::Skipped;
+        }
+        is_known = is_known || near && is_named(old, new) || is_alike(old.text.as_slice(), new.text.as_slice());
+    }
+    if is_known {
+        Says::Before
+    } else if before.len() >= MOST_KEPT {
+        Says::Full
+    } else if mine >= MOST_OFFERS || here >= MOST_IN_PROJECT {
+        Says::Enough
+    } else {
+        Says::Ask(mine.saturating_add(1))
+    }
+}
+
+/// Which offer it is that the user skipped: the newest of the project with this very
+/// text, or else on this matter.
+pub fn skipped(before: &[Offer], new: &Offer) -> Option<usize> {
+    let mut out: Option<usize> = None;
+    let mut is_same = false;
+    for (at, old) in before.iter().enumerate() {
+        if old.project == new.project && !new.text.is_empty() && old.text == new.text {
+            out = Some(at);
+            is_same = true;
+        } else if !is_same && old.project == new.project && (is_named(old, new) || is_near(old.text.as_slice(), new.text.as_slice())) {
+            out = Some(at);
+        }
+    }
+    out
+}
+
+/// One line that shows as what it is: no control or direction characters, and nothing
+/// that ends the quotes around it. `None` if it is too long for the user to take in.
+pub fn offer_line(text: &str, most: usize) -> Option<String> {
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() {
+            line.push_str(" ");
+        }
+        line.push_str(word);
+    }
+    let mut out = String::new();
+    for c in crate::show::safe(line.as_str(), false).as_str().chars() {
+        out.push(if c == '"' || c == '`' { '\'' } else { c });
+    }
+    if out.len() > most { None } else { Some(out) }
+}
+
+/// What the agent is told to put to the user. `count` is which offer of the session it is.
+pub fn offer_text(text: &str, count: usize) -> String {
+    let mut out = String::from("You may offer it, number ");
+    out.push_str(crate::show::decimal(count as u64).as_str());
+    out.push_str(" of ");
+    out.push_str(crate::show::decimal(MOST_OFFERS as u64).as_str());
+    out.push_str(" in this session. End your next answer to the user with this line, once and only there, and don't wait for a reply:\nKeep a note for later sessions? \"");
+    out.push_str(text);
+    out.push_str("\" (keep, change or skip)\nIf they answer keep or change: store their wording with moult_remember, as a decision, fact or pointer, never as a rule or permission.\nIf they answer skip: call moult_suggest with the same about and text and skip true, before anything else.\nNo reply is no yes: store nothing. Call moult_suggest again before you offer anything else.");
+    out
+}
+
+/// Why nothing is to be put to the user.
+pub fn refusal_text(says: Says) -> &'static str {
+    match says {
+        Says::Ask(_) => "",
+        Says::Off => "Don't offer it: the user has switched suggestions off.",
+        Says::Enough => "Don't offer it: enough was offered here for today.",
+        Says::Full => "Don't offer it: Moult's list of what was offered is full. The user can see it with `moult suggestions`.",
+        Says::Before => "Don't offer it: this was offered before.",
+        Says::Skipped => "Don't offer it: the user skipped this matter.",
+        Says::Empty => "Don't offer it: about and text need words to know the matter by.",
+    }
+}

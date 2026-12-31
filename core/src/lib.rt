@@ -34,6 +34,7 @@ pub mod secret;
 pub mod seek;
 pub mod show;
 pub mod state;
+pub mod suggest;
 
 pub use bring::{Piece, brought, known_by, pieces};
 pub use brief::{CLASSES, CONTEXT_LEAST, Chosen, Class, IDS_NAMED, Item, choose, class_of, context, counts_line, left_out};
