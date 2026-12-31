@@ -137,6 +137,10 @@ The briefing gives a session that never looked before, as far as there is room, 
 notes that fit its task, the ten newest that you wrote, the newest summary, the ten
 newest states, all that is open and ten other notes, however old they are. What came
 from outside stands behind what sessions wrote here. It says how many it leaves out.
+Your own words and what the session owes come first, then what was reported in its
+project. The rules and permissions that other sessions reported for all may take half of
+what is left, those that fit the task first; then come news and hits, its project's own
+before others.
 Later it gives what is new since then. If open promises or questions don't
 fit, it names the oldest of them. `moult_search` with an empty `query` and
 `"kinds":["promise","question"]` lists all that are open, oldest first. To see what
@@ -145,6 +149,9 @@ Stored text is shown between fences that it can't close, as data. One call of
 `moult_remember` stores up to 20 notes, the further ones in `more`; one that is
 refused doesn't keep the others out, and the answer names it. Only if the first
 isn't in the right form, such as a kind that doesn't exist, is none of them stored.
+
+**Suggested notes.** If you turn it on, an agent may offer you a note to keep: seldom,
+the same not again within 90 days, and never after a skip. [How that works](suggestions.md).
 
 **Four hooks.** At its start and after a compaction a session is given your
 rules word for word. In the room that they leave come the rules and refusals that it

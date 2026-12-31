@@ -7,6 +7,7 @@
 
 mod shown;
 mod slow;
+mod suggest;
 
 use moult_core::{
     Answer, CLOSED_STAYS, Head, KINDS, Kind, LOG_STAYS, LORE_STAYS, Origin, Place, STATUS_STAYS, Trust, Why, Writer,
@@ -1015,6 +1016,7 @@ fn main() -> u8 {
     carrying_out(&mut t);
     against_the_slow_version(&mut t);
     shown::run(&mut t);
+    suggest::run(&mut t);
     if t.failed.is_empty() {
         println!("\nPASS: {} cases", t.passes);
         0

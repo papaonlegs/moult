@@ -1,0 +1,232 @@
+//! What agents offered the user to keep, and whether they may at all: the file `suggested`
+//! in the store's folder. It has no text of an offer. Without the file agents offer nothing,
+//! and whatever goes wrong here ends in that too.
+
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::unix::fs::OpenOptionsExt;
+
+use moult_core::suggest::{Offer, Says, is_known, marks, may_offer, skipped};
+use rattle_journal::{scratch_name, write_atomically};
+
+use crate::carry::joined;
+use crate::{Error, random};
+
+pub(crate) const FILE: &str = "suggested";
+const LOCK: &str = "suggested.lock";
+const HEAD: &str = "moult suggested 1";
+/// The last line, so that a file that was cut is known for one.
+const END: &str = "end";
+
+#[derive(Drop, Clone, Debug, PartialEq, Eq)]
+pub struct Suggested {
+    pub is_on: bool,
+    salt: u64,
+    pub offers: Vec<Offer>,
+}
+
+fn numbers(text: &str) -> Option<Vec<u64>> {
+    let mut out: Vec<u64> = Vec::new();
+    for word in text.split(' ').filter(|word| !word.is_empty()) {
+        out.push(word.parse::<u64>().ok()?);
+    }
+    Some(out)
+}
+
+fn listed(marks: &[u64]) -> String {
+    let mut out = String::new();
+    for mark in marks.iter() {
+        if !out.is_empty() {
+            out.push_str(" ");
+        }
+        out.push_str(format!("{}", mark).as_str());
+    }
+    out
+}
+
+fn read_text(text: &str) -> Option<Suggested> {
+    let mut lines = text.lines();
+    if lines.next() != Some(HEAD) {
+        return None;
+    }
+    let is_on = match lines.next()? {
+        "on" => true,
+        "off" => false,
+        _ => return None,
+    };
+    let salt = lines.next()?.parse::<u64>().ok()?;
+    let mut offers: Vec<Offer> = Vec::new();
+    for line in lines.by_ref() {
+        if line == END {
+            return if lines.next().is_none() { Some(Suggested { is_on, salt, offers }) } else { None };
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [what, at, session, project, about, text] = fields.as_slice() else { return None; };
+        if *what != "skipped" && *what != "offered" {
+            return None;
+        }
+        offers.push(Offer {
+            is_skip: *what == "skipped",
+            at: at.parse::<u64>().ok()?,
+            session: String::from(*session),
+            project: String::from(*project),
+            about: numbers(about)?,
+            text: numbers(text)?,
+        });
+    }
+    None
+}
+
+impl Suggested {
+    /// `None` without a file, as in every store of an older Moult.
+    #[unconfined]
+    pub fn read(dir: &str) -> Result<Option<Suggested>, Error> {
+        match fs::read_to_string(joined(dir, FILE).as_str()) {
+            Ok(text) => read_text(text.as_str()).map(|found| Some(found)).ok_or(Error::NoSuggested),
+            Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(Error::NoSuggested),
+        }
+    }
+
+    fn text(&self) -> String {
+        let mut out = format!("{}\n{}\n{}\n", HEAD, if self.is_on { "on" } else { "off" }, self.salt);
+        for offer in self.offers.iter() {
+            out.push_str(format!("{}\t{}\t{}\t{}\t{}\t{}\n", if offer.is_skip { "skipped" } else { "offered" }, offer.at, offer.session, offer.project,
+                                 listed(offer.about.as_slice()), listed(offer.text.as_slice())).as_str());
+        }
+        out.push_str(END);
+        out.push_str("\n");
+        out
+    }
+
+    #[unconfined]
+    fn write(&self, dir: &str) -> Result<(), Error> {
+        let path = joined(dir, FILE);
+        write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), dir, self.text().as_bytes()).map_err(|why| Error::Io(why.kind()))
+    }
+}
+
+/// Held by whoever changes the file. An agent doesn't wait long for it: then it offers nothing.
+#[unconfined]
+pub(crate) fn hold(dir: &str) -> Result<File, Error> {
+    let file = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(joined(dir, LOCK).as_str()).map_err(|why| Error::Io(why.kind()))?;
+    for _ in 0..80 {
+        if file.try_lock().is_ok() {
+            return Ok(file);
+        }
+        std::thread::try_sleep(std::time::Duration::from_millis(5)).map_err(|why| Error::Io(why.kind()))?;
+    }
+    Err(Error::Busy)
+}
+
+/// Whether agents may offer notes here. A file that can't be read says no.
+#[unconfined]
+pub fn is_on(dir: &str) -> bool {
+    Suggested::read(dir).is_ok_and(|found| found.is_some_and(|found| found.is_on))
+}
+
+/// Turned on or off by the user. What was offered and skipped before stays.
+#[unconfined]
+pub fn switch(dir: &str, is_on: bool) -> Result<(), Error> {
+    let _held = hold(dir)?;
+    let mut found = match Suggested::read(dir)? {
+        Some(found) => found,
+        None => {
+            if !is_on {
+                return Ok(());
+            }
+            let mut salt: u64 = 0;
+            for byte in random()?.into_iter().take(8) {
+                salt = (salt << 8) | (byte as u64);
+            }
+            Suggested { is_on, salt, offers: Vec::new() }
+        }
+    };
+    found.is_on = is_on;
+    found.write(dir)
+}
+
+/// Forgets what was offered and skipped, all that was in the list which the user saw.
+/// A file that can't be read goes as a whole, and with it the switch: off then.
+#[unconfined]
+pub fn clear(dir: &str) -> Result<(), Error> {
+    let _held = hold(dir)?;
+    match Suggested::read(dir) {
+        Ok(Some(mut found)) => {
+            found.offers = Vec::new();
+            found.write(dir)
+        }
+        Ok(None) => Ok(()),
+        Err(_) => fs::remove_file(joined(dir, FILE).as_str()).map_err(|why| Error::Io(why.kind())),
+    }
+}
+
+fn made(found: &Suggested, session: &str, project: &str, about: &str, text: &str, now: u64) -> Offer {
+    // The names are Moult's own; a tab or a line end in one would break the row.
+    let plain = |name: &str| name.replace(|c: char| c == '\t' || c == '\n' || c == '\r', " ");
+    Offer { is_skip: false, at: now, session: plain(session), project: plain(project), about: marks(about, found.salt), text: marks(text, found.salt) }
+}
+
+/// Whether the session may offer this to the user, and if so it counts as offered.
+/// Nothing is written when it may not.
+#[unconfined]
+pub fn offer(dir: &str, session: &str, project: &str, about: &str, text: &str, now: u64) -> Result<Says, Error> {
+    if !is_on(dir) {
+        return Ok(Says::Off);
+    }
+    let _held = hold(dir)?;
+    // Read again: it may have been turned off, or another session was faster.
+    let Some(mut found) = Suggested::read(dir)? else { return Ok(Says::Off); };
+    found.offers.retain(|offer| is_known(offer, now));
+    let new = made(&found, session, project, about, text, now);
+    let says = may_offer(found.is_on, found.offers.as_slice(), &new);
+    if let Says::Ask(_) = says {
+        found.offers.push(new);
+        found.write(dir)?;
+    }
+    Ok(says)
+}
+
+/// The user skipped what was offered. `false` if nothing like it was, or it is off.
+#[unconfined]
+pub fn skip(dir: &str, project: &str, about: &str, text: &str, now: u64) -> Result<bool, Error> {
+    if !is_on(dir) {
+        return Ok(false);
+    }
+    let _held = hold(dir)?;
+    let Some(mut found) = Suggested::read(dir)? else { return Ok(false); };
+    found.offers.retain(|offer| is_known(offer, now));
+    let new = made(&found, "", project, about, text, now);
+    let Some(at) = skipped(found.offers.as_slice(), &new) else { return Ok(false); };
+    if let Some(offer) = found.offers.get_mut(at) {
+        offer.is_skip = true;
+    }
+    found.write(dir)?;
+    Ok(true)
+}
+
+/// Takes the file along to a copy, as it is.
+#[unconfined]
+pub(crate) fn copy(from: &str, to: &str) -> Result<(), Error> {
+    match fs::read(joined(from, FILE).as_str()) {
+        Ok(bytes) => {
+            let path = joined(to, FILE);
+            write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), to, bytes.as_slice()).map_err(|why| Error::Io(why.kind()))
+        }
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(why) => Err(Error::Io(why.kind())),
+    }
+}
+
+/// Before the files of a restore change places: on after it only if it was on in both, as
+/// turning it on takes a code of its own. A copy without the file leaves the one here.
+#[unconfined]
+pub(crate) fn meet(ready: &str, dir: &str) -> Result<(), Error> {
+    if let Ok(Some(mut found)) = Suggested::read(ready) {
+        if found.is_on && !is_on(dir) {
+            found.is_on = false;
+            found.write(ready)?;
+        }
+    }
+    Ok(())
+}
