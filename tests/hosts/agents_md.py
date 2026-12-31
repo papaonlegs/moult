@@ -231,6 +231,9 @@ def kin(base):
     check(code == 0 and DAM in text and MILL in text and "for other projects" not in said, "after it the file has the marked ones of both", (said, text))
     said = place.file(file, "--read")[1]
     check(DAM in said and MILL in said, "and --read has the rules of both", said)
+    place.must("project", "rename", "dam", "weir")
+    code, said = place.file(file, "--write")
+    check(code == 0 and "one of the project weir," in said and DAM in file.read_text(), "after a rename the new name is given, and the notes are the same", said)
 
     one, two = base / "one/silo", base / "two/silo"
     for number, at in enumerate((one, two)):

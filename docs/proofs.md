@@ -4,7 +4,8 @@
 `store/`, `mcp/` and `cli/` read and write, and carry the decisions out.
 
 **Proved**, by every build, with no axiom and no skipped proof. The statements
-are in [`core/specs/Lib.antt`](../core/specs/Lib.antt).
+stand at the functions in [`core/src`](../core/src), in the terms of
+[`core/specs/Lib.antt`](../core/specs/Lib.antt).
 
 - Every function in `core/` returns for any input, without a panic or overflow.
 - Who may change a record. You may always. Its author may, except for what is
@@ -24,12 +25,15 @@ are in [`core/specs/Lib.antt`](../core/specs/Lib.antt).
   periods when reading the same store. By the core rule a
   summary may cover every earlier log of its author in its scope; that it has to
   name the log is asked besides, and tested.
-- `moult serve` lets a request go on only if it comes from where it may, passes the
-  check of its `Host` and `Origin`, and a valid credential was found for it; and
-  what gets in is that credential. How the three are found out is tested. Reading
+- The last step before `moult serve` lets a request go on is given three answers: whether
+  it comes from where it may, whether it passes the check of its `Host` and `Origin`, and
+  the valid credential that was found for it, if one was. It lets in that credential, and
+  only if the first two are yes. How the three are found out is tested. Reading
   the request and that check are proved in `exo_http_rt`; its connections,
   threads and time limits aren't.
-- What an import makes is a session's unsigned log, whatever the file says.
+- What an import of a file makes is a session's unsigned log, whatever the file says. What
+  comes from another program's store is unsigned too and marked as written outside; it is
+  a fact, a decision or a status, as it says there, and never a rule or a permission.
 - A text that is printed in a frame doesn't hold the fence around it.
 - What each line of a list is made of comes from the record at its place, and it
   is marked as possibly out of date exactly from the limit of its kind on, or if
@@ -65,7 +69,8 @@ leave your rule is tested, for the hooks, `moult_context`, `moult_get` and
 **Tested, not proved:** that no id is given twice, on which "whose id was asked
 for" rests; that the files hold what these functions decided; that a
 crash loses nothing that was acknowledged; several writers; purging; backups;
-the hooks, tools and commands themselves; that a check is stored, and who may
+the hooks, tools and commands themselves; that a session is shown only notes that are
+in its reach; that a check is stored, and who may
 make one; what a guard catches and what a program is told then; that states come before logs; that what else a start hook quotes is
 the session's own; that the list a hook is given is the store's as it stands; that
 a copy is of one moment; and that search ranks by BM25.

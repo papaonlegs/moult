@@ -74,7 +74,8 @@ one apart, set `MOULT_PROJECT` for the programs in it.
 
 Run `moult project` to list names. Use `moult project use mill` to choose the
 project from a terminal, or `moult project use --auto` to resume automatic
-selection. `moult project rename OLD NEW` changes the displayed name.
+selection. `moult project rename OLD NEW` changes the displayed name. A note keeps the
+scope that it was stored with, so `moult get` goes on showing the first name there.
 `moult project join FROM INTO` brings the two projects together. The terminal
 asks for a code for each change. A rule from before two projects were told apart
 holds in both. Replaced in the one that has the name, it stays as it was in the
