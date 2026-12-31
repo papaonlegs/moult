@@ -388,6 +388,8 @@ MUTATIONS = [
      "    if piece.class.rank() < Class::Told.rank() {\n        return 0;", "    if piece.class.rank() < Class::Told.rank() {\n        return 1;", BRIEFING),
     ("others' news comes before the project's own notes", 'core/src/brief.rt',
      "    if piece.is_near { 2 } else { 3 }", "    if piece.is_near { 3 } else { 2 }", BRIEFING),
+    ("what the user confirmed and is no rule comes after the project's news", 'core/src/brief.rt',
+     "note.head.trust.is_user() || note.author.as_str() == me", "note.author.as_str() == me", BRIEFING),
     ("a report that fits the task has no place before others", 'core/src/brief.rt',
      "class.rank() == Class::Told.rank() && !asked", "class.rank() > Class::Found.rank() && !asked", BRIEFING),
     ("what is left free isn't given to the reports", 'core/src/brief.rt',

@@ -137,10 +137,10 @@ The briefing gives a session that never looked before, as far as there is room, 
 notes that fit its task, the ten newest that you wrote, the newest summary, the ten
 newest states, all that is open and ten other notes, however old they are. What came
 from outside stands behind what sessions wrote here. It says how many it leaves out.
-Your own words and what the session owes come first, then what was reported in its
-project. The rules and permissions that other sessions reported for all may take half of
-what is left, those that fit the task first; then come news and hits, its project's own
-before others.
+Your rules, permissions and corrections and what the session owes come first, then what
+was reported in its project. The rules and permissions that other sessions reported for
+all may take half of what is left, those that fit the task first. Then come news and
+hits: your other notes and those of its project before others.
 Later it gives what is new since then. If open promises or questions don't
 fit, it names the oldest of them. `moult_search` with an empty `query` and
 `"kinds":["promise","question"]` lists all that are open, oldest first. To see what

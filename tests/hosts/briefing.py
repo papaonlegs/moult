@@ -85,6 +85,20 @@ def main():
             own = said.split("\n## ")[0]
             check(f"{turn}: the user's own rules come first and whole", said.startswith("## The user's rules") and all(f"The miller's rule {n}." in own and f"End of rule {n}." in own for n in range(4)) and "the user's 4/4" in said, said)
             check(f"{turn}: and the project's notes are still there", "sticks in frost" in said, said)
+        # What the user wrote that is no rule, for a session that never looked, in a project
+        # with more open questions than fit.
+        env["MOULT_DIR"] = base + "/other"
+        run("init")
+        for n in range(3):
+            run("remember", "--kind", "rule", f"Shed rule number {n}. {LONG}", name="brown-owl", project="barn")
+        noted = run("remember", "--kind", "fact", "The mill belongs to three sisters.", name="brown-owl", project="barn").strip("#\n")
+        typed(env | {"MOULT_SESSION": "brown-owl", "MOULT_PROJECT": "barn"}, "confirm", noted)
+        check("control: a fact that the user confirmed", " fact user " in run("get", noted) + run("search", "three sisters"), run("search", "three sisters"))
+        for n in range(60):
+            run("remember", "--kind", "question", "--scope", "project:mill", f"Who has greased wheel {n} of the mill with goose fat? {LONG}", name="red-kite")
+        said = brief("grey-goose", task="paint the fence")
+        check("control: there is more of the project than fits", 5 < said.count("Who has greased wheel") < 60, said)
+        check("what the user confirmed and is no rule stands before the project's news", "The mill belongs to three sisters." in said, said)
     print("FAILED" if bad else "PASS")
     return 1 if bad else 0
 

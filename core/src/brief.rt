@@ -184,14 +184,15 @@ pub fn class_of(note: &Note, me: &str, scopes: &[String], since: u64) -> Option<
 struct Piece {
     class: Class,
     id: u64,
-    /// The session's own, or kept for its project alone.
+    /// The user's word, the session's own, or kept for its project alone.
     is_near: bool,
     text: String,
 }
 
-/// A shared note of another session may be about another project's work.
+/// A shared note of another session may be about another project's work. What the user
+/// confirmed counts everywhere, also when it is no rule.
 fn is_near(note: &Note, me: &str) -> bool {
-    note.author.as_str() == me || note.scope.as_str() != "shared"
+    note.head.trust.is_user() || note.author.as_str() == me || note.scope.as_str() != "shared"
 }
 
 /// Adds the records that have a class, each as it would be printed. `late` says which
