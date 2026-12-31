@@ -4,8 +4,11 @@
 python3 tools/ci/published.py site INDEX_HTML    the site against its release and this checkout
 python3 tools/ci/published.py release vX.Y.Z     a release's files against its tag, and install.sh
                                                  of this checkout against both; needs git's tags
+python3 tools/ci/published.py mine               the same for the version that install.sh names; if
+                                                 that one isn't public yet, it says so and ends well
+python3 tools/ci/published.py mine --public      the same, and it has to be public, as on main
 """
-import hashlib, io, json, re, subprocess, sys, tarfile, urllib.request, zipfile
+import hashlib, io, json, re, subprocess, sys, tarfile, urllib.error, urllib.request, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -102,14 +105,34 @@ def release(tag):
             check(f"{path} names the version", json.loads(at_tag(path))["version"] == version)
     before, now = at_tag("install.sh").splitlines(), (ROOT / "install.sh").read_text().splitlines()
     changed = [(old, new) for old, new in zip(before, now) if old != new]
+    # Between two releases too: what the public line installs is what was released.
     check("install.sh differs from the tag in two checksums", len(before) == len(now) and [new for _, new in changed] == [
-        f"    linux_sha256='{sums[names['linux']]}'", f"    mac_sha256='{sums[names['mac']]}'"], changed)
+        f"    linux_sha256='{sums[names['linux']]}'", f"    mac_sha256='{sums[names['mac']]}'"], f"install.sh was changed since {tag}; any other change belongs with a new version. {changed}")
     check("install.sh names the version", f"version='{version}'" in "\n".join(now))
 
 
+def mine(must):
+    version = re.search(r"^    version='(\d+\.\d+\.\d+)'$", (ROOT / "install.sh").read_text(), re.M)[1]
+    try:
+        sums_of(version)
+    except urllib.error.HTTPError as why:
+        # Only this says that there is no such file. Anything else is a check that didn't run.
+        if why.code != 404:
+            raise
+        if must:
+            check(f"install.sh names a version that can be downloaded: {version}", False, why)
+            return
+        print(f"::warning::NOT COMPARED: there are no public files of {version} yet. This has to run again once there are.")
+        sys.exit(0)
+    release(f"v{version}")
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] not in ("site", "release"):
+    if sys.argv[1:] in (["mine"], ["mine", "--public"]):
+        mine("--public" in sys.argv)
+    elif len(sys.argv) == 3 and sys.argv[1] in ("site", "release"):
+        (site if sys.argv[1] == "site" else release)(sys.argv[2])
+    else:
         sys.exit(__doc__)
-    (site if sys.argv[1] == "site" else release)(sys.argv[2])
     print("FAILED" if bad else "PASS")
     sys.exit(1 if bad else 0)
