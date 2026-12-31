@@ -33,7 +33,7 @@ The agent asks Moult first, and Moult says no
 So the same doesn't come **again within 90 days, and never after a skip**. The skips hold
 until you clear them at a terminal, with `moult suggestions clear`.
 
-**Moult knows of a skip only if the agent passes it on.** Not every model does. Then the
+**Moult knows of a skip only if the agent passes it on.** If it doesn't, the
 offer counts as not answered, and the same can come again after 90 days.
 
 What is the same goes by words: a matter said in quite other words can come again, and one

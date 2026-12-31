@@ -171,7 +171,8 @@ Moult 0.3.1 uses its fixed periods even if the store has a settings note.
     Command { name: "suggestions", takes: "[on|off|clear]", about: "whether agents may offer you notes to keep", options: "", more: "\
 Off until you turn it on. An agent may then ask you, after an important decision
 or a repair, whether to keep a note of it: at most three times a session, the
-same not again within 90 days, and never after a skip, until you clear the skips.
+same not again within 90 days, and never after a skip that the agent passes on,
+until you clear the skips.
 
   on      asks for a code
   clear   forgets what was offered and skipped; asks for a code

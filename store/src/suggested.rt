@@ -146,7 +146,8 @@ pub fn switch(dir: &str, is_on: bool) -> Result<(), Error> {
     found.write(dir)
 }
 
-/// Forgets what was offered and skipped, all that was in the list which the user saw.
+/// Forgets all that was offered and skipped until now, also what came after the user saw
+/// the numbers.
 /// A file that can't be read goes as a whole, and with it the switch: off then.
 #[unconfined]
 pub fn clear(dir: &str) -> Result<(), Error> {
