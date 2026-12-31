@@ -632,27 +632,38 @@ pub(crate) fn warned(dir: &str, rules: Option<&crate::Rules>, session: &str, pro
     let mut out = String::new();
     match list(dir) {
         List::Never => {}
-        List::Broken => out.push_str(UNSURE),
+        // As in `look_around`: with a guard in the file of the rules, they are all there.
+        List::Broken => if !knows_guards(rules) { out.push_str(UNSURE); },
         List::Whole(all) => out.push_str(gone(all.as_slice(), rules, session, project, &[], input, "", now).as_str()),
     }
     let guards = guards_in(dir, rules, session, project, now);
     if guards.is_empty() {
         return out;
     }
-    if is_lost {
-        out.push_str(NO_PROJECTS);
-    }
     let Some(call) = call_of(input, "") else {
+        if is_lost {
+            out.push_str(NO_PROJECTS);
+        }
         out.push_str(NOT_READ);
         return out;
     };
     // The files are on the agent's machine, so whether a path leads elsewhere isn't
     // known here at all; docs/guards.md says so.
     let seen = Seen { call, paths: true };
-    if guards.iter().any(|one| may_miss(one.guard(), &seen) && !is_caught(one.guard(), &seen.call)) {
+    let is_unsure = guards.iter().any(|one| may_miss(one.guard(), &seen) && !is_caught(one.guard(), &seen.call));
+    // A step that no guard is about gets no warning, or it would come with every step.
+    if is_lost && (is_unsure || guards.iter().any(|one| is_caught(one.guard(), &seen.call))) {
+        out.push_str(NO_PROJECTS);
+    }
+    if is_unsure {
         out.push_str(NOT_WHOLE);
     }
     out
+}
+
+/// Whether the file of the rules has a guard. Then a Moult wrote it that knows them all.
+fn knows_guards(rules: &crate::Rules) -> bool {
+    rules.notes.iter().any(|note| note.body.as_ref().is_some_and(|body| body.guard.is_some()))
 }
 
 /// What is said and decided if the rules can't be read: by the list beside the
@@ -817,7 +828,7 @@ pub fn look_around(dir: &str, session: &str, project: &str, around: &[String], i
             match list(dir) {
                 List::Never => {}
                 List::Broken => {
-                    if !rules.notes.iter().any(|note| note.body.as_ref().is_some_and(|body| body.guard.is_some())) {
+                    if !knows_guards(&rules) {
                         beside.push_str(UNSURE);
                     }
                 }

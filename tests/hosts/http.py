@@ -242,7 +242,14 @@ def hooks(moult, it, mill, room):
     parts = {part: (log / part).read_bytes() for part in ("store.log", "rules", "rules.at") if (log / part).exists()}
     listed.write_bytes(b"nonsense\n")
     assert "list of projects" in step("sluice flash").lower() and "Ask me before you flash" in step("sluice flash"), step("sluice flash")
+    assert step("ls") == "", step("ls")
     listed.unlink() if whole is None else listed.write_bytes(whole)
+    # With the guard in the file of the rules it is known without the list beside the store.
+    beside = Path(str(log) + ".guards") / "list"
+    kept = beside.read_bytes()
+    beside.write_bytes(b"nonsense\n")
+    assert step("ls") == "" and "Ask me before you flash" in step("sluice flash"), step("ls")
+    beside.write_bytes(kept)
     try:
         for part in parts:
             (log / part).write_bytes(b"nonsense\n")
@@ -253,7 +260,7 @@ def hooks(moult, it, mill, room):
         # The mark that the store was found damaged stays until somebody looks.
         run(moult, "doctor")
     assert not (log / "damaged").exists()
-    passed("over HTTP a guard that couldn't look says so")
+    passed("over HTTP a guard that couldn't look says so, and a step that no guard is about gets no warning")
     key.write_text("moult_http_" + "0" * 64)
     assert "refused this host's credential" in hook("start")
     key.write_text(mill)

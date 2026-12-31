@@ -290,6 +290,8 @@ MUTATIONS = [
     ("the check keeps back why setup can't change a file", "cli/src/setup.rt", "    if there != all {\n        match applied", "    if there > all {\n        match applied", EDGES),
     ("doctor keeps back that others can read the store", "store/src/lib.rt", "about.mode() & 0o077 != 0)", "about.mode() & 0o077 != 0 && about.mode() == 0)", EDGES),
     ("conversations of one name fill the folder", "store/src/rules.rt", "let over = own.len().saturating_sub(MOST_TALKS);", "let over = own.len().saturating_sub(MOST_TALKS * 100);", HTTP),
+    ("over HTTP each step is warned about while the list of projects can't be read", "store/src/guards.rt",
+     "if is_lost && (is_unsure || guards.iter().any(|one| is_caught(one.guard(), &seen.call))) {", "if is_lost {", HTTP),
 ]
 
 
