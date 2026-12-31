@@ -1,0 +1,27 @@
+name: Published files
+
+# The public files of the version that install.sh names, against its tag and install.sh.
+# On a release's pull request this runs again with the commit that brings the checksums.
+# A change of install.sh between two releases is red here: it belongs with a new version.
+# On main the version has to be public, or the install line works for nobody.
+on:
+  pull_request:
+    paths: [install.sh, server.json, tools/ci/published.py, .github/workflows/published.yml]
+  push:
+    branches: [main]
+    paths: [install.sh, server.json, tools/ci/published.py, .github/workflows/published.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  published:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Public files against the tag and install.sh
+        run: python3 -B tools/ci/published.py mine ${{ github.event_name == 'push' && '--public' || '' }}

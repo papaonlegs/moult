@@ -35,8 +35,30 @@ With `--remote http://HOST:PORT` they are the settings for `moult serve`.
 
 ## Project and session names
 
-Two repositories with the same folder name get separate project names. Earlier
-notes and rules are still readable from the second project, with their IDs marked.
+Two repositories with the same folder name get separate project names, such as `mill` and
+`mill-2`. Moult can't tell whether the second is another project, or the first one after its
+folder was moved or its repository got another address. So until you decide:
+
+- Your own rules, corrections and refusals for `mill`, with their guards, hold in `mill-2`
+  as well, just as they stand in `mill`. That is so too for one that you confirm later, and
+  for those of the projects that you joined with `mill`.
+- Permissions, notes and all that sessions reported show in `mill-2` only if they are from
+  before `mill` came into Moult's list of projects.
+
+`moult project join mill-2 mill` makes them one project, `moult project apart mill-2` says that
+it is one of its own. Both ask for a code. `apart` first shows the rules that end there, and
+those that you changed since and that hold there again as they stood before.
+The first session in `mill-2` is told of this once; `moult project` and `moult doctor` name it
+until you decide. Into the `AGENTS.md` of `mill-2` comes no rule that is there only until then.
+
+For two projects that Moult 0.6.4 or older told apart nothing changes: the second reads all
+that was there when it came, and nothing later. A repository that gets its first `origin`
+stays the project it is, and so do its worktrees and clones. Moult knows it by the time at
+which it was made, so another one that you clone to the same place later isn't taken for it.
+
+These moments are in the file `projects.apart` in the store's folder. If it can't be read,
+the guards of every project hold everywhere, no project is added, and `moult doctor` says
+what to do.
 
 **A submodule, or another repository inside of a project, is a project of its own:** it
 has its own rules and notes. The guards of the repositories around it act there too. Over
@@ -52,7 +74,8 @@ one apart, set `MOULT_PROJECT` for the programs in it.
 
 Run `moult project` to list names. Use `moult project use mill` to choose the
 project from a terminal, or `moult project use --auto` to resume automatic
-selection. `moult project rename OLD NEW` changes the displayed name.
+selection. `moult project rename OLD NEW` changes the displayed name. A note keeps the
+scope that it was stored with, so `moult get` goes on showing the first name there.
 `moult project join FROM INTO` brings the two projects together. The terminal
 asks for a code for each change. A rule from before two projects were told apart
 holds in both. Replaced in the one that has the name, it stays as it was in the

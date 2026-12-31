@@ -796,7 +796,7 @@ impl Notes {
             // A backup from before 0.4.0 has no list of projects, and then the
             // one that is here still says which note is of which.
             if fs::metadata(joined(ready, projects::FILE).as_str()).is_ok() {
-                swap(dir, aside.as_str(), &[projects::FILE])?;
+                swap(dir, aside.as_str(), &[projects::APART, projects::FILE])?;
             } else {
                 projects::copy_list(dir, aside.as_str())?;
             }
@@ -812,7 +812,7 @@ impl Notes {
         }
         // One that stood there without a store.
         rules::forget_cut(dir);
-        swap(ready, dir, &[rules::CUT, "archive", projects::FILE, "store.snap", "rules", "store.log"])
+        swap(ready, dir, &[rules::CUT, "archive", projects::APART, projects::FILE, "store.snap", "rules", "store.log"])
     }
 }
 

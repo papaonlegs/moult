@@ -634,7 +634,7 @@ pub(crate) fn warned(dir: &str, rules: Option<&crate::Rules>, session: &str, pro
         List::Never => {}
         // As in `look_around`: with a guard in the file of the rules, they are all there.
         List::Broken => if !knows_guards(rules) { out.push_str(UNSURE); },
-        List::Whole(all) => out.push_str(gone(all.as_slice(), rules, session, project, &[], input, "", now).as_str()),
+        List::Whole(all) => out.push_str(gone(dir, all.as_slice(), rules, session, project, &[], input, "", now).as_str()),
     }
     let guards = guards_in(dir, rules, session, project, now);
     if guards.is_empty() {
@@ -676,7 +676,7 @@ fn without_store(dir: &str, session: &str, project: &str, around: &[String], inp
         List::Broken => return (None, String::from(NO_LIST)),
         List::Whole(all) => all,
     };
-    let scopes = scopes_around(session, project, around);
+    let scopes = scopes_around(dir, session, project, around);
     let call = call_of(input, home).map(looked_up_soon);
     let mut strict: Vec<u64> = Vec::new();
     let mut others: Vec<u64> = Vec::new();
@@ -713,9 +713,9 @@ fn without_store(dir: &str, session: &str, project: &str, around: &[String], inp
 /// What is said of guards whose rule isn't there, if this step would be caught. Moult
 /// writes the list when it ends a rule, so an older one did it, or the store lost it.
 #[unconfined]
-fn gone(all: &[Listed], rules: &crate::Rules, session: &str, project: &str, around: &[String], input: &str, home: &str, now: u64) -> String {
+fn gone(dir: &str, all: &[Listed], rules: &crate::Rules, session: &str, project: &str, around: &[String], input: &str, home: &str, now: u64) -> String {
     let mut out = String::new();
-    let scopes = scopes_around(session, project, around);
+    let scopes = scopes_around(dir, session, project, around);
     let lost: Vec<&Listed> = all.iter().filter(|one| is_for(one, session, scopes.as_slice()) && !is_past(one.until, now) && (one.lost || !rules.notes.iter().any(|note| one.is_of(note.head.id, note.head.recorded)))).collect();
     if lost.is_empty() {
         return out;
@@ -746,7 +746,7 @@ fn push_numbers(out: &mut String, ids: &[u64]) {
 fn strict_listed(dir: &str, session: &str, project: &str, around: &[String], now: u64) -> Vec<Listed> {
     let mut out: Vec<Listed> = Vec::new();
     if let List::Whole(all) = list(dir) {
-        let scopes = scopes_around(session, project, around);
+        let scopes = scopes_around(dir, session, project, around);
         for one in all {
             if one.guard.strict && is_for(&one, session, scopes.as_slice()) && !is_past(one.until, now) {
                 out.push(one);
@@ -832,7 +832,7 @@ pub fn look_around(dir: &str, session: &str, project: &str, around: &[String], i
                         beside.push_str(UNSURE);
                     }
                 }
-                List::Whole(all) => beside.push_str(gone(all.as_slice(), &rules, session, project, around, input, home, now).as_str()),
+                List::Whole(all) => beside.push_str(gone(dir, all.as_slice(), &rules, session, project, around, input, home, now).as_str()),
             }
             if !guards.is_empty() {
                 let call = call_of(input, home).map(looked_up_soon);
@@ -898,8 +898,15 @@ pub fn look_around(dir: &str, session: &str, project: &str, around: &[String], i
 }
 
 /// The scopes of a session, and those of the projects around its own.
-fn scopes_around(session: &str, project: &str, around: &[String]) -> Vec<String> {
+/// With them go those of a project whose guards act in this one. That takes one look at
+/// the list of projects, which lies beside the notes and may be there when they aren't.
+#[unconfined]
+fn scopes_around(dir: &str, session: &str, project: &str, around: &[String]) -> Vec<String> {
     let mut out = scopes_of(session, project);
+    if !project.is_empty() {
+        let (history, _) = history_of(dir, project);
+        out.append(&mut history.live_scopes());
+    }
     for outer in around {
         out.push(format!("project:{}", outer));
     }

@@ -87,7 +87,9 @@ fn kept(args: &Args, path: &str, of: &str) -> Result<Told, Stop> {
         told.text.push_str(if of.is_empty() {
             String::from("The file counts for no project, so it gets only the notes for every project.\n")
         } else {
-            format!("The file counts as one of the project {}, and gets its notes and those for every project.\n", moult_core::show::safe(of, false))
+            // By the name that the user knows it by, which a rename changes.
+            let name = Registry::read(folder(args)?.as_str()).ok().and_then(|list| list.named(of).name).unwrap_or(String::from(of));
+            format!("The file counts as one of the project {}, and gets its notes and those for every project.\n", moult_core::show::safe(name.as_str(), false))
         }.as_str());
     }
     if told.code == 0 && others > 0 {

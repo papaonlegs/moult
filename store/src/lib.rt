@@ -64,6 +64,11 @@ fn without_settings(mut rules: Rules) -> Rules {
 }
 
 #[unconfined]
+pub fn read_whole_rules(dir: &str) -> Result<Rules, Error> {
+    Ok(without_settings(rules::read_whole(dir)?))
+}
+
+#[unconfined]
 pub fn read_rules(dir: &str) -> Result<Rules, Error> {
     Ok(without_settings(rules::read_rules(dir)?))
 }
@@ -895,7 +900,7 @@ impl View {
         for head in self.heads.iter() {
             let scope = self.names.text(head.scope);
             let projected = ask.history.head(scope, head);
-            let fits = ask.history.allows(scope, head.id) && is_wanted(&projected, ask.archived)
+            let fits = ask.history.allows(scope, head) && is_wanted(&projected, ask.archived)
                 && (ask.scopes.is_empty() || scopes.contains(&head.scope))
                 && (ask.kinds.is_empty() || ask.kinds.contains(&head.kind))
                 && (ask.author.is_empty() || head.author == author)
@@ -1958,7 +1963,8 @@ impl Notes {
                         return Err(Error::Changed(replaces.first().copied().unwrap_or(0)));
                     }
                     for &old in replaces.iter() {
-                        let past = heads.iter().find(|head| head.id == old).map(|head| names.text(head.scope)).unwrap_or("");
+                        let Some(before) = heads.iter().find(|head| head.id == old) else { continue; };
+                        let past = names.text(before.scope);
                         // Within one scope nobody loses it.
                         if !past.starts_with("project:") || past == draft.scope.as_str() {
                             continue;
@@ -1966,7 +1972,7 @@ impl Notes {
                         if projects.is_none() {
                             projects = Some(projects::Registry::read(self.dir.as_str()).map_err(|_| Error::ProjectsUnread(old))?);
                         }
-                        if projects.as_ref().is_some_and(|list| list.would_part(past, old, draft.scope.as_str())) {
+                        if projects.as_ref().is_some_and(|list| list.would_part(past, before, draft.scope.as_str())) {
                             return Err(Error::SharedPast(old));
                         }
                     }
@@ -2758,8 +2764,9 @@ impl Notes {
             }
             if let Some(mut note) = self.get(head.id)? {
                 if from.is_empty() || note.body.as_ref().is_some_and(|body| body.source.contains(from)) {
-                    ask.history.show(&mut note);
-                    out.push(note);
+                    if ask.history.show(&mut note) {
+                        out.push(note);
+                    }
                 }
             }
         }
@@ -2794,7 +2801,7 @@ impl Notes {
         let mut ids: Vec<u64> = Vec::new();
         for head in self.view.heads.iter() {
             let scope = self.view.names.text(head.scope);
-            if head.id > after && ask.history.allows(scope, head.id) && is_current(&ask.history.head(scope, head))
+            if head.id > after && ask.history.allows(scope, head) && is_current(&ask.history.head(scope, head))
                 && (ask.scopes.is_empty() || ask.scopes.iter().any(|one| one.as_str() == scope))
                 && (ask.kinds.is_empty() || ask.kinds.contains(&head.kind))
                 && (ask.author.is_empty() || self.view.names.text(head.author) == ask.author.as_str()) {
@@ -2806,8 +2813,9 @@ impl Notes {
         let mut out: Vec<Note> = Vec::new();
         for id in ids.iter() {
             if let Some(mut note) = self.get(*id)? {
-                ask.history.show(&mut note);
-                out.push(note);
+                if ask.history.show(&mut note) {
+                    out.push(note);
+                }
             }
         }
         Ok(out)
@@ -2826,7 +2834,7 @@ impl Notes {
         let mut found: Vec<(String, u64)> = Vec::new();
         for head in self.view.heads.iter() {
             let scope = self.view.names.text(head.scope);
-            if head.key == 0 || !history.allows(scope, head.id) || !is_current(&history.head(scope, head)) || self.view.gone_since(head) != 0 {
+            if head.key == 0 || !history.allows(scope, head) || !is_current(&history.head(scope, head)) || self.view.gone_since(head) != 0 {
                 continue;
             }
             let own = self.view.names.text(head.key);
@@ -2838,7 +2846,7 @@ impl Notes {
         let mut out: Vec<Note> = Vec::new();
         for (_, id) in found.iter() {
             match self.get(*id)? {
-                Some(mut note) => { history.show(&mut note); out.push(note); }
+                Some(mut note) => if history.show(&mut note) { out.push(note); },
                 None => {}
             }
         }
@@ -2908,7 +2916,7 @@ impl Notes {
         let mut out: Vec<Note> = Vec::new();
         for id in ids {
             match self.get(id)? {
-                Some(mut note) => { ask.history.show(&mut note); out.push(note); }
+                Some(mut note) => if ask.history.show(&mut note) { out.push(note); },
                 None => {}
             }
         }

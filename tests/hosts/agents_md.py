@@ -231,6 +231,9 @@ def kin(base):
     check(code == 0 and DAM in text and MILL in text and "for other projects" not in said, "after it the file has the marked ones of both", (said, text))
     said = place.file(file, "--read")[1]
     check(DAM in said and MILL in said, "and --read has the rules of both", said)
+    place.must("project", "rename", "dam", "weir")
+    code, said = place.file(file, "--write")
+    check(code == 0 and "one of the project weir," in said and DAM in file.read_text(), "after a rename the new name is given, and the notes are the same", said)
 
     one, two = base / "one/silo", base / "two/silo"
     for number, at in enumerate((one, two)):
@@ -238,13 +241,14 @@ def kin(base):
         subprocess.run(["git", "-C", at, "remote", "add", "origin", f"https://example.invalid/group/silo{number}"], check=True)
     place = Place(base, base / "split", one)
     assert place.run("init")[0] == 0
-    place.run("hook", "start", "--as", "qwen")
     place.must("rule", "Keep the hatch shut.", "--scope", "project:silo")
     place.must("rule", "Oil the latch.", "--scope", "project:silo")
     for id in (1, 2):
         place.must("agents-md", "--mark", id)
+    place.run("hook", "start", "--as", "qwen")
     said = place.run("hook", "start", "--as", "qwen", at=two)[1]
     assert "silo-2" in said, said
+    place.must("project", "apart", "silo-2")
 
     def fresh(said):
         """Marks the rule that was just stored."""

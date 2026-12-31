@@ -38,6 +38,9 @@ impl Notes {
         // mark doesn't: the user may have ended just that, and couldn't end it here.
         let mut notes = self.with_mark()?;
         apply_history(&history, &mut notes);
+        // The file goes with the repository, so nothing comes in that is here only until
+        // the user decides.
+        notes.retain(|note| history.keeps(note));
         Ok(publishable(notes.as_slice(), scopes_with(&history, project).as_slice(), now))
     }
 
@@ -112,6 +115,7 @@ pub fn rules_in(dir: &str, project: &str, now: u64) -> Result<Vec<(u64, String)>
     let history = History::read(dir, project)?;
     let mut notes = read_rules(dir)?.notes;
     apply_history(&history, &mut notes);
+    notes.retain(|note| history.keeps(note));
     let scopes = scopes_with(&history, project);
     let mut out: Vec<(u64, String)> = Vec::new();
     for note in notes.iter() {
