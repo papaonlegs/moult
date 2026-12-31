@@ -45,7 +45,7 @@ brief-add_class-returns known =
 pub brief-by_class-returns : needs.brief-by_class-returns-goal {𝓁}
 brief-by_class-returns known =
     let items = known.args.items.now in
-    five (of_class Confirmed items) (of_class Told items) (of_class Owed items) (of_class News items)
+    five (of_class Confirmed items) (of_class Owed items) (of_class Told items) (of_class News items)
       (of_class Found items) known.new-out.result known.borrow-add_class.new known.borrow-add_class-2.new
       known.borrow-add_class-3.new known.borrow-add_class-4.new known.borrow-add_class-5.new
       known.new-out.ensures.value known.add_class.ensures.value known.add_class-2.ensures.value

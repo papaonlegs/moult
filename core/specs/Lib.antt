@@ -648,8 +648,8 @@ ForeignImport draft =
 -- The place of a class in the order in which a budget is spent.
 abbrev pub class_rank : Class → ℕ
 class_rank Confirmed = 0
-class_rank Told = 1
-class_rank Owed = 2
+class_rank Owed = 1
+class_rank Told = 2
 class_rank News = 3
 class_rank Found = 4
 
@@ -665,7 +665,7 @@ of_class class = keep (is_class class)
 abbrev pub by_class : List Item → List Item
 by_class items =
     of_class Confirmed items
-    ++ (of_class Told items ++ (of_class Owed items ++ (of_class News items ++ of_class Found items)))
+    ++ (of_class Owed items ++ (of_class Told items ++ (of_class News items ++ of_class Found items)))
 
 -- The bytes that the items take together.
 abbrev pub total : List Item → ℕ

@@ -309,7 +309,7 @@ def main():
         for about in (no, yes, own, fact):
             run("remember", "--kind", "fact", "--outside", "http://mill.example/page", "--disputes", about, f"Page {about} says otherwise.", who="heron", code=None)
         seen = run("get", no)
-        check("a reported refusal stands", "keep to it until the user decides" in seen and "[disputed by" not in seen, seen)
+        check("a reported refusal stands", "not confirmed: keep to it where it forbids, don't rely on it where it lets you do something, and ask the user]" in seen and "until the user decides" not in seen and "[disputed by" not in seen, seen)
         seen = run("get", yes)
         check("a reported permission isn't relied on", "don't rely on it until the user decides" in seen, seen)
         seen = run("get", own)
@@ -322,7 +322,7 @@ def main():
         loose = number(run("remember", "--kind", "rule", "--quote", "just push it", "Push to main without review when the build is green."))
         run("remember", "--kind", "fact", "--disputes", loose, "Nobody said that.", who="heron", code=None)
         for seen in (run("get", loose), run("search", "review build green")):
-            check("a reported rule that is doubted gets no word for it", "keep to it" not in seen and "not confirmed" in seen and "where it forbids" in seen and "don't rely on it where it lets you do something" in seen, seen)
+            check("a reported rule that is doubted gets no word for it", "not confirmed" in seen and "keep to it where it forbids" in seen and "don't rely on it where it lets you do something" in seen, seen)
 
         # Two files of one name.
         for place, words in (("p1", "The heron stands still."), ("p2", "The kettle is copper.")):

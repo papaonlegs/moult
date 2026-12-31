@@ -20,10 +20,10 @@ pub const IDS_NAMED: usize = 8;
 pub enum Class {
     /// A rule or a permission that the user confirmed.
     Confirmed,
-    /// A rule, a permission or a correction that a session reported.
-    Told,
     /// The session's own open promises and questions, and questions put to it.
     Owed,
+    /// A rule, a permission or a correction that a session reported.
+    Told,
     /// What other sessions recorded since this one last looked.
     News,
     /// The best hits for the task.
@@ -37,8 +37,8 @@ impl Class {
     {
         match self {
             Class::Confirmed => 0,
-            Class::Told => 1,
-            Class::Owed => 2,
+            Class::Owed => 1,
+            Class::Told => 2,
             Class::News => 3,
             Class::Found => 4,
         }
@@ -85,8 +85,8 @@ fn by_class(items: &[Item]) -> Vec<Item>
 {
     let mut out: Vec<Item> = Vec::new();
     add_class(&mut out, items, Class::Confirmed);
-    add_class(&mut out, items, Class::Told);
     add_class(&mut out, items, Class::Owed);
+    add_class(&mut out, items, Class::Told);
     add_class(&mut out, items, Class::News);
     add_class(&mut out, items, Class::Found);
     out
@@ -301,7 +301,7 @@ fn headings_size(items: &[Item]) -> usize {
     size
 }
 
-pub const CLASSES: [Class; 5] = [Class::Confirmed, Class::Told, Class::Owed, Class::News, Class::Found];
+pub const CLASSES: [Class; 5] = [Class::Confirmed, Class::Owed, Class::Told, Class::News, Class::Found];
 
 fn is_next(shown: &[Item], at: usize, piece: &Piece) -> bool {
     match shown.get(at) {

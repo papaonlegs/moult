@@ -292,6 +292,11 @@ MUTATIONS = [
     ("conversations of one name fill the folder", "store/src/rules.rt", "let over = own.len().saturating_sub(MOST_TALKS);", "let over = own.len().saturating_sub(MOST_TALKS * 100);", HTTP),
     ("over HTTP each step is warned about while the list of projects can't be read", "store/src/guards.rt",
      "if is_lost && (is_unsure || guards.iter().any(|one| is_caught(one.guard(), &seen.call))) {", "if is_lost {", HTTP),
+    ("reported rules push a session's own promises out of the briefing", "core/src/brief.rt",
+     "    add_class(&mut out, items, Class::Owed);\n    add_class(&mut out, items, Class::Told);\n",
+     "    add_class(&mut out, items, Class::Told);\n    add_class(&mut out, items, Class::Owed);\n", (PROOF, "brief-by_class-returns")),
+    ("a doubted refusal isn't to be relied on", "core/src/show.rt",
+     "if head.kind == Kind::Permission && !line.denied {", "if head.kind == Kind::Permission {", EDGES),
 ]
 
 
