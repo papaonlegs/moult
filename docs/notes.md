@@ -147,9 +147,9 @@ refused doesn't keep the others out, and the answer names it. Only if the first
 isn't in the right form, such as a kind that doesn't exist, is none of them stored.
 
 **Four hooks.** At its start and after a compaction a session is given your
-rules word for word. In the room that they leave come its own open promises and
-questions and the rules that it reported, under a heading that says that you
-have not confirmed them. What other sessions wrote is only counted there, never
+rules word for word. In the room that they leave come the rules and refusals that it
+reported itself and then its own open promises and questions, under a heading that
+says that you have not confirmed them. What other sessions wrote is only counted there, never
 quoted. At a prompt it is told what changed in your rules, a word cut out of one
 too, and usually nothing. A rule that has no room is named by its number, and
 `moult status` says then that the session wasn't given all of them. Before a tool

@@ -176,7 +176,7 @@ fn say_done(id: u64, what: &str) {
 #[unconfined]
 fn others_may_read(dir: &str) -> String {
     let mut out = String::new();
-    for (folder, holds) in [(String::from(dir), "THE STORE"), (format!("{}.guards", dir), "THE LIST OF GUARDS")] {
+    for (folder, holds) in [(String::from(dir), "THE STORE"), (moult_store::guards_folder(dir), "THE LIST OF GUARDS")] {
         if is_open_to_others(folder.as_str()) {
             out.push_str(format!("OTHERS WHO USE THIS COMPUTER MAY BE ABLE TO READ {}: its folder isn't closed to them. `chmod 700 {}` closes it. If this line comes again after that, the drive can't close it, as can be with a drive of Windows; keep the store on this system's own disk then.\n", holds, safe(folder.as_str(), false)).as_str());
         }

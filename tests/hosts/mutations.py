@@ -294,6 +294,8 @@ MUTATIONS = [
      "if is_lost && (is_unsure || guards.iter().any(|one| is_caught(one.guard(), &seen.call))) {", "if is_lost {", HTTP),
     ("a doubted refusal isn't to be relied on", "core/src/show.rt",
      "if head.kind == Kind::Permission && !line.denied {", "if head.kind == Kind::Permission {", EDGES),
+    ("a session's promises push out what it is held to at the start", "core/src/hook.rt",
+     "is_restriction(note.head.kind) == held {", "is_restriction(note.head.kind) != held {", EDGES),
 ]
 
 

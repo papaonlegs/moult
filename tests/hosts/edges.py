@@ -288,6 +288,21 @@ def main():
         out = run("init", "--dir", str(wide))
         check("so does init in a folder that was there and open", "MAY BE ABLE TO READ" in out, out)
 
+        apart = base / "apart"
+        beside = Path(str(apart) + ".guards")
+        beside.mkdir()
+        beside.chmod(0o755)
+        out = run("init", "--dir", f"{apart}/")
+        check("the guards' folder is looked at where it lies, with a slash after the store's name too", "THE LIST OF GUARDS" in out and f"chmod 700 {beside}`" in out, out)
+
+        # What a session is held to comes first at its start, before what it has promised.
+        env_of = dict(who="siskin")
+        run("deny", "Never drain the mill pond.", **env_of)
+        for n in range(24):
+            run("remember", "--kind", "promise", f"Mend fence {n}: " + "plank by plank, before the winter comes. " * 8, **env_of)
+        out = run("hook", "start", **env_of)
+        check("a refusal that a session reported stands at its start, though its promises don't all fit", "Never drain the mill pond." in out and 0 < out.count("Mend fence") < 24, out[-1500:])
+
         # The folder of the list.
         beside = Path(str(store) + ".guards")
         modes = lambda: [oct(stat.S_IMODE(p.stat().st_mode)) for p in (beside, beside / "list")]

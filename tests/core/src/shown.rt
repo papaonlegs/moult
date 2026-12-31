@@ -822,6 +822,27 @@ fn the_hook(t: &mut Tally) {
     let exact = all.len();
     let at_exact = hook(fits_all.as_slice(), "amber", reach.as_slice(), NOW, exact);
     let below = hook(fits_all.as_slice(), "amber", reach.as_slice(), NOW, exact.saturating_sub(1));
+    let mut own: Vec<Note> = Vec::new();
+    for id in [1, 2, 3, 4, 6, 7, 8, 9] {
+        let kind = if id % 2 == 0 { Kind::Promise } else { Kind::Question };
+        own.push(note(id, kind, Trust::Agent, "amber", "I will mend the long fence behind the mill, plank by plank, before the winter comes."));
+    }
+    own.push(denied(note(5, Kind::Permission, Trust::Reported, "amber", "Never drain the pond.")));
+    let refusal = " permission [denied]: Never drain the pond.";
+    let mut first = true;
+    let mut alone = false;
+    let mut together = false;
+    let mut budget: usize = 0;
+    while budget < 3000 {
+        let out = hook(own.as_slice(), "amber", reach.as_slice(), NOW, budget);
+        let owed = times(out.as_str(), "the long fence");
+        let has = has_text(out.as_str(), refusal);
+        first = first && (owed == 0 || has);
+        alone = alone || has && owed == 0;
+        together = together || has && owed == 8;
+        budget = budget.saturating_add(7);
+    }
+    t.check(first && alone && together, "at the start a refusal that the session reported comes before its own promises and questions, however little room there is");
     t.check(at_exact == all && times(below.as_str(), " rule: A short rule.\n") < 20 && has_text(below.as_str(), "not shown here"), "they are all shown from the byte at which they fit, and one byte less says which are not");
 }
 

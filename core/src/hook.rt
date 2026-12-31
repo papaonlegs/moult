@@ -464,15 +464,15 @@ fn own_size(own: Own, kind: Kind, expired: bool, denied: bool) -> usize {
 }
 
 /// The session's own open records in its reach, each with the bytes it takes:
-/// what it is held to before what it has promised or asked.
-fn own_items(notes: &[Note], me: &str, scopes: &[String], now: u64) -> Vec<Item> {
+/// either what it is held to, or what it has promised or asked.
+fn own_items(notes: &[Note], me: &str, scopes: &[String], now: u64, held: bool) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     for note in notes {
-        if in_reach(note, scopes) {
+        if in_reach(note, scopes) && is_restriction(note.head.kind) == held {
             match Own::of(note, me) {
                 Some(own) => {
                     let size = own_size(own, note.head.kind, is_expired(&note.body, now), is_denied(&note.body));
-                    let class = if is_restriction(note.head.kind) { Class::Told } else { Class::Owed };
+                    let class = if held { Class::Told } else { Class::Owed };
                     items.push(Item { class, id: note.head.id, size });
                 }
                 None => {}
@@ -480,6 +480,19 @@ fn own_items(notes: &[Note], me: &str, scopes: &[String], now: u64) -> Vec<Item>
         }
     }
     items
+}
+
+/// Which of the session's own records are shown in this many bytes. What it is held to
+/// comes before what it has promised or asked, other than in a briefing.
+fn own_choice(notes: &[Note], me: &str, scopes: &[String], now: u64, room: usize) -> Vec<Item> {
+    let mut shown = choose(own_items(notes, me, scopes, now, true).as_slice(), room).shown;
+    let mut left = room;
+    for item in shown.iter() {
+        left = left.saturating_sub(item.size);
+    }
+    let mut owed = choose(own_items(notes, me, scopes, now, false).as_slice(), left).shown;
+    shown.append(&mut owed);
+    shown
 }
 
 /// The words of the session's own records that are shown, under their heading.
@@ -503,8 +516,8 @@ fn add_own(out: &mut Vec<Part>, notes: &[Note], me: &str, now: u64, shown: &[Ite
 /// What the hook prints at the start of a session, as parts: the user's
 /// rules, permissions and corrections in the session's reach, word for word,
 /// as many as fit whole; a line that names those that don't; in what is left
-/// of the budget the words of the session's own open promises and questions
-/// and of what it reported, as not confirmed; then, as numbers only, those
+/// of the budget the words of what the session itself reported, as not
+/// confirmed, and then of its own open promises and questions; then, as numbers only, those
 /// that don't fit, the questions put to it, what others reported, and its
 /// imports that wait for a signature; and a line that says how to read more.
 /// A record whose time is over is marked and not left out.
@@ -516,9 +529,9 @@ pub fn hook_parts(notes: &[Note], me: &str, scopes: &[String], now: u64, budget:
     add_ids(&mut out, Label::NotShown, ids_of(chosen.left.as_slice()).as_slice());
     let cap = if budget < HOOK_CAP { budget } else { HOOK_CAP };
     let taken = print(out.as_slice()).len().saturating_add(rest_size(notes, me, scopes)).saturating_add(OWN_ROOM);
-    let own = choose(own_items(notes, me, scopes, now).as_slice(), cap.saturating_sub(taken));
-    add_own(&mut out, notes, me, now, own.shown.as_slice());
-    add_rest(&mut out, notes, me, scopes, own.shown.as_slice());
+    let own = own_choice(notes, me, scopes, now, cap.saturating_sub(taken));
+    add_own(&mut out, notes, me, now, own.as_slice());
+    add_rest(&mut out, notes, me, scopes, own.as_slice());
     out
 }
 
