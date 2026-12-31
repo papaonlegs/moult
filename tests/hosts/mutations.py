@@ -226,7 +226,7 @@ MUTATIONS = [
     ("setup's check passes with the hooks switched off", "cli/src/setup.rt",
      "        if let Some(why) = switched_off(text.as_str(), plan.name) {", "        if let Some(why) = switched_off(text.as_str(), plan.name).filter(|_| false) {", EDGES),
     ("undo takes the user's comments along", "setup/src/jsonc.rt",
-     "    if has_comment(front) || has_comment(back) {", "    if false && (has_comment(front) || has_comment(back)) {", EDGES),
+     "    if !inner.is_empty() || has_comment(front) || has_comment(back) {", "    if false && (!inner.is_empty() || has_comment(front) || has_comment(back)) {", EDGES),
     ("a restore compares its lines and not what they say", "store/src/compare.rt",
      "other.fields == one.fields && other.guard == one.guard", "other.said == one.said", RESTORES),
     ("a guard that goes isn't compared", "store/src/compare.rt",
