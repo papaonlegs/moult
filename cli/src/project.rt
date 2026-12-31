@@ -2,10 +2,13 @@
 
 use std::fs;
 use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 
 use moult_setup::who::{above, project_name, under};
 use moult_store::host::{own_number, real_folder};
+use moult_core::{Note, full};
+use moult_store::now;
 use moult_store::projects::{Choice, Registry};
 
 use crate::args::Args;
@@ -58,6 +61,13 @@ fn git_dir(root: &str) -> Option<String> {
         dir = absolute(dir.as_str(), common.trim_end());
     }
     canonical(dir.as_str())
+}
+
+/// When this repository was made: git writes the file then and leaves it alone. Another
+/// one that is cloned to the same place has another time.
+#[unconfined]
+fn mark(git: &str) -> String {
+    fs::metadata(under(git, "description").as_str()).map(|about| format!("{}.{}", about.mtime(), about.mtime_nsec())).unwrap_or(String::new())
 }
 
 /// Reads the literal origin URL in the repository config. Includes, rewrites
@@ -253,7 +263,13 @@ pub fn around(dir: &str, folder: Option<&str>) -> Vec<String> {
             Some(name) => Some(list.named(name.as_str())),
             None => {
                 let git = outer.git.as_deref().unwrap_or("");
-                let identity = text(under(git, "config").as_str()).and_then(|config| origin(config.as_str()).and_then(address)).or_else(|| local(dir, git));
+                let address = text(under(git, "config").as_str()).and_then(|config| origin(config.as_str()).and_then(address));
+                let own = local(dir, git);
+                // One that got its address since it was last worked in stands under its own name yet.
+                let identity = match (address, own) {
+                    (Some(address), Some(own)) => Some(if !list.is_listed(address.as_str()) && list.is_same(own.as_str(), mark(git).as_str()) { own } else { address }),
+                    (address, own) => address.or(own),
+                };
                 let name = project_name(git.strip_suffix("/.git").unwrap_or(outer.path.as_str()), variable("HOME").unwrap_or(String::new()).as_str());
                 identity.and_then(|identity| list.known(identity.as_str(), name.as_str()))
             }
@@ -295,11 +311,13 @@ fn placed(dir: &str, registry: &Registry, place: Place, wait: Duration) -> Resul
         }
     }
     let repo = place.git.as_deref().and_then(|git| text(under(git, "config").as_str())).and_then(|config| origin(config.as_str()).and_then(address));
-    let identity = repo.or_else(|| local(dir, place.git.as_deref().unwrap_or(place.path.as_str())));
+    let own = local(dir, place.git.as_deref().unwrap_or(place.path.as_str()));
+    let before = if repo.is_some() { own.clone().unwrap_or(String::new()) } else { String::new() };
+    let identity = repo.or(own);
     let naming = place.git.as_deref().and_then(|git| git.strip_suffix("/.git")).unwrap_or(place.path.as_str());
     let name = project_name(naming, variable("HOME").unwrap_or(String::new()).as_str());
     match identity {
-        Some(identity) => registry.resolve(dir, identity.as_str(), name.as_str(), wait).or_else(|why| {
+        Some(identity) => registry.resolve(dir, identity.as_str(), before.as_str(), place.git.as_deref().map(mark).unwrap_or(String::new()).as_str(), name.as_str(), wait).or_else(|why| {
             // First plugin starts can arrive before the accompanying server
             // creates the store. The hook already describes that to the user.
             if why == moult_store::Error::NoStore { Ok(registry.named(name.as_str())) } else { Err(why) }
@@ -314,15 +332,20 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
     let dir = folder(&args)?;
     match args.rest.as_slice() {
         [] if args.option("--auto").is_none() => {
-            for name in Registry::read(dir.as_str()).map_err(failed)?.names() {
+            let registry = Registry::read(dir.as_str()).map_err(failed)?;
+            for name in registry.names() {
                 say(format!("{}\n", name).as_str());
             }
+            say(waiting(&registry).as_str());
         }
         [action, name] if action.as_str() == "use" && args.option("--auto").is_none() => {
             change_folder(dir.as_str(), name.as_str())?;
         }
         [action] if action.as_str() == "use" && args.option("--auto") == Some("yes") => {
             change_folder(dir.as_str(), "")?;
+        }
+        [action, name] if action.as_str() == "apart" && args.option("--auto").is_none() => {
+            part(dir.as_str(), name.as_str())?;
         }
         [action, from, into] if (action.as_str() == "rename" || action.as_str() == "join") && args.option("--auto").is_none() => {
             let registry = Registry::read(dir.as_str()).map_err(failed)?;
@@ -335,9 +358,57 @@ pub fn command(given: Vec<String>) -> Result<(), Stop> {
             }
             registry.revise(dir.as_str(), action.as_str(), from.as_str(), into.as_str()).map_err(failed)?;
         }
-        _ => return Err(usage("project [use NAME | use --auto | rename OLD NEW | join FROM INTO]")),
+        _ => return Err(usage("project [use NAME | use --auto | rename OLD NEW | join FROM INTO | apart NAME]")),
     }
     Ok(())
+}
+
+/// The projects of which the user hasn't said whether they are the one whose name they have.
+pub fn waiting(registry: &Registry) -> String {
+    let mut out = String::new();
+    for (name, first) in registry.undecided().iter() {
+        let (name, first) = (moult_core::show::safe(name.as_str(), false), moult_core::show::safe(first.as_str(), false));
+        out.push_str(format!("UNDECIDED: is {} the same project as {}? Until you say so, your rules and refusals for {} hold in both. `moult project join {} {}` makes them one, `moult project apart {}` ends that.\n", name, first, first, name, first, name).as_str());
+    }
+    out
+}
+
+/// Shows which rules end to hold there, and asks.
+#[unconfined]
+fn part(dir: &str, name: &str) -> Result<(), Stop> {
+    let registry = Registry::read(dir).map_err(failed)?;
+    let firsts = registry.may_part(name).map_err(Stop::Failed)?;
+    let time = now();
+    let (before, after) = registry.parted(name);
+    let shown = moult_core::show::safe(name, false);
+    let mut change = format!("{} is a project of its own. ", shown);
+    let notes = moult_store::read_whole_rules(dir).map_err(failed)?.notes;
+    let now_there = before.holding(notes.as_slice(), time);
+    let then_there = after.holding(notes.as_slice(), time);
+    let is_in = |list: &[Note], id: u64| list.iter().any(|note| note.head.id == id);
+    let ends: Vec<&Note> = now_there.iter().filter(|note| !is_in(then_there.as_slice(), note.head.id)).collect();
+    let returns: Vec<&Note> = then_there.iter().filter(|note| !is_in(now_there.as_slice(), note.head.id)).collect();
+    if ends.is_empty() {
+        change.push_str("No rule of yours ends to hold there with that.\n");
+    } else {
+        change.push_str("These don't hold there any more, and their guards don't act there:\n");
+        for note in ends.iter() {
+            change.push_str(full(*note, time).as_str());
+        }
+    }
+    if !returns.is_empty() {
+        change.push_str("THESE HOLD THERE AGAIN, as they stood before you changed them, with their guards:\n");
+        for note in returns.iter() {
+            change.push_str(full(*note, time).as_str());
+        }
+    }
+    for (first, since) in firsts.iter() {
+        change.push_str(format!("What was stored for {} before #{} stays shared.\n", moult_core::show::safe(first.as_str(), false), since).as_str());
+    }
+    if ask("Moult will change the project registry.", change.as_str()) != Consent::Given {
+        return Err(usage("change the registry at a terminal and type the code"));
+    }
+    registry.part(dir, name).map_err(failed)
 }
 
 #[unconfined]

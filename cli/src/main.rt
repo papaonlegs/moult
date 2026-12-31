@@ -1184,8 +1184,14 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
         let mut out = String::from(if lost.is_some() { "What is there can be read to its end: " } else { "The store is whole: " });
         out.push_str(notes.summary().map_err(failed)?.line().as_str());
         out.push_str(".\n");
-        if Registry::read(dir.as_str()).is_err() {
-            out.push_str("THE LIST OF PROJECTS CAN'T BE READ, OR IT IS GONE. It is the file `projects` in the store's folder, and says which notes are of which project of the same name. Until it is back, the guards of every project hold everywhere. Put back the one of the last backup. If there is none, delete `projects` and `store.projects`: Moult then makes a new list, and two projects of one name may change places. After that `moult guard` says which guards have no folder.\n");
+        let listed = Registry::read(dir.as_str());
+        if let Ok(registry) = &listed {
+            out.push_str(project::waiting(registry).as_str());
+        }
+        if listed.is_err() && moult_store::projects::is_apart_lost(dir.as_str()) {
+            out.push_str("THE FILE `projects.apart` IN THE STORE'S FOLDER CAN'T BE READ. It says since when each project is known, and which of two with one name you said is a project of its own. Until it is back, the guards of every project hold everywhere, and no project is added. Put back the one of the last backup. If there is none, delete it: two projects of one name then share what was stored before the second came, and no newer rule of yours.\n");
+        } else if listed.is_err() {
+            out.push_str("THE LIST OF PROJECTS CAN'T BE READ, OR IT IS GONE. It is the file `projects` in the store's folder, and says which notes are of which project of the same name. Until it is back, the guards of every project hold everywhere. Put back the one of the last backup. If there is none, delete `projects`, `projects.apart` and `store.projects`: Moult then makes a new list, and two projects of one name may change places. After that `moult guard` says which guards have no folder.\n");
         }
         out.push_str(others_may_read(dir.as_str()).as_str());
         out.push_str(guard::examined(dir.as_str())?.as_str());

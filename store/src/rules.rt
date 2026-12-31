@@ -440,6 +440,15 @@ fn rules_in(records: &Vec<Vec<u8>>, damaged: bool, cut: bool) -> Result<Rules, E
     if first { Err(Error::NotRead) } else { Ok(Rules { notes, states, damaged, cut, behind: false }) }
 }
 
+/// The rules read from the store itself, for a list of projects that isn't written yet:
+/// the file has none that was replaced, unless it held somewhere when it was written.
+#[unconfined]
+pub(crate) fn read_whole(dir: &str) -> Result<Rules, Error> {
+    let notes = Notes::open(dir)?;
+    let projects = Registry::read(dir)?;
+    rules_in(&records_for(notes.store.state(), &notes.view, Some(&projects))?, false, cut(dir).is_some())
+}
+
 /// The rules as the store has them now. The file is enough if it is from the
 /// store as it stands, and then nothing is opened and nobody waited for.
 /// Otherwise the store is read, and the file written anew. If that can't be done
@@ -728,11 +737,10 @@ impl Notes {
             let news = head.kind != Kind::Log && head.recorded > since;
             let scope = self.view.names.text(head.scope);
             let denial = head.kind == Kind::Permission && head.trust.is_user() && history.was_replaced_after(scope, head);
-            if history.allows(scope, head.id) && (is_current(&history.head(scope, head)) || denial)
+            if history.allows(scope, head) && (is_current(&history.head(scope, head)) || denial)
                 && (is_restriction(head.kind) || closes(head.kind) || news) {
                 if let Some(mut note) = self.get(head.id)? {
-                    history.show(&mut note);
-                    if is_current(&note.head) {
+                    if history.show(&mut note) && is_current(&note.head) {
                         out.push(note);
                     }
                 }

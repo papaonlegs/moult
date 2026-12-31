@@ -238,13 +238,14 @@ def kin(base):
         subprocess.run(["git", "-C", at, "remote", "add", "origin", f"https://example.invalid/group/silo{number}"], check=True)
     place = Place(base, base / "split", one)
     assert place.run("init")[0] == 0
-    place.run("hook", "start", "--as", "qwen")
     place.must("rule", "Keep the hatch shut.", "--scope", "project:silo")
     place.must("rule", "Oil the latch.", "--scope", "project:silo")
     for id in (1, 2):
         place.must("agents-md", "--mark", id)
+    place.run("hook", "start", "--as", "qwen")
     said = place.run("hook", "start", "--as", "qwen", at=two)[1]
     assert "silo-2" in said, said
+    place.must("project", "apart", "silo-2")
 
     def fresh(said):
         """Marks the rule that was just stored."""

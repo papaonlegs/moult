@@ -234,10 +234,7 @@ pub fn was_told_in(dir: &str, rules: &Rules, seen: &Seen) -> Told {
 }
 
 pub(crate) fn apply_history(history: &History, notes: &mut Vec<Note>) {
-    notes.retain(|note| history.allows(note.scope.as_str(), note.head.id));
-    for note in notes.iter_mut() {
-        history.show(note);
-    }
+    notes.retain_mut(|note| history.allows(note.scope.as_str(), &note.head) && history.show(note));
 }
 
 fn told_for(all: Vec<(u64, u32)>, seen: &Seen) -> Told {

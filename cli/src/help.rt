@@ -49,7 +49,7 @@ writes. Everything else in them stays as it is.
     Command { name: "init", takes: "", about: "make a store, if you want one without setup", options: "", more: "  moult init                       in the usual place
   moult init --dir /home/sam/notes
 " },
-    Command { name: "project", takes: "[use NAME | use --auto | rename OLD NEW | join FROM INTO]", about: "list projects or change their names and folder choices", options: "--auto", more: "" },
+    Command { name: "project", takes: "[use NAME | use --auto | rename OLD NEW | join FROM INTO | apart NAME]", about: "list projects or change their names and folder choices", options: "--auto", more: "" },
     Command { name: "remote", takes: "add NAME KEYFILE --from ADDRESS | add NAME --http | list | revoke NAME", about: "who may come from other machines, over SSH or HTTP", options: "--from --http --project", more: "" },
     Command { name: "serve", takes: "", about: "the tools and hooks over HTTP, for agents on other machines", options: "--listen --listen-outside --allowed-host --end-after-purge", more: "\
 It listens on 127.0.0.1:7717 until you stop it, for those who show a credential

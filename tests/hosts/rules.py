@@ -270,6 +270,8 @@ def hermes_has_no_folder(moult, root):
     (second / ".git").mkdir(parents=True)
     for folder in (first, second):
         assert "old gate" in hook(moult, "start", folder, folder.parent.name, source="startup")[0], folder
+    # The user says that they are two; without that the second goes by the rules of the first.
+    typed(moult, "project", "apart", "mill-2")
 
     def both(out, *ids):
         for n in ids:

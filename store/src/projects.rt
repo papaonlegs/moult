@@ -20,6 +20,15 @@ struct Project {
     /// The first id in the original scope that belongs only to that scope.
     split: u64,
     announced: bool,
+    /// The id that came next when this one came into the list; 0 if it isn't known.
+    listed: u64,
+    /// The same of the first project of its name, if this is a second one.
+    since: u64,
+    /// The user said that it is a project of its own.
+    own: bool,
+    /// Something of the repository itself, while it goes by its place: another one may
+    /// come to lie there. Empty if it isn't known.
+    mark: String,
 }
 
 #[derive(Drop, PartialEq, Eq)]
@@ -39,6 +48,24 @@ impl Choice {
     pub fn none() -> Choice {
         Choice { name: None, scope: None }
     }
+}
+
+impl Project {
+    /// The user hasn't said whether this is the project whose name it has.
+    fn is_open(&self) -> bool {
+        self.since != 0 && !self.own
+    }
+
+    /// Up to which id it shares the notes of the first of its name.
+    fn end(&self) -> u64 {
+        if self.since != 0 { self.since } else { self.split }
+    }
+}
+
+/// What the user confirmed and what can forbid something. A permission may be a refusal,
+/// which only its text tells; `History::show` looks there.
+fn is_live(head: &moult_core::Head) -> bool {
+    head.trust.is_user() && moult_core::is_restriction(head.kind)
 }
 
 fn checksum(identity: &str) -> String {
@@ -91,6 +118,20 @@ fn had(dir: &str) -> String {
     format!("{}/{}", dir.trim_end_matches('/'), HAD)
 }
 
+/// What Moult 0.6.4 and older don't know of the projects: since when each is in the list,
+/// and whether the user said that a second one of a name is a project of its own. In a file
+/// of its own, as they take a list with one more field for damaged. Of a project that isn't
+/// in here nothing is known, and it reads what they would give it. A file that is there and
+/// can't be read counts as a list that can't be: nothing is written over it.
+pub(crate) const APART: &str = "projects.apart";
+const APART_HEAD: &str = "moult projects apart 1";
+/// The last line, so that a file that was cut is known for one.
+const APART_END: &str = "end";
+
+fn apart_location(dir: &str) -> String {
+    format!("{}/{}", dir.trim_end_matches('/'), APART)
+}
+
 /// A store of an older Moult gets the file the first time that its list is read
 /// for a folder or a note is stored. If that fails, the next time will do.
 #[unconfined]
@@ -106,10 +147,20 @@ pub fn is_list_lost(dir: &str) -> bool {
     Registry::read(dir).is_err()
 }
 
+/// Whether it is the file beside the list that can't be read, and the list can.
+#[unconfined]
+pub fn is_apart_lost(dir: &str) -> bool {
+    Registry::read_list(dir).is_ok_and(|mut list| list.read_apart(dir).is_err())
+}
+
 /// Takes the list along to a copy, as it is. A damaged one too: it is for a
 /// person to look at, and the copy says the same of it as the store.
 #[unconfined]
 pub(crate) fn copy_list(from: &str, to: &str) -> Result<(), Error> {
+    if let Ok(bytes) = fs::read(apart_location(from).as_str()) {
+        let path = apart_location(to);
+        write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), to, bytes.as_slice()).map_err(|why| Error::Io(why.kind()))?;
+    }
     match fs::read(location(from).as_str()) {
         Ok(bytes) => {
             let path = location(to);
@@ -131,6 +182,13 @@ pub(crate) fn copy_list(from: &str, to: &str) -> Result<(), Error> {
 impl Registry {
     #[unconfined]
     pub fn read(dir: &str) -> Result<Registry, Error> {
+        let mut out = Registry::read_list(dir)?;
+        out.read_apart(dir)?;
+        Ok(out)
+    }
+
+    #[unconfined]
+    fn read_list(dir: &str) -> Result<Registry, Error> {
         let mut out = Registry { projects: Vec::new(), folders: Vec::new(), joins: Vec::new() };
         let path = location(dir);
         let text = match fs::read_to_string(path.as_str()) {
@@ -156,6 +214,10 @@ impl Registry {
                         scope: String::from(*scope),
                         split: split.parse::<u64>().map_err(|_| Error::NoProjects)?,
                         announced: *kind == "announced",
+                        listed: 0,
+                        since: 0,
+                        own: false,
+                        mark: String::new(),
                     });
                 }
                 ["folder", identity, name] if is_checksum(identity) && name_ok(name) => {
@@ -168,6 +230,42 @@ impl Registry {
             }
         }
         Ok(out)
+    }
+
+    #[unconfined]
+    fn read_apart(&mut self, dir: &str) -> Result<(), Error> {
+        let text = match fs::read_to_string(apart_location(dir).as_str()) {
+            Ok(text) => text,
+            Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(Error::NoProjects),
+        };
+        let mut lines = text.lines();
+        if lines.next() != Some(APART_HEAD) {
+            return Err(Error::NoProjects);
+        }
+        for line in lines.by_ref() {
+            if line == APART_END {
+                return if lines.next().is_none() { Ok(()) } else { Err(Error::NoProjects) };
+            }
+            let fields: Vec<&str> = line.split('\t').collect();
+            let [scope, listed, since, state, mark] = fields.as_slice() else { return Err(Error::NoProjects); };
+            let listed = listed.parse::<u64>().map_err(|_| Error::NoProjects)?;
+            let since = since.parse::<u64>().map_err(|_| Error::NoProjects)?;
+            if *state != "own" && *state != "open" {
+                return Err(Error::NoProjects);
+            }
+            // One that isn't in the list was about to be when a writer was stopped.
+            for p in self.projects.iter_mut().filter(|p| p.scope.as_str() == *scope) {
+                if since > p.split {
+                    return Err(Error::NoProjects);
+                }
+                p.listed = listed;
+                p.since = since;
+                p.own = *state == "own";
+                p.mark = String::from(*mark);
+            }
+        }
+        Err(Error::NoProjects)
     }
 
     #[unconfined]
@@ -184,9 +282,28 @@ impl Registry {
         for (from, into) in self.joins.iter() {
             out.push_str(format!("join\t{}\t{}\n", from, into).as_str());
         }
+        // Before the list: of a project that isn't in there yet nobody reads it.
+        self.write_apart(dir)?;
         write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), dir, out.as_bytes()).map_err(|why| Error::Io(why.kind()))?;
         note_list(dir);
         Ok(())
+    }
+
+    #[unconfined]
+    fn write_apart(&self, dir: &str) -> Result<(), Error> {
+        let path = apart_location(dir);
+        let mut out = format!("{}\n", APART_HEAD);
+        let mut is_known = false;
+        for p in self.projects.iter().filter(|p| p.listed != 0 || !p.mark.is_empty()) {
+            is_known = true;
+            out.push_str(format!("{}\t{}\t{}\t{}\t{}\n", p.scope, p.listed, p.since, if p.own { "own" } else { "open" }, p.mark).as_str());
+        }
+        out.push_str(APART_END);
+        out.push_str("\n");
+        if !is_known && fs::metadata(path.as_str()).is_err() {
+            return Ok(());
+        }
+        write_atomically(path.as_str(), scratch_name(path.as_str()).as_str(), dir, out.as_bytes()).map_err(|why| Error::Io(why.kind()))
     }
 
     #[unconfined]
@@ -213,8 +330,12 @@ impl Registry {
             if p.split != 0 {
                 line.push_str(format!(", also reads what was stored for {} before #{}", safe(p.base.as_str()), p.split).as_str());
             }
+            if p.since != 0 {
+                line.push_str(if p.own { "; you said that it is a project of its own" } else { "; your rules there hold here too until you decide" });
+                line.push_str(format!(", notes only from before #{}", p.since).as_str());
+            }
             // Whether its sessions were told of the name is no difference.
-            out.push((line, vec![String::from("project"), p.identity.clone(), p.base.clone(), p.name.clone(), p.scope.clone(), format!("{}", p.split)]));
+            out.push((line, vec![String::from("project"), p.identity.clone(), p.base.clone(), p.name.clone(), p.scope.clone(), format!("{}", p.split), format!("{} {}", p.since, p.own)]));
         }
         for (path, name) in self.folders.iter() {
             out.push((format!("the folder with the mark {} counts as {}", mark(path.as_str()), safe(name.as_str())), vec![String::from("folder"), path.clone(), name.clone()]));
@@ -256,13 +377,17 @@ impl Registry {
     /// Whether a note is from before two projects were told apart, and one that
     /// takes its place would be of only one of them: the other would lose it
     /// without a word, or go on with it beside the new one.
-    pub(crate) fn would_part(&self, old: &str, id: u64, new: &str) -> bool {
+    pub(crate) fn would_part(&self, old: &str, head: &moult_core::Head, new: &str) -> bool {
+        let id = head.id;
         let Some(base) = old.strip_prefix("project:") else { return false; };
         let ours = self.root(base);
         if new.strip_prefix("project:").is_some_and(|new| self.root(new) == ours) {
             return false;
         }
-        self.projects.iter().any(|p| p.split != 0 && id < p.split && p.base.as_str() == base && self.root(p.scope.as_str()) != ours)
+        // What holds in both only until the user decides is still the first one's own, and
+        // so is that of the projects that were joined with it.
+        let takes = |p: &Project| p.is_open() && is_live(head) && new.strip_prefix("project:").is_some_and(|new| self.root(new) == self.root(p.scope.as_str()));
+        self.projects.iter().any(|p| p.split != 0 && (id < p.end() && p.base.as_str() == base || takes(p) && self.root(p.base.as_str()) == ours) && self.root(p.scope.as_str()) != ours)
     }
 
     pub fn names(&self) -> Vec<String> {
@@ -285,10 +410,14 @@ impl Registry {
         }
         let _lock = crate::carry::hold(dir, std::time::Duration::from_millis(10))?;
         let mut registry = Registry::read(dir)?;
+        let first: Vec<String> = registry.projects.iter().map(|p| p.scope.clone()).collect();
         if let Some(project) = registry.projects.iter_mut().find(|p| is_new(&**p)) {
             project.announced = true;
             let mut said = format!("Moult calls this project {}, because another one had the name {} first.", project.name, project.base);
-            if project.split != 0 {
+            let (own, base) = (quoted(project.name.as_str()), quoted(project.base.as_str()));
+            if project.is_open() && first.contains(&project.base) {
+                said.push_str(format!(" The user hasn't said whether the two are the same, such as after a folder was moved. Until then the user's rules and refusals for {} hold here too, and its permissions and newer notes don't show. Tell the user, once: `moult project join {} {}` makes them one, `moult project apart {}` says that this is a project of its own.", base, own, base, own).as_str());
+            } else if project.split != 0 {
                 said.push_str(" Its earlier notes are from before the two were told apart.");
             }
             said.push_str("\n");
@@ -296,6 +425,87 @@ impl Registry {
             return Ok(Some(said));
         }
         Ok(None)
+    }
+
+    /// Whether this row waits for the user's word on the project that goes by `scope`, be it
+    /// that one's own or that of a project which was joined to it.
+    fn waits_for(&self, p: &Project, scope: &str) -> bool {
+        p.is_open() && self.root(p.scope.as_str()) == scope && self.root(p.base.as_str()) != scope
+    }
+
+    fn name_of(&self, scope: &str) -> String {
+        self.project(scope).map_or(String::from(scope), |p| p.name.clone())
+    }
+
+    /// The projects of which the user hasn't decided, each with the first of the name.
+    pub fn undecided(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for p in self.projects.iter() {
+            let root = self.root(p.scope.as_str());
+            if self.waits_for(p, root) {
+                let pair = (self.name_of(root), self.name_of(p.base.as_str()));
+                if !out.contains(&pair) {
+                    out.push(pair);
+                }
+            }
+        }
+        out
+    }
+
+    /// The first projects of its name, or of those that were joined to it, each with the id
+    /// up to which the two share notes, if the user may still say that this one is a project
+    /// of its own. Otherwise why not.
+    pub fn may_part(&self, name: &str) -> Result<Vec<(String, u64)>, String> {
+        let shown = moult_core::show::safe(name, false);
+        let Some(p) = self.project(name) else {
+            return Err(format!("Moult doesn't know a project {}. `moult project` lists those it knows", shown));
+        };
+        let scope = p.scope.as_str();
+        if self.root(scope) != scope {
+            return Err(format!("the project {} was joined to another one, and that can't be undone", shown));
+        }
+        let mut out: Vec<(String, u64)> = Vec::new();
+        for q in self.projects.iter().filter(|q| self.waits_for(*q, scope)) {
+            out.push((self.name_of(q.base.as_str()), q.since));
+        }
+        if !out.is_empty() {
+            return Ok(out);
+        }
+        if self.projects.iter().any(|q| q.own && self.root(q.scope.as_str()) == scope) {
+            return Err(format!("the project {} is one of its own already", shown));
+        }
+        Err(format!("no rule of another project holds in {} that waits for this decision", shown))
+    }
+
+    /// What it reads of others now, and what it would if it were a project of its own.
+    pub fn parted(&self, name: &str) -> (History, History) {
+        let Some(p) = self.project(name) else { return (History::empty(), History::empty()); };
+        let scope = p.scope.as_str();
+        (self.history_with(scope, ""), self.history_with(scope, scope))
+    }
+
+    /// The user said that this is a project of its own, against the list that they saw.
+    #[unconfined]
+    pub fn part(&self, dir: &str, name: &str) -> Result<(), Error> {
+        let mut notes = Notes::open(dir)?;
+        {
+            let _writer = notes.store.write(patience()).map_err(refusal)?;
+            let mut current = Registry::read(dir)?;
+            if current != *self {
+                return Err(Error::ProjectsChanged);
+            }
+            let scope = self.project(name).ok_or(Error::NotRead)?.scope.clone();
+            // It is the same list. The word is for all that was joined to this one too.
+            for (project, seen) in current.projects.iter_mut().zip(self.projects.iter()) {
+                if self.waits_for(seen, scope.as_str()) {
+                    project.own = true;
+                }
+            }
+            current.write(dir)?;
+        }
+        // The file of the rules leaves out what was replaced, as far as it held nowhere.
+        crate::rules::publish(dir, notes.store.state(), &notes.view);
+        Ok(())
     }
 
     /// Why `revise` would refuse this, in words for the user.
@@ -407,11 +617,33 @@ impl Registry {
         registry.write(dir)
     }
 
-    #[unconfined]
-    pub fn resolve(&self, dir: &str, identity: &str, base: &str, wait: Duration) -> Result<Choice, Error> {
+    /// Whether the project of this identity is in the list.
+    pub fn is_listed(&self, identity: &str) -> bool {
         let key = checksum(identity);
+        self.projects.iter().any(|p| p.identity == key)
+    }
+
+    /// Whether the repository that lies in this place is the one that the list has for it.
+    pub fn is_same(&self, before: &str, mark: &str) -> bool {
+        let key = checksum(before);
+        !mark.is_empty() && self.projects.iter().any(|p| p.identity == key && p.mark.as_str() == mark)
+    }
+
+    /// `before` is what the place was called before its repository had an address, and
+    /// nothing if it has none. If the list has only that, and by its mark it is the same
+    /// repository, the project stays the one it is and goes by the address.
+    #[unconfined]
+    pub fn resolve(&self, dir: &str, identity: &str, before: &str, mark: &str, base: &str, wait: Duration) -> Result<Choice, Error> {
+        let key = checksum(identity);
+        // Only what goes by its place needs the mark.
+        let mark = if is_mark(mark) { mark } else { "" };
+        let own_mark = if before.is_empty() { mark } else { "" };
         if let Some(project) = self.projects.iter().find(|p| p.identity == key) {
             note_list(dir);
+            if project.mark.is_empty() && !own_mark.is_empty() {
+                // If that fails, the next time will do.
+                let _ = Registry::set_mark(dir, key.as_str(), own_mark);
+            }
             return Ok(self.named(project.name.as_str()));
         }
         let mut notes = Notes::open_within(dir, wait)?;
@@ -422,6 +654,19 @@ impl Registry {
         let mut registry = Registry::read(dir)?;
         if let Some(project) = registry.projects.iter().find(|p| p.identity == key) {
             return Ok(registry.named(project.name.as_str()));
+        }
+        let old = checksum(before);
+        let mut moved: Option<String> = None;
+        for project in registry.projects.iter_mut() {
+            if !before.is_empty() && !mark.is_empty() && project.identity == old && project.mark.as_str() == mark {
+                project.identity = key.clone();
+                project.mark = String::new();
+                moved = Some(project.name.clone());
+            }
+        }
+        if let Some(name) = moved {
+            registry.write(dir)?;
+            return Ok(registry.named(name.as_str()));
         }
         let mut name = String::from(base);
         let mut number: u64 = 1;
@@ -442,16 +687,37 @@ impl Registry {
             }
             name.push_str(tail.as_str());
         }
+        let next = writer.state().next_id(HEADS).map_err(refusal)?.ok_or(Error::Full)?;
+        let next = u64::try_from(next).map_err(|_| Error::Full)?;
         let split = if number > 1 && registry.projects.iter().any(|p| p.base.as_str() == base) {
-            let next = writer.state().next_id(HEADS).map_err(refusal)?.ok_or(Error::Full)?;
-            u64::try_from(next).map_err(|_| Error::Full)?
+            next
         } else {
             0
         };
+        let since = if split == 0 { 0 } else {
+            registry.projects.iter().find(|p| p.scope.as_str() == base && p.split == 0).map_or(0, |first| first.listed.min(split))
+        };
         let choice = Choice { name: Some(name.clone()), scope: Some(name.clone()) };
-        registry.projects.push(Project { identity: key, base: String::from(base), scope: name.clone(), name, split, announced: false });
+        registry.projects.push(Project { identity: key, base: String::from(base), scope: name.clone(), name, split, announced: false, listed: next, since, own: false, mark: String::from(own_mark) });
         registry.write(dir)?;
         Ok(choice)
+    }
+}
+
+/// A time in seconds and nanoseconds.
+fn is_mark(mark: &str) -> bool {
+    !mark.is_empty() && mark.len() <= 40 && mark.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+}
+
+impl Registry {
+    #[unconfined]
+    fn set_mark(dir: &str, key: &str, mark: &str) -> Result<(), Error> {
+        let _lock = crate::carry::hold(dir, Duration::from_millis(10))?;
+        let mut registry = Registry::read(dir)?;
+        for p in registry.projects.iter_mut().filter(|p| p.identity.as_str() == key && p.mark.is_empty()) {
+            p.mark = String::from(mark);
+        }
+        registry.write(dir)
     }
 }
 
@@ -459,7 +725,16 @@ impl Registry {
 /// split. A scope with no split is part of this project after a join.
 #[derive(Drop, Clone)]
 pub struct History {
-    spans: Vec<(String, u64)>,
+    spans: Vec<Span>,
+}
+
+#[derive(Drop, Clone)]
+struct Span {
+    scope: String,
+    /// The first id that isn't shared, or 0 if all are.
+    end: u64,
+    /// The name of the project whose rules of the user hold here until the user decides.
+    open: Option<String>,
 }
 
 pub const EARLIER: &str = "from before the two were told apart";
@@ -477,29 +752,65 @@ impl History {
         Ok(Registry::read(dir)?.history(project))
     }
 
-    fn include(&mut self, scope: String, end: u64) {
-        if let Some((_, known)) = self.spans.iter_mut().find(|(name, _)| *name == scope) {
-            *known = if *known == 0 || end == 0 { 0 } else { (*known).max(end) };
+    fn include(&mut self, scope: String, end: u64, open: Option<String>) {
+        if let Some(known) = self.spans.iter_mut().find(|span| span.scope == scope) {
+            known.end = if known.end == 0 || end == 0 { 0 } else { known.end.max(end) };
+            if known.open.is_none() {
+                known.open = open;
+            }
         } else {
-            self.spans.push((scope, end));
+            self.spans.push(Span { scope, end, open });
         }
     }
 
     pub fn add_scopes(&self, scopes: &mut Vec<String>) {
-        for (scope, _) in self.spans.iter() {
-            if !scopes.contains(scope) {
-                scopes.push(scope.clone());
+        for span in self.spans.iter() {
+            if !scopes.contains(&span.scope) {
+                scopes.push(span.scope.clone());
             }
         }
     }
 
-    pub fn allows(&self, scope: &str, id: u64) -> bool {
-        self.spans.iter().find(|(older, _)| older.as_str() == scope)
-            .is_none_or(|(_, end)| *end == 0 || id < *end)
+    /// The scopes whose guards act here, whatever their numbers.
+    pub(crate) fn live_scopes(&self) -> Vec<String> {
+        self.spans.iter().filter(|span| span.end == 0 || span.open.is_some()).map(|span| span.scope.clone()).collect()
     }
 
-    fn end(&self, scope: &str) -> Option<u64> {
-        self.spans.iter().find(|(older, _)| older.as_str() == scope).map(|(_, end)| *end)
+    /// Of a user's permission this can't tell whether it is a refusal: see `show`.
+    pub fn allows(&self, scope: &str, head: &moult_core::Head) -> bool {
+        self.end(scope, head).is_none_or(|end| end == 0 || head.id < end)
+    }
+
+    fn span(&self, scope: &str) -> Option<&Span> {
+        self.spans.iter().find(|span| span.scope.as_str() == scope)
+    }
+
+    /// Up to which id notes like this one are shared, 0 for all; nothing if the scope is
+    /// none of another project. While the user hasn't decided, the user's rules hold as
+    /// they stand in their own project.
+    fn end(&self, scope: &str, head: &moult_core::Head) -> Option<u64> {
+        self.span(scope).map(|span| if span.open.is_some() && is_live(head) { 0 } else { span.end })
+    }
+
+    /// Whether a note is shared for good, and not only until the user decides.
+    pub(crate) fn keeps(&self, note: &moult_core::Note) -> bool {
+        self.span(note.scope.as_str()).is_none_or(|span| span.end == 0 || note.head.id < span.end)
+    }
+
+    /// Of these notes the user's rules and refusals of other projects that hold here, as
+    /// they stand here.
+    pub fn holding(&self, notes: &[moult_core::Note], now: u64) -> Vec<moult_core::Note> {
+        let mut out: Vec<moult_core::Note> = Vec::new();
+        for note in notes.iter() {
+            if self.span(note.scope.as_str()).is_none() || !is_live(&note.head) || !self.allows(note.scope.as_str(), &note.head) {
+                continue;
+            }
+            let mut there = note.clone();
+            if self.show(&mut there) && moult_core::is_current(&there.head) && !moult_core::is_expired(&there.body, now) {
+                out.push(there);
+            }
+        }
+        out
     }
 
     /// Hold a rule from a shared past across replacements in another project.
@@ -515,11 +826,17 @@ impl History {
     }
 
     pub(crate) fn was_replaced_after(&self, scope: &str, head: &moult_core::Head) -> bool {
-        self.end(scope).is_some_and(|end| end != 0 && head.id < end && head.replaced_by >= end)
+        self.end(scope, head).is_some_and(|end| end != 0 && head.id < end && head.replaced_by >= end)
             && head.replaced_by != head.id
     }
 
-    pub fn show(&self, note: &mut moult_core::Note) {
+    /// The note as it stands here. `false` if it isn't for this project: a permission of
+    /// one whose rules hold here only until the user decides.
+    pub fn show(&self, note: &mut moult_core::Note) -> bool {
+        let is_grant = note.head.kind == moult_core::Kind::Permission && !note.body.as_ref().is_some_and(|body| body.denies);
+        if is_grant && !self.keeps(note) {
+            return false;
+        }
         note.head = self.head(note.scope.as_str(), &note.head);
         if note.head.kind == moult_core::Kind::Permission && note.head.trust.is_user()
             && note.body.as_ref().is_some_and(|body| body.denies)
@@ -527,20 +844,41 @@ impl History {
             note.head.replaced_by = 0;
             note.head.replaced_at = 0;
         }
+        true
     }
 
     pub fn label(&self, notes: &[moult_core::Note], printed: &str) -> String {
-        let mut ids: Vec<String> = Vec::new();
+        let mut earlier: Vec<String> = Vec::new();
+        let mut open: Vec<(String, Vec<String>)> = Vec::new();
         for note in notes {
-            if !self.end(note.scope.as_str()).is_some_and(|end| end != 0 && note.head.id < end) {
+            let Some(span) = self.span(note.scope.as_str()) else { continue; };
+            if span.end == 0 {
                 continue;
             }
             let id = format!("#{}", note.head.id);
-            if names(printed, id.as_str()) && ids.len() < 20 && !ids.contains(&id) {
-                ids.push(id);
+            if !names(printed, id.as_str()) {
+                continue;
+            }
+            let ids = match &span.open {
+                Some(name) if note.head.id >= span.end => {
+                    if !open.iter().any(|(known, _)| known == name) {
+                        open.push((name.clone(), Vec::new()));
+                    }
+                    open.iter_mut().find(|(known, _)| known == name).map(|(_, ids)| ids)
+                }
+                _ => Some(&mut earlier),
+            };
+            if let Some(ids) = ids {
+                if ids.len() < 20 && !ids.contains(&id) {
+                    ids.push(id);
+                }
             }
         }
-        if ids.is_empty() { String::new() } else { format!("{} {}.\n", ids.join(", "), EARLIER) }
+        let mut out = if earlier.is_empty() { String::new() } else { format!("{} {}.\n", earlier.join(", "), EARLIER) };
+        for (name, ids) in open.iter() {
+            out.push_str(format!("{} of the project {}, and in force here until the user says whether this is the same project.\n", ids.join(", "), moult_core::show::safe(name.as_str(), false)).as_str());
+        }
+        out
     }
 }
 
@@ -582,17 +920,16 @@ impl Everywhere {
         for (name, scope, history) in self.places.iter() {
             let is_own = *scope == note.scope;
             is_known = is_known || is_own;
-            if !is_own && history.end(note.scope.as_str()).is_none() || !history.allows(note.scope.as_str(), note.head.id) {
+            if !is_own && history.span(note.scope.as_str()).is_none() || !history.allows(note.scope.as_str(), &note.head) {
                 continue;
             }
             let mut there = note.clone();
-            history.show(&mut there);
-            if moult_core::is_current(&there.head) {
+            if history.show(&mut there) && moult_core::is_current(&there.head) {
                 names.push(name.clone());
                 found = Some(there);
             }
         }
-        if !is_known && !self.places.iter().any(|(_, _, history)| history.end(note.scope.as_str()) == Some(0)) && moult_core::is_current(&note.head) {
+        if !is_known && !self.places.iter().any(|(_, _, history)| history.span(note.scope.as_str()).is_some_and(|span| span.end == 0)) && moult_core::is_current(&note.head) {
             names.push(String::from(own));
             found = Some(note.clone());
         }
@@ -609,15 +946,29 @@ pub(crate) fn names(printed: &str, id: &str) -> bool {
 
 impl Registry {
     fn history(&self, project: &str) -> History {
+        self.history_with(project, "")
+    }
+
+    /// The same as if the user had said of `own` that it is a project of its own.
+    fn history_with(&self, project: &str, own: &str) -> History {
         let mut out = History::empty();
         let our_root = self.root(project);
         for p in self.projects.iter() {
             if self.root(p.scope.as_str()) == our_root {
                 if p.scope.as_str() != project {
-                    out.include(format!("project:{}", p.scope), 0);
+                    out.include(format!("project:{}", p.scope), 0, None);
                 }
                 if p.split != 0 && p.base.as_str() != project {
-                    out.include(format!("project:{}", p.base), p.split);
+                    let is_open = p.is_open() && (own.is_empty() || !self.waits_for(p, own));
+                    let first = self.root(p.base.as_str());
+                    // The rules of the first one are those of all that were joined with it. Of
+                    // these others nothing else is shared.
+                    if is_open && first != our_root {
+                        for q in self.projects.iter().filter(|q| self.root(q.scope.as_str()) == first) {
+                            out.include(format!("project:{}", q.scope), 1, Some(q.name.clone()));
+                        }
+                    }
+                    out.include(format!("project:{}", p.base), p.end(), None);
                 }
             }
         }
@@ -631,6 +982,6 @@ impl Registry {
             || head.place != moult_core::Place::Here {
             return false;
         }
-        self.projects.iter().any(|p| p.split != 0 && head.id < p.split && p.split <= head.replaced_by && scope.strip_prefix("project:") == Some(p.base.as_str()))
+        self.projects.iter().any(|p| p.split != 0 && head.id < p.end() && p.end() <= head.replaced_by && scope.strip_prefix("project:") == Some(p.base.as_str()))
     }
 }

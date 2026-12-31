@@ -136,7 +136,7 @@ fn shared_past(t: &mut Tally, base: &str) -> Result<(), Error> {
     old.scope = String::from("project:mill");
     notes.remember(old, TIME)?;
     for folder in ["one", "two"].iter() {
-        let _ = Registry::read(dir)?.resolve(dir, folder, "mill", Duration::from_secs(5))?;
+        let _ = Registry::read(dir)?.resolve(dir, folder, "", "", "mill", Duration::from_secs(5))?;
     }
     let mut parting = note(Kind::Fact, "The sluice is tin.");
     parting.author = String::from("quiet-heron");
