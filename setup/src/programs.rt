@@ -491,7 +491,7 @@ fn is_run(found: &str, item: &str) -> bool {
 
 /// What in this file keeps the program from running any hook, if something does.
 pub fn switched_off(text: &str, name: &str) -> Option<&'static str> {
-    let is = |path: &[&str], value: &str| jsonc::value_at(text, path).map(dense).as_deref() == Some(value);
+    let is = |path: &[&str], value: &str| jsonc::last_at(text, path).map(dense).as_deref() == Some(value);
     match name {
         "claude" if is(&["disableAllHooks"], "true") => Some("disableAllHooks is true there, so Claude Code runs no hook"),
         "gemini" if is(&["hooksConfig", "enabled"], "false") => Some("hooksConfig.enabled is false there, so Gemini runs no hook"),
@@ -525,15 +525,21 @@ fn is_among(items: &[String], item: &str, word: &str) -> bool {
 pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
     let mut out = String::from(text);
     for entry in want.entries.iter() {
+        // Before anything is taken for done: `count` doesn't take such a file for read either.
+        match entry {
+            Entry::Json { path, .. } | Entry::Item { path, .. } => {
+                if jsonc::is_unclear(json(out.as_str())?, path.as_slice()) {
+                    return Err(UNCLEAR);
+                }
+            }
+            _ => {}
+        }
         if is_there(out.as_str(), entry) {
             continue;
         }
         let next = match entry {
             Entry::Json { path, value } => {
                 let whole = json(out.as_str())?;
-                if jsonc::is_unclear(whole, path.as_slice()) {
-                    return Err(UNCLEAR);
-                }
                 match jsonc::value_at(whole, path.as_slice()) {
                     Some(found) if !is_moults_json(found, value.as_str()) => return Err(if is_version(path.as_slice()) { OTHER_VERSION } else { NOT_OURS }),
                     _ => {}
@@ -542,9 +548,6 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
             }
             Entry::Item { path, item, word } => {
                 let whole = json(out.as_str())?;
-                if jsonc::is_unclear(whole, path.as_slice()) {
-                    return Err(UNCLEAR);
-                }
                 let without = without_own(whole, path.as_slice(), item.as_str());
                 if jsonc::items_at(without.as_str(), path.as_slice()).iter().any(|other| speaks(jsonc::without_comments(other.as_str()).as_str(), word.as_str())) {
                     return Err(SHARED);

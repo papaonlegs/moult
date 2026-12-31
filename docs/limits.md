@@ -146,5 +146,21 @@ What Moult doesn't do, and what is known to be wrong with it.
   is then out of the store, its log and every file that can be read, and
   `moult purge` names the file that can't. `moult doctor --into NEW_FOLDER`
   makes a store without it.
-- `moult init` makes a new folder that only your account can read. A folder
-  that is there already keeps the mode it has.
+- `moult init` makes a new folder that only your account can read, unless the drive
+  keeps no Linux rights, such as a drive of Windows. A folder that is there already
+  keeps the mode it has. `moult init` and `moult doctor` say so if others have a right
+  to the folder.
+
+## In WSL
+
+On 30 December 2026 we tried Moult 0.6.3 in WSL 3.0.5 with Ubuntu 24.04, with made-up
+notes, on one of GitHub's machines.
+
+- **It works** with the store on the disk of the Linux system: two sessions that write
+  at once, the question for the code in a classic console window, `moult setup`, and the
+  hooks of Goose 1.64.0 with a stand-in for the model.
+- **Keep the store off `/mnt/c`.** Notes work there, but the drive takes the order to
+  close a folder and doesn't do it: other accounts of that Linux system may be able to read
+  the store. Whether you can type a code with a store there wasn't tried.
+- **Not tried:** the app Windows Terminal, an agent program that runs in Windows itself,
+  other agent programs, and a session with a real model.

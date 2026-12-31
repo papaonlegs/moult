@@ -34,7 +34,7 @@ use moult_store::compare::compared;
 use moult_store::projects::{Choice, History, Registry};
 use moult_store::runs::mark_name;
 use moult_store::{
-    Act, Ask, Brought, Error, Notes, Ready, Told, UNPLACED, all_seen, busy, clear_ready, has_guards, look_soon, marked_in, now, read_rules, reset_given, scopes_of, session_compact, session_prompt, session_start, start_size, was_told_in,
+    Act, Ask, Brought, Error, Notes, Ready, Told, UNPLACED, all_seen, busy, clear_ready, has_guards, is_open_to_others, look_soon, marked_in, now, read_rules, reset_given, scopes_of, session_compact, session_prompt, session_start, start_size, was_told_in,
 };
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, session_name, under, usual_store};
@@ -170,6 +170,20 @@ fn say_done(id: u64, what: &str) {
     say(out.as_str());
 }
 
+/// A line for each folder that other accounts have a right to, the store's own and
+/// the one of its guards beside it, and how to end that. By a look at the folder:
+/// some drives take the order to close one and don't do it.
+#[unconfined]
+fn others_may_read(dir: &str) -> String {
+    let mut out = String::new();
+    for (folder, holds) in [(String::from(dir), "THE STORE"), (moult_store::guards_folder(dir), "THE LIST OF GUARDS")] {
+        if is_open_to_others(folder.as_str()) {
+            out.push_str(format!("OTHERS WHO USE THIS COMPUTER MAY BE ABLE TO READ {}: its folder isn't closed to them. `chmod 700 {}` closes it. If this line comes again after that, the drive can't close it, as can be with a drive of Windows; keep the store on this system's own disk then.\n", holds, safe(folder.as_str(), false)).as_str());
+        }
+    }
+    out
+}
+
 #[unconfined]
 fn init(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
@@ -189,7 +203,9 @@ fn init(given: Vec<String>) -> Result<(), Stop> {
     })?;
     let mut out = String::from("a new store in ");
     out.push_str(dir.as_str());
-    out.push_str("\nNext: moult remember --kind fact \"The copper kettle is in the cedar cellar.\"\nOr have your agents use it: moult setup\n");
+    out.push_str("\n");
+    out.push_str(others_may_read(dir.as_str()).as_str());
+    out.push_str("Next: moult remember --kind fact \"The copper kettle is in the cedar cellar.\"\nOr have your agents use it: moult setup\n");
     say(out.as_str());
     Ok(())
 }
@@ -1171,6 +1187,7 @@ fn doctor(given: Vec<String>) -> Result<(), Stop> {
         if Registry::read(dir.as_str()).is_err() {
             out.push_str("THE LIST OF PROJECTS CAN'T BE READ, OR IT IS GONE. It is the file `projects` in the store's folder, and says which notes are of which project of the same name. Until it is back, the guards of every project hold everywhere. Put back the one of the last backup. If there is none, delete `projects` and `store.projects`: Moult then makes a new list, and two projects of one name may change places. After that `moult guard` says which guards have no folder.\n");
         }
+        out.push_str(others_may_read(dir.as_str()).as_str());
         out.push_str(guard::examined(dir.as_str())?.as_str());
         if let Some(line) = &lost {
             out.push_str(line.as_str());

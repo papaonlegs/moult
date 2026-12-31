@@ -57,11 +57,10 @@ correction is then marked `[holds; questioned by #14, which is for the user to
 decide]`, and the other sessions are told that it still holds and that you should
 hear of the question. It ends when you change it, or when the time you gave it is
 over. Look at the note with `moult get 14`; if it is wrong, `moult retire 14` takes
-it and the mark away. A refusal that a session took down in your words, and you
-didn't confirm, is marked `[quotes the user; questioned by #14; keep to it until the user
-decides]`. A rule or correction of that kind is to be followed where it forbids something,
-and not relied on where it allows something; a permission isn't to be relied on at all
-until you decide.
+it and the mark away. A refusal, rule or correction that a session took down in your words, and
+you didn't confirm, is marked `[quotes the user; questioned by #14; not confirmed: keep to
+it where it forbids, don't rely on it where it lets you do something, and ask the user]`.
+A permission of that kind isn't to be relied on at all until you decide.
 
 **Each session keeps its own status** under `session/` and its name, in the scope
 `shared`. The start hook gives it back, also after a compaction, and asks for a
@@ -148,9 +147,9 @@ refused doesn't keep the others out, and the answer names it. Only if the first
 isn't in the right form, such as a kind that doesn't exist, is none of them stored.
 
 **Four hooks.** At its start and after a compaction a session is given your
-rules word for word. In the room that they leave come its own open promises and
-questions and the rules that it reported, under a heading that says that you
-have not confirmed them. What other sessions wrote is only counted there, never
+rules word for word. In the room that they leave come the rules and refusals that it
+reported itself and then its own open promises and questions, under a heading that
+says that you have not confirmed them. What other sessions wrote is only counted there, never
 quoted. At a prompt it is told what changed in your rules, a word cut out of one
 too, and usually nothing. A rule that has no room is named by its number, and
 `moult status` says then that the session wasn't given all of them. Before a tool

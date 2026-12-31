@@ -237,6 +237,27 @@ pub fn value_at<'a>(text: &'a str, path: &[&str]) -> Option<&'a str> {
     Some(between(text, from, to))
 }
 
+/// The value under these names as programs read it: of a name that is there
+/// twice, the last one counts.
+pub fn last_at<'a>(text: &'a str, path: &[&str]) -> Option<&'a str> {
+    let bytes = text.as_bytes();
+    let mut from = skip(bytes, 0)?;
+    let mut to = after_value(bytes, from)?;
+    for name in path {
+        let (inside, _) = parts(bytes, from)?;
+        let mut last: Option<Part> = None;
+        for part in inside.iter() {
+            if between(text, part.name.saturating_add(1), part.name_end.saturating_sub(1)) == *name {
+                last = Some(*part);
+            }
+        }
+        let part = last?;
+        from = part.from;
+        to = part.to;
+    }
+    Some(between(text, from, to))
+}
+
 /// The entries of the list under these names, as they stand there.
 pub fn items_at(text: &str, path: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -412,10 +433,12 @@ fn without(text: &str, at: usize, which: usize) -> Option<String> {
     };
     // A comment beside the entry is somebody's. Only the entry and its comma go then.
     let (front, back) = (between(text, from, part.name), between(text, part.to, to));
+    let inner = comments_of(between(text, part.name_end, part.from));
     let mut out = String::from(between(text, 0, from));
-    if has_comment(front) || has_comment(back) {
+    if !inner.is_empty() || has_comment(front) || has_comment(back) {
         let goes_on = which.saturating_add(1) < inside.len();
         out.push_str(if goes_on { front.to_string() } else { without_comma(front) }.as_str());
+        out.push_str(inner.as_str());
         let back = without_comma(back);
         // The line that the entry had to itself goes with it.
         let own_line = text.get(..part.name).is_some_and(|before| before.trim_end_matches(|c: char| c == ' ' || c == '\t').ends_with("\n"));
@@ -428,6 +451,30 @@ fn without(text: &str, at: usize, which: usize) -> Option<String> {
 
 fn has_comment(text: &str) -> bool {
     without_comments(text).as_str() != text
+}
+
+/// The comments between an entry's name and its value. One that ends with its line
+/// keeps the end of the line, or what follows would become part of it.
+fn comments_of(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::new();
+    let mut at: usize = 0;
+    for _ in 0..bytes.len() {
+        match bytes.get(at).copied() {
+            Some(b'/') => {
+                let end = after_comment(bytes, at).unwrap_or(bytes.len());
+                let comment = between(text, at, end);
+                out.push_str(comment);
+                if comment.starts_with("//") {
+                    out.push_str("\n");
+                }
+                at = end;
+            }
+            Some(_) => at = at.saturating_add(1),
+            None => break,
+        }
+    }
+    out
 }
 
 /// What stands between two entries, without the comma outside of its comments.
@@ -480,13 +527,11 @@ pub fn remove(text: &str, path: &[&str]) -> String {
 }
 
 /// The text without one entry of the list under these names, and without the list
-/// if nothing is left in it.
+/// if nothing is left in it. A comment in the list is somebody's, and keeps it.
 pub fn remove_item(text: &str, path: &[&str], which: usize) -> String {
-    if items_at(text, path).len() == 1 && which == 0 {
-        return remove(text, path);
-    }
-    match find(text, path).and_then(|place| without(text, place.0, which)) {
-        Some(shorter) => shorter,
-        None => String::from(text),
-    }
+    let Some(shorter) = find(text, path).and_then(|place| without(text, place.0, which)) else {
+        return String::from(text);
+    };
+    let is_empty = items_at(shorter.as_str(), path).is_empty() && !value_at(shorter.as_str(), path).is_some_and(|list| has_comment(list));
+    if is_empty { remove(text, path) } else { shorter }
 }

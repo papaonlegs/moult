@@ -483,6 +483,7 @@ fn in_a_store(t: &mut Tally, base: &str) -> Result<(), Error> {
     let _ = fs::remove_file(format!("{}/list", guards_folder(dir)).as_str());
     let lost = look(dir, "amber-otter", "", flash, "/home/ann", Form::Asks, TIME + 73);
     t.check(has(lost.text.as_str(), "the list of them can't be read") && !has(lost.text.as_str(), "permissionDecision"), "a list that is gone is told of, because an older Moult may have written the rules without their guards");
+    t.check(has(tool_words(dir, "amber-otter", "", flash, TIME + 73).as_str(), "the list of them can't be read"), "over HTTP too");
     lost.is_given();
     let _ = note(Kind::Fact, "x");
     Ok(())

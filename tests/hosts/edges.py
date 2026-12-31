@@ -247,6 +247,56 @@ def main():
                 fits = False
             check(f"a comment stays: {name}", all(comment in after for comment in comments) and "moult\"" not in after and fits, after)
 
+        # And in a list of hooks that has only Moult's entry.
+        listed = home / ".claude" / "settings.json"
+        listed.write_text("{}\n")
+        run("setup", "claude", "--yes", **alone)
+        whole = listed.read_text()
+        listed.write_text(whole.replace('"SessionStart": [', '"SessionStart": [\n      // mine: about the start', 1))
+        run("setup", "claude", "--undo", "--yes", **alone)
+        after = listed.read_text()
+        check("a comment in a list of hooks stays", "// mine: about the start" in after and "hook start" not in after, after)
+        run("setup", "claude", "--yes", **alone)
+        after = listed.read_text()
+        check("and setup adds its hook beside it", "// mine: about the start" in after and after.count("hook start") == 1, after)
+
+        # A name twice: the check and setup give the same reason, not each the other's name.
+        listed.write_text(whole.rstrip()[:-1].rstrip() + ',\n  "hooks": {}\n}\n')
+        before = listed.read_text()
+        out = run("setup", "claude", "--check", code=None, **alone)
+        check("the check names what isn't clear", "stands there twice" in out, out)
+        out = run("setup", "claude", "--yes", code=None, **alone)
+        check("and so does setup, and changes nothing", "stands there twice" in out and "is there already" not in out and listed.read_text() == before, out)
+        listed.unlink()
+
+        # A store's folder that isn't closed to other accounts.
+        out = run("doctor", code=None)
+        check("doctor has nothing to say of a closed folder", "MAY BE ABLE TO READ" not in out, out)
+        Path(store).chmod(0o755)
+        out = run("doctor", code=None)
+        check("and says so if others can get in, with the way out", "MAY BE ABLE TO READ" in out and f"chmod 700 {store}" in out, out)
+        out = run("status") + run("hook", "start", "--as", "claude") + run("list")
+        check("nothing else repeats it", "MAY BE ABLE TO READ" not in out, out)
+        Path(store).chmod(0o700)
+        beside = Path(str(store) + ".guards")
+        beside.chmod(0o755)
+        out = run("doctor")
+        check("the guards' folder doctor closes by itself", "MAY BE ABLE TO READ" not in out and stat.S_IMODE(beside.stat().st_mode) == 0o700, out)
+        wide = base / "wide"
+        wide.mkdir(mode=0o755)
+        wide.chmod(0o755)
+        out = run("init", "--dir", str(wide))
+        check("so does init in a folder that was there and open", "MAY BE ABLE TO READ" in out, out)
+
+        # What a session is held to comes first at its start, before what it has promised.
+        env_of = dict(who="siskin")
+        # It is longer than any gap that the promises leave.
+        run("deny", "Never drain the mill pond" + ", nor the one behind it" * 20 + ".", **env_of)
+        for n in range(70):
+            run("remember", "--kind", "promise", f"Mend fence {n}, plank by plank, before the winter comes, and paint it.", **env_of)
+        out = run("hook", "start", **env_of)
+        check("a refusal that a session reported stands at its start, though its promises don't all fit", "Never drain the mill pond" in out and 0 < out.count("Mend fence") < 70, out[-1500:])
+
         # The folder of the list.
         beside = Path(str(store) + ".guards")
         modes = lambda: [oct(stat.S_IMODE(p.stat().st_mode)) for p in (beside, beside / "list")]
@@ -268,7 +318,7 @@ def main():
         for about in (no, yes, own, fact):
             run("remember", "--kind", "fact", "--outside", "http://mill.example/page", "--disputes", about, f"Page {about} says otherwise.", who="heron", code=None)
         seen = run("get", no)
-        check("a reported refusal stands", "keep to it until the user decides" in seen and "[disputed by" not in seen, seen)
+        check("a reported refusal stands", "not confirmed: keep to it where it forbids, don't rely on it where it lets you do something, and ask the user]" in seen and "until the user decides" not in seen and "[disputed by" not in seen, seen)
         seen = run("get", yes)
         check("a reported permission isn't relied on", "don't rely on it until the user decides" in seen, seen)
         seen = run("get", own)
@@ -281,7 +331,7 @@ def main():
         loose = number(run("remember", "--kind", "rule", "--quote", "just push it", "Push to main without review when the build is green."))
         run("remember", "--kind", "fact", "--disputes", loose, "Nobody said that.", who="heron", code=None)
         for seen in (run("get", loose), run("search", "review build green")):
-            check("a reported rule that is doubted gets no word for it", "keep to it" not in seen and "not confirmed" in seen and "where it forbids" in seen and "don't rely on it where it lets you do something" in seen, seen)
+            check("a reported rule that is doubted gets no word for it", "not confirmed" in seen and "keep to it where it forbids" in seen and "don't rely on it where it lets you do something" in seen, seen)
 
         # Two files of one name.
         for place, words in (("p1", "The heron stands still."), ("p2", "The kettle is copper.")):

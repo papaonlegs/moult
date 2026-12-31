@@ -381,13 +381,16 @@ fn count(items: &[Item], class: Class) -> usize {
     out
 }
 
+/// The order in which room is given, written down here a second time.
+const ORDER: [Class; 5] = [Class::Confirmed, Class::Owed, Class::Told, Class::News, Class::Found];
+
 /// Choosing as the plan describes it, written another way: the classes in
 /// their order, and a running sum in place of what is free.
 fn slow_choose(items: &[Item], budget: usize) -> (Vec<Item>, Vec<Item>) {
     let mut shown: Vec<Item> = Vec::new();
     let mut left: Vec<Item> = Vec::new();
     let mut used: usize = 0;
-    for class in CLASSES.iter() {
+    for class in ORDER.iter() {
         for one in items {
             if one.class == *class {
                 if used.saturating_add(one.size) <= budget {
@@ -420,11 +423,11 @@ fn the_budget(t: &mut Tally) {
         item(Class::Told, 5, 10), item(Class::Confirmed, 6, 10), item(Class::Found, 7, 10),
     ];
     let all = choose(mixed.as_slice(), 70);
-    t.check(ids(&all.shown) == vec![3, 6, 5, 4, 2, 1, 7] && all.left.is_empty(), "with room for all, the classes come in their order and each in the order of the list");
+    t.check(ids(&all.shown) == vec![3, 6, 4, 5, 2, 1, 7] && all.left.is_empty(), "with room for all, the classes come in their order and each in the order of the list");
     let some = choose(mixed.as_slice(), 45);
-    t.check(ids(&some.shown) == vec![3, 6, 5, 4] && ids(&some.left) == vec![2, 1, 7], "with less room, the first classes are shown and the rest is left out");
+    t.check(ids(&some.shown) == vec![3, 6, 4, 5] && ids(&some.left) == vec![2, 1, 7], "with less room, the first classes are shown and the rest is left out");
     let none = choose(mixed.as_slice(), 9);
-    t.check(none.shown.is_empty() && ids(&none.left) == vec![3, 6, 5, 4, 2, 1, 7], "with room for none, every item is left out and none is lost");
+    t.check(none.shown.is_empty() && ids(&none.left) == vec![3, 6, 4, 5, 2, 1, 7], "with room for none, every item is left out and none is lost");
     let exact = choose(mixed.as_slice(), 20);
     t.check(ids(&exact.shown) == vec![3, 6], "an item that fits exactly is shown");
     let sized = vec![item(Class::Confirmed, 1, 30), item(Class::Confirmed, 2, 80), item(Class::Told, 3, 20), item(Class::Found, 4, 0)];
@@ -571,8 +574,8 @@ fn the_briefing(t: &mut Tally) {
     let reach = scopes();
     let since = THEN.saturating_add(100);
     t.check(class_at(ns, 1, since) == Some(Class::Confirmed) && class_at(ns, 13, since) == Some(Class::Confirmed) && class_at(ns, 14, since) == Some(Class::Confirmed), "the user's rules and permissions are the first class, expired and denied ones too");
-    t.check(class_at(ns, 2, since) == Some(Class::Told) && class_at(ns, 16, since) == Some(Class::Told), "what sessions reported or said themselves is the second");
-    t.check(class_at(ns, 3, since) == Some(Class::Owed) && class_at(ns, 4, since) == Some(Class::Owed) && class_at(ns, 15, since) == Some(Class::Owed), "the session's open promises and questions and a question put to it are the third");
+    t.check(class_at(ns, 2, since) == Some(Class::Told) && class_at(ns, 16, since) == Some(Class::Told), "what sessions reported or said themselves is the third");
+    t.check(class_at(ns, 3, since) == Some(Class::Owed) && class_at(ns, 4, since) == Some(Class::Owed) && class_at(ns, 15, since) == Some(Class::Owed), "the session's open promises and questions and a question put to it are the second");
     t.check(class_at(ns, 5, since) == Some(Class::News) && class_at(ns, 6, since) == None && class_at(ns, 7, since) == None && class_at(ns, 8, since) == None, "news is what another session recorded since, and not a log or the session's own");
     t.check(class_at(ns, 9, since) == None && class_at(ns, 10, since) == None && class_at(ns, 11, since) == None && class_at(ns, 12, since) == None, "another scope's rule, a replaced rule, a closed promise and an archived permission have no class");
     let mut old_hit = note(20, Kind::Promise, Trust::Agent, "cedar", "I will tidy the docks page.");
@@ -582,9 +585,9 @@ fn the_briefing(t: &mut Tally) {
     let w = whole.as_str();
     t.check(has_text(w, "\n-- shown/all: the user's 3/3, reported 2/2, open 3/3, news 1/1, hits 2/2.\n") && w.ends_with("hits 2/2.\n"), "with room for all, the last line counts every class and names nothing as left out");
     let order = place(w, "## The user's rules and permissions\n") == 0
-        && place(w, "## The user's rules") < place(w, "## Rules, permissions and corrections that sessions reported, not confirmed\n")
-        && place(w, "## Rules, permissions and corrections") < place(w, "## Your open promises and questions, and questions put to you\n")
-        && place(w, "## Your open promises") < place(w, "## News from other sessions\n")
+        && place(w, "## The user's rules") < place(w, "## Your open promises and questions, and questions put to you\n")
+        && place(w, "## Your open promises") < place(w, "## Rules, permissions and corrections that sessions reported, not confirmed\n")
+        && place(w, "## Rules, permissions and corrections") < place(w, "## News from other sessions\n")
         && place(w, "## News from other sessions\n") < place(w, "## Best hits for the task\n")
         && place(w, "## Best hits") < place(w, "-- shown/all");
     t.check(order, "the classes stand in their order, each under its heading");
@@ -602,11 +605,27 @@ fn the_briefing(t: &mut Tally) {
         .saturating_add("## Best hits for the task\n".len());
     let just = users.saturating_add(heads).saturating_add(CONTEXT_LEAST);
     let tight = context(ns, hits.as_slice(), "amber", reach.as_slice(), since, NOW, just);
-    t.check(has_text(tight.as_str(), "the user's 3/3, reported 0/2, open 0/3, news 0/1, hits 0/2. Not shown: #2 #16 #3 #4 #15 #5 #6 #20. moult_get ID gives one of them; moult_context with a larger budget gives more.\n"), "at the byte where the user's rules fit they are all shown, and what is left out is counted and named");
+    t.check(has_text(tight.as_str(), "the user's 3/3, reported 0/2, open 0/3, news 0/1, hits 0/2. Not shown: #3 #4 #15 #2 #16 #5 #6 #20. moult_get ID gives one of them; moult_context with a larger budget gives more.\n"), "at the byte where the user's rules fit they are all shown, and what is left out is counted and named");
     let less = context(ns, hits.as_slice(), "amber", reach.as_slice(), since, NOW, just.saturating_sub(1));
     t.check(has_text(less.as_str(), "the user's 2/3,") && has_text(less.as_str(), " Not shown: #"), "one byte less, and one of them is counted as left out, not dropped");
     let tiny = context(ns, hits.as_slice(), "amber", reach.as_slice(), since, NOW, 0);
-    t.check(tiny == "-- shown/all: the user's 0/3, reported 0/2, open 0/3, news 0/1, hits 0/2. Not shown: #1 #13 #14 #2 #16 #3 #4 #15 and 3 more. moult_get ID gives one of them; moult_context with a larger budget gives more.\n", "with no budget at all, the briefing is its line of counts");
+    t.check(tiny == "-- shown/all: the user's 0/3, reported 0/2, open 0/3, news 0/1, hits 0/2. Not shown: #1 #13 #14 #3 #4 #15 #2 #16 and 3 more. moult_get ID gives one of them; moult_context with a larger budget gives more.\n", "with no budget at all, the briefing is its line of counts");
+
+    // A session that reports rule upon rule pushes nobody's question out.
+    let mut crowd: Vec<Note> = Vec::new();
+    for id in 1..101 {
+        crowd.push(note(id, Kind::Rule, Trust::Agent, "birch", "Rinse the brushes in the lower basin, never in the upper one."));
+    }
+    let mut asked = note(101, Kind::Question, Trust::User, "user", "Which basin leaks?");
+    asked.to = String::from("amber");
+    crowd.push(asked);
+    crowd.push(note(102, Kind::Promise, Trust::Agent, "amber", "I will mend the basin."));
+    crowd.push(note(103, Kind::Rule, Trust::User, "user", "Never drain the upper basin."));
+    let none: Vec<Note> = Vec::new();
+    let crowded = context(crowd.as_slice(), none.as_slice(), "amber", reach.as_slice(), since, NOW, 4000);
+    let c = crowded.as_str();
+    t.check(has_text(c, "Which basin leaks?") && has_text(c, "I will mend the basin.") && has_text(c, "Never drain the upper basin.")
+        && has_text(c, "Rinse the brushes") && has_text(c, "Not shown: #"), "a hundred reported rules don't push out the user's rule, a question to the session or its own promise");
 
     let mut fits = true;
     let mut never_cut = true;
@@ -803,6 +822,27 @@ fn the_hook(t: &mut Tally) {
     let exact = all.len();
     let at_exact = hook(fits_all.as_slice(), "amber", reach.as_slice(), NOW, exact);
     let below = hook(fits_all.as_slice(), "amber", reach.as_slice(), NOW, exact.saturating_sub(1));
+    let mut own: Vec<Note> = Vec::new();
+    for id in [1, 2, 3, 4, 6, 7, 8, 9] {
+        let kind = if id % 2 == 0 { Kind::Promise } else { Kind::Question };
+        own.push(note(id, kind, Trust::Agent, "amber", "I will mend the long fence behind the mill, plank by plank, before the winter comes."));
+    }
+    own.push(denied(note(5, Kind::Permission, Trust::Reported, "amber", "Never drain the pond.")));
+    let refusal = " permission [denied]: Never drain the pond.";
+    let mut first = true;
+    let mut alone = false;
+    let mut together = false;
+    let mut budget: usize = 0;
+    while budget < 3000 {
+        let out = hook(own.as_slice(), "amber", reach.as_slice(), NOW, budget);
+        let owed = times(out.as_str(), "the long fence");
+        let has = has_text(out.as_str(), refusal);
+        first = first && (owed == 0 || has);
+        alone = alone || has && owed == 0;
+        together = together || has && owed == 8;
+        budget = budget.saturating_add(7);
+    }
+    t.check(first && alone && together, "at the start a refusal that the session reported comes before its own promises and questions, however little room there is");
     t.check(at_exact == all && times(below.as_str(), " rule: A short rule.\n") < 20 && has_text(below.as_str(), "not shown here"), "they are all shown from the byte at which they fit, and one byte less says which are not");
 }
 

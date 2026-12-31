@@ -242,7 +242,14 @@ def hooks(moult, it, mill, room):
     parts = {part: (log / part).read_bytes() for part in ("store.log", "rules", "rules.at") if (log / part).exists()}
     listed.write_bytes(b"nonsense\n")
     assert "list of projects" in step("sluice flash").lower() and "Ask me before you flash" in step("sluice flash"), step("sluice flash")
+    assert step("ls") == "", step("ls")
     listed.unlink() if whole is None else listed.write_bytes(whole)
+    # With the guard in the file of the rules it is known without the list beside the store.
+    beside = Path(str(log) + ".guards") / "list"
+    kept = beside.read_bytes()
+    beside.write_bytes(b"nonsense\n")
+    assert step("ls") == "" and "Ask me before you flash" in step("sluice flash"), step("ls")
+    beside.write_bytes(kept)
     try:
         for part in parts:
             (log / part).write_bytes(b"nonsense\n")
@@ -253,7 +260,7 @@ def hooks(moult, it, mill, room):
         # The mark that the store was found damaged stays until somebody looks.
         run(moult, "doctor")
     assert not (log / "damaged").exists()
-    passed("over HTTP a guard that couldn't look says so")
+    passed("over HTTP a guard that couldn't look says so, and a step that no guard is about gets no warning")
     key.write_text("moult_http_" + "0" * 64)
     assert "refused this host's credential" in hook("start")
     key.write_text(mill)
@@ -650,6 +657,26 @@ def limits(it, key):
     passed("one credential writes at most 60 notes in a minute")
 
 
+def talks(it, key, other, store):
+    """A program names its conversations itself, as many as it likes."""
+    def hook(event, talk, who=key):
+        status, text = it.ask(f"/hook/claude/{event}", json.dumps(dict(session_id=f"loom-{talk}")).encode(), who)
+        assert status == 200, (status, text[:200])
+        return text
+
+    def kept(name):
+        return sum(path.read_text().split("\n")[0] == name for path in (store / "seen").glob("*.told"))
+
+    hook("start", 0, other)
+    for talk in range(206):
+        assert "Oil the kettle" in hook("start", talk)
+    assert (kept("talking-agent"), kept("quiet-agent")) == (200, 1), (kept("talking-agent"), kept("quiet-agent"))
+    assert "Oil the kettle" not in hook("prompt", 205) and "Oil the kettle" not in hook("prompt", 0, other)
+    assert "Oil the kettle" in hook("prompt", 0) and "Oil the kettle" not in hook("prompt", 0)
+    assert kept("talking-agent") == 200, kept("talking-agent")
+    passed("what conversations were told is kept for the latest 200 of a name, and an older one is given the rules again")
+
+
 def cut_off(moult, it, key):
     """The server is killed while notes are being written. What it confirmed is there."""
     confirmed = []
@@ -725,6 +752,7 @@ def main(moult):
             fresh = add(moult, "last-agent")
             cut_off(moult, it, fresh)
             limits(it, add(moult, "busy-agent"))
+            talks(it, add(moult, "talking-agent"), add(moult, "quiet-agent"), store)
             assert "mill-agent HTTP used" in run(moult, "remote", "list")
             confirm(moult, "remote", "revoke", "mill-agent")
             assert it.ask("/mcp", b"{}", mill)[0] == 401
