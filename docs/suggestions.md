@@ -43,8 +43,12 @@ that shares many words with another can be kept back.
 
 - **keep** or **change**: the agent stores the wording as a note of its session. It isn't
   your own word: that takes `moult confirm ID` and the code, as with any note. It never
-  becomes a rule, a permission or a guard by being kept.
-- **skip**, or no answer: no note.
+  becomes a rule, a permission or a guard of yours by being kept.
+- **skip**, or no answer: the agent is told to store nothing.
+
+**A note that an agent stores is its own report, whether it asked you or not.** An agent can
+store notes without this, and some do so without waiting for your answer. Only what is
+marked `user` is yours.
 
 The text of an offer isn't stored. For each one the file `suggested` in the store's folder
 keeps the time, the session, the project and marks of its words. The marks can't be read
