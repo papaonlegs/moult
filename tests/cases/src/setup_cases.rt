@@ -298,6 +298,15 @@ fn others_stay(t: &mut Tally, homes: &Homes, call: &Call) {
             t.check(remove_item("{\"hooks\": {\"Start\": [\n  // mine\n  {\"a\": 1}\n]}}", &list, 0).contains("// mine"), "a comment above the only entry stays");
             t.check(remove_item("{\"hooks\": {\"Start\": [\n  {\"a\": 1} // mine\n]}}", &list, 0).contains("// mine"), "and one behind it");
             t.check(remove_item("{\"b\": 2, \"hooks\": {\"Start\": [{\"a\": 1}]}}", &list, 0) == "{\"b\": 2}", "without one the list goes, and what held it");
+            // And between a name and its value.
+            let server = ["servers", "moult"];
+            t.check(remove("{\"servers\": {\"moult\": /* mine */ {\"a\": 1}, \"b\": 2}}", &server).contains("/* mine */"), "a comment between the entry's name and its value stays");
+            for (before, after) in [("", ", \"b\": 2"), ("\"b\": 2, ", ""), ("", "")] {
+                let text = format!("{{\"servers\": {{{}\"moult\": // mine, \"c\": 3\n{{\"a\": 1}}{}}}}}", before, after);
+                let rest = remove(text.as_str(), &server);
+                let whole = before.is_empty() && after.is_empty() || value_at(rest.as_str(), &["servers", "b"]) == Some("2");
+                t.check(rest.contains("// mine, \"c\": 3\n") && whole && is_object(rest.as_str()) && value_at(rest.as_str(), &server).is_none(), "so does one that ends with its line, and what follows stays outside of it");
+            }
             let group = |more: &str| format!("{{\"hooks\": {{\"SessionStart\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"/bin/moult hook start --as claude\"}}, {}]}}]}}}}", more);
             let asked = group("{\"type\": \"prompt\", \"prompt\": \"Mine.\"}");
             t.check(taken_out(asked.as_str(), &claude) == asked, "a hook of the user's that is no command keeps its group too");

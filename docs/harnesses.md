@@ -4,7 +4,8 @@
 and writes it. It changes nothing else in them: comments, order and other entries
 stay, a link stays a link, and settings that it doesn't fully understand are left
 alone, with the entry printed for you to put in. `--check` says what is there and
-what is missing, and names an entry whose program is gone. For Claude Code it also looks
+what is missing, names an entry whose program is gone, and says `off` if a switch in
+those settings turns the hooks off. For Claude Code it also looks
 in `~/.claude.json` whether you ran the command that adds the server; with
 `CLAUDE_CONFIG_DIR` set it can't tell. `--undo` takes Moult out again, and names what it
 can't take back: that server, a setting that you changed in Cursor, a line in OpenCode's
@@ -270,10 +271,6 @@ and in the project's `.mcp.json`:
 { "mcpServers": { "moult": { "command": "moult", "args": ["mcp"],
     "env": { "MOULT_SESSION": "quiet-heron", "MOULT_PROJECT": "mill" } } } }
 ```
-
-If Moult's hook is the only one in its list, `--undo`, or a `setup` after the program
-moved, takes the list out with any comment of yours in it. A hook that you had
-commented out there goes too; the preview shows it.
 
 `moult setup` writes its own entry anew each time, so what you add to that entry
 goes with the next `setup`, which shows it before. Set such variables for the program
