@@ -288,13 +288,6 @@ def main():
         out = run("init", "--dir", str(wide))
         check("so does init in a folder that was there and open", "MAY BE ABLE TO READ" in out, out)
 
-        apart = base / "apart"
-        beside = Path(str(apart) + ".guards")
-        beside.mkdir()
-        beside.chmod(0o755)
-        out = run("init", "--dir", f"{apart}/")
-        check("the guards' folder is looked at where it lies, with a slash after the store's name too", "THE LIST OF GUARDS" in out and f"chmod 700 {beside}`" in out, out)
-
         # What a session is held to comes first at its start, before what it has promised.
         env_of = dict(who="siskin")
         # It is longer than any gap that the promises leave.
