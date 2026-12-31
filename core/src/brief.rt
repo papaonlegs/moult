@@ -184,29 +184,53 @@ pub fn class_of(note: &Note, me: &str, scopes: &[String], since: u64) -> Option<
 struct Piece {
     class: Class,
     id: u64,
+    /// The session's own, or kept for its project alone.
+    is_near: bool,
     text: String,
 }
 
-/// The records that might be shown, each as it would be printed: those of
-/// the list that have a class, and then the hits that are not among them.
-/// News and hits are a line each, the others are whole.
-fn pieces(notes: &[Note], hits: &[Note], me: &str, scopes: &[String], since: u64, now: u64) -> Vec<Piece> {
-    let mut out: Vec<Piece> = Vec::new();
-    let mut seen: BTreeMap<u64, bool> = BTreeMap::new();
+/// A shared note of another session may be about another project's work.
+fn is_near(note: &Note, me: &str) -> bool {
+    note.author.as_str() == me || note.scope.as_str() != "shared"
+}
+
+/// Adds the records that have a class, each as it would be printed. `late` says which
+/// round it is: reports that the task doesn't ask for come in the second.
+fn add_pieces(out: &mut Vec<Piece>, notes: &[Note], asked: &BTreeMap<u64, bool>, late: bool, me: &str, scopes: &[String], since: u64, now: u64) {
     for note in notes {
         match class_of(note, me, scopes, since) {
             Some(class) => {
-                let text = if class.rank() == Class::News.rank() { line(&Line::of(note, now), now) } else { full(note, now) };
-                seen.insert(note.head.id, true);
-                out.push(Piece { class, id: note.head.id, text });
+                let is_late = class.rank() == Class::Told.rank() && !asked.contains_key(&note.head.id);
+                if is_late == late {
+                    let text = if class.rank() == Class::News.rank() { line(&Line::of(note, now), now) } else { full(note, now) };
+                    out.push(Piece { class, id: note.head.id, is_near: is_near(note, me), text });
+                }
             }
             None => {}
         }
     }
+}
+
+/// The records that might be shown, each as it would be printed: those of
+/// the list that have a class, and then the hits that are not among them.
+/// News and hits are a line each, the others are whole. Of what was reported, that which
+/// fits the task comes first: so it is shown before the rest, or else named before it.
+fn pieces(notes: &[Note], hits: &[Note], me: &str, scopes: &[String], since: u64, now: u64) -> Vec<Piece> {
+    let mut asked: BTreeMap<u64, bool> = BTreeMap::new();
+    for hit in hits {
+        asked.insert(hit.head.id, true);
+    }
+    let mut out: Vec<Piece> = Vec::new();
+    add_pieces(&mut out, notes, &asked, false, me, scopes, since, now);
+    add_pieces(&mut out, notes, &asked, true, me, scopes, since, now);
+    let mut seen: BTreeMap<u64, bool> = BTreeMap::new();
+    for piece in out.as_slice() {
+        seen.insert(piece.id, true);
+    }
     for hit in hits {
         if !seen.contains_key(&hit.head.id) {
             seen.insert(hit.head.id, true);
-            out.push(Piece { class: Class::Found, id: hit.head.id, text: line(&Line::of(hit, now), now) });
+            out.push(Piece { class: Class::Found, id: hit.head.id, is_near: is_near(hit, me), text: line(&Line::of(hit, now), now) });
         }
     }
     out
@@ -328,13 +352,70 @@ fn push_shown(out: &mut String, pieces: &[Piece], shown: &[Item]) {
     }
 }
 
+/// In which round a piece is chosen: the user's own words, what the session owes and what
+/// was reported in its project; what other sessions reported for all; the news and hits of
+/// the session and its project; and those of others.
+fn round_of(piece: &Piece) -> u8 {
+    if piece.class.rank() == Class::Told.rank() {
+        return if piece.is_near { 0 } else { 1 };
+    }
+    if piece.class.rank() < Class::Told.rank() {
+        return 0;
+    }
+    if piece.is_near { 2 } else { 3 }
+}
+
+/// Chooses among the pieces of a round, adds the ids to `taken` and gives the room left.
+fn take(pieces: &[Piece], taken: &mut BTreeMap<u64, bool>, room: usize, round: u8) -> usize {
+    let mut items: Vec<Item> = Vec::new();
+    for piece in pieces {
+        if round_of(piece) == round && !taken.contains_key(&piece.id) {
+            items.push(Item { class: piece.class, id: piece.id, size: piece.text.len() });
+        }
+    }
+    let chosen = choose(items.as_slice(), room);
+    let mut rest = room;
+    for item in chosen.shown.as_slice() {
+        rest = rest.saturating_sub(item.size);
+        taken.insert(item.id, true);
+    }
+    rest
+}
+
+/// Which pieces to show in `room` bytes: round by round, each as `choose` orders it. What
+/// other sessions reported for all may take half of what the first round leaves, so that it
+/// can't push out the news and the hits, and then whatever stays free after those.
+fn chosen(pieces: &[Piece], room: usize) -> Chosen {
+    let mut taken: BTreeMap<u64, bool> = BTreeMap::new();
+    let rest = take(pieces, &mut taken, room, 0);
+    let half = rest / 2;
+    let unused = take(pieces, &mut taken, half, 1);
+    let rest = rest.saturating_sub(half).saturating_add(unused);
+    let rest = take(pieces, &mut taken, rest, 2);
+    let rest = take(pieces, &mut taken, rest, 3);
+    let _ = take(pieces, &mut taken, rest, 1);
+    let items = items_of(pieces);
+    let ordered = by_class(items.as_slice());
+    let mut shown: Vec<Item> = Vec::new();
+    let mut left: Vec<Item> = Vec::new();
+    for item in ordered.as_slice() {
+        if taken.contains_key(&item.id) {
+            shown.push(*item);
+        } else {
+            left.push(*item);
+        }
+    }
+    Chosen { shown, left }
+}
+
 /// What `context` leaves out of the briefing for want of room, by id, the oldest
 /// first. It chooses as `context` does.
 pub fn left_out(notes: &[Note], hits: &[Note], me: &str, scopes: &[String], since: u64, now: u64, budget: usize) -> Vec<u64> {
-    let items = items_of(pieces(notes, hits, me, scopes, since, now).as_slice());
+    let pieces = pieces(notes, hits, me, scopes, since, now);
+    let items = items_of(pieces.as_slice());
     let cap = if budget < CONTEXT_LEAST { CONTEXT_LEAST } else { budget };
     let kept = headings_size(items.as_slice()).saturating_add(CONTEXT_LEAST);
-    let chosen = choose(items.as_slice(), cap.saturating_sub(kept));
+    let chosen = chosen(pieces.as_slice(), cap.saturating_sub(kept));
     let mut out: Vec<u64> = Vec::new();
     for item in chosen.left.as_slice() {
         out.push(item.id);
@@ -348,7 +429,7 @@ pub fn left_out(notes: &[Note], hits: &[Note], me: &str, scopes: &[String], sinc
 /// `notes` are the records to brief from and `hits` the best hits for the
 /// task, best first. The session is `me`, in `scopes`, and last looked at
 /// `since`. Each record that `class_of` gives a class, and each hit that is
-/// not one of those, is shown whole or not at all, by `choose`, within what
+/// not one of those, is shown whole or not at all, by `chosen`, within what
 /// `budget` leaves after the headings and the line of counts. That line comes
 /// last and says how many are shown and how many there are, class by class.
 ///
@@ -362,7 +443,7 @@ pub fn context(notes: &[Note], hits: &[Note], me: &str, scopes: &[String], since
     let items = items_of(pieces.as_slice());
     let cap = if budget < CONTEXT_LEAST { CONTEXT_LEAST } else { budget };
     let kept = headings_size(items.as_slice()).saturating_add(CONTEXT_LEAST);
-    let chosen = choose(items.as_slice(), cap.saturating_sub(kept));
+    let chosen = chosen(pieces.as_slice(), cap.saturating_sub(kept));
     let mut out = String::new();
     push_shown(&mut out, pieces.as_slice(), chosen.shown.as_slice());
     out.push_str(counts_line(chosen.shown.as_slice(), chosen.left.as_slice()).as_str());

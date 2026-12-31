@@ -180,6 +180,7 @@ pub fn all(t: &mut Tally, base: &str) {
     t.check(count == 3, "none of the refused notes was stored");
     lives(t, base);
     fits(t, base);
+    room_for_all(t, base);
     several(t, base);
     t.check(partial_get(base).unwrap_or(false), "get gives readable notes on both sides of an unreadable one");
 }
@@ -284,6 +285,33 @@ fn fits(t: &mut Tally, base: &str) {
     let _ = peer.call("moult_update", r#"{"id":5,"action":"close"}"#);
     let later = peer.call("moult_remember", r#"{"kind":"question","text":"Shall we write down what the barn is for, or not?"}"#);
     t.check(later.as_str() == "Remembered as #6", "a closed one isn't called still current");
+}
+
+/// What other sessions reported doesn't take all the room of a briefing, and what is left
+/// out of it can be found.
+#[unconfined]
+fn room_for_all(t: &mut Tally, base: &str) {
+    let dir = fresh(base, "mcp-room");
+    t.check(Notes::create(dir.as_str()).is_ok(), "control: a store for a briefing is made");
+    let made = |name: &str, project: &str| Peer::open(Moult::new(dir.as_str(), Some(String::from(name)), Some(String::from(project))));
+    let (Some(mut owl), Some(mut heron)) = (made("brown-owl", "barn"), made("quiet-heron", "mill")) else {
+        t.check(false, "control: two sessions");
+        return;
+    };
+    let long = "Hang the brushes on the line behind the shed until the evening, and rinse them in the lower basin. ".repeat(6);
+    let _ = owl.call("moult_remember", format!(r#"{{"kind":"permission","denied":true,"quote":"not at noon","text":"The sluice stays shut at noon. {}"}}"#, long).as_str());
+    for n in 0..11 {
+        let _ = owl.call("moult_remember", format!(r#"{{"kind":"rule","text":"Shed rule number {}. {}"}}"#, n, long).as_str());
+    }
+    for n in 0..3 {
+        let _ = heron.call("moult_remember", format!(r#"{{"kind":"fact","scope":"project","text":"Sluice gate {} sticks in frost."}}"#, n).as_str());
+    }
+    let brief = heron.call("moult_context", r#"{"task":"mend the sluice"}"#);
+    t.check(has(brief.as_str(), "hits 3/3") && has(brief.as_str(), "Sluice gate 2 sticks") && has(brief.as_str(), "The sluice stays shut at noon."), "a session gets its project's notes beside twelve long reports, and of these the refusal that fits its task");
+    let small = heron.call("moult_context", r#"{"task":"mend the sluice","budget":200}"#);
+    t.check(!has(small.as_str(), "stays shut") && has(small.as_str(), "Not shown: #1 "), "in a small briefing that refusal is named first");
+    let found = heron.call("moult_search", r#"{"query":"sluice noon"}"#);
+    t.check(found.as_str().starts_with("#1 permission reported ") && has(found.as_str(), "[denied]"), "and a search finds it, marked as refused");
 }
 
 /// What a session does with its notes over time.
