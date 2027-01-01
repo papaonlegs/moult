@@ -178,6 +178,12 @@ has learned Qwen Code, Goose, Kimi Code and Mistral Vibe since: what it writes w
 and a stand-in for the model. It reached the tools and was stopped by a guard. What was tried,
 and why Crush isn't among them: [tests/programs](../tests/programs/README.md).
 
+**Pi with a single prompt.** Pi connects its servers in the background, and by default
+the model reaches their tools by a script of Pi's. In one of our runs a model said at the
+first prompt that Moult's tools weren't there, and stored nothing. With
+`"exposure": "direct"` in Moult's entry in `mcp.json` Pi waits for them, up to ten seconds
+by its own [documentation](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md).
+
 **Two programs on one store.** Claude Code and Copilot's terminal worked on one made-up
 store, once, in turns and with three prompts to one and two to the other. Copilot went
 on from what Claude Code had left it. It gave the new port after Claude Code had
