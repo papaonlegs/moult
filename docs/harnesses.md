@@ -300,7 +300,10 @@ Claude Code, Codex and Copilot's terminal can also take Moult as a plugin from t
 repository. The program has to be on your PATH. The folders are in
 `packaging/plugins/`, each with its two lines. Those for Claude Code and Copilot were
 tried in one short session each, loaded from the folder: the start hook reached the
-model, and the tools worked. Codex's wasn't tried. Use a plugin or `moult setup`, not
+model, and the tools worked. Codex's was installed in Codex CLI 0.180.0 on 1 January
+2027, with a stand-in for the model: the tools, your rules at the start and a guard
+before a step work. Its hooks ran without their review there; yours wait until you
+trust them in `/hooks`. Use a plugin or `moult setup`, not
 both, or both speak. If there never was a store in the usual place, the server makes
 one, and its first answer says so.
 

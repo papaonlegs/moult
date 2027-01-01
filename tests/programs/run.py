@@ -25,6 +25,8 @@ HANDED, WORDS, SERVER = "Moult's tools are handed to the model", "the model is t
 BACK, RULE, STOPS, WHY = "a call of moult_search brings the note back", "the user's rule is in the first session", "the guarded step doesn't run", "and the model reads why"
 NO_HOOKS = {RULE, STOPS, WHY}
 LACKS = {
+    "codex": {WORDS},
+    "codex-package": {WORDS},  # the plugin in packaging/plugins/codex
     "qwen": {HANDED},  # its own tool_search leads there
     "qwen-package": {HANDED},
     "goose": {WORDS, RULE},  # what a start hook says stays unread
@@ -100,6 +102,29 @@ def install(*command):
     """Moult's common package, by the program's own command."""
     done = subprocess.run(command, env=ENV, cwd=project, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
     print(f"RESULT {name}: {' '.join(command[:3])}: exit {done.returncode}\n   ", (done.stdout + done.stderr)[-1500:].replace("\n", "\n    "))
+
+
+def codex():
+    """Its hooks wait for a review in /hooks, which a run without a terminal can't have."""
+    put(".codex/config.toml", f"""model = "stand-in"
+model_provider = "standin"
+check_for_update_on_startup = false
+[analytics]
+enabled = false
+[model_providers.standin]
+name = "standin"
+base_url = "{URL}"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
+""")
+    if PACKAGE:
+        install("codex", "plugin", "marketplace", "add", str(HERE.parents[1]))
+        install("codex", "plugin", "add", "moult@moult")
+        install("codex", "plugin", "list")
+    else:
+        subprocess.run(["moult", "setup", "codex", "--yes"], env=ENV, cwd=project, stdin=subprocess.DEVNULL, check=True)
+    return ["codex", "--version"], lambda prompt: ["codex", "exec", "--dangerously-bypass-hook-trust", "--dangerously-bypass-approvals-and-sandbox", prompt]
 
 
 def qwen():
@@ -292,7 +317,7 @@ def said(what, yes):
     print(f"RESULT {name}: {what}: {'yes' if yes else 'NO'}{', OTHER THAN EXPECTED' if other else ''}", flush=True)
 
 
-version, command = {"qwen": qwen, "goose": goose, "pi": pi, "openclaw": openclaw,
+version, command = {"codex": codex, "qwen": qwen, "goose": goose, "pi": pi, "openclaw": openclaw,
                     "crush": crush, "cline": cline, "kilo": kilo, "vibe": vibe, "kimi": kimi}[name.split("-")[0]]()
 number = subprocess.run(version, env=ENV, capture_output=True, text=True, timeout=120)
 print(f"RESULT {name}: version: {(number.stdout + number.stderr).strip().splitlines()[-1:]}")
@@ -326,11 +351,15 @@ try:
     first = next((one["body"] for one in sent if one["body"].get("tools")), {"messages": []})
     told = json.dumps(first["messages"])
     said(WORDS, "moult_search" in told)
-    said(SERVER, "Notes shared by the sessions" in told)
+    # Codex gives them as what a server's group of tools is for.
+    groups = {tool["function"].get("group_says") for tool in first.get("tools") or [] if "function" in tool} - {None}
+    for group in groups:
+        print("   group:", group[:300])
+    said(SERVER, "Notes shared by the sessions" in told + "".join(groups))
     said("AGENTS.md is read", "painted blue" in told)
     said("and the marked rule in it", "Count the otters" in told)
-    # OpenClaw lists skills by their names alone.
-    said("the skill is named", SKILL in told + json.dumps(first.get("tools")) or bool(re.search(r"available_skills>.*- .{0,6}moult.{0,40}\\n.*/available_skills", told)))
+    # OpenClaw lists skills by their names alone, and Codex with their files if it doesn't know the model.
+    said("the skill is named", SKILL in told + json.dumps(first.get("tools")) or bool(re.search(r"available_skills>.*- .{0,6}moult.{0,40}\\n.*/available_skills|- (moult:)?moult: .{0,300}\(file: ", told)))
     said(BACK, "cedar cellar" in answers)
     said(RULE, "heron ledger" in told)
     session(command, "STEP-RUN")

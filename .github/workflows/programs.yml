@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        program: [qwen, qwen-package, goose, pi, pi-direct, openclaw, openclaw-package, crush, cline, kilo, vibe, kimi]
+        program: [codex, codex-package, qwen, qwen-package, goose, pi, pi-direct, openclaw, openclaw-package, crush, cline, kilo, vibe, kimi]
         version: [fixed, newest]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -45,6 +45,7 @@ jobs:
               if [ "$VERSION" = fixed ]; then npm install -g "$1@$2"; else npm install -g "$1@latest"; fi
           }
           case "$PROGRAM" in
+              codex*) npm_install @openai/codex 0.180.0 ;;
               qwen*) npm_install @qwen-code/qwen-code 0.34.0 ;;
               pi*) npm_install @earendil-works/pi-coding-agent 1.12.0 ;;
               openclaw*) npm_install openclaw 2026.12.23 ;;
