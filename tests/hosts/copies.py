@@ -131,6 +131,8 @@ def stepped(base, env, run):
     """A restore, stopped step by step. The first time that its lock file is there and
     nobody holds it, another command comes that takes away what stopped restores left."""
     if not shutil.which("strace"):
+        if os.environ.get("GITHUB_ACTIONS"):
+            check("strace is there", False)
         print("skipped: a restore step by step, as strace isn't here")
         return
     store = Path(env["MOULT_DIR"])
@@ -156,6 +158,8 @@ def renewed(base, env, run):
     """One that looks for leftovers has opened a lock file that nobody held, and before it
     locks it there is a newer one of that name, which a restore holds."""
     if not shutil.which("strace"):
+        if os.environ.get("GITHUB_ACTIONS"):
+            check("strace is there", False)
         print("skipped: a clean-up step by step, as strace isn't here")
         return
     store = Path(env["MOULT_DIR"])

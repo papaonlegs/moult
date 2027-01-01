@@ -54,8 +54,10 @@ key, and another gets a refusal.
 
 **To correct a note of your own**, look up its number and name it:
 `moult remember --kind correction --replaces 12 "The kettle is in the shed."` Of
-another's note a session can only say that it is wrong (`--disputes 12`). What you
-said yourself you end with `moult retire 12`.
+another's note a session can only say that it is wrong (`--disputes 12`). A search
+then shows the disputed note behind the one that disputes it, if it finds both and the
+disputed one isn't your own word or from a more trusted source. What you said yourself
+you end with `moult retire 12`.
 
 **A dispute never weakens what you said.** Your rule, permission, refusal or
 correction is then marked `[holds; questioned by #14, which is for the user to
@@ -164,7 +166,9 @@ for you: `moult list --open --to user`; `moult status` says how many questions t
 Stored text is shown between fences that it can't close, as data. One call of
 `moult_remember` stores up to 20 notes, the further ones in `more`; one that is
 refused doesn't keep the others out, and the answer names it. Only if the first
-isn't in the right form, such as a kind that doesn't exist, is none of them stored.
+isn't in the right form, such as a kind that doesn't exist, is none of them stored. If
+none is refused, none was stored just before and no two are the same, they are written
+in one step: after a power cut all of them are there, or none.
 
 **Suggested notes.** If you turn it on, an agent may offer you a note to keep: seldom,
 the same not again within 90 days, and never after a skip. [How that works](suggestions.md).

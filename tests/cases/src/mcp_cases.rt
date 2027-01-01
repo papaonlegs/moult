@@ -249,6 +249,7 @@ fn partial_get(base: &str) -> Result<bool, Error> {
 fn fits(t: &mut Tally, base: &str) {
     let dir = fresh(base, "mcp-fits");
     let Some(made) = server() else {
+        t.check(false, "a server can be made");
         return;
     };
     t.check(Notes::create(dir.as_str()).is_ok(), "control: a third store is made");
@@ -319,6 +320,7 @@ fn room_for_all(t: &mut Tally, base: &str) {
 fn lives(t: &mut Tally, base: &str) {
     let dir = fresh(base, "mcp-lives");
     let Some(made) = server() else {
+        t.check(false, "a server can be made");
         return;
     };
     t.check(Notes::create(dir.as_str()).is_ok(), "control: another store is made");

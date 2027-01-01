@@ -21,9 +21,9 @@ use moult_store::credentials::Grant;
 use moult_store::projects::{Everywhere, History};
 use moult_store::runs::{Lease, earlier, earlier_shown, mark_name};
 use moult_store::suggested;
-use moult_store::{Act, Ask, Error, Notes, Reader, UNPLACED, busy, changed_notice, has_looked, last_look, mark_answer, labelled, mark_look, now, reach_all, scopes_of};
+use moult_store::{Act, Ask, Error, Notes, Reader, Saved, UNPLACED, busy, changed_notice, has_looked, last_look, mark_answer, labelled, mark_look, now, reach_all, scopes_of};
 
-pub const VERSION: &str = "0.6.12";
+pub const VERSION: &str = "0.6.13";
 
 const REMEMBER: &str = r#"{"type":"object","properties":{"kind":{"type":"string","enum":["rule","permission","promise","question","correction","decision","fact","pointer","status","log","summary"]},"text":{"type":"string"},"gist":{"type":"string"},"quote":{"type":"string"},"outside":{"type":"string"},"source":{"type":"string"},"said":{"type":"string"},"key":{"type":"string"},"replaces":{"type":"array","items":{"type":"integer"}},"disputes":{"type":"array","items":{"type":"integer"}},"covers":{"type":"array","items":{"type":"integer"}},"to":{"type":"string"},"until":{"type":"integer"},"denied":{"type":"boolean"},"open":{"type":"boolean"},"scope":{"type":"string","enum":["shared","project","session"]},"also":{"type":"array","items":{"type":"string"}},"more":{"type":"array","items":{"type":"object"},"maxItems":19}},"required":["kind","text"],"additionalProperties":false}"#;
 
@@ -217,6 +217,8 @@ impl Moult {
             None => true,
             Some(Error::Denied(_)) | Some(Error::Refused(_)) | Some(Error::Busy) | Some(Error::RetryDenied(_, _)) => true,
             Some(Error::AnothersStatus(_)) | Some(Error::StatusHeld(_)) => true,
+            // Nothing was written, and each of the call finds the store as it is.
+            Some(Error::OneByOne(_)) => true,
             Some(Error::EarlierRun(_)) | Some(Error::NoSuchNote(_)) | Some(Error::NotToUse(_)) | Some(Error::NotYoursToUse(_)) => true,
             Some(_) => false,
         };
@@ -373,6 +375,13 @@ impl Moult {
             Some(Json::Array(more)) if !more.is_empty() => more,
             _ => return self.remember_one(arguments),
         };
+        if more.len() < MOST_AT_ONCE {
+            let mut all: Vec<&Json> = vec![arguments];
+            all.extend(more.iter());
+            if let Some(done) = self.remember_together(all.as_slice()) {
+                return done;
+            }
+        }
         let mut out = String::new();
         let (mut stored, mut refused): (usize, usize) = (0, 0);
         for at in 0..more.len().saturating_add(1).min(MOST_AT_ONCE) {
@@ -395,7 +404,7 @@ impl Moult {
                     refused = refused.saturating_add(1);
                     out.push_str(format!("NOT STORED, note {} of this call: {}", at.saturating_add(1), why).as_str());
                     if why == busy(self.dir.as_str()) {
-                        out.push_str("\nThose after it were not tried. Give this one and them again.");
+                        out.push_str(NOT_TRIED);
                         break;
                     }
                 }
@@ -479,48 +488,62 @@ impl Moult {
             }
         };
         notes.gave(self.marks().as_str(), &[saved.id]);
-        if let Some(held @ moult_store::retry::Previous::Holds(_)) = saved.previous {
-            self.notes = Some(notes);
-            return Ok(held.say());
-        }
-        let mut out = String::from("Remembered as #");
-        out.push_str(decimal(saved.id).as_str());
-        for &id in saved.replaced.iter() {
-            out.push_str(", replaces #");
-            out.push_str(decimal(id).as_str());
-        }
-        if let Some(previous) = saved.previous {
-            out.push_str(". ");
-            out.push_str(previous.say().as_str());
-        }
-        if saved.blanked {
-            out.push_str(LEFT_OUT);
-        }
-        // The note is stored, so nothing that fails from here on is an error.
         // What the user permits in one project isn't shown to a session of another.
         let mut scopes = self.scopes();
         let history = self.history().unwrap_or(History::empty());
         history.add_scopes(&mut scopes);
-        let near = notes.similar(saved.id, &scopes, &history).unwrap_or(Vec::new());
-        let mut matter = notes.on_the_matter(saved.id, &scopes, &history).unwrap_or(Vec::new());
+        let out = told(&mut notes, &saved, keyless, &[], &scopes, &history, time);
         self.notes = Some(notes);
-        matter.retain(|note| !near.iter().any(|other| other.head.id == note.head.id));
-        if !near.is_empty() {
-            out.push_str("\nMuch like it, and still current. If yours takes the place of one, say so with replaces or disputes:\n");
-            for note in near.iter() {
-                out.push_str(scoped_line(note, time).as_str());
-            }
-        }
-        if !matter.is_empty() {
-            out.push_str("\nOn the same matter, and still current. If yours changes what one says, tell the readers with replaces or disputes:\n");
-            for note in matter.iter() {
-                out.push_str(scoped_line(note, time).as_str());
-            }
-        }
-        if keyless {
-            out.push_str("\nIt has no key. With one, like deploy/day, your next decision on it takes its place by itself.");
-        }
         Ok(out)
+    }
+
+    /// The notes of one call in one step, which is written to the disk once. `None` if
+    /// they have to be stored one by one: one of them is refused or was stored before, two are the same, or
+    /// the store can't be read. Then nothing of them is stored.
+    #[unconfined]
+    fn remember_together(&mut self, all: &[&Json]) -> Option<Result<String, String>> {
+        let time = now();
+        let mut drafts: Vec<Draft> = Vec::new();
+        for (at, one) in all.iter().enumerate() {
+            if at > 0 && fitting(one).is_err() {
+                return None;
+            }
+            let mut draft = self.draft(one, time).ok()?;
+            draft.body.run = self.run();
+            if drafts.contains(&draft) {
+                return None;
+            }
+            drafts.push(draft);
+        }
+        let keyless: Vec<bool> = drafts.iter().map(|draft| draft.kind == Kind::Decision && draft.key.is_empty()).collect();
+        let mut notes = self.current().ok()?;
+        let saved = match notes.remember_together(drafts, time) {
+            Ok(saved) => saved,
+            Err(why) => {
+                self.back(notes, Some(&why));
+                if why != Error::Busy {
+                    return None;
+                }
+                return Some(Err(format!("NOT STORED, note 1 of this call: {}{}", busy(self.dir.as_str()), NOT_TRIED)));
+            }
+        };
+        let ids: Vec<u64> = saved.iter().map(|one| one.id).collect();
+        // One whose place a later one of the call took was over before the session had it.
+        let given: Vec<u64> = ids.iter().copied().filter(|id| !saved.iter().any(|one| one.replaced.contains(id))).collect();
+        notes.gave(self.marks().as_str(), given.as_slice());
+        let mut scopes = self.scopes();
+        let history = self.history().unwrap_or(History::empty());
+        history.add_scopes(&mut scopes);
+        let mut out = String::new();
+        for (at, one) in saved.iter().enumerate() {
+            if at > 0 {
+                out.push_str("\n");
+            }
+            let later = ids.get(at.saturating_add(1)..).unwrap_or(&[]);
+            out.push_str(told(&mut notes, one, keyless.get(at).copied().unwrap_or(false), later, &scopes, &history, time).as_str());
+        }
+        self.notes = Some(notes);
+        Some(Ok(out))
     }
 
     #[unconfined]
@@ -1048,6 +1071,49 @@ impl Tools for Moult {
             }
         }
     }
+}
+
+const NOT_TRIED: &str = "\nThose after it were not tried. Give this one and them again.";
+
+/// What the writer of a note is told. The note is stored, so nothing that fails here is
+/// an error.
+#[unconfined]
+fn told(notes: &mut Notes, saved: &Saved, keyless: bool, later: &[u64], scopes: &Vec<String>, history: &History, time: u64) -> String {
+    if let Some(held @ moult_store::retry::Previous::Holds(_)) = saved.previous {
+        return held.say();
+    }
+    let mut out = String::from("Remembered as #");
+    out.push_str(decimal(saved.id).as_str());
+    for &id in saved.replaced.iter() {
+        out.push_str(", replaces #");
+        out.push_str(decimal(id).as_str());
+    }
+    if let Some(previous) = saved.previous {
+        out.push_str(". ");
+        out.push_str(previous.say().as_str());
+    }
+    if saved.blanked {
+        out.push_str(LEFT_OUT);
+    }
+    let near = notes.similar(saved.id, later, scopes, history).unwrap_or(Vec::new());
+    let mut matter = notes.on_the_matter(saved.id, later, scopes, history).unwrap_or(Vec::new());
+    matter.retain(|note| !near.iter().any(|other| other.head.id == note.head.id));
+    if !near.is_empty() {
+        out.push_str("\nMuch like it, and still current. If yours takes the place of one, say so with replaces or disputes:\n");
+        for note in near.iter() {
+            out.push_str(scoped_line(note, time).as_str());
+        }
+    }
+    if !matter.is_empty() {
+        out.push_str("\nOn the same matter, and still current. If yours changes what one says, tell the readers with replaces or disputes:\n");
+        for note in matter.iter() {
+            out.push_str(scoped_line(note, time).as_str());
+        }
+    }
+    if keyless {
+        out.push_str("\nIt has no key. With one, like deploy/day, your next decision on it takes its place by itself.");
+    }
+    out
 }
 
 /// Whether an object of `more` has the fields of a note, and only those.

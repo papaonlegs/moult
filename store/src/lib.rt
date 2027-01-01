@@ -50,7 +50,7 @@ use moult_core::show::decimal;
 use moult_core::{
     Among, Answer, Body, Clock, Draft, FORGETTING_KEY, FORMAT, Finder, Head, Kind, MAX_LINKS, Names, Note, Origin, Place, Refusal, Stays, Trust, USER, Why, Writer, accept,
     archive as put_away, channel_of, fit, check, clean, close, decide, decode_body, decode_head, encode_body, encode_head, forget, head_of,
-    covers, dated, gist_of, goes_early, is_current, is_expired, is_here, is_stale, is_under, last_look as latest_look, may_check, plan, said_in, state_first, purge, restore, sign, withdraw, without,
+    covers, dated, disputed_last, gist_of, goes_early, is_current, is_expired, is_here, is_stale, is_under, last_look as latest_look, may_check, plan, said_in, state_first, purge, restore, sign, withdraw, without,
 };
 use rattle_crypto::sha256;
 use rattle_journal::crc32c;
@@ -123,6 +123,9 @@ pub enum Error {
     StaysOpen,
     /// Another process had it open for the whole wait.
     Busy,
+    /// One of several notes was stored before, so what its writer is told depends on what
+    /// the others change. They have to be stored one by one.
+    OneByOne(u64),
     /// The store has no format number, so Moult didn't make it.
     NotRead,
     ProjectsChanged,
@@ -201,6 +204,7 @@ impl Error {
             Error::Exists => String::from("there is a store here already"),
             Error::StaysOpen => String::from("the system doesn't let Moult close that folder to others who use this computer. That can be so on a drive in a format of Windows that belongs to another account. Take a folder on this system's own disk"),
             Error::Busy => String::from("busy: another process has had the store open for 5 seconds"),
+            Error::OneByOne(id) => with_number("store these one by one: one of them was stored before, as #", *id),
             Error::RetryDenied(why, earlier) => format!("{} {}", denial(*why), earlier.say()),
             Error::EarlierRun(id) => with_number("an earlier session wrote #", *id),
             Error::AnothersStatus(_) => self.message_to(""),
@@ -699,11 +703,13 @@ struct View {
     checked: BTreeMap<u64, u64>,
     /// `None` until the first search.
     finder: Option<Finder>,
+    /// To know an earlier try of the same note.
+    marks: retry::Marks,
 }
 
 impl View {
     fn read(state: &State) -> Result<View, Error> {
-        let mut view = View { heads: Vec::new(), names: Names::new(), gone: BTreeMap::new(), checked: BTreeMap::new(), finder: None };
+        let mut view = View { heads: Vec::new(), names: Names::new(), gone: BTreeMap::new(), checked: BTreeMap::new(), finder: None, marks: retry::Marks::new() };
         for &table in [NAMES, HEADS, ABOUT].iter() {
             let mut rows = Rows::of(table);
             for _ in 0..state.count(table).map_err(refusal)? {
@@ -1811,6 +1817,14 @@ impl Notes {
         }
     }
 
+    /// The same for the notes of one call, in one step: all of them or none. No two of
+    /// them may be the same, for only what was stored before counts as an earlier try. If
+    /// there is one of any of them, nothing is stored and it is `Error::OneByOne`.
+    #[unconfined]
+    pub fn remember_together(&mut self, drafts: Vec<Draft>, now: u64) -> Result<Vec<Saved>, Error> {
+        Ok(self.keep(drafts, None, None, &[], None, true, now)?.saved)
+    }
+
     /// Stores several records, all of them or none.
     #[unconfined]
     pub fn remember_all(&mut self, drafts: Vec<Draft>, now: u64) -> Result<Vec<Saved>, Error> {
@@ -1978,6 +1992,10 @@ impl Notes {
             }
             None => {}
         }
+        if retries {
+            self.view.marks.follow(self.dir.as_str(), writer.state(), self.view.heads.as_slice(), now)?;
+        }
+        let several = drafts.len() > 1;
         for (at, mut draft) in drafts.into_iter().enumerate() {
             let mark = from.and_then(|arrival| arrival.marks.get(at));
             match mark {
@@ -2006,8 +2024,12 @@ impl Notes {
             let previous = if retries && !blanked {
                 let mark = retry::mark(writer.state(), &draft)?;
                 let author = names.number(draft.author.as_str());
-                let previous = retry::previous(self.dir.as_str(), writer.state(), heads.as_slice(), author, mark.as_slice(), now)?;
+                let previous = retry::previous(self.dir.as_str(), writer.state(), heads.as_slice(), &self.view.marks, author, mark.as_slice(), now)?;
                 draft.body.retry = mark;
+                match previous {
+                    Some(earlier) if several => return Err(Error::OneByOne(earlier.id())),
+                    _ => {}
+                }
                 previous
             } else {
                 None
@@ -3051,7 +3073,7 @@ impl Notes {
                 None => {}
             }
         }
-        Ok(out)
+        Ok(disputed_last(out))
     }
 
     /// Reads the months' files and searches what is there.
@@ -3111,19 +3133,20 @@ impl Notes {
     /// those that are current and not gone from their file. It is
     /// for the writer to say whether one of them is replaced; the store never
     /// takes likeness for sameness. Only those within the writer's reach, as in a search.
+    /// `later` are notes of the same call that come after it: they aren't named to it.
     #[unconfined]
-    pub fn similar(&mut self, id: u64, scopes: &Vec<String>, history: &projects::History) -> Result<Vec<Note>, Error> {
+    pub fn similar(&mut self, id: u64, later: &[u64], scopes: &Vec<String>, history: &projects::History) -> Result<Vec<Note>, Error> {
         let Some(gist) = self.get(id)?.and_then(|note| note.body).map(|body| body.gist) else {
             return Ok(Vec::new());
         };
         let own = trigrams(gist.as_str());
         let mut out: Vec<Note> = Vec::new();
-        let mut ask = Ask::new(gist.as_str(), 8);
+        let mut ask = Ask::new(gist.as_str(), later.len().saturating_add(8));
         ask.scopes = scopes.clone();
         ask.history = history.clone();
         for note in self.search(&ask)? {
             let alike = match &note.body {
-                Some(body) => note.head.id != id && is_current(&note.head) && note.gone == 0 && likeness(&own, &trigrams(body.gist.as_str())) >= ALIKE,
+                Some(body) => note.head.id != id && !later.contains(&note.head.id) && is_current(&note.head) && note.gone == 0 && likeness(&own, &trigrams(body.gist.as_str())) >= ALIKE,
                 None => false,
             };
             if alike && out.len() < 3 {
@@ -3172,8 +3195,9 @@ impl Notes {
     /// good part of the words of its line, or whose line has them in common with
     /// it. None for a record of another kind. As with `similar`, it is for the
     /// writer to say what that means.
+    /// `later` are notes of the same call that come after it: they aren't named to it.
     #[unconfined]
-    pub fn on_the_matter(&mut self, id: u64, scopes: &Vec<String>, history: &projects::History) -> Result<Vec<Note>, Error> {
+    pub fn on_the_matter(&mut self, id: u64, later: &[u64], scopes: &Vec<String>, history: &projects::History) -> Result<Vec<Note>, Error> {
         let mut out: Vec<Note> = Vec::new();
         let Some(own) = self.get(id)? else {
             return Ok(out);
@@ -3184,7 +3208,7 @@ impl Notes {
         let Some(gist) = own.body.as_ref().map(|body| body.gist.clone()) else {
             return Ok(out);
         };
-        let mut ask = Ask::new(gist.as_str(), 12);
+        let mut ask = Ask::new(gist.as_str(), later.len().saturating_add(12));
         ask.kinds = BINDING.to_vec();
         ask.scopes = scopes.clone();
         ask.history = history.clone();
@@ -3193,7 +3217,7 @@ impl Notes {
                 Some(body) => shares(fit(gist.as_str(), &note)) || shares(fit(body.gist.as_str(), &own)),
                 None => false,
             };
-            if shared && note.head.id != id && is_current(&note.head) && note.gone == 0 && out.len() < 3 {
+            if shared && note.head.id != id && !later.contains(&note.head.id) && is_current(&note.head) && note.gone == 0 && out.len() < 3 {
                 out.push(note);
             }
         }

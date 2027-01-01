@@ -350,9 +350,9 @@ fn scopes(t: &mut Tally, dir: &str) -> Result<(), Error> {
     ask.author = String::from("amber-otter");
     t.check(notes.search(&ask)?.len() == 3, "control: the one who did has");
     let near = notes.remember(note(Kind::Fact, "The weir gate is open."), TIME)?.id;
-    t.check(notes.similar(near, &Vec::new(), &moult_store::projects::History::empty())?.len() == 3, "notes much like a new one are pointed out");
+    t.check(notes.similar(near, &[], &Vec::new(), &moult_store::projects::History::empty())?.len() == 3, "notes much like a new one are pointed out");
     let far = notes.remember(note(Kind::Fact, "Copper kettles need polish near the weir."), TIME)?.id;
-    t.check(notes.similar(far, &Vec::new(), &moult_store::projects::History::empty())?.is_empty(), "others are not");
+    t.check(notes.similar(far, &[], &Vec::new(), &moult_store::projects::History::empty())?.is_empty(), "others are not");
     Ok(())
 }
 
@@ -417,12 +417,12 @@ pub fn asked_once(t: &mut Tally, base: &str) -> Result<(), Error> {
 
 /// Not random, and not meant to be.
 #[derive(Drop)]
-struct Dice {
-    state: u64,
+pub(crate) struct Dice {
+    pub(crate) state: u64,
 }
 
 impl Dice {
-    fn below(&mut self, n: u64) -> u64 {
+    pub(crate) fn below(&mut self, n: u64) -> u64 {
         self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         if n == 0 { 0 } else { (self.state >> 32) % n }
     }

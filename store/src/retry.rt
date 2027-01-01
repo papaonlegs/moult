@@ -1,6 +1,8 @@
 //! Matching an MCP remember request against a recent stored note. The mark
 //! covers the requested fields, before the store adds an implicit replacement.
 
+use std::collections::BTreeMap;
+
 use moult_core::{Draft, Head, Place, encode_body};
 use rattle_crypto::hmac_sha256;
 use rattle_store::{State, key1};
@@ -19,6 +21,12 @@ pub enum Previous {
 }
 
 impl Previous {
+    pub(crate) fn id(self) -> u64 {
+        match self {
+            Previous::Holds(id) | Previous::Replaced(id, _) | Previous::Withdrawn(id) | Previous::Disputed(id) | Previous::Closed(id) | Previous::Archived(id) | Previous::Expired(id) => id,
+        }
+    }
+
     pub fn say(self) -> String {
         match self {
             Previous::Holds(id) => format!("#{} still holds. The retry kept that number.", id),
@@ -52,12 +60,113 @@ fn within(recorded: u64, now: u64) -> bool {
     recorded <= now && now.saturating_sub(recorded) < 10 * 60
 }
 
+/// So long a record stays among the recent ones: twice the time in which it can be an
+/// earlier try, so that a clock that is set back by as much still finds it.
+const KEPT: u64 = 20 * 60;
+
+/// The marks of the recent records, to find an earlier try without reading all that a
+/// session stored in the last ten minutes. It only says where to look.
+#[derive(Drop)]
+pub(crate) struct Marks {
+    /// Records up to this id are in, if they were recent.
+    upto: u64,
+    /// By the beginning of a mark: when it was stored and its id, the oldest first.
+    ids: BTreeMap<u64, Vec<(u64, u64)>>,
+    /// When the old ones were last taken out.
+    tidied: u64,
+    /// The latest time that it was asked at.
+    latest: u64,
+}
+
+fn beginning(mark: &[u8]) -> u64 {
+    let mut out: u64 = 0;
+    for &byte in mark.iter().take(8) {
+        out = (out << 8) | byte as u64;
+    }
+    out
+}
+
+impl Marks {
+    pub(crate) fn new() -> Marks {
+        Marks { upto: 0, ids: BTreeMap::new(), tidied: 0, latest: 0 }
+    }
+
+    /// Takes in what was stored since the last time. The records of a step that isn't
+    /// written yet don't belong here: their text can't be read, and they would be passed
+    /// over for good.
+    #[unconfined]
+    pub(crate) fn follow(&mut self, dir: &str, state: &State, heads: &[Head], now: u64) -> Result<(), Error> {
+        if now.saturating_add(KEPT / 2) < self.latest {
+            // The clock was set back so far that some that are recent again were taken out.
+            *self = Marks::new();
+        }
+        self.latest = self.latest.max(now);
+        if self.latest.saturating_sub(self.tidied) >= KEPT {
+            self.tidied = self.latest;
+            let all = std::mem::replace(&mut self.ids, BTreeMap::new());
+            for (key, some) in all {
+                let mut left: Vec<(u64, u64)> = Vec::new();
+                for (recorded, id) in some {
+                    if self.latest.saturating_sub(recorded) < KEPT {
+                        left.push((recorded, id));
+                    }
+                }
+                if !left.is_empty() {
+                    self.ids.insert(key, left);
+                }
+            }
+        }
+        let mut new: Vec<&Head> = Vec::new();
+        for head in heads.iter().rev() {
+            if head.id <= self.upto {
+                break;
+            }
+            new.push(head);
+        }
+        for head in new.into_iter().rev() {
+            if head.place != Place::Purged && self.latest.saturating_sub(head.recorded) < KEPT {
+                let mark = match mark_of(dir, state, head) {
+                    // It only says where to look. A text that can't be read is no reason to
+                    // keep every session from storing; who asks for the note itself is told.
+                    Err(_) if head.place == Place::Archived => None,
+                    other => other?,
+                };
+                if let Some(mark) = mark {
+                    self.ids.entry(beginning(mark.as_slice())).or_insert(Vec::new()).push((head.recorded, head.id));
+                }
+            }
+            self.upto = head.id;
+        }
+        Ok(())
+    }
+
+    /// Those that may have this mark, the newest first.
+    fn with(&self, mark: &[u8]) -> Vec<u64> {
+        match self.ids.get(&beginning(mark)) {
+            Some(some) => some.iter().rev().map(|one| one.1).collect(),
+            None => Vec::new(),
+        }
+    }
+}
+
+/// The mark of a stored record, if its text is still there and it has one.
 #[unconfined]
-pub(crate) fn previous(dir: &str, state: &State, heads: &[Head], author: u64, mark: &[u8], now: u64) -> Result<Option<Previous>, Error> {
+fn mark_of(dir: &str, state: &State, head: &Head) -> Result<Option<Vec<u8>>, Error> {
+    let body = match body_of(state, head.id)? {
+        Some(body) => Some(body),
+        None if head.place == Place::Archived => archived_body(dir, state, head.id)?,
+        None => None,
+    };
+    Ok(body.map(|body| body.retry).filter(|mark| !mark.is_empty()))
+}
+
+#[unconfined]
+pub(crate) fn previous(dir: &str, state: &State, heads: &[Head], marks: &Marks, author: u64, mark: &[u8], now: u64) -> Result<Option<Previous>, Error> {
     if author == 0 {
         return Ok(None);
     }
-    for head in heads.iter().rev() {
+    for id in marks.with(mark) {
+        let Some(head) = crate::head_at(heads, id) else { continue; };
         if head.author != author || !within(head.recorded, now) || head.place == Place::Purged {
             continue;
         }

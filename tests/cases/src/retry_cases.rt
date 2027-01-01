@@ -1,8 +1,14 @@
 //! An identical note after the retry window is a new note.
 
-use moult_core::Kind;
-use moult_store::{Error, Notes, retry::Previous};
+use std::fs;
 
+use moult_core::{Body, Draft, Kind, Trust};
+use moult_store::{Act, Error, Notes, retry::Previous};
+
+use rattle_store::StoreError;
+
+use crate::review_cases::files;
+use crate::store_cases::Dice;
 use crate::{TIME, Tally, fresh, note};
 
 #[unconfined]
@@ -22,8 +28,230 @@ fn timing(t: &mut Tally, base: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Stores it again at this time, and says whether that gave the first one's number and
+/// left the store as it was.
+#[unconfined]
+fn is_known(notes: &mut Notes, text: &str, at: u64, first: u64) -> Result<bool, Error> {
+    let mut again = note(Kind::Fact, text);
+    again.recorded = at;
+    let count = notes.heads().len();
+    let saved = notes.remember_retry(again, at)?;
+    let stands = notes.get(first)?.and_then(|old| old.body).is_some_and(|body| body.text.as_str() == text);
+    Ok(saved.id == first && saved.previous == Some(Previous::Holds(first)) && notes.heads().len() == count && stands)
+}
+
+#[unconfined]
+fn store(notes: &mut Notes, text: &str, at: u64) -> Result<u64, Error> {
+    let mut draft = note(Kind::Fact, text);
+    draft.recorded = at;
+    Ok(notes.remember_retry(draft, at)?.id)
+}
+
+/// A fresh note is archived and its month's file is spoiled: that is no reason to refuse
+/// what others store.
+#[unconfined]
+fn spoiled_month(t: &mut Tally, base: &str) -> Result<(), Error> {
+    for (name, gone) in [("retry-spoiled", false), ("retry-gone", true)] {
+        let dir = fresh(base, name);
+        let mut notes = Notes::create(dir.as_str())?;
+        let first = store(&mut notes, "The loom is ash.", TIME)?;
+        notes.archive(Trust::User, "user", first, TIME + 1)?;
+        let folder = format!("{}/archive", dir);
+        let months = files(folder.as_str(), ".log");
+        for month in months.iter() {
+            let _ = if gone { fs::remove_file(month.as_str()) } else { fs::write(month.as_str(), "spoiled") };
+        }
+        let mut other = Notes::open(dir.as_str())?;
+        t.check(months.len() == 1 && other.get(first).is_err(), "control: the archived note can't be read");
+        let mut draft = note(Kind::Fact, "The reed is steel.");
+        draft.author = String::from("another-session");
+        draft.recorded = TIME + 2;
+        t.check(other.remember_retry(draft, TIME + 2).is_ok_and(|saved| saved.id > first), "a spoiled month of the archive keeps nobody from storing");
+    }
+    Ok(())
+}
+
+/// The index of recent marks, where it forgets, and where it has to begin anew.
+#[unconfined]
+fn marks(t: &mut Tally, base: &str) -> Result<(), Error> {
+    // At 1,500 seconds the first one is too old to be kept. Then the clock is set back to
+    // where it is a minute old.
+    let dir = fresh(base, "retry-back");
+    let mut notes = Notes::create(dir.as_str())?;
+    let first = store(&mut notes, "The loom is ash.", TIME)?;
+    let _ = store(&mut notes, "The reed is steel.", TIME + 1500)?;
+    t.check(is_known(&mut notes, "The loom is ash.", TIME + 60, first)?, "a clock that is set back by 24 minutes: a repeated try is known again");
+
+    // At 1,200 seconds the old ones are taken out, and this one is five minutes old.
+    let dir = fresh(base, "retry-tidy");
+    let mut notes = Notes::create(dir.as_str())?;
+    let _ = store(&mut notes, "The reed is steel.", TIME)?;
+    let first = store(&mut notes, "The loom is ash.", TIME + 900)?;
+    let _ = store(&mut notes, "The heddle is wire.", TIME + 901)?;
+    t.check(is_known(&mut notes, "The loom is ash.", TIME + 1200, first)?, "when the old marks are taken out, a repeated try of a recent note is still known");
+
+    // One that opens the store reads all that is recent, not only the newest.
+    let dir = fresh(base, "retry-open");
+    let mut notes = Notes::create(dir.as_str())?;
+    let first = store(&mut notes, "The loom is ash.", TIME)?;
+    let _ = store(&mut notes, "The reed is steel.", TIME + 1)?;
+    let mut later = Notes::open(dir.as_str())?;
+    t.check(is_known(&mut later, "The loom is ash.", TIME + 2, first)?, "a store that is opened again knows a repeated try of an older note, too");
+    Ok(())
+}
+
+/// What the test knows of a note that it stored.
+#[derive(Drop, Clone)]
+struct Known {
+    id: u64,
+    author: usize,
+    text: usize,
+    at: u64,
+    withdrawn: bool,
+    closed: bool,
+}
+
+const AUTHORS: [&str; 3] = ["heron", "fox", "owl"];
+
+fn name_of(author: usize) -> &'static str {
+    AUTHORS.get(author).copied().unwrap_or("heron")
+}
+
+/// What a look at every note gives: the newest of the same words by the same session
+/// within ten minutes, and what became of it.
+fn by_reading_all(known: &Vec<Known>, author: usize, text: usize, at: u64) -> Option<Previous> {
+    for one in known.iter().rev() {
+        if one.author == author && one.text == text && one.at <= at && at.saturating_sub(one.at) < 600 {
+            return Some(if one.withdrawn {
+                Previous::Withdrawn(one.id)
+            } else if one.closed {
+                Previous::Closed(one.id)
+            } else {
+                Previous::Holds(one.id)
+            });
+        }
+    }
+    None
+}
+
+const STEPS: u64 = 400;
+
+/// Whether a process that went on through a cut has to open the store again, as the
+/// server does.
+fn is_cut(why: &Error) -> bool {
+    *why == Error::Store(StoreError::Changed)
+}
+
+/// Three sessions, two processes that take turns, time that goes on in jumps and back, and now
+/// and then a new process or a log whose end is lost: each answer is the one that reading all
+/// of the notes would give.
+#[unconfined]
+fn as_by_reading_all(t: &mut Tally, base: &str, seed: u64) -> Result<(), Error> {
+    let dir = fresh(base, format!("retry-all-{}", seed).as_str());
+    let log = format!("{}/store.log", dir);
+    let mut dice = Dice { state: seed };
+    let _ = Notes::create(dir.as_str())?;
+    let mut all = vec![Notes::open(dir.as_str())?, Notes::open(dir.as_str())?];
+    let mut known: Vec<Known> = Vec::new();
+    let mut at = TIME;
+    let mut reopened: u64 = 0;
+    let (mut held, mut ended, mut cut, mut wrong): (u64, u64, u64, u64) = (0, 0, 0, 0);
+    let (mut steps, mut compared): (u64, u64) = (0, 0);
+    for _ in 0..STEPS {
+        steps = steps.saturating_add(1);
+        // Now and then a long pause, and a clock that is set back by seconds or by an hour.
+        at = match dice.below(120) {
+            0 | 1 | 2 => at.saturating_add(dice.below(700).saturating_add(300)),
+            3 | 4 | 5 => at.saturating_sub(dice.below(500).saturating_add(1)),
+            6 => at.saturating_sub(3600),
+            7 => at.saturating_add(3600),
+            _ => at.saturating_add(dice.below(4)),
+        };
+        let who = dice.below(2) as usize;
+        let before = fs::metadata(log.as_str()).map_or(0, |file| file.len());
+        match dice.below(24) {
+            0 => {
+                if let Some(slot) = all.get_mut(who) {
+                    *slot = Notes::open(dir.as_str())?;
+                }
+            }
+            1 | 2 => {
+                // One of the newest, so that its words come again while they are recent.
+                let some = known.len().saturating_sub((dice.below(25) as usize).saturating_add(1));
+                if let (Some(one), Some(notes)) = (known.get_mut(some), all.get_mut(who)) {
+                    if !one.withdrawn && !one.closed {
+                        let close = one.text % 2 == 1;
+                        let act = if close { Act::Close } else { Act::Withdraw };
+                        let done = notes.change(act, Trust::Agent, name_of(one.author), one.id, at);
+                        if done.as_ref().is_err_and(|why| is_cut(why)) {
+                            *notes = Notes::open(dir.as_str())?;
+                            reopened = reopened.saturating_add(1);
+                            notes.change(act, Trust::Agent, name_of(one.author), one.id, at)?;
+                        } else {
+                            done?;
+                        }
+                        one.closed = close;
+                        one.withdrawn = !close;
+                    }
+                }
+            }
+            _ => {
+                let (author, text) = (dice.below(3) as usize, dice.below(30) as usize);
+                let kind = if text % 2 == 1 { Kind::Promise } else { Kind::Fact };
+                let draft = Draft::new(kind, name_of(author), at, Body::new(format!("The pump number {} drips.", text).as_str()));
+                let want = by_reading_all(&known, author, text, at);
+                let Some(notes) = all.get_mut(who) else { continue; };
+                let mut answer = notes.remember_retry(draft.clone(), at);
+                if answer.as_ref().is_err_and(|why| is_cut(why)) {
+                    *notes = Notes::open(dir.as_str())?;
+                    reopened = reopened.saturating_add(1);
+                    answer = notes.remember_retry(draft, at);
+                }
+                let saved = answer?;
+                compared = compared.saturating_add(1);
+                let fits = saved.previous == want && match want {
+                    Some(Previous::Holds(id)) => saved.id == id,
+                    _ => !known.iter().any(|one| one.id == saved.id),
+                };
+                if !fits {
+                    wrong = wrong.saturating_add(1);
+                }
+                match want {
+                    Some(Previous::Holds(_)) => held = held.saturating_add(1),
+                    _ => {
+                        if want.is_some() {
+                            ended = ended.saturating_add(1);
+                        }
+                        known.push(Known { id: saved.id, author, text, at, withdrawn: false, closed: false });
+                        // A power cut takes the end of the log, and with it this note.
+                        let now = fs::metadata(log.as_str()).map_or(0, |file| file.len());
+                        if dice.below(12) == 0 && now > before {
+                            let bytes = fs::read(log.as_str()).unwrap_or(Vec::new());
+                            if fs::write(log.as_str(), bytes.get(..before as usize).unwrap_or(&[])).is_ok() {
+                                let _ = known.pop();
+                                cut = cut.saturating_add(1);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    t.check(wrong == 0 && steps == STEPS && compared > 300, format!("a repeated try gets the answer that reading all notes gives (seed {}: {} steps, {} tries compared, {} of them repeats, {} wrong)", seed, steps, compared, held.saturating_add(ended), wrong).as_str());
+    t.check(held > 20 && ended > 5 && cut > 5 && reopened > 3, format!("control: {} held, {} had ended, {} were lost with the log's end, {} times opened again", held, ended, cut, reopened).as_str());
+    Ok(())
+}
+
 #[unconfined]
 pub fn all(t: &mut Tally, base: &str) {
     let result = timing(t, base);
     t.check(result.is_ok(), "the retry window fixture ran");
+    let result = spoiled_month(t, base);
+    t.check(result.is_ok(), "the cases of a spoiled month ran to their end");
+    let result = marks(t, base);
+    t.check(result.is_ok(), "the cases of the recent marks ran to their end");
+    for seed in [3, 17, 2027] {
+        let result = as_by_reading_all(t, base, seed);
+        t.check(result.is_ok(), format!("the sequence with seed {} ran: {}", seed, result.err().map_or(String::new(), |why| why.message())).as_str());
+    }
 }

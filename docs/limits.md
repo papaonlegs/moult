@@ -121,6 +121,12 @@ What Moult doesn't do, and what is known to be wrong with it.
   after that a search takes a few milliseconds. `moult serve` keeps it with the store; callers that
   each read the store for themselves need the memory each time. `moult search` makes one for its
   one query.
+- The larger the store, the longer it takes to store a note, as each is compared with those
+  much like it. Measured once in January 2027 on a small server (2 processors, 4 GB), with
+  made-up notes, 20 in each call of `moult_remember`: an empty store took 10,000 notes in 19
+  seconds, 30,000 in a good 2 minutes and 100,000 in 22 minutes. At 10,000 notes a search
+  then took about 2 milliseconds and Moult 32 MB of memory, at 30,000 about 8 and 126 MB, at
+  100,000 about 13 and 324 MB.
 - An import is refused if the file has something new and its size and the stored
   texts of all notes outside the archive, replaced ones too, come to more than
   4 MB. A file over 8 MB is never read.
