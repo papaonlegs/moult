@@ -3,7 +3,7 @@
 
 use moult_core::{SAID_UNKNOWN, said_from, 
     Body, CLASSES, CONTEXT_LEAST, Class, HOOK_BUDGET, HOOK_CAP, Head, Item, KINDS, Kind, Line, Note, Origin, Part, Place,
-    Trust, choose, class_of, context, counts_line, full, holds_for, hook, hook_parts, is_current, line, lines, screens, print, print_around, project_line, push_framed,
+    Trust, choose, class_of, context, counts_line, disputed_last, full, holds_for, hook, hook_parts, is_current, line, lines, screens, print, print_around, project_line, push_framed,
     safe,
 };
 
@@ -918,8 +918,64 @@ fn the_hook(t: &mut Tally) {
     t.check(at_exact == all && times(below.as_str(), " rule: A short rule.\n") < 20 && has_text(below.as_str(), "not shown here"), "they are all shown from the byte at which they fit, and one byte less says which are not");
 }
 
+/// So that the notes come in this order, by id.
+fn ordered(all: &[Note], ids: &[u64]) -> Vec<Note> {
+    let mut out: Vec<Note> = Vec::new();
+    for id in ids.iter() {
+        if let Some(one) = all.iter().find(|note| note.head.id == *id) {
+            out.push(one.clone());
+        }
+    }
+    out
+}
+
+fn disputed(mut made: Note, by: u64) -> Note {
+    made.disputed_by.push(by);
+    made
+}
+
+/// A disputed note stands behind the one that disputes it, in whatever order both were
+/// found, and nothing else moves.
+#[unconfined]
+fn disputes(t: &mut Tally) {
+    let fact = |id: u64, trust: Trust| note(id, Kind::Fact, trust, "heron", "The weir opens at seven.");
+    // 3, 4 and 5 are three versions of one fact. 5 disputes the user's word, too.
+    let all = [
+        note(1, Kind::Log, Trust::Agent, "fox", "The weir was opened."),
+        disputed(fact(2, Trust::User), 5),
+        disputed(fact(3, Trust::Agent), 4),
+        disputed(fact(4, Trust::Agent), 5),
+        fact(5, Trust::Agent),
+    ];
+    let (mut orders, mut wrong, mut moved): (u64, u64, u64) = (0, 0, 0);
+    for code in 0..3125u64 {
+        let ids = [code / 625 + 1, code / 125 % 5 + 1, code / 25 % 5 + 1, code / 5 % 5 + 1, code % 5 + 1];
+        if !(1..=5u64).all(|id| ids.contains(&id)) {
+            continue;
+        }
+        orders = orders.saturating_add(1);
+        let out: Vec<u64> = disputed_last(ordered(&all, &ids)).iter().map(|note| note.head.id).collect();
+        let at = |list: &[u64], id: u64| list.iter().position(|one| *one == id);
+        let stays = [1u64, 2].iter().all(|id| at(&ids, *id) == at(out.as_slice(), *id));
+        let falls = at(out.as_slice(), 5) < at(out.as_slice(), 4) && at(out.as_slice(), 4) < at(out.as_slice(), 3);
+        if out.len() != 5 || !stays || !falls {
+            wrong = wrong.saturating_add(1);
+        }
+        if out.as_slice() != ids.as_slice() {
+            moved = moved.saturating_add(1);
+        }
+    }
+    t.check(orders == 120 && wrong == 0, "three versions of a fact come newest first in each of 120 orders, and a log and the user's word keep their places");
+    t.check(moved == 100, "control: 100 of these orders had to change");
+    let both = [disputed(fact(6, Trust::Agent), 7), disputed(fact(7, Trust::Agent), 6)];
+    t.check([[6u64, 7], [7, 6]].iter().all(|ids| disputed_last(ordered(&both, ids)).iter().map(|note| note.head.id).collect::<Vec<u64>>().as_slice() == ids.as_slice()), "two that dispute each other stay as they were found");
+    let weak = [disputed(fact(8, Trust::Agent), 9), fact(9, Trust::Outside)];
+    t.check(disputed_last(ordered(&weak, &[8, 9])).first().is_some_and(|note| note.head.id == 8), "one that is less trusted doesn't take the place of the one it disputes");
+}
+
 #[unconfined]
 pub fn run(t: &mut Tally) {
+    disputes(t);
     the_frame(t);
     escaping(t);
     in_pieces(t);

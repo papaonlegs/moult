@@ -53,6 +53,7 @@ remote python3 tests/hosts/remote.py
 sessions python3 tests/hosts/sessions.py
 history python3 tests/hosts/history.py
 retry python3 tests/hosts/retry.py
+disputed python3 tests/hosts/disputed.py
 projects bash tests/hosts/projects.sh
 upgrade bash tests/hosts/upgrade.sh
 given python3 tests/given/run.py

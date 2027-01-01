@@ -312,24 +312,33 @@ impl Finder {
 }
 
 /// Whether `new` disputes `old` and may stand before it. What the user said holds until
-/// the user changes it, so that stays where it is.
+/// the user changes it, so that stays where it is. Of two that dispute each other neither
+/// is the newer word.
 fn is_against(new: &Note, old: &Note) -> bool {
-    old.disputed_by.contains(&new.head.id) && !old.head.trust.is_user() && !quotes_user(&old.head) && new.head.trust.rank() >= old.head.trust.rank()
+    old.disputed_by.contains(&new.head.id) && !new.disputed_by.contains(&old.head.id) && !old.head.trust.is_user() && !quotes_user(&old.head) && new.head.trust.rank() >= old.head.trust.rank()
 }
 
 /// The hits with each disputed one in the place of the one that disputes it, and that one
 /// in its place, if it stood behind. Every other hit keeps its place.
 pub fn disputed_last(notes: Vec<Note>) -> Vec<Note> {
     let mut notes = notes;
-    for at in 0..notes.len() {
-        for other in at.saturating_add(1)..notes.len() {
-            let turn = match (notes.get(other), notes.get(at)) {
-                (Some(new), Some(old)) => is_against(new, old),
-                _ => false,
-            };
-            if turn {
-                notes.swap(at, other);
+    // One that came to the front may be disputed itself, by one that was passed already.
+    for _ in 0..notes.len() {
+        let mut moved = false;
+        for at in 0..notes.len() {
+            for other in at.saturating_add(1)..notes.len() {
+                let turn = match (notes.get(other), notes.get(at)) {
+                    (Some(new), Some(old)) => is_against(new, old),
+                    _ => false,
+                };
+                if turn {
+                    notes.swap(at, other);
+                    moved = true;
+                }
             }
+        }
+        if !moved {
+            break;
         }
     }
     notes

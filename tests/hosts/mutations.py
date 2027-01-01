@@ -28,6 +28,7 @@ PROJECT = ["bash", "tests/hosts/projects.sh"]
 HISTORY = ["python3", "tests/hosts/history.py"]
 SESSIONS = ["python3", "tests/hosts/sessions.py"]
 RETRY = ["python3", "tests/hosts/retry.py"]
+DISPUTED = ["python3", "tests/hosts/disputed.py"]
 RULES = ["python3", "tests/hosts/rules.py"]
 REMOTE = ["python3", "tests/hosts/remote.py"]
 HTTP = ["python3", "tests/hosts/http.py"]
@@ -580,6 +581,12 @@ MUTATIONS = [
     ("--undo says that nothing is there in a file it can't read", "cli/src/setup.rt",
      "(undo, hides(text, want))",
      "(undo, hides(text, want).filter(|why| why.is_empty()))", EDGES),
+    ("a disputed note stays before the one that disputes it", "store/src/lib.rt",
+     "        Ok(disputed_last(out))",
+     "        Ok(out)", DISPUTED),
+    ("of three versions only the first change is looked at", "core/src/seek.rt",
+     "    for _ in 0..notes.len() {\n        let mut moved = false;",
+     "    for _ in 0..1 {\n        let mut moved = false;", DISPUTED),
 ]
 
 
