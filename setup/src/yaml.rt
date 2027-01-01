@@ -186,6 +186,10 @@ fn is_foreign(lines: &[&str], outer: Option<usize>) -> bool {
             if is_other(line) || (said && (line.starts_with("---") || line.starts_with("..."))) {
                 return true;
             }
+            // A list at the top has no names, and a line of words alone is no YAML here.
+            if line.starts_with("-") && !line.starts_with("---") && !said || !["-", ".", "%", "}", "]"].iter().any(|sign| line.starts_with(*sign)) && !line.contains(":") {
+                return true;
+            }
             said = said || !(line.starts_with("---") || line.starts_with("%"));
         }
     }

@@ -546,6 +546,12 @@ MUTATIONS = [
      "                        Err(Error::StatusHeld(_)) => false,\n", "", STATUS),
     ("setup throws away a hook of the user's that speaks of Moult in a comment", "setup/src/toml.rt",
      "calls_moult(value.filter(|value| !value.is_empty()).unwrap_or(String::from(line)).as_str())", "calls_moult(line) || value.is_some_and(|value| value.is_empty())", EDGES),
+    ("setup says Done over a TOML file that nobody can read", "setup/src/toml.rt",
+     "        if !is_read {\n            return true;", "        if !is_read && start.is_empty() {\n            return true;", EDGES),
+    ("a bare word passes for a value in JSON", "setup/src/jsonc.rt",
+     "if !is_word(text.get(at..end)?) {", "if text.get(at..end)?.is_empty() {", EDGES),
+    ("a list at the top of a YAML file passes for names", "setup/src/yaml.rt",
+     'if line.starts_with("-") && !line.starts_with("---") && !said ||', 'if line.starts_with("-") && line.starts_with("---") && !said ||', EDGES),
 ]
 
 

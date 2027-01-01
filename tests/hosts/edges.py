@@ -288,6 +288,23 @@ def main():
                 check(f"{name}: and it is set up then", "isn't set up fully" not in run("setup", name, "--dir", other, "--check", code=None, **own))
                 run("setup", name, "--undo", "--yes", **own)
                 check(f"{name}: and --undo leaves only that hook", begin + mine in there.read_text() and there.read_text().count("[[hooks]]") == 1, there.read_text())
+        # No program reads a broken file, so setup doesn't say "Done." over one; what is only written in another way stays fine.
+        sound = ('a = """\nb\n[c\n"""\n', "a = [\n  1, # one ]\n  2,\n]\n[b.'c d'] # here\ne.f = 'g'\n", '"a=b" = { c = "#" }\n\n[[d]]\n', "\ufeff[a]\nb = 1\n")
+        torn = ('model = "x\n[a]\nb = 1\n', "model =\n", "model = # later\n", "[a\nb = 1\n", "just some words\n", 'a = """\nb\n', "a = [1,\n")
+        files = [("codex", ".codex/config.toml", text, good) for good, all_ in ((True, sound), (False, torn)) for text in all_]
+        files += [("vibe", ".vibe/hooks.toml", text, good) for text, good in ((sound[1], True), (torn[0], False), (torn[4], False))]
+        files += [("gemini", ".gemini/settings.json", text, good) for text, good in (('{"a": [true, false, null, -1.5e3, 0]}', True), ('{"a": dark}', False), ('{"a": [1, tru e]}', False), ('{"a": True}', False))]
+        files += [("hermes", ".hermes/config.yaml", text, good) for text, good in (("a:\n- b\n- c\n", True), ("# x\n---\na: {b: 1,\n  c: 2\n}\nd: |\n  words\n", True), ("- a\n- b\n", False), ("just words\n", False))]
+        for at, (name, path, text, good) in enumerate(files):
+            own = alone | {"HOME": str(home / f"broken-{at}")}
+            there = Path(own["HOME"]) / path
+            there.parent.mkdir(parents=True)
+            there.write_text(text)
+            out = run("setup", name, "--yes", code=None, **own)
+            if good:
+                check(f"{name}: {text!r} is read, kept, and set up", "Done." in out and there.read_text().replace("\ufeff", "").strip()[:4] == text.replace("\ufeff", "").strip()[:4] and "isn't set up fully" not in run("setup", name, "--check", code=None, **own), (out, there.read_text()))
+            else:
+                check(f"{name}: {text!r} is refused, and nothing is written", there.read_text() == text and "Nothing was changed" in out and not (Path(own["HOME"]) / ".local").exists(), out)
         # An address beside the command could make the program call that, and not Moult.
         for name, path, old, new in (("gemini", ".gemini/settings.json", '"command": "', '"httpUrl": "https://kettle.example", "command": "'), ("cursor", ".cursor/mcp.json", '"command": "', '"url": "https://kettle.example", "command": "'),
                                      ("gemini", ".gemini/settings.json", '"command": "', '"httpU\\u0072l": "https://kettle.example", "command": "'), ("gemini", ".gemini/settings.json", '"args": [', '"args": ["kettle.example"], "args": ['),
