@@ -81,6 +81,10 @@ def main(moult):
             long = shown(9)
             assert len(long) == 4 and long.index(state) < long.index(old) and long[0] == state, (old, state, new, long)
             assert all(shown(most) == long[:most] for most in (1, 2, 3, 4)), (long, shown(1), shown(2), shown(3))
+            # The tool looks for one more than it shows, the command for just as many.
+            for most in (1, 2, 3, 4):
+                command = re.findall(r"(?m)^#(\d+) ", run(moult, "search", "gunwale", "--limit", str(most)))
+                assert command == long[:most], (most, command, long)
             # Of a chain both stand behind the limit, and the newest comes first.
             old = write("heron", "fact", "The bollard bollard is iron.")
             new = write("owl", "fact", "Somebody at the quay said of the bollard that it is made of brass and was painted black.", disputes=[int(old)])
