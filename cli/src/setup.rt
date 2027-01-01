@@ -5,7 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
-use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Server, Want, any, applied, changed, claude_server, count, is_bare, left, plan, project_in, remains, started, strays, switched_off, taken_out, title, undo_by_hand};
+use moult_setup::programs::{Call, Homes, OFF, PROGRAMS, Plan, Server, Want, any, applied, changed, claude_server, count, is_bare, left, plan, project_in, remains, started, strays, switched_off, taken_out, title, undo_by_hand};
 use moult_setup::who::{above, dotted, lasting, under};
 use moult_core::show::decimal;
 use moult_store::Notes;
@@ -175,6 +175,10 @@ fn changes(plan: &Plan, undo: bool) -> Result<Vec<Change>, Stop> {
 /// For a file that can't be changed: what to put in it.
 fn by_hand(file: &str, why: &str, want: &Want) -> Stop {
     let mut out = String::from(why);
+    if why == OFF {
+        out.push_str(". Nothing was changed.");
+        return stop(file, out.as_str());
+    }
     match applied("", want) {
         Ok(text) => {
             out.push_str(". Nothing was changed. Put this in it by hand:\n");

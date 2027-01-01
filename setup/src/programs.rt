@@ -507,6 +507,8 @@ const NOT_JSON: &str = "this isn't JSON that can be changed safely";
 const NO_ROOM: &str = "something else stands where the entry belongs";
 
 const NOT_OURS: &str = "it has an entry for Moult that this didn't write, or one that may be; take that out first";
+/// Somebody did that, and a setup that is run again for its hooks or a new path isn't a reason to undo it.
+pub const OFF: &str = "Moult's server is switched off there, and setup leaves that so. Take `disabled` or `enabled` out of its entry and run it again";
 const UNCLEAR: &str = "a name in it stands there twice, or is written with \\u numbers, so it isn't clear what is meant";
 const SHARED: &str = "a hook of Moult's is in it that somebody changed, or that shares its group with another; take that out first";
 const STRANGE: &str = "it is written in a way that this doesn't read";
@@ -535,6 +537,22 @@ fn is_moults_json(found: &str, value: &str) -> bool {
 /// The same for an entry in YAML, which has to be in block style.
 fn is_moults_block(found: &str, block: &str) -> bool {
     found.lines().next().is_some_and(|line| line.trim_end().ends_with(":")) && is_moults(found, block)
+}
+
+/// Whether an entry in JSON is switched off: the programs have either word for it.
+fn is_off_json(own: &str) -> bool {
+    [("disabled", "true"), ("enabled", "false")].iter().any(|(name, value)| jsonc::last_at(own, &[*name]).map(dense).as_deref() == Some(*value))
+}
+
+/// The same of a block in YAML, where the older readers take more words for yes and
+/// no, in small letters or large ones.
+fn is_off_block(own: &str) -> bool {
+    own.lines().any(|line| {
+        let Some((name, value)) = line.split('#').next().unwrap_or("").split_once(':') else { return false; };
+        let name = name.trim().trim_matches(|c: char| c == '"' || c == '\'');
+        let value = value.trim().to_ascii_lowercase();
+        [("disabled", ["true", "yes", "on"]), ("enabled", ["false", "no", "off"])].iter().any(|(word, all)| name == *word && all.contains(&value.as_str()))
+    })
 }
 
 /// The text without those items of a list that are setup's own.
@@ -620,6 +638,7 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 let whole = json(out.as_str())?;
                 match jsonc::value_at(whole, path.as_slice()) {
                     Some(found) if !is_moults_json(found, value.as_str()) => return Err(if is_version(path.as_slice()) { OTHER_VERSION } else { NOT_OURS }),
+                    Some(found) if is_off_json(found) => return Err(OFF),
                     _ => {}
                 }
                 jsonc::set(whole, path.as_slice(), value.as_str())
@@ -653,6 +672,9 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 if toml::has_strict(out.as_str(), list) {
                     return Err(SHARED);
                 }
+                if toml::has_off(out.as_str(), list) {
+                    return Err(OFF);
+                }
                 if toml::is_one_list(rest.as_str(), list) {
                     return Err("its hooks or servers stand in one value, like `hooks = [...]`, and nothing can be added below that");
                 }
@@ -662,6 +684,9 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 let rest = toml::remove(out.as_str());
                 if toml::has_moult(rest.as_str()) {
                     return Err(NOT_OURS);
+                }
+                if toml::is_off(out.as_str()) {
+                    return Err(OFF);
                 }
                 if toml::is_closed(rest.as_str()) {
                     return Err("its servers stand in one line, `mcp_servers = {...}`, and nothing can be added below that");
@@ -676,6 +701,9 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 let own = there.as_ref().is_some_and(|found| is_moults_block(found.as_str(), block.as_str()));
                 if there.is_some() && !own {
                     return Err(if *name == "moult" { NOT_OURS } else { NO_ROOM });
+                }
+                if own && there.as_ref().is_some_and(|found| is_off_block(found.as_str())) {
+                    return Err(OFF);
                 }
                 let without = if own { yaml::remove(out.as_str(), top, name) } else { out.clone() };
                 yaml::add(without.as_str(), top, name, block.as_str())

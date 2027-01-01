@@ -12,7 +12,8 @@ can't take back: that server, a setting that you changed in Cursor, a line in Op
 `AGENTS.md`, and files that have nothing left in them. `--yes` doesn't ask. With `--dir
 FOLDER` the program gets a store of its own. On a Mac, `setup` can't tell where a
 link leads: settings that are a link stay as they are, and you put the printed
-entry in yourself.
+entry in yourself. If you switched Moult's server off in the program's settings
+(`disabled`, or `enabled = false`), setup leaves that so and changes nothing.
 
 With Homebrew, the entry names the link in Homebrew's `bin`, which stays the same
 from version to version. Moult 0.3.0 named the folder of its own version instead,
@@ -300,7 +301,10 @@ Claude Code, Codex and Copilot's terminal can also take Moult as a plugin from t
 repository. The program has to be on your PATH. The folders are in
 `packaging/plugins/`, each with its two lines. Those for Claude Code and Copilot were
 tried in one short session each, loaded from the folder: the start hook reached the
-model, and the tools worked. Codex's wasn't tried. Use a plugin or `moult setup`, not
+model, and the tools worked. Codex's was installed in Codex CLI 0.180.0 on 1 January
+2027, with a stand-in for the model: the tools, your rules at the start and a guard
+before a step work. Its hooks ran without their review there; yours wait until you
+trust them in `/hooks`. Use a plugin or `moult setup`, not
 both, or both speak. If there never was a store in the usual place, the server makes
 one, and its first answer says so.
 

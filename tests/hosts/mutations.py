@@ -489,6 +489,14 @@ MUTATIONS = [
      'format!("for the project {}", safe(name, false))', 'format!("for every session{}", safe("", false))', TERMINAL),
     ("a briefing without a task doesn't say that nothing was looked up", "mcp/src/lib.rt",
      "if ask.query.trim().is_empty() {", "if ask.query.trim().is_empty() && !ask.query.is_empty() {", BRIEFING),
+    ("a list of several lines hides that Codex has its hooks switched off", "setup/src/toml.rt",
+     "        if in_value {\n            continue;\n        }\n        let line = line.split('#')", "        let line = line.split('#')", EDGES),
+    ("setup switches a server on that the user switched off in Codex", "setup/src/toml.rt",
+     '["enabled=false", "disabled=true"].contains(', '["enabled=never", "disabled=never"].contains(', EDGES),
+    ("setup switches a server on that the user switched off in a JSON file", "setup/src/programs.rt",
+     '[("disabled", "true"), ("enabled", "false")]', '[("disabled", "never"), ("enabled", "never")]', EDGES),
+    ("setup switches a server on that the user switched off in a YAML file", "setup/src/programs.rt",
+     '("disabled", ["true", "yes", "on"]), ("enabled", ["false", "no", "off"])', '("disabled", ["never", "yes", "on"]), ("enabled", ["never", "no", "off"])', EDGES),
 ]
 
 

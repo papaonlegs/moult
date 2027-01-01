@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "moult",
-  "version": "0.6.9",
+  "version": "0.6.10",
   "description": "Notes shared by AI agents, on one machine or several.",
   "author": {
     "name": "papaonlegs"
