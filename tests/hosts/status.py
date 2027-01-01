@@ -135,6 +135,8 @@ def strokes(room):
     s.write("a", "session/a/q", "The gate stays red.", "--quote", "leave the gate red")
     said = s.write("a/q", "session/a/q", "I am a/q.")
     check("a note that quotes the user stays, and the session is told who can free the key", "quotes the user" in str(said) and "moult retire 5" in str(said), said)
+    said = s.run("remember", "--kind", "status", "--key", "session/a/q", "--quote", "open the gate", "The gate may open.", by="a/q")
+    check("one that quotes the user too takes its place", "takes the place of #5" in said, said)
     # No words of the user's stand in the way here, so the user isn't named.
     s.write("owl", "session/owl", "On the roof.")
     said = s.write("owl", "session/owl", "From a page.", "--outside", "https://example.org")

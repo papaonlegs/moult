@@ -74,11 +74,13 @@ hook has the summary say that this comes first.
 Only the session writes there, and below its name, as in `session/heron/plan`.
 Another one can if the note that stands there is open, and what it writes there is
 open too. If a note of another session stands at a session's own status, its own
-takes that place, and the old one is kept as replaced. You can write there at a
-terminal with a code, and what you wrote stays until you `moult retire` it. Under a new name a session
-can't go on with its old status, and none can write one for a session that has ended.
-In the other scopes these keys are like any other. This prevents mix-ups. It is no
-protection against a session that means harm, as a session is free to choose its name.
+takes that place, and the old one is kept as replaced. One that quotes you gives way
+only to one that quotes you too. You can write there at a terminal with a code, and
+what you wrote stays until you `moult retire` it. Under a new name a session can't
+go on with its old status, and none can write one for a session that has ended. In
+the other scopes these keys are like any other. This prevents mix-ups. It is no
+protection against a session that means harm, as a session is free to choose its
+name.
 
 **Age** is part of the answer. A status says when it was last checked, or that
 nobody did since it was written. If you looked and it still holds, `moult checked
