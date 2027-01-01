@@ -13,9 +13,11 @@ can't take back: that server, a setting that you changed in Cursor, a line in Op
 FOLDER` the program gets a store of its own. On a Mac, `setup` can't tell where a
 link leads: settings that are a link stay as they are, and you put the printed
 entry in yourself. If you switched Moult's server off in the program's settings
-(`disabled`, or `enabled = false`), setup leaves that so and changes nothing. The same if
-you added something to Moult's entry, like `env` or a time limit, or narrowed its tools.
-`--undo` takes the entry out with what you added.
+(`disabled`, or `enabled = false`), setup leaves that so and changes nothing. What you
+added to Moult's entry, like `env` or a time limit, stays too. If the entry has to be
+written anew, for another store or project, or if you changed its `tools` or `matcher`,
+setup stops and says so: take that out, run setup, and put it back. `--undo` takes the
+entry out with what you added.
 
 With Homebrew, the entry names the link in Homebrew's `bin`, which stays the same
 from version to version. Moult 0.3.0 named the folder of its own version instead,
