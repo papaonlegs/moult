@@ -155,6 +155,10 @@ fn programs(t: &mut Tally) {
         let other = "[[mcp_servers]]\nname = \"moult-old\"\ncommand = \"x\"\n";
         let set = applied(other, server).unwrap_or(String::new());
         t.check(count(set.as_str(), server) == (1, 1) && taken_out(set.as_str(), server).as_str().trim() == other.trim(), "vibe: a server with a longer name isn't taken for it");
+        for above in ["note = \"\"\"\ncommand = \"/x\"\n\"\"\"\n", "args_note = [\n  [\"a\"],\n]\n"] {
+            let by_hand = set.replace("command = \"/", format!("{}command = \"/", above).as_str());
+            t.check(by_hand != set && started(by_hand.as_str(), server) == started(set.as_str(), server), "vibe: a line in a longer string isn't taken for the program");
+        }
     }
     let Some(codex) = plan("codex", &homes, &plain) else {
         return;

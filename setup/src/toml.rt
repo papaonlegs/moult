@@ -225,17 +225,24 @@ pub fn has(text: &str, wanted: &str) -> bool {
 pub fn program(text: &str) -> Option<String> {
     // The user may have put a table of their own between the marks.
     let own = parts(block(text)?.as_str()).own;
+    commands(own.as_str()).into_iter().next()
+}
+
+/// What the lines `command = "..."` name, but for those inside a list or a text over
+/// several lines.
+fn commands(tables: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
     let mut open = Within::NOTHING;
-    for line in own.as_str().lines() {
+    for line in tables.lines() {
         let in_value = open.is_value();
         open = open.after(line);
         let value = line.trim_start().strip_prefix("command").and_then(|rest| rest.trim_start().strip_prefix("="));
-        match value {
-            Some(value) if !in_value => return string(value.trim_start()),
+        match value.and_then(|value| string(value.trim_start())) {
+            Some(command) if !in_value => out.push(command),
             _ => {}
         }
     }
-    None
+    out
 }
 
 pub fn remove(text: &str) -> String {
@@ -408,15 +415,7 @@ pub fn add_items(text: &str, list: &str, wanted: &str) -> String {
 
 /// The commands of Moult's tables in the block.
 pub fn item_commands(text: &str, list: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for line in items_in(block(text).unwrap_or(String::new()).as_str(), list).0.as_str().lines() {
-        let value = line.trim_start().strip_prefix("command").and_then(|rest| rest.trim_start().strip_prefix("="));
-        match value.and_then(|value| string(value.trim_start())) {
-            Some(command) => out.push(command),
-            None => {}
-        }
-    }
-    out
+    commands(items_in(block(text).unwrap_or(String::new()).as_str(), list).0.as_str())
 }
 
 /// A text as a TOML string.

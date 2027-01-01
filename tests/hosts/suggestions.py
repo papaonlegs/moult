@@ -5,7 +5,8 @@ twice; and nothing of an offer stays but marks. Every note and matter here is ma
 Usage: python3 tests/hosts/suggestions.py MOULT
 
 With MOULT_OLD, the program of 0.6.5, it also holds what a session gets with suggestions
-off against what that version gives, byte for byte, and tries the way back to it.
+off against what that version gives, byte for byte but for the one sentence that 0.6.9
+added to the start, and tries the way back to it.
 """
 import fcntl, json, os, pty, re, shutil, stat, subprocess, sys, tempfile, threading, time
 from pathlib import Path
@@ -14,6 +15,7 @@ MOULT = os.path.abspath(sys.argv[1])
 OLD = os.environ.get("MOULT_OLD")
 KEY = "gh" + "p_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
 LINE = "Keep a note for later sessions? "
+ADDED = " What later sessions need, like a measured value, goes into a note of its own, kind fact."
 bad = 0
 
 
@@ -401,6 +403,8 @@ def older(base):
         shown[name] = [server.tools()[0], server.hello["result"]["instructions"], *(store.run("hook", hook, program=program) for hook in ("start", "prompt", "compact")),
                        store.run("get", "1", "--dir", str(store.store), program=program).split("recorded")[0].split(" agent ")[0]]
         server.end()
+    check("off, the start has the sentence of 0.6.9 exactly once, and 0.6.5 doesn't have it", shown["new"][2].count(ADDED) == 1 and ADDED not in shown["old"][2], shown["new"][2])
+    shown["new"][2] = shown["new"][2].replace(ADDED, "")
     for n, what in enumerate(("tools/list", "the word about the server", "the start", "the prompt", "the compaction")):
         check(f"off, {what} is what 0.6.5 gives, byte for byte", shown["old"][n] == shown["new"][n], (shown["old"][n][:400], shown["new"][n][:400]))
     before = w.run("export", str(base / "e1"), program=OLD)

@@ -246,6 +246,13 @@ def main():
         check("hooks in one value in Kimi Code are left alone, also below a list of several lines", there.read_text() == one_value and "stand in one value" in out, out)
         there.write_text('model = "m"\n')
         run("setup", "kimi", "--yes", **alone)
+        set_up = there.read_text()
+        at = set_up.index("command = ")
+        for text, is_named in (('note = """\ncommand = "/nowhere/moult hook start"\n"""\n', False), ('command = "/nowhere/moult hook start"\n', True)):
+            there.write_text(set_up[:at] + text + set_up[at:])
+            out = run("setup", "kimi", "--check", code=None, **alone)
+            check(f"Kimi Code: a program in {'a command' if is_named else 'a longer string'} is {'' if is_named else 'not '}named as gone", ("/nowhere/moult" in out) == is_named, out)
+        there.write_text(set_up)
         bell = '[[hooks]]\nevent = "Stop"\ncommand = "bell"\n'
         there.write_text(there.read_text().replace("# moult setup: to here", bell + "# moult setup: to here"))
         check("control: with a hook of the user's between the marks it is set up", run("setup", "kimi", "--check", **alone).startswith("ok "))

@@ -497,6 +497,8 @@ MUTATIONS = [
      '[("disabled", "true"), ("enabled", "false")]', '[("disabled", "never"), ("enabled", "never")]', EDGES),
     ("setup switches a server on that the user switched off in a YAML file", "setup/src/programs.rt",
      '("disabled", ["true", "yes", "on"]), ("enabled", ["false", "no", "off"])', '("disabled", ["never", "yes", "on"]), ("enabled", ["never", "no", "off"])', EDGES),
+    ("setup takes a line in a longer string for the program that is started", "setup/src/toml.rt",
+     "Some(command) if !in_value => out.push(command),", "Some(command) if !in_value || !out.is_empty() || out.is_empty() => out.push(command),", EDGES),
 ]
 
 
