@@ -101,6 +101,14 @@ It finds words, not meanings: try another word if one finds nothing.
   --to NAME       of these only the ones for that session, or for \"user\"
   --disputed      only notes that another note says are wrong, the oldest first
 " },
+    Command { name: "waiting", takes: "", about: "what waits for you, and what settles it", options: "--limit --everywhere", more: "\
+  Questions to you, promises past their day or without one, notes that another
+  note says are wrong, and what a session wrote down as your words. The oldest
+  first in each part.
+
+  --limit N       how many of each part, 5 if left out
+  --everywhere    in a session's shell: other projects and sessions too
+" },
     Command { name: "get", takes: "ID", about: "one note, whole", options: "", more: "" },
     Command { name: "now", takes: "[KEY]", about: "what is true now under a key, and all below it", options: "--everywhere", more: "  moult now                every key
   moult now pr/mill        pr/mill, pr/mill/7 and so on

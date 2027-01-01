@@ -30,7 +30,7 @@ use moult_mcp::{SUGGEST_SIZE, TOOLS_SIZE, VERSION};
 use moult_core::hook::fresh_session;
 use moult_core::show::{date, decimal, safe};
 use moult_core::scoped_line;
-use moult_core::{Body, Draft, cwd_of, form_of, only_stops, told_as, EXCHANGE, FORGETTING_KEY, Foreign, Given, Kind, MOST_NOTES, Taken, Line, NEVER, Note, Stays, Trust, USER, age, board, from_exchange, full, line, no_state, poor_fit, said_from};
+use moult_core::{Body, Draft, cwd_of, form_of, only_stops, told_as, EXCHANGE, FORGETTING_KEY, Foreign, Given, Kind, MOST_NOTES, Taken, Line, NEVER, Note, Stays, Trust, USER, Why, age, board, from_exchange, full, line, no_state, poor_fit, said_from};
 use moult_store::compare::compared;
 use moult_store::projects::{Choice, History, Registry};
 use moult_store::runs::mark_name;
@@ -1564,6 +1564,9 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     Ok(())
 }
 
+/// So many notes of each part `moult waiting` shows if it isn't told.
+const WAITING: usize = 5;
+
 /// How many of the user's own notes `status` lists.
 const LISTED: usize = 10;
 
@@ -1887,7 +1890,20 @@ fn change(given: Vec<String>, act: Act) -> Result<(), Stop> {
     let id = one_id(&args)?;
     let mut notes = open(&args)?;
     let time = now();
-    notes.change(act, Trust::Agent, session(&args).as_str(), id, time).map_err(failed)?;
+    match notes.change(act, Trust::Agent, session(&args).as_str(), id, time) {
+        Err(Error::Denied(Why::NotYours(other))) if act == Act::Close => {
+            // Somebody else's: the user closes that with a code, as they retire any note.
+            let Some(note) = notes.get(id).map_err(failed)? else {
+                return Err(failed(Error::NoSuchNote(id)));
+            };
+            match ask("This is settled then, and nobody is asked for it any more:", ends_too(&note).as_str()) {
+                Consent::Given => notes.change_shown(act, Trust::User, USER, &note, now()).map_err(failed)?,
+                Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
+                Consent::NobodyThere => return Err(failed(Error::Denied(Why::NotYours(other)))),
+            }
+        }
+        done => done.map_err(failed)?,
+    }
     say_done(id, if act == Act::Close { " is closed" } else { " is withdrawn" });
     Ok(())
 }
@@ -2009,6 +2025,31 @@ fn list(given: Vec<String>) -> Result<(), Stop> {
     let found = notes.list(&ask, args.option("--from").unwrap_or("")).map_err(failed)?;
     say_lines(&notes, found.as_slice(), &ask.history);
     say_there_is_more(&ask.scopes);
+    Ok(())
+}
+
+/// What waits for the user, in all projects, or for a session's shell in its own.
+#[unconfined]
+fn waiting(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir", "--limit", "--everywhere"]).map_err(Stop::Usage)?;
+    if !args.rest.is_empty() {
+        return Err(usage("waiting takes no words"));
+    }
+    let mut ask = asked(&args, "")?;
+    if args.option("--limit").is_none() {
+        ask.limit = WAITING;
+    }
+    let notes = open(&args)?;
+    let found = moult_store::waiting::waiting(&notes, &ask).map_err(failed)?;
+    let text = found.text(ask.limit, ask.at);
+    notes.gave_answer(notes.reader().as_str(), text.as_str());
+    say(text.as_str());
+    say_there_is_more(&ask.scopes);
+    if found.count() == 0 {
+        complain("nothing waits for you here");
+    } else if found.is_longer(ask.limit) {
+        complain("more is waiting; --limit shows more of each part");
+    }
     Ok(())
 }
 
@@ -2207,6 +2248,7 @@ fn run() -> Result<(), Stop> {
         "now" => state(rest),
         "checked" => checked(rest),
         "close" => change(rest, Act::Close),
+        "waiting" => waiting(rest),
         "used" => used(rest),
         "withdraw" => change(rest, Act::Withdraw),
         "rule" => decree(rest, Kind::Rule, false, "Moult will keep this as your rule"),

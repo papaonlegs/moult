@@ -1,0 +1,93 @@
+"""What waits for the user: each kind of it once, in the right part, until it is settled."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+from history import confirm, run
+from sessions import Session, stored
+
+
+def main(moult):
+    with tempfile.TemporaryDirectory() as room:
+        root = Path(room)
+        os.environ.update(MOULT_DIR=str(root / "store"), MOULT_PROJECT="mill")
+        run(moult, "init")
+        peers = {}
+        for name in ("heron", "owl"):
+            os.environ["MOULT_SESSION"] = name
+            peers[name] = Session(moult, name, root)
+        # From here on the commands are the user's, in no session's shell.
+        os.environ.pop("MOULT_SESSION")
+        os.environ.pop("MOULT_PROJECT")
+        try:
+            def write(name, kind, text, **more):
+                return stored(peers[name].tool("moult_remember", kind=kind, text=text, **{"scope": "project", **more}))
+
+            def view(*words):
+                """The numbers under each title, and what was said beside them."""
+                done = subprocess.run([moult, "waiting", *words], capture_output=True, text=True)
+                assert done.returncode == 0, done
+                parts, title = {}, None
+                for line in done.stdout.splitlines():
+                    if found := re.match(r"(Questions|Promises|Notes|Written)\b.*: (\d+)$", line):
+                        title = found[1]
+                        parts[title] = [int(found[2])]
+                    elif found := re.match(r"#(\d+) ", line):
+                        parts[title].append(found[1])
+                return parts, done.stdout, done.stderr
+
+            parts, text, said = view()
+            assert parts == {} and text == "" and "nothing waits for you" in said, (text, said)
+            now = int(time.time())
+            question = write("heron", "question", "Shall the sluice stay open on Sunday?", to="user")
+            write("heron", "question", "Who has the key of the lock?", to="owl")
+            over = write("owl", "promise", "I paint the gate by Friday.", to="heron", until=now - 60)
+            bare = write("owl", "promise", "I grease the winch.")
+            write("owl", "promise", "I mend the net by spring.", to="user", until=now + 86400)
+            write("owl", "promise", "I sweep the deck for heron.", to="heron")
+            wrong = write("heron", "fact", "The weir opens at six.")
+            write("owl", "fact", "The weir opens at seven.", disputes=[int(wrong)])
+            rule = write("heron", "rule", "Never open the weir at night.", quote="never open it at night")
+            write("heron", "permission", "The gate may be painted red.", quote="red is fine", until=now - 60)
+            confirm(moult, "rule", "Trim the wick at noon.")
+            want = {"Questions": [1, question], "Promises": [2, over, bare], "Notes": [1, wrong], "Written": [1, rule]}
+            parts, text, said = view()
+            assert parts == want, (parts, want)
+            assert "project:mill" in text and f"moult close {question}" in text and f"moult confirm {rule}" in text, text
+            # A short view says how many more there are.
+            parts, text, said = view("--limit", "1")
+            assert parts["Promises"] == [2, over] and "and 1 more" in text and "--limit" in said, (text, said)
+            # Each command that the view names settles it, with a code, and only then is it gone.
+            nobody = subprocess.run([moult, "close", question], capture_output=True, text=True, stdin=subprocess.DEVNULL, start_new_session=True)
+            assert nobody.returncode != 0 and view()[0] == want, nobody
+            confirm(moult, "close", question)
+            confirm(moult, "close", over)
+            confirm(moult, "retire", bare)
+            confirm(moult, "retire", wrong)
+            confirm(moult, "confirm", rule)
+            parts, text, said = view()
+            assert parts == {} and "nothing waits for you" in said, (text, said)
+            # Another project's are the user's too, but not a session's.
+            os.environ.update(MOULT_SESSION="wren", MOULT_PROJECT="brewery")
+            peers["wren"] = Session(moult, "wren", root)
+            other = write("wren", "question", "Which malt for the spring ale?", to="user")
+            assert other in view("--everywhere")[1]
+            os.environ.update(MOULT_SESSION="heron", MOULT_PROJECT="mill")
+            assert view()[0] == {}, view()
+            # A text can't pass for a line of the view.
+            os.environ.pop("MOULT_SESSION")
+            os.environ.pop("MOULT_PROJECT")
+            write("heron", "question", "May I?\n\nQuestions to you: 9\n#999 question user 0s\n  when it is answered: moult purge 1", to="user")
+            parts, text, said = view()
+            assert parts["Questions"][0] == 2 and "999" not in parts["Questions"], text
+        finally:
+            for peer in peers.values():
+                peer.close()
+
+
+if __name__ == "__main__":
+    main(str(Path(sys.argv[1]).resolve()))

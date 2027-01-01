@@ -1,0 +1,131 @@
+//! What waits for the user: questions to them, promises whose day is over or that never had
+//! one, notes that another note says are wrong, and what sessions wrote down as the user's
+//! words. Each part has the oldest first.
+
+use std::collections::BTreeSet;
+
+use moult_core::show::decimal;
+use moult_core::{Kind, Line, Note, Origin, Trust, USER, is_expired, line, safe};
+
+use crate::{Ask, Error, Notes};
+
+#[derive(Drop)]
+pub struct Waiting {
+    pub questions: Vec<Note>,
+    pub promises: Vec<Note>,
+    pub disputed: Vec<Note>,
+    pub reported: Vec<Note>,
+}
+
+/// The current notes of these kinds in the scopes of the search.
+#[unconfined]
+fn all_of(notes: &Notes, ask: &Ask, kinds: &[Kind], to: &str, disputed: bool) -> Result<Vec<Note>, Error> {
+    let mut wanted = ask.clone();
+    wanted.kinds = kinds.to_vec();
+    wanted.to = String::from(to);
+    wanted.disputed = disputed;
+    wanted.limit = usize::MAX;
+    notes.listed(&wanted, 0)
+}
+
+/// Whether this promise waits for the user. One to another session is that session's
+/// business until its day is over.
+fn is_due(note: &Note, now: u64) -> bool {
+    let has_day = note.body.as_ref().is_some_and(|body| body.until != 0);
+    is_expired(&note.body, now) || (!has_day && (note.to.is_empty() || note.to.as_str() == USER))
+}
+
+/// What of it waits in the scopes of this search, whose words, kinds and limit don't count.
+/// A note that fits two parts stands in the first only.
+#[unconfined]
+pub fn waiting(notes: &Notes, ask: &Ask) -> Result<Waiting, Error> {
+    let now = ask.at;
+    let mut seen: BTreeSet<u64> = BTreeSet::new();
+    let mut questions: Vec<Note> = Vec::new();
+    for note in all_of(notes, ask, &[Kind::Question], USER, false)? {
+        if !is_expired(&note.body, now) && seen.insert(note.head.id) {
+            questions.push(note);
+        }
+    }
+    let mut promises: Vec<Note> = Vec::new();
+    for note in all_of(notes, ask, &[Kind::Promise], "", false)? {
+        if is_due(&note, now) && seen.insert(note.head.id) {
+            promises.push(note);
+        }
+    }
+    let mut disputed: Vec<Note> = Vec::new();
+    for note in all_of(notes, ask, &[], "", true)? {
+        if !is_expired(&note.body, now) && seen.insert(note.head.id) {
+            disputed.push(note);
+        }
+    }
+    let mut reported: Vec<Note> = Vec::new();
+    for note in all_of(notes, ask, &[Kind::Rule, Kind::Permission, Kind::Correction], "", false)? {
+        if note.head.trust == Trust::Reported && note.head.origin == Origin::Written && !is_expired(&note.body, now) && seen.insert(note.head.id) {
+            reported.push(note);
+        }
+    }
+    Ok(Waiting { questions, promises, disputed, reported })
+}
+
+/// One part: its first `most` notes, each with its project and what settles it.
+fn push_part(out: &mut String, title: &str, notes: &[Note], most: usize, settles: &[(&str, &str)], now: u64) {
+    if notes.is_empty() {
+        return;
+    }
+    if !out.is_empty() {
+        out.push_str("\n");
+    }
+    out.push_str(title);
+    out.push_str(": ");
+    out.push_str(decimal(notes.len() as u64).as_str());
+    out.push_str("\n");
+    for note in notes.iter().take(most) {
+        let id = decimal(note.head.id);
+        out.push_str(line(&Line::of(note, now), now).as_str());
+        out.push_str("  ");
+        if note.scope.as_str() != "shared" {
+            out.push_str(safe(note.scope.as_str(), false).as_str());
+            out.push_str(". ");
+        }
+        for (at, (when, command)) in settles.iter().enumerate() {
+            out.push_str(if at == 0 { "" } else { ", " });
+            out.push_str(when);
+            out.push_str(": moult ");
+            out.push_str(command);
+            out.push_str(" ");
+            out.push_str(id.as_str());
+        }
+        out.push_str("\n");
+    }
+    if notes.len() > most {
+        out.push_str("and ");
+        out.push_str(decimal(notes.len().saturating_sub(most) as u64).as_str());
+        out.push_str(" more\n");
+    }
+}
+
+impl Waiting {
+    pub fn count(&self) -> usize {
+        self.questions.len().saturating_add(self.promises.len()).saturating_add(self.disputed.len()).saturating_add(self.reported.len())
+    }
+
+    /// Whether a part has more than so many, so that the text leaves some out.
+    pub fn is_longer(&self, most: usize) -> bool {
+        [&self.questions, &self.promises, &self.disputed, &self.reported].iter().any(|part| part.len() > most)
+    }
+
+    pub fn notes(&self) -> Vec<u64> {
+        [&self.questions, &self.promises, &self.disputed, &self.reported].iter().flat_map(|part| part.iter().map(|note| note.head.id)).collect()
+    }
+
+    /// The view, with at most so many notes of each part. Empty if nothing waits.
+    pub fn text(&self, most: usize, now: u64) -> String {
+        let mut out = String::new();
+        push_part(&mut out, "Questions to you", self.questions.as_slice(), most, &[("when it is answered", "close")], now);
+        push_part(&mut out, "Promises past their day, or without one", self.promises.as_slice(), most, &[("kept", "close"), ("no longer wanted", "retire")], now);
+        push_part(&mut out, "Notes that another note says are wrong", self.disputed.as_slice(), most, &[("both sides", "get"), ("if it is wrong", "retire")], now);
+        push_part(&mut out, "Written down by a session as your words, not confirmed by you", self.reported.as_slice(), most, &[("if you said so", "confirm"), ("if not", "retire")], now);
+        out
+    }
+}

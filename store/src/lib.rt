@@ -31,6 +31,7 @@ mod rules;
 pub mod retry;
 pub mod runs;
 pub mod suggested;
+pub mod waiting;
 
 pub use carry::{Brought, LIVE_BYTES, Ready, Source, clear_ready, odd_file};
 pub use damage::{Replayed, Salvaged};
