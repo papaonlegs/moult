@@ -55,7 +55,7 @@ It ends with what is left for you to do by hand, such as one command for Claude 
 or `/hooks` in Codex. Then start a new session and ask it: "What does Moult know?"
 
 It knows `claude`, `codex`, `copilot`, `gemini`, `antigravity`, `cursor`,
-`hermes`, `opencode`, `qwen` and `goose`; for any other program that takes MCP servers, `moult
+`hermes`, `opencode`, `qwen`, `goose` and `kimi`; for any other program that takes MCP servers, `moult
 setup any` prints the entry. (MCP is how such programs are given tools.) `--check`
 says what is there, for Claude Code also whether you ran that command. `--undo` takes
 it out again, names what you have to take back yourself, and leaves your notes. What each program can do, and which of them we tried:
@@ -77,7 +77,7 @@ endorsed Moult.
 The last eight programs were tested on 30 December 2026 with Moult 0.6.0 and one model,
 Qwen4-35B-A3B (4-bit), in two short sessions each: Qwen Code 0.34.0, Goose 1.64.0,
 Pi 1.12.0, OpenClaw 2026.12.23, Cline 3.0.77, Kilo Code 7.11.3, Mistral Vibe 3.2.9 and
-Kimi Code 2.11.1. Of these `moult setup` knows Qwen Code and Goose; for the others `moult setup any`
+Kimi Code 2.11.1. Of these `moult setup` knows Qwen Code, Goose and Kimi Code; for the others `moult setup any`
 prints the entry to paste. Whether a guard stops a step differs: see [docs/guards.md](docs/guards.md).
 
 <a href="https://opencode.ai">

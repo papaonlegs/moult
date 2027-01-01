@@ -9,11 +9,11 @@ set -u
 moult=$(realpath "${1:?which program?}"); dir=$(mktemp -d) || exit 2
 trap 'rm -rf "$dir"' EXIT
 export HOME=$dir/home; mkdir -p "$HOME/mill/.git" "$HOME/mill/deep"
-unset MOULT_DIR MOULT_SESSION MOULT_PROJECT XDG_DATA_HOME XDG_CONFIG_HOME CODEX_HOME COPILOT_HOME HERMES_HOME QWEN_HOME GOOSE_PATH_ROOT CLAUDE_PROJECT_DIR CLAUDE_CONFIG_DIR
+unset MOULT_DIR MOULT_SESSION MOULT_PROJECT XDG_DATA_HOME XDG_CONFIG_HOME CODEX_HOME COPILOT_HOME HERMES_HOME QWEN_HOME GOOSE_PATH_ROOT KIMI_CODE_HOME CLAUDE_PROJECT_DIR CLAUDE_CONFIG_DIR
 passed=0; failed=0
 check() { local label=$1; shift; if "$@" >"$dir/out" 2>&1; then passed=$((passed + 1)); echo "ok   $label"; else failed=$((failed + 1)); echo "FAIL $label"; head -5 "$dir/out"; fi; }
 not() { ! "$@"; }
-all="claude codex copilot gemini antigravity cursor hermes opencode qwen goose"
+all="claude codex copilot gemini antigravity cursor hermes opencode qwen goose kimi"
 
 mkdir -p "$HOME/.claude" "$HOME/dots" "$HOME/.codex" "$HOME/.hermes" "$HOME/.gemini"
 printf '{\n  // kept\n  "model": "m",\n  "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "bell"}]}]}\n}\n' >"$HOME/dots/claude.json"
@@ -70,7 +70,7 @@ try:
     tools("codex", c["moult"]["command"], c["moult"]["args"]); print("codex", "others", "good" if c["other"]["command"] == "x" else "BAD")
 except ImportError: print("codex tools not read: this python has no tomllib")
 hook("codex", load(".codex/hooks.json")["hooks"]["SessionStart"][0]["hooks"][0]["command"])
-for name, file in [("copilot", ".copilot/mcp-config.json"), ("gemini", ".gemini/settings.json"), ("antigravity", ".gemini/config/mcp_config.json"), ("cursor", ".cursor/mcp.json"), ("qwen", ".qwen/settings.json"), ("goose", ".agents/plugins/moult/.mcp.json")]:
+for name, file in [("copilot", ".copilot/mcp-config.json"), ("gemini", ".gemini/settings.json"), ("antigravity", ".gemini/config/mcp_config.json"), ("cursor", ".cursor/mcp.json"), ("qwen", ".qwen/settings.json"), ("goose", ".agents/plugins/moult/.mcp.json"), ("kimi", ".kimi-code/mcp.json")]:
     m = load(file)["mcpServers"]["moult"]; tools(name, m["command"], m["args"])
 m = load(".config/opencode/opencode.json")["mcp"]["servers"]["moult"]["command"]; tools("opencode", m[0], m[1:])
 hook("copilot", load(".copilot/hooks/moult.json")["hooks"]["sessionStart"][0]["command"], lambda t: json.loads(t)["additionalContext"])
@@ -80,6 +80,11 @@ hook("antigravity", load(".gemini/config/hooks.json")["moult"]["SessionStart"][0
 q = load(".qwen/settings.json")["hooks"]
 hook("qwen", q["SessionStart"][0]["hooks"][0]["command"], given='{"session_id": "q", "source": "startup"}')
 print("qwen", "events", "good" if sorted(q) == ["PreCompact", "PreToolUse", "SessionStart", "UserPromptSubmit"] else "BAD")
+try:
+    k = tomllib.load(open(home + "/.kimi-code/config.toml", "rb"))["hooks"]
+    hook("kimi", next(one["command"] for one in k if one["event"] == "SessionStart"), lambda t: json.loads(t)["hookSpecificOutput"]["additionalContext"])
+    print("kimi", "events", "good" if [one["event"] for one in k] == ["SessionStart", "UserPromptSubmit", "PreToolUse"] else "BAD")
+except NameError: pass
 g = load(".agents/plugins/moult/hooks/hooks.json")["hooks"]
 print("goose", "plugin", "good" if list(g) == ["PreToolUse"] and load(".agents/plugins/moult/plugin.json")["name"] == "moult" else "BAD")
 y = open(home + "/.hermes/config.yaml").read()
@@ -87,7 +92,7 @@ hook("hermes", json.loads(re.search(r'- command: (".*")', y).group(1)), lambda t
 tools("hermes", json.loads(re.search(r'command: (".*")', y).group(1)), json.loads(re.search(r'args: (\[.*\])', y).group(1)))
 PY
 while read -r line; do check "$line" bash -c "[[ '${line//\'/}' != *BAD* && '${line//\'/}' != *Error* ]]"; done <"$dir/ran"
-check "every program was tried" test "$(grep -c 'good$' "$dir/ran")" -ge "$(grep -q "no tomllib" "$dir/ran" && echo 18 || echo 20)"
+check "every program was tried" test "$(grep -c 'good$' "$dir/ran")" -ge "$(grep -q "no tomllib" "$dir/ran" && echo 19 || echo 23)"
 check "each writes under its own name, from the project above" bash -c "'$moult' search 'came by' --limit 20 --scope project:mill 2>/dev/null; '$moult' list --author gemini-mill | grep -q 'gemini-mill: Came by'"
 cd "$dir" || exit 2
 # The one step that is the user's, as Claude Code itself writes it.
@@ -109,7 +114,7 @@ check "claude: without the server, --undo asks for no command" bash -c "! '$moul
 rm "$HOME/.claude.json"
 for p in $all; do check "$p: taken out" "$moult" setup "$p" --undo --yes </dev/null; done
 check "the user's own settings are as they were" bash -c "cmp '$dir/was/.claude/settings.json' '$HOME/.claude/settings.json' && cmp '$dir/was/.codex/config.toml' '$HOME/.codex/config.toml' && cmp '$dir/was/.hermes/config.yaml' '$HOME/.hermes/config.yaml'"
-check "nothing of Moult is left in any" not grep -rq moult "$HOME/.claude" "$HOME/dots" "$HOME/.codex" "$HOME/.copilot/mcp-config.json" "$HOME/.gemini" "$HOME/.cursor" "$HOME/.hermes" "$HOME/.config" "$HOME/.qwen" "$HOME/.agents/plugins/moult/.mcp.json" "$HOME/.agents/plugins/moult/plugin.json" "$HOME/.agents/plugins/moult/hooks"
+check "nothing of Moult is left in any" not grep -rq moult "$HOME/.claude" "$HOME/dots" "$HOME/.codex" "$HOME/.copilot/mcp-config.json" "$HOME/.gemini" "$HOME/.cursor" "$HOME/.hermes" "$HOME/.config" "$HOME/.kimi-code" "$HOME/.qwen" "$HOME/.agents/plugins/moult/.mcp.json" "$HOME/.agents/plugins/moult/plugin.json" "$HOME/.agents/plugins/moult/hooks"
 check "and the notes stay" "$moult" status
 echo mine >"$HOME/.cursor/mcp.json.moult-new"; "$moult" setup cursor --yes </dev/null >/dev/null 2>&1
 check "a file of the user's beside the settings is left alone" grep -qx mine "$HOME/.cursor/mcp.json.moult-new"

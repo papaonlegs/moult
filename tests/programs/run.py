@@ -43,7 +43,7 @@ HERE = Path(__file__).resolve().parent
 COMMON = HERE.parents[1] / "packaging/plugins/common"
 moult, name = os.path.abspath(sys.argv[1]), sys.argv[2]
 VERSION = subprocess.run([moult, "--version"], capture_output=True, text=True).stdout.split()[-1]
-KNOWS_GOOSE = VERSION not in ("0.6.0", "0.6.5", "0.6.7", "0.6.8")
+SETS_UP = VERSION not in ("0.6.0", "0.6.5", "0.6.7")  # moult setup knows Qwen Code, Goose and Kimi Code
 if VERSION == "0.6.0":
     LACKS["goose"] = {WORDS, *NO_HOOKS}  # it can't tell Goose to stop; the next version can
 # "qwen", or a second way to set the same program up, such as "qwen-package".
@@ -109,7 +109,7 @@ def qwen():
         "security": {"auth": {"selectedType": "openai"}},
     }
     ENV.update(OPENAI_BASE_URL=URL, OPENAI_API_KEY="none", OPENAI_MODEL="stand-in")
-    if VERSION in ("0.6.5", "0.6.7") and not PACKAGE:  # moult setup doesn't know it yet
+    if not SETS_UP and not PACKAGE:
         settings["mcpServers"] = {"moult": {"command": "moult", "args": ["mcp", "--as", "qwen"], "trust": True}}
         settings["hooks"] = {"SessionStart": hook("start"), "UserPromptSubmit": hook("prompt"), "PreToolUse": hook("tool"), "PreCompact": hook("compact")}
     put(".qwen/settings.json", settings)
@@ -122,7 +122,7 @@ def qwen():
 
 def goose():
     put(".config/goose/config.yaml", "GOOSE_TELEMETRY_ENABLED: false\nextensions:\n  developer:\n    type: builtin\n    name: developer\n    enabled: true\n    timeout: 60\n"
-        + ("" if KNOWS_GOOSE else "  moult:\n    type: stdio\n    name: moult\n    cmd: moult\n    args: [mcp, --as, goose]\n    enabled: true\n    timeout: 60\n    envs: {}\n"))
+        + ("" if SETS_UP else "  moult:\n    type: stdio\n    name: moult\n    cmd: moult\n    args: [mcp, --as, goose]\n    enabled: true\n    timeout: 60\n    envs: {}\n"))
     plugin = home / ".agents/plugins/moult"
     shutil.copytree(COMMON, plugin)
     (plugin / "mcp.json").unlink()
@@ -130,7 +130,7 @@ def goose():
     # Goose reads hooks/hooks.json, in the shape that Claude Code has.
     hook = lambda event: [{"hooks": [{"type": "command", "command": f"moult hook {event} --as goose", **({"on_failure": "block"} if event == "tool" else {})}]}]
     hooks = {"SessionStart": hook("start"), "UserPromptSubmit": hook("prompt"), "PreToolUse": hook("tool")}
-    if KNOWS_GOOSE:
+    if SETS_UP:
         shutil.rmtree(plugin)
         subprocess.run(["moult", "setup", "goose", "--yes"], env=ENV, cwd=project, stdin=subprocess.DEVNULL, check=True)
     else:
@@ -244,11 +244,14 @@ provider = "standin"
 model = "stand-in"
 max_context_size = 128000
 capabilities = ["tool_use"]
-""" + "".join(f"""[[hooks]]
+""" + ("" if SETS_UP else "".join(f"""[[hooks]]
 event = "{kind}"
 command = "moult hook {event} --as {'gemini' if event == 'start' else 'kimi'}"
-""" for kind, event in (("SessionStart", "start"), ("UserPromptSubmit", "prompt"), ("PreToolUse", "tool"))))
-    put(".kimi-code/mcp.json", {"mcpServers": {"moult": {"command": "moult", "args": ["mcp", "--as", "kimi"]}}})
+""" for kind, event in (("SessionStart", "start"), ("UserPromptSubmit", "prompt"), ("PreToolUse", "tool")))))
+    if SETS_UP:
+        subprocess.run(["moult", "setup", "kimi", "--yes"], env=ENV, cwd=project, stdin=subprocess.DEVNULL, check=True)
+    else:
+        put(".kimi-code/mcp.json", {"mcpServers": {"moult": {"command": "moult", "args": ["mcp", "--as", "kimi"]}}})
     return ["kimi", "--version"], lambda prompt: ["kimi", "--prompt", prompt]
 
 

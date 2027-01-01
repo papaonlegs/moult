@@ -46,7 +46,7 @@ fn dense(text: &str) -> String {
 /// of somebody else's, some of it at the very places where Moult's goes.
 fn before(file: &str) -> Vec<&'static str> {
     if file.ends_with(".toml") {
-        vec!["", "model = \"m\"\n\n[mcp_servers.other]\ncommand = \"x\" # mine\n", "# only a word\n"]
+        vec!["", "model = \"m\"\n\n[mcp_servers.other]\ncommand = \"x\" # mine\n", "# only a word\n", "model = \"m\"\n\n[[hooks]]\nevent = \"Stop\"\ncommand = \"bell\" # mine\n\n[last]\na = 1"]
     } else if file.ends_with(".yaml") {
         vec![
             "",
@@ -66,7 +66,7 @@ fn before(file: &str) -> Vec<&'static str> {
 #[unconfined]
 fn programs(t: &mut Tally) {
     println!("\nsetting up other programs");
-    let homes = Homes { home: String::from("/home/sam"), claude: None, codex: None, copilot: None, hermes: None, qwen: None, goose: None, config: None };
+    let homes = Homes { home: String::from("/home/sam"), claude: None, codex: None, copilot: None, hermes: None, qwen: None, goose: None, kimi: None, config: None };
     let calls = [
         Call { program: String::from("/usr/local/bin/moult"), store: None, project: None },
         Call { program: String::from("/home/sam/my \"tools\"/it's/moult"), store: Some(String::from("/home/sam/the notes")), project: None },
@@ -121,6 +121,21 @@ fn programs(t: &mut Tally) {
     if let Some(named) = plan("goose", &homes, &plain).as_ref().and_then(|goose| goose.files.first()) {
         t.check(applied("{\"name\": \"kettle\"}", named).is_err(), "goose: a plugin of somebody else's by that folder is refused");
         t.check(dense(taken_out("{\"name\": \"kettle\", \"description\": \"Notes shared by AI agents\"}", named).as_str()).contains("kettle"), "goose: and its name isn't taken out");
+    }
+    if let Some(hooks) = plan("kimi", &homes, &plain).as_ref().and_then(|kimi| kimi.files.get(1)) {
+        for (odd, why) in [
+            ("hooks = [{event = \"Stop\", command = \"bell\"}]\n", "hooks in one value"),
+            ("[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"moult hook tool --as claude\"\n", "a hook for Moult written by hand"),
+        ] {
+            t.check(applied(odd, hooks).is_err() && taken_out(odd, hooks).as_str() == odd, format!("kimi: {} is left alone", why).as_str());
+        }
+        let set = applied("model = \"m\"\n", hooks).unwrap_or(String::new());
+        // Kimi Code may put a hook of the user's between the two comments.
+        let more = set.replace("# moult setup: to here", "[[hooks]]\nevent = \"Stop\"\ncommand = \"bell\"\n# moult setup: to here");
+        t.check(more != set && count(more.as_str(), hooks) == (1, 1), "kimi: a hook of the user's between the marks does no harm");
+        t.check(has(taken_out(more.as_str(), hooks).as_str(), "bell") && !has(taken_out(more.as_str(), hooks).as_str(), "moult"), "kimi: and stays when Moult's are taken out");
+        let cut = set.replace("PreToolUse", "PostToolUse");
+        t.check(cut != set && count(cut.as_str(), hooks) == (0, 1), "kimi: a changed hook isn't taken for set up");
     }
     let Some(codex) = plan("codex", &homes, &plain) else {
         return;

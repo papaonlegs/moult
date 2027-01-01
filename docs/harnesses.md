@@ -108,6 +108,7 @@ to the model:
 | OpenCode | no | no | no | no |
 | Qwen Code | yes, and after a compaction | yes | yes | yes |
 | Goose | no | no | no | yes |
+| Kimi Code | yes, not after a compaction | yes | no | yes |
 
 **Hermes doesn't say in which project a session works**, neither to a hook nor for
 certain to the tools. So Moult gives it your rules of every project and says which
@@ -171,8 +172,8 @@ nobody here. If one of those doesn't work for you, please say so in an issue.
 
 **Eight more, with settings written by hand:** Qwen Code, Goose, Pi, OpenClaw, Cline,
 Kilo Code, Mistral Vibe and Kimi Code, each in a session with one model. `moult setup`
-has learned Qwen Code and Goose since: what it writes was tried on 1 January 2027 with
-Qwen Code 0.34.0 and Goose 1.64.0 and a stand-in for the model, which got the tools and was
+has learned Qwen Code, Goose and Kimi Code since: what it writes was tried on 1 January
+2027 with Qwen Code 0.34.0, Goose 1.64.0 and Kimi Code 2.11.1 and a stand-in for the model, which got the tools and was
 stopped by a guard. What was tried,
 and why Crush isn't among them: [tests/programs](../tests/programs/README.md).
 
@@ -237,6 +238,11 @@ stays as it is; Goose itself notes the plugin there. Its hooks pass nothing on t
 model, so your rules come by `AGENTS.md` or when the agent asks. Setup does this only on the
 machine with the store: from another one Goose wouldn't obey a guard. If you made the hook
 strict (`"on_failure": "block"`), setup leaves it alone.
+
+**Kimi Code.** `mcpServers.moult` in `~/.kimi-code/mcp.json`, and three hooks between two
+comments in `config.toml` there, or in the folder that `KIMI_CODE_HOME` names. Before a tool
+call it takes only a stop, so a guard works and a reminder isn't shown. If its hooks stand in
+one value, `hooks = [...]`, setup leaves the file alone and says so.
 
 **Cursor.** `mcpServers.moult` in `~/.cursor/mcp.json`, and one hook in
 `~/.cursor/hooks.json`. Cursor also runs Claude Code's hooks by default. If you set

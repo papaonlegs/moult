@@ -2,7 +2,7 @@
 //! documentation as of 27 December 2026; `docs/harnesses.md` says where, and
 //! which of them were tried. Pure.
 
-use crate::calls::{behind, call, call as call_of, commands, is_same, speaks};
+use crate::calls::{behind, call, call as call_of, commands, is_same, speaks, words as words_of};
 use crate::jsonc;
 use crate::http::Far;
 use crate::remote::{Remote, local_failure, ssh_args};
@@ -14,13 +14,14 @@ use crate::yaml;
 #[derive(Drop, Clone, Debug)]
 pub struct Homes {
     pub home: String,
-    /// `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `HERMES_HOME`, `QWEN_HOME`, `GOOSE_PATH_ROOT`, `XDG_CONFIG_HOME`, if set.
+    /// `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `HERMES_HOME`, `QWEN_HOME`, `GOOSE_PATH_ROOT`, `KIMI_CODE_HOME`, `XDG_CONFIG_HOME`, if set.
     pub claude: Option<String>,
     pub codex: Option<String>,
     pub copilot: Option<String>,
     pub hermes: Option<String>,
     pub qwen: Option<String>,
     pub goose: Option<String>,
+    pub kimi: Option<String>,
     pub config: Option<String>,
 }
 
@@ -35,6 +36,8 @@ pub enum Entry {
     Item { path: Vec<&'static str>, item: String, word: String },
     /// In TOML, tables at the end.
     Toml(String),
+    /// In TOML, tables of the list `hooks` at the end.
+    TomlHooks(String),
     /// In YAML, an entry below a name at the top.
     Yaml { top: &'static str, name: &'static str, block: String },
 }
@@ -58,7 +61,7 @@ pub struct Plan {
 }
 
 /// The names that `moult setup` takes, and what they stand for.
-pub const PROGRAMS: [(&str, &str); 10] = [
+pub const PROGRAMS: [(&str, &str); 11] = [
     ("claude", "Claude Code"),
     ("codex", "OpenAI Codex CLI"),
     ("copilot", "GitHub Copilot, in the terminal and in VS Code"),
@@ -69,6 +72,7 @@ pub const PROGRAMS: [(&str, &str); 10] = [
     ("opencode", "OpenCode"),
     ("qwen", "Qwen Code"),
     ("goose", "Goose"),
+    ("kimi", "Kimi Code"),
 ];
 
 pub fn title(name: &str) -> &'static str {
@@ -184,6 +188,14 @@ impl<'a> Invocation<'a> {
 
     /// The tool server as most programs take it.
     fn server(&self, name: &str, more: &str) -> String {
+        if let Some(far) = self.far.filter(|_| name == "kimi") {
+            // Kimi Code puts no variable into a header, but has a name for this one.
+            let project = match &far.project {
+                Some(project) => format!(",\n  \"headers\": {{\"Moult-Project\": {}}}", quoted(project.as_str())),
+                None => String::new(),
+            };
+            return format!("{{\n  \"url\": {},\n  \"bearerTokenEnvVar\": \"MOULT_KEY\"{}\n}}", quoted(far.tools().as_str()), project);
+        }
         if let Some(far) = self.far {
             // Each program has its own word for the address and for a variable.
             let (kind, address, key) = match name {
@@ -386,6 +398,16 @@ fn plan_for(name: &str, homes: &Homes, call: &Invocation<'_>) -> Option<Plan> {
             });
             place
         }
+        "kimi" => {
+            let place = folder(&homes.kimi, home, ".kimi-code");
+            files.push(Want { file: under(place.as_str(), "mcp.json"), entries: vec![servers("")] });
+            let mut hooks = String::new();
+            for (event, which) in [("SessionStart", "start"), ("UserPromptSubmit", "prompt"), ("PreToolUse", "tool")] {
+                hooks.push_str(format!("[[hooks]]\nevent = \"{}\"\ncommand = {}\n\n", event, toml::quoted(call.hook(which, name).as_str())).as_str());
+            }
+            files.push(Want { file: under(place.as_str(), "config.toml"), entries: vec![Entry::TomlHooks(String::from(hooks.trim_end()))] });
+            place
+        }
         // Goose rewrites its config.yaml, so Moult comes as a plugin, in files of its own.
         // A guard's answer from another machine isn't in the form that Goose obeys.
         "goose" if call.remote.is_none() && call.far.is_none() => {
@@ -450,6 +472,7 @@ fn is_there(text: &str, entry: &Entry) -> bool {
         Entry::Json { path, value } | Entry::Word { path, value } => jsonc::value_at(text, path.as_slice()).map(dense) == Some(dense(value.as_str())),
         Entry::Item { path, item, word } => is_among(jsonc::items_at(text, path.as_slice()).as_slice(), item.as_str(), word.as_str()),
         Entry::Toml(block) => toml::has(text, block.as_str()),
+        Entry::TomlHooks(hooks) => toml::has_hooks(text, hooks.as_str()) && !toml::has_hook(toml::remove_hooks(text).as_str()),
         Entry::Yaml { top, name, block } => yaml::entry(text, top, name).map(|found| dense(found.as_str())) == Some(dense(block.as_str())),
     }
 }
@@ -606,6 +629,16 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 }
                 jsonc::push(without.as_str(), path.as_slice(), item.as_str())
             }
+            Entry::TomlHooks(hooks) => {
+                let rest = toml::remove_hooks(out.as_str());
+                if toml::has_hook(rest.as_str()) {
+                    return Err(NOT_OURS);
+                }
+                if toml::is_one_list(rest.as_str()) {
+                    return Err("its hooks stand in one value, `hooks = [...]`, and nothing can be added below that");
+                }
+                Some(toml::add_hooks(out.as_str(), hooks.as_str()))
+            }
             Entry::Toml(block) => {
                 let rest = toml::remove(out.as_str());
                 if toml::has_moult(rest.as_str()) {
@@ -655,6 +688,7 @@ pub fn taken_out(text: &str, want: &Want) -> String {
             Entry::Word { path, .. } => if is_there(out.as_str(), entry) { jsonc::remove(out.as_str(), path.as_slice()) } else { out },
             Entry::Item { path, item, .. } => without_own(out.as_str(), path.as_slice(), item.as_str()),
             Entry::Toml(_) => toml::remove(out.as_str()),
+            Entry::TomlHooks(_) => toml::remove_hooks(out.as_str()),
             Entry::Yaml { top, name, block } => {
                 let own = yaml::entry(out.as_str(), top, name).is_some_and(|found| is_moults_block(found.as_str(), block.as_str()));
                 if own { yaml::remove(out.as_str(), top, name) } else { out }
@@ -684,6 +718,11 @@ pub fn started(text: &str, want: &Want) -> Vec<String> {
             }
             Entry::Word { .. } => {}
             Entry::Toml(_) => found.push(toml::program(text)),
+            Entry::TomlHooks(_) => {
+                for command in toml::hook_commands(text).iter() {
+                    found.push(words_of(command.as_str()).and_then(|words| words.first().cloned()));
+                }
+            }
             Entry::Yaml { top, name, block } => match yaml::entry(text, top, name) {
                 Some(own) if is_moults_block(own.as_str(), block.as_str()) => found.push(program(own.as_str())),
                 _ => {}
@@ -722,6 +761,7 @@ pub fn remains(text: &str, want: &Want) -> bool {
         Entry::Json { path, .. } => !is_version(path.as_slice()) && jsonc::value_at(text, path.as_slice()).is_some(),
         Entry::Item { .. } | Entry::Word { .. } => false,
         Entry::Toml(_) => toml::has_moult(text),
+        Entry::TomlHooks(_) => toml::has_hook(text),
         Entry::Yaml { top, name, .. } => *name == "moult" && yaml::entry(text, top, name).is_some(),
     })
 }

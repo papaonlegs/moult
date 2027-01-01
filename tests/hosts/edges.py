@@ -234,7 +234,7 @@ def main():
         run("setup", "codex", "--undo", "--yes", **alone)
         seen = there.read_text()
         check("undo takes the server and what is below it, and leaves the rest", "moult" not in seen and "# The mill.\n[projects.\"/mill\"]" in seen and "# Until spring." in seen, seen)
-        for name, program in (("CODEX_HOME", "codex"), ("COPILOT_HOME", "copilot"), ("HERMES_HOME", "hermes"), ("QWEN_HOME", "qwen"), ("XDG_CONFIG_HOME", "opencode"), ("CLAUDE_CONFIG_DIR", "claude")):
+        for name, program in (("CODEX_HOME", "codex"), ("COPILOT_HOME", "copilot"), ("HERMES_HOME", "hermes"), ("QWEN_HOME", "qwen"), ("KIMI_CODE_HOME", "kimi"), ("XDG_CONFIG_HOME", "opencode"), ("CLAUDE_CONFIG_DIR", "claude")):
             work = base / f"work-{program}"
             work.mkdir()
             out = run("setup", program, "--yes", cwd=work, code=None, **alone | {name: "cfg"})

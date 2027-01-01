@@ -246,6 +246,106 @@ pub fn add(text: &str, wanted: &str) -> String {
     out
 }
 
+/// The tables of a text, each from its name to the next one, with the comments above it.
+/// What stands before the first name is the first of them.
+fn tables(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut now = String::new();
+    let mut held = String::new();
+    let mut open: Option<&'static str> = None;
+    for line in text.lines() {
+        let within = open.is_some();
+        open = open_after(line, open);
+        let start = line.trim_start();
+        if !within && (start.is_empty() || start.starts_with("#")) {
+            held.push_str(line);
+            held.push_str("\n");
+            continue;
+        }
+        if !within && start.starts_with("[") {
+            out.push(now);
+            now = String::new();
+        }
+        now.push_str(held.as_str());
+        held.clear();
+        now.push_str(line);
+        now.push_str("\n");
+    }
+    now.push_str(held.as_str());
+    out.push(now);
+    out
+}
+
+/// Whether this table is a hook that calls Moult.
+fn is_hook(table: &str) -> bool {
+    table.lines().any(|line| bare(line).starts_with("[[hooks]]")) && table.lines().any(|line| !line.trim_start().starts_with("#") && line.contains("moult") && line.contains(" hook "))
+}
+
+/// Whether a hook of Moult's stands in the text, in a table of the list `hooks`.
+pub fn has_hook(text: &str) -> bool {
+    tables(text).iter().any(|table| is_hook(table.as_str()))
+}
+
+/// Whether the hooks stand in one value, `hooks = [ ... ]`, which no table may add to.
+pub fn is_one_list(text: &str) -> bool {
+    let first = tables(text).first().cloned().unwrap_or(String::new());
+    first.lines().any(|line| bare(line).starts_with("hooks="))
+}
+
+/// The hooks of Moult's in the block, as they stand there, and what else is in it.
+fn hooks_in(block: &str) -> (String, String) {
+    let (mut own, mut others) = (String::new(), String::new());
+    for table in tables(block).iter() {
+        if is_hook(table.as_str()) { own.push_str(table.as_str()) } else { others.push_str(table.as_str()) }
+    }
+    (own, others)
+}
+
+/// Whether the hooks between the two comments are these, whatever else stands there.
+pub fn has_hooks(text: &str, wanted: &str) -> bool {
+    block(text).is_some_and(|found| hooks_in(found.as_str()).0.as_str().trim() == wanted.trim())
+}
+
+/// The text without the block, but with what others put into it.
+pub fn remove_hooks(text: &str) -> String {
+    let Some((from, to)) = place(text) else { return String::from(text); };
+    let mut out = String::from(text.get(..from).unwrap_or("").trim_end_matches('\n'));
+    if !out.is_empty() {
+        out.push_str("\n");
+    }
+    out.push_str(hooks_in(block(text).unwrap_or(String::new()).as_str()).1.as_str());
+    out.push_str(text.get(to..).unwrap_or(""));
+    out
+}
+
+/// The text with these hooks in a block at its end.
+pub fn add_hooks(text: &str, wanted: &str) -> String {
+    let mut out = remove_hooks(text);
+    if !out.is_empty() {
+        if !out.ends_with("\n") {
+            out.push_str("\n");
+        }
+        out.push_str("\n");
+    }
+    for part in [FROM, "\n", wanted.trim(), "\n", TO, "\n"] {
+        out.push_str(part);
+    }
+    out
+}
+
+/// The commands of Moult's hooks in the block.
+pub fn hook_commands(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in hooks_in(block(text).unwrap_or(String::new()).as_str()).0.as_str().lines() {
+        let value = line.trim_start().strip_prefix("command").and_then(|rest| rest.trim_start().strip_prefix("="));
+        match value.and_then(|value| string(value.trim_start())) {
+            Some(command) => out.push(command),
+            None => {}
+        }
+    }
+    out
+}
+
 /// A text as a TOML string.
 pub fn quoted(text: &str) -> String {
     let mut out = String::from("\"");

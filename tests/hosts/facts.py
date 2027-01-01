@@ -14,7 +14,7 @@ from history import confirm, run
 from http import Serving, add
 
 # Those whose hooks bring news at a prompt. The others hear it with the next answer of a tool.
-AT_A_PROMPT = ("claude", "codex", "gemini", "hermes", "qwen")
+AT_A_PROMPT = ("claude", "codex", "gemini", "hermes", "qwen", "kimi")
 PROGRAMS = AT_A_PROMPT + ("copilot", "antigravity", "cursor", "opencode", "goose")
 NEWS = r"Notes that you were given have changed since: #\d+ replaced by #\d+\. Don't go by what they said"
 

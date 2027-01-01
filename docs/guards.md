@@ -42,7 +42,7 @@ enough: give the agent an account for the database that can't delete, and keep a
 |---|---|---|
 | Claude Code | yes; with nobody there, the step is refused | yes |
 | Codex | no: the step is stopped, and the agent told to ask you | yes |
-| Qwen Code | no, as Codex | yes |
+| Qwen Code, Kimi Code | no, as Codex | yes |
 | Goose, with `moult hook tool --as goose` | no, as Codex | yes |
 | others with a hook of `moult hook tool`, or one without `--as` | no, as Codex | if it takes Claude Code's answer |
 | programs without a hook before a tool call | no | no: the rule comes at the start as before |
