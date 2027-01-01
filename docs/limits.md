@@ -12,7 +12,8 @@ What Moult doesn't do, and what is known to be wrong with it.
   folder, and whoever has it can test a guess against them. A purge doesn't reach them;
   `moult suggestions clear` does.
 - A briefing shows only some of what other sessions reported for all in full when there is
-  much of it, and names the rest by number, those that fit the task first.
+  much of it, and names the rest by number, those that fit the task first. To have a
+  reported rule always shown, confirm it: `moult confirm ID`.
 - A purge reaches texts, not names: a password in a note's key, scope or addressee
   stays in the store. `moult purge` says so.
 - Of a very long query only the first 256 words or so are looked for.
