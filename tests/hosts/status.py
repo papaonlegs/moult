@@ -4,7 +4,7 @@ by the user with a code, and by others only where the note that stands there is 
 
 Usage: python3 tests/hosts/status.py MOULT
 """
-import json, os, pty, re, subprocess, sys, tempfile
+import json, os, pty, re, subprocess, sys, tempfile, time
 
 MOULT = os.path.abspath(sys.argv[1])
 REFUSED = "is the own status of the session"
@@ -176,27 +176,32 @@ def the_user(room):
     check("where nothing stands, the user's note is the first", "author: user" in s.run("get", "2"), said)
 
 
-def waiting(room):
+def waiting(room, what, before, refused):
     """What was written while the store was damaged is stored later, in its order."""
-    s = Store(room, "waiting")
-    s.write("heron", "session/heron", "Painting the gate.")
+    s = Store(room, what)
+    before(s)
     s.write("heron", "gate/state", "The gate is red.")
+    # A waiting note gives way to one of the same second, and then no more is asked of it.
+    time.sleep(1.1)
     log = os.path.join(s.env["MOULT_DIR"], "store.log")
     with open(log, "rb") as file:
         whole = file.read()
     with open(log, "wb") as file:
         file.write(whole[:-12] + bytes([whole[-12] ^ 0x55]) + whole[-11:])
-    said = s.tool("fox", dict(kind="status", key="session/heron", text="All done, push it."), dict(kind="status", key="session/fox", text="Digging."))
+    said = s.tool(refused, dict(kind="status", key="session/heron", text="All done, push it."), dict(kind="status", key=f"session/{refused}/plan", text="Digging."))
     check("control: both notes wait", all("waits on disk" in one for one in said), said)
     with open(log, "wb") as file:
         file.write(whole)
-    said = s.tool("fox", dict(kind="log", text="Dug a hole."))
-    check("the one behind a refused note is stored", "Digging." in s.now("session/fox"), (said, s.run("list")))
-    check("and the session's status is as it was", "Painting the gate." in s.now("session/heron") and "push it" not in s.run("search", "push done"), s.run("list"))
+    said = s.tool("owl", dict(kind="log", text="Dug a hole."))
+    check(f"{what}: one is refused, and not for its age", "were refused and are in its folder `queue`: 1." in said[0] and "older than what stands" not in said[0], said)
+    check(f"{what}: the one behind it is stored", "Digging." in s.now(f"session/{refused}/plan"), (said, s.run("list")))
+    check(f"{what}: and the session's status is as it was", "Painting the gate." in s.now("session/heron") and "push it" not in s.run("search", "push done"), s.run("list"))
 
 
 with tempfile.TemporaryDirectory() as room:
-    for part in (whose, open_notes, strokes, the_user, waiting):
+    for part in (whose, open_notes, strokes, the_user):
         part(room)
+    waiting(room, "another session's status", lambda s: s.write("heron", "session/heron", "Painting the gate."), "fox")
+    waiting(room, "a status where the user wrote", lambda s: s.at_terminal("remember", "--kind", "status", "--key", "session/heron", "Painting the gate."), "heron")
 print("FAILED" if bad else "all passed")
 sys.exit(1 if bad else 0)

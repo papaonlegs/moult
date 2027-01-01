@@ -542,6 +542,8 @@ MUTATIONS = [
      "find(|&id| !shown.iter().any(|note| note.head.id == *id))", "find(|&id| *id == 0)", STATUS),
     ("a session is told that its own note is the user's", "store/src/lib.rt",
      "&& speaks_for_user(heads.as_slice(), held, head.author) =>", "&& held != 0 =>", STATUS),
+    ("a status that the user's note refuses holds up all notes that wait behind it", "store/src/damage.rt",
+     "                        Err(Error::StatusHeld(_)) => false,\n", "", STATUS),
 ]
 
 
