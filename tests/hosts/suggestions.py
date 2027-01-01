@@ -7,7 +7,7 @@ Usage: python3 tests/hosts/suggestions.py MOULT
 With MOULT_OLD, the program of 0.6.5, it also holds what a session gets with suggestions
 off against what that version gives, byte for byte, and tries the way back to it.
 """
-import json, os, pty, re, shutil, stat, subprocess, sys, tempfile, threading
+import fcntl, json, os, pty, re, shutil, stat, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 MOULT = os.path.abspath(sys.argv[1])
@@ -281,6 +281,18 @@ def together(base):
         [t.start() for t in threads], [t.join() for t in threads]
         check(f"eight sessions at once, and one of them may offer it ({turn + 1})", sum(s.startswith("You may") for s in said) == 1 and len(said) == 8, said)
     check("and the file has both", w.file.read_text().count("offered\t") == 2)
+    # Whether eight sessions meet is luck. Here the list is held for as long as it takes.
+    was, began = w.file.read_bytes(), time.monotonic()
+    with open(w.store / "suggested.lock", "r+b") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        said = servers[0].offer("gate", "The gate has a new hinge.")
+        took = time.monotonic() - began
+        check("while another process holds the list, nothing is offered", "Don't offer it" in said and w.file.read_bytes() == was, said)
+        check("nor does the session wait long for it", took < 5, took)
+        said = servers[1].call("moult_suggest", about="weir", skip=True), w.run("suggestions", "off", code=1)
+        check("and no skip and no switch is written", w.file.read_bytes() == was, said)
+    said = servers[0].offer("gate", "The gate has a new hinge.")
+    check("control: as soon as it is free, the same offer is taken", said.startswith("You may") and w.file.read_bytes() != was, said)
     [s.end() for s in servers]
 
 
