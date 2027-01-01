@@ -64,7 +64,7 @@ fn check_in(body: &Option<Body>) -> Option<Check>
 
 /// Whether a draft may have the check that it has: only a rule that the user
 /// writes may have one.
-pub fn may_check(draft: &Draft) -> bool
+pub fn may_have_check(draft: &Draft) -> bool
     ensures { (result ≡ true) → specs.OnlyUsersCheck draft.now }
 {
     match &draft.body.check {

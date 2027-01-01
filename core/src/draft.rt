@@ -1,6 +1,6 @@
 //! A record on its way into the store, and a whole record on its way out.
 
-use crate::after::may_check;
+use crate::after::may_have_check;
 use crate::decide::find;
 use crate::forget::FORGETTING_KEY;
 use crate::guard::may_guard;
@@ -115,7 +115,7 @@ pub fn check(draft: &Draft) -> Result<(), Refusal>
     if !may_guard(draft) {
         return Err(Refusal::NoGuardHere);
     }
-    if !may_check(draft) {
+    if !may_have_check(draft) {
         return Err(Refusal::NoCheckHere);
     }
     if !may_publish(draft) {
