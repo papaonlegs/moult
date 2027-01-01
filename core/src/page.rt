@@ -9,6 +9,7 @@ use coilson::{Json, Number, read, write};
 
 use crate::forget::Stays;
 use crate::draft::Note;
+use crate::after::Check;
 use crate::guard::Guard;
 use crate::head::{Head, Origin, Place, Trust};
 use crate::record::{Body, Kind};
@@ -398,6 +399,10 @@ fn body_at(json: &Json, text: String) -> Option<Body> {
             path: text_at(inside, "path")?,
         }),
     };
+    let check = match json.get("check") {
+        None => None,
+        Some(inside) => Some(Check { guarded: flag_at(inside, "guarded")?, before: text_at(inside, "before")?, needs: text_at(inside, "needs")? }),
+    };
     Some(Body {
         gist: text_at(json, "gist")?,
         run: number_at(json, "run")?,
@@ -415,6 +420,7 @@ fn body_at(json: &Json, text: String) -> Option<Body> {
         covers: numbers_at(json, "covers")?,
         forgetting,
         guard,
+        check,
         published: flag_at(json, "published")?,
     })
 }

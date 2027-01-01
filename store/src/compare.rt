@@ -72,10 +72,14 @@ fn own(note: &Note, now: u64) -> Option<Own> {
     if let Some(guard) = &body.guard {
         said.push_str(format!(" [its guard {}]", guard.line()).as_str());
     }
+    let check = body.check.as_ref().map(|check| check.line()).unwrap_or(String::new());
+    if !check.is_empty() {
+        said.push_str(format!(" [its check looks {}]", check).as_str());
+    }
     said.push_str(": ");
     said.push_str(safe(body.text.as_str(), false).as_str());
     let weighty = body.guard.is_some() || body.denies || note.is_forgetting() || [Kind::Rule, Kind::Permission, Kind::Correction].contains(&note.head.kind);
-    let fields = vec![String::from(what), note.scope.clone(), body.text.clone(), body.trigger.clone(), decimal(body.until)];
+    let fields = vec![String::from(what), note.scope.clone(), body.text.clone(), body.trigger.clone(), decimal(body.until), check];
     Some(Own { id: note.head.id, said, fields, guard: body.guard.clone(), weighty })
 }
 
