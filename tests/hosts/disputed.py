@@ -71,8 +71,9 @@ def main(moult):
             assert all(shown(most) == long[:most] for most in (1, 2, 3)), long
             # That state can stand behind the limit, too: it comes forward for the fact that it
             # disputes, and what disputes the state doesn't come before it.
+            # Its key doesn't have the word, or it would be the first hit by itself.
             old = write("heron", "fact", "The gunwale gunwale is oak.")
-            state = write("owl", "status", "Since the repair in the spring the gunwale is elm, as the keeper told everybody at the quay.", key="gunwale", disputes=[int(old)])
+            state = write("owl", "status", "Since the repair in the spring the gunwale is elm, as the keeper told everybody at the quay.", key="hull/wood", disputes=[int(old)])
             new = write("fox", "fact", "Whoever looks at the gunwale from the towpath in the evening can see that it was made of steel all along.", disputes=[int(state)])
             shown = lambda most: re.findall(r"(?m)^#(\d+) ", peers["heron"].tool("moult_search", query="gunwale", limit=most))
             assert shown(1) == [new] and shown(3) == [new, state, old], (old, state, new, shown(9))
