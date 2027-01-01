@@ -57,7 +57,8 @@ key, and another gets a refusal.
 another's note a session can only say that it is wrong (`--disputes 12`). A search
 then shows the disputed note behind the one that disputes it, if it finds both and the
 disputed one isn't your own word or from a more trusted source. What you said yourself
-you end with `moult retire 12`.
+you end with `moult retire 12`. `moult list --disputed` shows every note that another
+one says is wrong, the oldest first.
 
 **A dispute never weakens what you said.** Your rule, permission, refusal or
 correction is then marked `[holds; questioned by #14, which is for the user to

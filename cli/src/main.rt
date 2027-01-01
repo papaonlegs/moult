@@ -1966,12 +1966,17 @@ fn search(given: Vec<String>) -> Result<(), Stop> {
 
 #[unconfined]
 fn list(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir", "--limit", "--archived", "--author", "--kind", "--from", "--open", "--to", "--everywhere"]).map_err(Stop::Usage)?;
+    let args = Args::read(given, &["--dir", "--limit", "--archived", "--author", "--kind", "--from", "--open", "--to", "--disputed", "--everywhere"]).map_err(Stop::Usage)?;
     if !args.rest.is_empty() {
         return Err(usage("list takes no words; `moult search` does"));
     }
     let mut ask = asked(&args, "")?;
-    if is_yes(&args, "--open")? {
+    let is_open = is_yes(&args, "--open")?;
+    ask.disputed = is_yes(&args, "--disputed")?;
+    if ask.disputed && (is_open || ask.archived || args.option("--from").is_some()) {
+        return Err(usage("--disputed goes with neither --open, --archived nor --from"));
+    }
+    if is_open {
         if ask.kinds.is_empty() {
             ask.kinds.push(Kind::Promise);
             ask.kinds.push(Kind::Question);
@@ -1979,8 +1984,12 @@ fn list(given: Vec<String>) -> Result<(), Stop> {
         if ask.archived || args.option("--from").is_some() || ask.kinds.iter().any(|kind| *kind != Kind::Promise && *kind != Kind::Question) {
             return Err(usage("only promises and questions are open, and --open goes with neither --archived nor --from"));
         }
-        let notes = open(&args)?;
         ask.to = String::from(args.option("--to").unwrap_or(""));
+    } else if args.option("--to").is_some() {
+        return Err(usage("--to goes with --open: only promises and questions are for somebody"));
+    }
+    if is_open || ask.disputed {
+        let notes = open(&args)?;
         let shown = ask.limit;
         // One more than are shown, to know whether there are more.
         ask.limit = shown.saturating_add(1);
@@ -1990,14 +1999,11 @@ fn list(given: Vec<String>) -> Result<(), Stop> {
         say_lines(&notes, found.as_slice(), &ask.history);
         say_there_is_more(&ask.scopes);
         if found.is_empty() {
-            complain(if ask.to.is_empty() { "no promise or question is open here" } else { "nothing is open here for that name" });
+            complain(if ask.disputed { "no note is disputed here" } else if ask.to.is_empty() { "no promise or question is open here" } else { "nothing is open here for that name" });
         } else if more {
-            complain("more are open; --limit shows more");
+            complain(if ask.disputed { "more are disputed; --limit shows more" } else { "more are open; --limit shows more" });
         }
         return Ok(());
-    }
-    if args.option("--to").is_some() {
-        return Err(usage("--to goes with --open: only promises and questions are for somebody"));
     }
     let notes = open(&args)?;
     let found = notes.list(&ask, args.option("--from").unwrap_or("")).map_err(failed)?;

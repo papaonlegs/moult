@@ -554,6 +554,22 @@ pub(crate) fn disputes_of(state: &State, heads: &[Head], head: &Head) -> Result<
     }
 }
 
+/// Every record that one has disputed at some time. Few are, so a list asks only of these
+/// whether the dispute still counts.
+fn ever_disputed(state: &State) -> Result<BTreeSet<u64>, Error> {
+    let mut out: BTreeSet<u64> = BTreeSet::new();
+    let mut rows = Rows::of(DISPUTES);
+    loop {
+        let next = rows.next(state)?;
+        if next.is_empty() {
+            return Ok(out);
+        }
+        for row in next {
+            out.insert(int_in(&row.fields, 0));
+        }
+    }
+}
+
 fn about(state: &State, row: i64) -> Result<Option<u64>, Error> {
     match state.get(ABOUT, key1(&Value::Int(row)).as_slice()).map_err(refusal)? {
         Some(fields) => Ok(Some(int_in(&fields, 1))),
@@ -1030,6 +1046,8 @@ pub struct Ask {
     pub author: String,
     /// Only promises and questions for this session, or for "user". Just `listed` asks for it.
     pub to: String,
+    /// Only those that a current record says are wrong. Just `listed` asks for it.
+    pub disputed: bool,
     /// Look among the archived records instead.
     pub archived: bool,
     /// When it is asked. A state whose time is over isn't put before the logs
@@ -1040,7 +1058,7 @@ pub struct Ask {
 
 impl Ask {
     pub fn new(query: &str, limit: usize) -> Ask {
-        Ask { query: String::from(query), limit, scopes: Vec::new(), history: projects::History::empty(), kinds: Vec::new(), author: String::new(), to: String::new(), archived: false, at: 0 }
+        Ask { query: String::from(query), limit, scopes: Vec::new(), history: projects::History::empty(), kinds: Vec::new(), author: String::new(), to: String::new(), disputed: false, archived: false, at: 0 }
     }
 }
 
@@ -2951,13 +2969,15 @@ impl Notes {
     #[unconfined]
     pub fn listed(&self, ask: &Ask, after: u64) -> Result<Vec<Note>, Error> {
         let mut ids: Vec<u64> = Vec::new();
+        let disputed = if ask.disputed { ever_disputed(self.store.state())? } else { BTreeSet::new() };
         for head in self.view.heads.iter() {
             let scope = self.view.names.text(head.scope);
             if head.id > after && ask.history.allows(scope, head) && is_current(&ask.history.head(scope, head))
                 && (ask.scopes.is_empty() || ask.scopes.iter().any(|one| one.as_str() == scope))
                 && (ask.kinds.is_empty() || ask.kinds.contains(&head.kind))
                 && (ask.author.is_empty() || self.view.names.text(head.author) == ask.author.as_str())
-                && (ask.to.is_empty() || self.view.names.text(head.to) == ask.to.as_str()) {
+                && (ask.to.is_empty() || self.view.names.text(head.to) == ask.to.as_str())
+                && (!ask.disputed || (disputed.contains(&head.id) && !disputes_of(self.store.state(), self.view.heads.as_slice(), head)?.is_empty())) {
                 ids.push(head.id);
             }
         }

@@ -636,6 +636,9 @@ MUTATIONS = [
      "} else if !disputes_of(state, heads, &head)?.is_empty() {",
      "} else if crate::int(id).is_some_and(|key| state.scan(crate::DISPUTES, rattle_store::key1(&key).as_slice(), 1).is_ok_and(|rows| rows.first().is_some_and(|row| crate::int_in(&row.fields, 0) == id))) {",
      [CASES, "a dispute by a note that was withdrawn doesn't count for a repeated try, as in the list"]),
+    ("the list of disputed notes has those whose dispute is over", "store/src/lib.rt",
+     "(disputed.contains(&head.id) && !disputes_of(self.store.state(), self.view.heads.as_slice(), head)?.is_empty())",
+     "(disputed.contains(&head.id))", GIVEN),
 ]
 
 
