@@ -16,7 +16,8 @@ use crate::rules_now;
 use crate::suggested::is_on;
 use crate::rules::{OWN, Rules, Seen, hook_waits, keep_latest, mark_seen_for, mark_warned, seen, was_warned};
 use crate::given::{changes_for, mark_given, notice};
-use crate::{Error, Notes};
+use crate::waiting::start_line;
+use crate::{Ask, Error, Notes};
 use crate::given::{Reader, questions};
 use crate::projects::{Everywhere, History, is_list_lost, names};
 use crate::runs::{earlier, earlier_shown, mark_name, stray};
@@ -298,14 +299,26 @@ fn told_name(session: &str, run: u64, talk: &str) -> String {
 /// doesn't have them, so a start reads the store for this. If that can't be done at once,
 /// the start goes without the line.
 #[unconfined]
-fn near_line(dir: &str, session: &str, project: &str, scopes: &[String], history: &History, now: u64) -> String {
-    if project.is_empty() || session == UNPLACED {
-        return String::new();
+fn near_line(dir: &str, session: &str, project: &str, scopes: &[String], history: &History, now: u64) -> (String, String) {
+    if session == UNPLACED {
+        return (String::new(), String::new());
     }
-    match Notes::open_within(dir, hook_waits()).and_then(|notes| notes.project_notes(scopes, history, now)) {
-        Ok(near) => project_line(near.as_slice(), session, project),
-        Err(_) => String::new(),
-    }
+    let Ok(notes) = Notes::open_within(dir, hook_waits()) else {
+        return (String::new(), String::new());
+    };
+    let near = if project.is_empty() {
+        String::new()
+    } else {
+        match notes.project_notes(scopes, history, now) {
+            Ok(near) => project_line(near.as_slice(), session, project),
+            Err(_) => String::new(),
+        }
+    };
+    let mut ask = Ask::new("", usize::MAX);
+    ask.scopes = scopes.to_vec();
+    ask.history = history.clone();
+    ask.at = now;
+    (near, start_line(&notes, &ask).unwrap_or(String::new()))
 }
 
 /// `talk` is the conversation, if the run doesn't say which it is.
@@ -342,9 +355,11 @@ pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &s
     }
     let parts = hook_parts(open.as_slice(), session, scopes.as_slice(), now, HOOK_BUDGET);
     let briefing = print(parts.as_slice());
+    let mut waits = String::new();
     let mut given: Vec<u64> = Vec::new();
     if out.len().saturating_add(briefing.len()) <= HOOK_CAP {
-        let near = if rules.damaged || rules.cut || rules.behind { String::new() } else { near_line(dir, session, project, scopes.as_slice(), &history, now) };
+        let (near, line) = if rules.damaged || rules.cut || rules.behind { (String::new(), String::new()) } else { near_line(dir, session, project, scopes.as_slice(), &history, now) };
+        waits = line;
         if out.len().saturating_add(briefing.len()).saturating_add(near.len()).saturating_add(NEAR_LEAVES) <= HOOK_CAP {
             out.push_str(print_around(parts.as_slice(), near.as_str()).as_str());
         } else {
@@ -389,6 +404,7 @@ pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &s
     if is_new {
         keep_latest(dir, session);
     }
+    add(&mut out, waits.as_str());
     if !rules.damaged && out.len().saturating_add(MAY_OFFER.len()) <= HOOK_CAP && is_on(dir) {
         out.push_str(MAY_OFFER);
     }
@@ -411,12 +427,13 @@ pub fn start_size(rules: &Rules, dir: &str, project: &str, now: u64) -> usize {
     apply_history(&history, &mut notes);
     notes.retain(|note| !is_spent(note, now));
     let mut start = warning.len().saturating_add(hook(notes.as_slice(), NEWCOMER, scopes.as_slice(), now, HOOK_BUDGET).len());
-    let near = if rules.damaged || rules.cut || rules.behind { String::new() } else { near_line(dir, NEWCOMER, project, scopes.as_slice(), &history, now) };
+    let (near, waits) = if rules.damaged || rules.cut || rules.behind { (String::new(), String::new()) } else { near_line(dir, NEWCOMER, project, scopes.as_slice(), &history, now) };
     if start.saturating_add(near.len()).saturating_add(NEAR_LEAVES) <= HOOK_CAP {
         start = start.saturating_add(near.len());
     }
     let whole = start.saturating_add(status_part(rules, NEWCOMER, 0, now).len());
     let size = if whole <= HOOK_CAP { whole } else { start };
+    let size = if size.saturating_add(waits.len()) <= HOOK_CAP { size.saturating_add(waits.len()) } else { size };
     if size.saturating_add(MAY_OFFER.len()) <= HOOK_CAP && is_on(dir) { size.saturating_add(MAY_OFFER.len()) } else { size }
 }
 

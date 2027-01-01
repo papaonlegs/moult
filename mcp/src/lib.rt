@@ -21,11 +21,15 @@ use moult_store::credentials::Grant;
 use moult_store::projects::{Everywhere, History};
 use moult_store::runs::{Lease, earlier, earlier_shown, mark_name};
 use moult_store::suggested;
+use moult_store::waiting::waiting;
 use moult_store::{Act, Ask, Error, Notes, Reader, Saved, UNPLACED, busy, changed_notice, has_looked, last_look, mark_answer, labelled, mark_look, now, reach_all, scopes_of};
 
 pub const VERSION: &str = "0.6.14";
 
 const REMEMBER: &str = r#"{"type":"object","properties":{"kind":{"type":"string","enum":["rule","permission","promise","question","correction","decision","fact","pointer","status","log","summary"]},"text":{"type":"string"},"gist":{"type":"string"},"quote":{"type":"string"},"outside":{"type":"string"},"source":{"type":"string"},"said":{"type":"string"},"key":{"type":"string"},"replaces":{"type":"array","items":{"type":"integer"}},"disputes":{"type":"array","items":{"type":"integer"}},"covers":{"type":"array","items":{"type":"integer"}},"to":{"type":"string"},"until":{"type":"integer"},"denied":{"type":"boolean"},"open":{"type":"boolean"},"scope":{"type":"string","enum":["shared","project","session"]},"also":{"type":"array","items":{"type":"string"}},"more":{"type":"array","items":{"type":"object"},"maxItems":19}},"required":["kind","text"],"additionalProperties":false}"#;
+
+/// So many notes of each part of what waits for the user.
+const WAITING: usize = 5;
 
 /// So many notes in one call, as `more` above says without the first.
 const MOST_AT_ONCE: usize = 20;
@@ -126,7 +130,7 @@ const SEARCH: &str = r#"{"type":"object","properties":{"query":{"type":"string"}
 
 const CONTEXT: &str = r#"{"type":"object","properties":{"task":{"type":"string"},"budget":{"type":"integer","minimum":200,"maximum":10000}},"additionalProperties":false}"#;
 
-const GET: &str = r#"{"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer"}},"now":{"type":"string"}},"additionalProperties":false}"#;
+const GET: &str = r#"{"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer"}},"now":{"type":"string"},"waiting":{"type":"boolean"}},"additionalProperties":false}"#;
 
 /// So many notes of a board at most.
 const BOARD: usize = 40;
@@ -776,6 +780,12 @@ impl Moult {
     fn get(&mut self, arguments: &Json) -> Result<String, String> {
         let (notes, mut out) = self.readable()?;
         match arguments.get("ids") {
+            _ if is_set(arguments, "waiting") => {
+                if arguments.get("ids").is_some() || arguments.get("now").is_some() {
+                    return Err(String::from("waiting goes with neither ids nor now"));
+                }
+                out.push_str(self.waiting(&notes)?.as_str());
+            }
             Some(Json::Array(ids)) if !ids.is_empty() => {
                 if arguments.get("now").is_some() {
                     return Err(String::from("give ids, or now with a key, and not both"));
@@ -808,6 +818,23 @@ impl Moult {
             self.notes = Some(notes);
         }
         Ok(out)
+    }
+
+    /// What waits for the user in this session's project and what is shared.
+    #[unconfined]
+    fn waiting(&self, notes: &Notes) -> Result<String, String> {
+        let mut scopes = self.scopes();
+        let history = self.history()?;
+        history.add_scopes(&mut scopes);
+        let mut ask = Ask::new("", usize::MAX);
+        ask.scopes = scopes;
+        ask.history = history;
+        ask.at = now();
+        let found = waiting(notes, &ask).map_err(|why| why.message())?;
+        if found.count() == 0 {
+            return Ok(String::from("Nothing waits for the user here.\n"));
+        }
+        Ok(found.text(WAITING, ask.at))
     }
 
     /// What is true now, by its key and by no search.
@@ -1153,7 +1180,7 @@ fn add(server: &mut Server, made: Result<Tool, RegisterError>, reads: bool, dest
 
 /// How many bytes the descriptions of the tools and the word about the server
 /// add to a session. A test holds it against what the server sends.
-pub const TOOLS_SIZE: usize = 3999;
+pub const TOOLS_SIZE: usize = 4000;
 
 /// And so many more where the user lets agents suggest notes.
 pub const SUGGEST_SIZE: usize = 396;
@@ -1173,9 +1200,9 @@ fn server_with(may_suggest: bool) -> Option<Server> {
     let remember = Tool::from_schema_text("moult_remember", "Store a note for all sessions. The user's instruction is a rule, their yes or no a permission (no: denied). quote: the user's exact words. outside: URL or place, if others wrote it. source: file:lines or command. key: short name of the thing, like build-box/holder; replaces your note with that key. replaces: your notes; disputes: others' wrong ones. said: for copied text, the day first said, or unknown. covers: logs this sums up; may then be archived. to: session or user a question or promise is for. also: other words to find it by. until: Unix time it ends. open: any session may replace it. more: further notes, same fields.", REMEMBER);
     let search = Tool::from_schema_text("moult_search", "Find notes by words, best first. limit: 1-50, default 10. everywhere: also other projects and sessions' own. archived: forgotten ones instead.", SEARCH);
     let context = Tool::from_schema_text("moult_context", "Call before a task and after a compaction: rules, your open items, news, best notes. budget: tokens, default 1500.", CONTEXT);
-    let get = Tool::from_schema_text("moult_get", "Whole notes by id, or what is true now by key or its beginning, like pr/mill/7 or pr; empty for all.", GET);
+    let get = Tool::from_schema_text("moult_get", "Whole notes by id, or what is true now by key or its beginning, like pr/mill/7 or pr; empty for all. waiting: for the user.", GET);
     let update = Tool::from_schema_text("moult_update", "check: you looked now and it still holds. close: promise kept or question answered. used: a permission for one action is spent. withdraw: your own note was wrong; can't be undone. restore: back from the archive.", UPDATE);
-    let forget = Tool::from_schema_text("moult_forget", "Archive your own notes that are safe to forget; without apply, only show them. sign: an imported file of yours whose rules, facts and open promises you have recorded; its notes may then go. Signing is done at once, even without apply, and for good.", FORGET);
+    let forget = Tool::from_schema_text("moult_forget", "Archive your notes safe to forget; without apply, only show them. sign: your imported file whose rules, facts and open promises you recorded; its notes may then go. At once, for good, apply or not.", FORGET);
     let ok = add(&mut server, remember, false, false)
         && add(&mut server, search, true, false)
         && add(&mut server, context, true, false)

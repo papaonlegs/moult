@@ -69,6 +69,26 @@ pub fn waiting(notes: &Notes, ask: &Ask) -> Result<Waiting, Error> {
     Ok(Waiting { questions, promises, disputed, reported })
 }
 
+fn many(out: &mut Vec<String>, n: usize, one: &str) {
+    if n > 0 {
+        out.push(format!("{} {}{}", n, one, if n == 1 { "" } else { "s" }));
+    }
+}
+
+/// The one line of it for a session that starts: what was asked and promised to the user in
+/// its project and what is shared. Empty if nothing of that waits.
+#[unconfined]
+pub fn start_line(notes: &Notes, ask: &Ask) -> Result<String, Error> {
+    let found = waiting(notes, ask)?;
+    let mut counts: Vec<String> = Vec::new();
+    many(&mut counts, found.questions.len(), "question");
+    many(&mut counts, found.promises.len(), "promise");
+    if counts.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(format!("Waiting for the user: {}. If they ask what is open: moult waiting\n", counts.join(", ")))
+}
+
 /// What a part is called in the view and in JSON, and what settles a note of it: when, and
 /// with which command before the note's number.
 struct Part<'a> {

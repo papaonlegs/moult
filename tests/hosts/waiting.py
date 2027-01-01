@@ -68,6 +68,16 @@ def main(moult):
             assert first == {"kind": "question", "number": int(question), "project": "mill", "who": "heron", "line": "Shall the sluice stay open on Sunday?",
                              "settle": [{"when": "when it is answered", "run": f"moult close {question}"}]}, first
             assert len(json.loads(run(moult, "waiting", "--json", "--limit", "1"))["waiting"]) == 4
+            # A session gets the same view if it asks for it, and one line at its start.
+            def start(project):
+                env = dict(os.environ, MOULT_SESSION="dove", MOULT_PROJECT=project)
+                return subprocess.run([moult, "hook", "start", "--as", "plugin"], env=env, input="", text=True, check=True, capture_output=True).stdout
+
+            line = "Waiting for the user: 1 question, 2 promises. If they ask what is open: moult waiting\n"
+            assert start("mill").count(line) == 1, start("mill")
+            assert "Waiting for the user" not in start("brewery"), start("brewery")
+            mine = peers["heron"].tool("moult_get", waiting=True)
+            assert mine == view()[1], (mine, view()[1])
             # A short view says how many more there are.
             parts, text, said = view("--limit", "1")
             assert parts["Promises"] == [2, over] and "and 1 more" in text and "--limit" in said, (text, said)
@@ -81,6 +91,7 @@ def main(moult):
             confirm(moult, "confirm", rule)
             parts, text, said = view()
             assert parts == {} and "nothing waits for you" in said, (text, said)
+            assert "Waiting for the user" not in start("mill") and "Nothing waits" in peers["heron"].tool("moult_get", waiting=True)
             # Another project's are the user's too, but not a session's.
             os.environ.update(MOULT_SESSION="wren", MOULT_PROJECT="brewery")
             peers["wren"] = Session(moult, "wren", root)
