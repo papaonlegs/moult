@@ -32,7 +32,7 @@ pub mod retry;
 pub mod runs;
 pub mod suggested;
 
-pub use carry::{Brought, LIVE_BYTES, Ready, Source, clear_ready};
+pub use carry::{Brought, LIVE_BYTES, Ready, Source, clear_ready, odd_file};
 pub use damage::{Replayed, Salvaged};
 pub use given::{Reader, changed_notice, mark_answer, mark_given, reset_given};
 pub use guards::{Acted, Looked, acted, all_guards, caught, end_lost, lost_guards, may_be_meant, folder as guards_folder, guard_places, guards_for, has_guards, is_listed, look, look_soon, try_all, within};

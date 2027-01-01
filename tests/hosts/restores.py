@@ -112,6 +112,31 @@ def main():
             seen, code = typed(env, "restore", str(place))
             check(f"{what} instead of a backup: it is named, without a code, and nobody hears that their store is missing",
                   code == 1 and str(place) in seen and "nothing was changed" in seen and "missing" not in seen and "to agree" not in seen and listed() == before, seen)
+        # A pipe would hold whoever reads it, and a device may never end.
+        backed = base / "backed"
+        run("backup", str(backed))
+
+        def looked(folder):
+            try:
+                done = subprocess.run([MOULT, "restore", str(folder), "--show"], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+                return done.returncode, done.stdout + done.stderr
+            except subprocess.TimeoutExpired:
+                return None, "it hangs"
+
+        for number, (source, name) in enumerate(((backed, "store.log"), (backed, "archive/2026-11"), (backed, "rules"), (pages, "about.md"), (pages, "notes-000001.md"))):
+            odd = base / f"odd-{number}"
+            shutil.copytree(source, odd)
+            (odd / name).parent.mkdir(exist_ok=True)
+            (odd / name).unlink(missing_ok=True)
+            os.mkfifo(odd / name)
+            code, seen = looked(odd)
+            check(f"a pipe instead of {name} is named, and nothing is read from it", code == 1 and f"{odd / name} is no ordinary file" in seen and listed() == before, (code, seen))
+        linked = base / "linked"
+        shutil.copytree(backed, linked)
+        (linked / "store.log").unlink()
+        (linked / "store.log").symlink_to(backed / "store.log")
+        code, seen = looked(linked)
+        check("control: a link to an ordinary file counts as one", code == 0 and "ordinary" not in seen, (code, seen))
         # What was shown is what comes.
         good, other = base / "good", base / "other"
         run("export", str(good))

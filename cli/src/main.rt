@@ -35,7 +35,7 @@ use moult_store::compare::compared;
 use moult_store::projects::{Choice, History, Registry};
 use moult_store::runs::mark_name;
 use moult_store::{
-    Act, Ask, Brought, Error, Notes, Ready, Told, UNPLACED, all_seen, busy, clear_ready, has_guards, is_open_to_others, look_soon, marked_in, now, read_rules, reset_given, scopes_of, session_compact, session_prompt, session_start, start_size, was_told_in,
+    Act, Ask, Brought, Error, Notes, Ready, Told, UNPLACED, all_seen, busy, clear_ready, has_guards, is_open_to_others, look_soon, marked_in, now, odd_file, read_rules, reset_given, scopes_of, session_compact, session_prompt, session_start, start_size, was_told_in,
 };
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, session_name, under, usual_store};
@@ -1639,6 +1639,9 @@ fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
         return Err(Stop::Failed(String::from("this needs you at a terminal, so nothing was changed")));
     }
     let dir = folder(&args)?;
+    if let Some(odd) = odd_file(from) {
+        return Err(Stop::Failed(format!("{} is no ordinary file, so nothing was changed", safe(odd.as_str(), false))));
+    }
     // Made ready first: what is shown here is read from the very files that are put in
     // place after the code.
     let ready = match Ready::of(from, dir.as_str(), now()) {

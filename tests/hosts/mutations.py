@@ -480,6 +480,8 @@ MUTATIONS = [
      "if toml::has_strict(out.as_str(), list) {", "if toml::has_strict(out.as_str(), list) && out.is_empty() {", EDGES),
     ("a list of several lines hides the hooks that Kimi Code has in one value", "setup/src/toml.rt",
      "self.quotes.is_some() || self.brackets > 0", "self.quotes.is_some()", EDGES),
+    ("a restore reads from a pipe in the archive of the backup", "store/src/carry.rt",
+     "if depth == 0 { below.push(path); }", "if depth > 0 { below.push(path); }", RESTORES),
 ]
 
 
