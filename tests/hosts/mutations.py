@@ -544,6 +544,8 @@ MUTATIONS = [
      "&& speaks_for_user(heads.as_slice(), held, head.author) =>", "&& held != 0 =>", STATUS),
     ("a status that the user's note refuses holds up all notes that wait behind it", "store/src/damage.rt",
      "                        Err(Error::StatusHeld(_)) => false,\n", "", STATUS),
+    ("setup throws away a hook of the user's that speaks of Moult in a comment", "setup/src/toml.rt",
+     "calls_moult(value.filter(|value| !value.is_empty()).unwrap_or(String::from(line)).as_str())", "calls_moult(line) || value.is_some_and(|value| value.is_empty())", EDGES),
 ]
 
 

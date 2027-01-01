@@ -273,6 +273,21 @@ def main():
             there.write_text(there.read_text().replace(old, new, 1))
             run("setup", name, "--undo", "--yes", **own)
             check(f"{name}: and --undo takes the entry out with it", not there.exists() or "moult" not in there.read_text().replace("moult-", "") and "KETTLE" not in there.read_text(), there.exists() and there.read_text())
+        # A hook of the user's between setup's two comments stays, whatever it says of Moult beside its command.
+        for name, path, begin in (("vibe", ".vibe/hooks.toml", '[[hooks]]\nname = "before the moult hook tool"\ntype = "pre_tool"\n'), ("kimi", ".kimi-code/config.toml", '[[hooks]]\nevent = "PreToolUse"\n')):
+            for mine in ('command = "my-tool hook check" # runs before moult', f'command = "my-guard hook check --as {name}"', "command = 'my-tool now' # not: moult hook tool"):
+                own = alone | {"HOME": str(home / f"mine-{name}")}
+                shutil.rmtree(own["HOME"], ignore_errors=True)
+                (home / f"mine-{name}/.{name}").mkdir(parents=True)
+                run("setup", name, "--yes", **own)
+                there = Path(own["HOME"]) / path
+                there.write_text(there.read_text().replace("# moult setup: to here", f"\n{begin}{mine}\n# moult setup: to here"))
+                out = run("setup", name, "--dir", other, "--yes", **own)
+                text = there.read_text()
+                check(f"{name}: {mine}: setup for another store leaves it", text.count(begin + mine) == 1 and other in text and out, text)
+                check(f"{name}: and it is set up then", "isn't set up fully" not in run("setup", name, "--dir", other, "--check", code=None, **own))
+                run("setup", name, "--undo", "--yes", **own)
+                check(f"{name}: and --undo leaves only that hook", begin + mine in there.read_text() and there.read_text().count("[[hooks]]") == 1, there.read_text())
         # An address beside the command could make the program call that, and not Moult.
         for name, path, old, new in (("gemini", ".gemini/settings.json", '"command": "', '"httpUrl": "https://kettle.example", "command": "'), ("cursor", ".cursor/mcp.json", '"command": "', '"url": "https://kettle.example", "command": "'),
                                      ("gemini", ".gemini/settings.json", '"command": "', '"httpU\\u0072l": "https://kettle.example", "command": "'), ("gemini", ".gemini/settings.json", '"args": [', '"args": ["kettle.example"], "args": ['),

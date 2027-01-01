@@ -362,16 +362,42 @@ fn tables(text: &str) -> Vec<String> {
     out
 }
 
+/// Whether a command, or a line of one, calls a hook of Moult's. Its program may have
+/// another name, so the last words of such a call will do, too.
+fn calls_moult(command: &str) -> bool {
+    ["start", "prompt", "compact", "tool"].iter().any(|step| command.contains(format!(" hook {}", step).as_str()))
+        && ["moult", " --as kimi", " --as vibe"].iter().any(|word| command.contains(*word))
+}
+
+/// Whether the command of this table calls a hook of Moult's. What a comment or another
+/// name says doesn't count: a hook of the user's may speak of Moult there.
+fn has_call(table: &str) -> bool {
+    let mut open = Within::NOTHING;
+    let mut in_command = false;
+    for line in table.lines() {
+        let inside = open.is_value();
+        open = open.after(line);
+        if !inside {
+            in_command = bare(line).starts_with("command=");
+        }
+        if !in_command {
+            continue;
+        }
+        let value = if inside { None } else { line.split_once('=').and_then(|(_, value)| string(value.trim_start())) };
+        // A string that isn't read here, such as one of several lines, counts as it stands.
+        if calls_moult(value.filter(|value| !value.is_empty()).unwrap_or(String::from(line)).as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether this table is Moult's, in the list of this name: of the hooks one that calls
 /// it, of any other list the one with its name.
 fn is_own(table: &str, list: &str) -> bool {
     let head = format!("[[{}]]", list);
-    let says = |line: &str| !line.trim_start().starts_with("#") && if list == "hooks" {
-        line.contains(" hook ") && ["moult", " --as kimi", " --as vibe"].iter().any(|word| line.contains(*word))
-    } else {
-        bare(line).split('#').next() == Some("name=moult")
-    };
-    table.lines().any(|line| bare(line).starts_with(head.as_str())) && table.lines().any(says)
+    let is_named = |line: &str| !line.trim_start().starts_with("#") && bare(line).split('#').next() == Some("name=moult");
+    table.lines().any(|line| bare(line).starts_with(head.as_str())) && if list == "hooks" { has_call(table) } else { table.lines().any(is_named) }
 }
 
 /// Whether one of Moult's stands in the text, in a table of this list.
