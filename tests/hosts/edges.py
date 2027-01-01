@@ -30,7 +30,9 @@ def main():
     with tempfile.TemporaryDirectory() as base:
         base = Path(base).resolve()
         store = base / "store"
-        plain = {k: v for k, v in os.environ.items() if not k.startswith(("MOULT", "CLAUDE"))} | {"HOME": str(base), "MOULT_DIR": str(store)}
+        # A program's settings have to be looked for below this HOME. GitHub's machines set the last of these.
+        elsewhere = ("CODEX_HOME", "COPILOT_HOME", "HERMES_HOME", "QWEN_HOME", "GOOSE_PATH_ROOT", "KIMI_CODE_HOME", "VIBE_HOME", "XDG_CONFIG_HOME")
+        plain = {k: v for k, v in os.environ.items() if not k.startswith(("MOULT", "CLAUDE")) and k not in elsewhere} | {"HOME": str(base), "MOULT_DIR": str(store)}
 
         def run(*args, who="calm-egret", given="", code=0, cwd=base, **more):
             done = subprocess.run([MOULT, *args], env=plain | {"MOULT_SESSION": who} | more, input=given, capture_output=True, text=True, timeout=60, cwd=cwd)
