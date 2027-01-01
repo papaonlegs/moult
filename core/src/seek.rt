@@ -322,7 +322,7 @@ fn is_against(new: &Note, old: &Note, at: u64) -> bool {
 
 /// How `disputed_last` goes about it.
 #[derive(Drop, Clone, Copy)]
-pub struct Turn {
+pub struct Keeping {
     /// When it is asked, or 0 if ages don't matter.
     pub at: u64,
     /// Whether states keep their places, too. They have to if a log of the user's fits the
@@ -331,20 +331,20 @@ pub struct Turn {
 }
 
 /// Whether nothing may push this hit back: it is the user's word, or quotes the user.
-fn is_firm(note: &Note, turn: Turn) -> bool {
-    note.head.trust.is_user() || quotes_user(&note.head) || (turn.states && note.head.kind == crate::Kind::Status)
+fn is_firm(note: &Note, keeping: Keeping) -> bool {
+    note.head.trust.is_user() || quotes_user(&note.head) || (keeping.states && note.head.kind == crate::Kind::Status)
 }
 
 /// The newest note that is against the one at `top`, that has no place yet and isn't one
 /// that is waiting for its own place.
-fn next_against(all: &[Note], top: usize, placed: &[usize], waiting: &[usize], turn: Turn) -> Option<usize> {
+fn next_against(all: &[Note], top: usize, placed: &[usize], waiting: &[usize], keeping: Keeping) -> Option<usize> {
     let old = all.get(top)?;
-    if is_firm(old, turn) {
+    if is_firm(old, keeping) {
         return None;
     }
     let mut best: Option<(u64, usize)> = None;
     for (at, new) in all.iter().enumerate() {
-        if is_against(new, old, turn.at) && !placed.contains(&at) && !waiting.contains(&at) && best.is_none_or(|one| one.0 < new.head.id) {
+        if is_against(new, old, keeping.at) && !placed.contains(&at) && !waiting.contains(&at) && best.is_none_or(|one| one.0 < new.head.id) {
             best = Some((new.head.id, at));
         }
     }
@@ -355,7 +355,7 @@ fn next_against(all: &[Note], top: usize, placed: &[usize], waiting: &[usize], t
 /// the search too, but stood behind its limit. A firm hit keeps its place or comes forward,
 /// and the others close up around it in the order that they had. What stands at a place
 /// depends on no hit further back, so a search for fewer gives the beginning of one for more.
-pub fn disputed_last(found: Vec<Note>, more: Vec<Note>, turn: Turn) -> Vec<Note> {
+pub fn disputed_last(found: Vec<Note>, more: Vec<Note>, keeping: Keeping) -> Vec<Note> {
     let hits = found.len();
     let mut all = found;
     all.extend(more);
@@ -370,13 +370,13 @@ pub fn disputed_last(found: Vec<Note>, more: Vec<Note>, turn: Turn) -> Vec<Note>
                 let _ = waiting.pop();
                 continue;
             }
-            match next_against(all.as_slice(), top, placed.as_slice(), waiting.as_slice(), turn) {
+            match next_against(all.as_slice(), top, placed.as_slice(), waiting.as_slice(), keeping) {
                 Some(new) => waiting.push(new),
                 None => {
                     // The firm hits whose places come now go first.
                     for _ in 0..hits {
                         let here = placed.len();
-                        if here >= hits || placed.contains(&here) || !all.get(here).is_some_and(|note| is_firm(note, turn)) {
+                        if here >= hits || placed.contains(&here) || !all.get(here).is_some_and(|note| is_firm(note, keeping)) {
                             break;
                         }
                         placed.push(here);

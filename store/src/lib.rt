@@ -48,7 +48,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moult_core::show::decimal;
 use moult_core::{
-    Among, Answer, Body, Clock, Draft, FORGETTING_KEY, FORMAT, Finder, Head, Kind, MAX_LINKS, Names, Note, Origin, Place, Refusal, Stays, Trust, USER, Turn, Why, Writer, accept,
+    Among, Answer, Body, Clock, Draft, FORGETTING_KEY, FORMAT, Finder, Head, Kind, MAX_LINKS, Names, Note, Origin, Place, Refusal, Stays, Trust, USER, Keeping, Why, Writer, accept,
     archive as put_away, channel_of, fit, check, clean, close, decide, decode_body, decode_head, encode_body, encode_head, forget, head_of,
     covers, dated, disputed_last, gist_of, goes_early, is_current, is_expired, is_here, is_stale, is_under, last_look as latest_look, may_check, plan, said_in, state_first, purge, restore, sign, withdraw, without,
 };
@@ -3098,8 +3098,8 @@ impl Notes {
         }
         let fits = self.view.among(ask, Which::All);
         let more = self.behind_the_limit(finder, ask, &fits, out.as_slice())?;
-        let turn = Turn { at: ask.at, states: self.has_log_of_the_user(finder, ask, &fits) };
-        let mut out = disputed_last(out, more, turn);
+        let keeping = Keeping { at: ask.at, states: self.has_log_of_the_user(finder, ask, &fits) };
+        let mut out = disputed_last(out, more, keeping);
         out.truncate(ask.limit);
         Ok(out)
     }

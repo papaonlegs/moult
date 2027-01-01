@@ -3,7 +3,7 @@
 
 use moult_core::{SAID_UNKNOWN, said_from, 
     Body, CLASSES, CONTEXT_LEAST, Class, HOOK_BUDGET, HOOK_CAP, Head, Item, KINDS, Kind, Line, Note, Origin, Part, Place,
-    Trust, Turn, choose, class_of, context, counts_line, disputed_last, full, holds_for, hook, hook_parts, is_current, line, lines, screens, print, print_around, project_line, push_framed,
+    Trust, Keeping, choose, class_of, context, counts_line, disputed_last, full, holds_for, hook, hook_parts, is_current, line, lines, screens, print, print_around, project_line, push_framed,
     safe,
 };
 
@@ -934,7 +934,7 @@ fn disputed(mut made: Note, by: u64) -> Note {
     made
 }
 
-const PLAIN: Turn = Turn { at: 0, states: false };
+const PLAIN: Keeping = Keeping { at: 0, states: false };
 
 /// Made-up lists as a search gives them, with states before the first log and what is gone
 /// from its file last, and each limit for each of them.
@@ -978,9 +978,9 @@ fn any_list(t: &mut Tally) {
             rest.insert(at, state);
         }
         rest.extend(gone);
-        let turn = Turn { at: 0, states: rest.iter().any(|note| note.head.kind == Kind::Log && note.head.trust.is_user()) };
+        let keeping = Keeping { at: 0, states: rest.iter().any(|note| note.head.kind == Kind::Log && note.head.trust.is_user()) };
         let was: Vec<u64> = rest.iter().map(|note| note.head.id).collect();
-        let whole = disputed_last(rest.clone(), Vec::new(), turn);
+        let whole = disputed_last(rest.clone(), Vec::new(), keeping);
         let is: Vec<u64> = whole.iter().map(|note| note.head.id).collect();
         if is != was {
             moved = moved.saturating_add(1);
@@ -1014,7 +1014,7 @@ fn any_list(t: &mut Tally) {
         for limit in 1..=rest.len() {
             cuts = cuts.saturating_add(1);
             let (found, more) = (rest.get(..limit).unwrap_or(&[]), rest.get(limit..).unwrap_or(&[]));
-            let few: Vec<u64> = disputed_last(found.to_vec(), more.to_vec(), turn).iter().map(|note| note.head.id).take(limit).collect();
+            let few: Vec<u64> = disputed_last(found.to_vec(), more.to_vec(), keeping).iter().map(|note| note.head.id).take(limit).collect();
             if Some(few.as_slice()) != is.get(..limit) {
                 short = short.saturating_add(1);
             }
@@ -1095,10 +1095,10 @@ fn disputes(t: &mut Tally) {
     if let Some(body) = over.body.as_mut() {
         body.until = 50;
     }
-    let late = |at: u64| -> Option<u64> { disputed_last(vec![disputed(fact(2, Trust::Agent), 9)], vec![over.clone()], Turn { at, states: false }).first().map(|note| note.head.id) };
+    let late = |at: u64| -> Option<u64> { disputed_last(vec![disputed(fact(2, Trust::Agent), 9)], vec![over.clone()], Keeping { at, states: false }).first().map(|note| note.head.id) };
     t.check(late(60) == Some(2) && late(40) == Some(9), "one whose time is over doesn't come forward");
     let day = [disputed(note(2, Kind::Status, Trust::Agent, "heron", "The weir is open."), 9), note(3, Kind::Log, Trust::User, "user", "I opened the weir."), fact(9, Trust::Agent)];
-    let order: Vec<u64> = disputed_last(day.to_vec(), Vec::new(), Turn { at: 0, states: true }).iter().map(|note| note.head.id).collect();
+    let order: Vec<u64> = disputed_last(day.to_vec(), Vec::new(), Keeping { at: 0, states: true }).iter().map(|note| note.head.id).collect();
     t.check(order == vec![2, 3, 9], "beside a log of the user's a disputed state stays where it was");
     let quoted = |kind: Kind| {
         let mut made = disputed(note(10, kind, Trust::Reported, "heron", "The weir stays shut on Sundays."), 11);
