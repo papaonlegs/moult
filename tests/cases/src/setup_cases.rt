@@ -2,7 +2,7 @@
 //! the rest stays byte for byte.
 
 use mcp_core::{Json, read};
-use moult_setup::programs::{Call, Homes, PROGRAMS, Server, any, applied, claude_server, count, difference, is_bare, left, plan, remains, started, strays, switched_off, taken_out, undo_by_hand};
+use moult_setup::programs::{Call, Entry, Homes, PROGRAMS, Server, any, applied, claude_server, count, difference, is_bare, left, plan, remains, started, strays, switched_off, taken_out, undo_by_hand};
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, lasting, project_name, session_name, usual_store};
 use moult_setup::jsonc::{is_object, items_at, push, remove, remove_item, set, value_at};
@@ -118,6 +118,10 @@ fn programs(t: &mut Tally) {
     t.check(!["{\"model\": \"m\"}", "# mine\n", "{\"version\": 1, \"hooks\": {}}"].iter().any(|text| is_bare(text)), "and one with anything of the user's isn't taken for one");
     t.check(undo_by_hand("claude").is_some() && undo_by_hand("gemini").is_none(), "only what was done by hand has to be undone by hand");
     t.check(read(any(&plain).as_str().as_bytes()).is_some(), "the entry for any other program is JSON");
+    if let Some(named) = plan("goose", &homes, &plain).as_ref().and_then(|goose| goose.files.first()) {
+        t.check(applied("{\"name\": \"kettle\"}", named).is_err(), "goose: a plugin of somebody else's by that folder is refused");
+        t.check(dense(taken_out("{\"name\": \"kettle\", \"description\": \"Notes shared by AI agents\"}", named).as_str()).contains("kettle"), "goose: and its name isn't taken out");
+    }
     let Some(codex) = plan("codex", &homes, &plain) else {
         return;
     };
@@ -366,6 +370,11 @@ fn others_stay(t: &mut Tally, homes: &Homes, call: &Call) {
                     (Some(before), Some(after)) => {
                         for (before, after) in before.files.iter().zip(after.files.iter()) {
                             let text = applied("", before).unwrap_or(String::new());
+                            // A file with plain values alone, such as a plugin's name, starts nothing.
+                            if after.entries.iter().all(|entry| matches!(entry, Entry::Word { .. })) {
+                                t.check(started(text.as_str(), after).is_empty(), format!("{}: {} starts no program", name, after.file).as_str());
+                                continue;
+                            }
                             t.check(started(text.as_str(), after) == vec![brewed.program.clone()], format!("{}: it is seen which program the settings start", name).as_str());
                             let new = applied(text.as_str(), after).unwrap_or(String::new());
                             t.check(!new.contains("Cellar") && started(new.as_str(), after) == vec![call.program.clone()], format!("{}: an entry with the folder of an old version is mended", name).as_str());
