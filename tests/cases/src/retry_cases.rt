@@ -100,6 +100,73 @@ fn marks(t: &mut Tally, base: &str) -> Result<(), Error> {
     Ok(())
 }
 
+const LOOM: &str = "The loom is ash.";
+
+/// Whether the store shows the first note as disputed, and whether its writer is told so
+/// who sends it again. `None` if the two don't agree or the answer is another one.
+#[unconfined]
+fn is_disputed(notes: &mut Notes, first: u64, at: u64) -> Result<Option<bool>, Error> {
+    let shown = notes.get(first)?.is_some_and(|note| !note.disputed_by.is_empty());
+    let mut again = note(Kind::Fact, LOOM);
+    again.recorded = at;
+    let said = notes.remember_retry(again, at)?.previous;
+    Ok(if said == Some(if shown { Previous::Disputed(first) } else { Previous::Holds(first) }) { Some(shown) } else { None })
+}
+
+/// Another session's note that says the first one is wrong.
+#[unconfined]
+fn dispute(notes: &mut Notes, kind: Kind, text: &str, first: u64, until: u64) -> Result<u64, Error> {
+    let mut draft = Draft::new(kind, "fox", TIME + 1, Body::new(text));
+    draft.body.disputes.push(first);
+    draft.body.until = until;
+    Ok(notes.remember(draft, TIME + 1)?.id)
+}
+
+/// A dispute counts for as long as the note that disputes does, and for a repeated try it
+/// counts exactly when a list shows it.
+#[unconfined]
+fn disputes(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let ways: [(&str, Kind, bool, &str); 9] = [
+        ("nothing", Kind::Fact, true, "a dispute by a note that is current counts for a repeated try, as in the list"),
+        ("expired", Kind::Fact, true, "a dispute by a note whose time is over counts for a repeated try, as in the list"),
+        ("withdrawn", Kind::Fact, false, "a dispute by a note that was withdrawn doesn't count for a repeated try, as in the list"),
+        ("replaced", Kind::Fact, false, "a dispute by a note that was replaced doesn't count for a repeated try, as in the list"),
+        ("closed", Kind::Question, false, "a dispute by a question that was answered doesn't count for a repeated try, as in the list"),
+        ("archived", Kind::Fact, false, "a dispute by a note that was archived doesn't count for a repeated try, as in the list"),
+        ("purged", Kind::Fact, false, "a dispute by a note that was purged doesn't count for a repeated try, as in the list"),
+        ("archived and restored", Kind::Fact, true, "a dispute by a note that is back from the archive counts for a repeated try, as in the list"),
+        ("one of two withdrawn", Kind::Fact, true, "one of two disputes was withdrawn: the other one counts for a repeated try, as in the list"),
+    ];
+    for (way, kind, want, name) in ways {
+        let dir = fresh(base, "retry-disputes");
+        let mut notes = Notes::create(dir.as_str())?;
+        let first = store(&mut notes, LOOM, TIME)?;
+        let by = dispute(&mut notes, kind, "The loom is oak.", first, if way == "expired" { TIME + 3 } else { 0 })?;
+        if way == "one of two withdrawn" {
+            let _ = dispute(&mut notes, Kind::Fact, "The loom is elm.", first, 0)?;
+        }
+        let before = notes.get(first)?.is_some_and(|note| note.disputed_by.contains(&by));
+        match way {
+            "withdrawn" | "one of two withdrawn" => notes.change(Act::Withdraw, Trust::Agent, "fox", by, TIME + 2)?,
+            "closed" => notes.change(Act::Close, Trust::Agent, "fox", by, TIME + 2)?,
+            "archived" | "archived and restored" => notes.archive(Trust::User, "user", by, TIME + 2)?,
+            "purged" => notes.purge(Trust::User, "user", by, TIME + 2)?,
+            "replaced" => {
+                let mut draft = Draft::new(Kind::Fact, "fox", TIME + 2, Body::new("Nobody has looked at the loom yet."));
+                draft.body.replaces.push(by);
+                let _ = notes.remember(draft, TIME + 2)?;
+            }
+            _ => {}
+        }
+        if way == "archived and restored" {
+            notes.change(Act::Restore, Trust::User, "user", by, TIME + 3)?;
+        }
+        let now = is_disputed(&mut notes, first, TIME + 5)?;
+        t.check(before && now == Some(want), name);
+    }
+    Ok(())
+}
+
 /// What the test knows of a note that it stored.
 #[derive(Drop, Clone)]
 struct Known {
@@ -250,6 +317,8 @@ pub fn all(t: &mut Tally, base: &str) {
     t.check(result.is_ok(), "the cases of a spoiled month ran to their end");
     let result = marks(t, base);
     t.check(result.is_ok(), "the cases of the recent marks ran to their end");
+    let result = disputes(t, base);
+    t.check(result.is_ok(), "the cases of disputes that ended ran to their end");
     for seed in [3, 17, 2027] {
         let result = as_by_reading_all(t, base, seed);
         t.check(result.is_ok(), format!("the sequence with seed {} ran: {}", seed, result.err().map_or(String::new(), |why| why.message())).as_str());

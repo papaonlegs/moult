@@ -54,10 +54,15 @@ key, and another gets a refusal.
 
 **To correct a note of your own**, look up its number and name it:
 `moult remember --kind correction --replaces 12 "The kettle is in the shed."` Of
-another's note a session can only say that it is wrong (`--disputes 12`). A search
-then shows the disputed note behind the one that disputes it, if it finds both and the
-disputed one isn't your own word or from a more trusted source. What you said yourself
-you end with `moult retire 12`.
+another's note a session can only say that it is wrong (`--disputes 12`). If a search
+finds both, the one that disputes comes directly before the disputed one, also in a short
+list that would have ended before it. Other hits may move back a place for that. Your own
+words never do, nor does a rule, permission or correction that quotes you. Nothing moves
+if the disputed note is one of those or from a more trusted source, if the one that
+disputes it is a log or its time is over, or if its paragraph is gone from its file. What
+you said yourself
+you end with `moult retire 12`. `moult list --disputed` shows every note that another
+one says is wrong, the oldest first.
 
 **A dispute never weakens what you said.** Your rule, permission, refusal or
 correction is then marked `[holds; questioned by #14, which is for the user to

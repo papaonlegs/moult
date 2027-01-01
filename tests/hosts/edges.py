@@ -180,6 +180,19 @@ def main():
         check("control: the list of programs says set up", "  set up  " in line(), line())
         settings.write_text(whole.replace("{", '{\n  "disableAllHooks": true,', 1))
         check("and with the hooks off it says so", "hooks off" in line() and "set up" not in line(), line())
+        # Another tool that writes the settings anew can lose one of the hooks.
+        hint = "so a session may not get your rules"
+        lost = json.loads(whole)
+        for name in list(lost["hooks"]):
+            less = json.loads(whole)
+            del less["hooks"][name]
+            settings.write_text(json.dumps(less, indent=2))
+            check(f"without the hook {name} the list says partly, and what that means", "  partly  " in line() and hint in run("setup", **alone), line())
+        del lost["hooks"]
+        settings.write_text(json.dumps(lost, indent=2))
+        check("with none of them it says found, as before setup", "  found  " in line() and hint not in run("setup", **alone), line())
+        settings.write_text(whole)
+        check("control: whole again it says set up, without the hint", "  set up  " in line() and hint not in run("setup", **alone), line())
         settings.write_text(whole)
         run("setup", "gemini", "--yes", **alone)
         there = home / ".gemini" / "settings.json"

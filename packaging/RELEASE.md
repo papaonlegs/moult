@@ -8,7 +8,11 @@ installer and the formula link.
 1. Set `V` to the version without the leading `v`. Check that the source and
    the plugin manifests use that version. Keep both release executables from
    that source. Build and test on the supported targets. On Linux, run
-   `tools/gate.sh "$LINUX_PROGRAM"` and the installer fixture below. Check the
+   `tools/gate.sh "$LINUX_PROGRAM"` and the installer fixture below. Run the
+   long tests of `.github/workflows/nightly.yml` on this commit too. Proofs and tests runs
+   all of them but the one of the server's memory, which takes longer. One of its seeds is
+   made from the commit, so a red one can come up on a pull request that didn't cause it.
+   Look into it like any other, and never push it away with an empty commit. Check the
    Linux build on an x86-64-v3 CPU and update the installer if its CPU
    requirement changes. On macOS 15
    or later, run the arm64 program with `--version` and `selftest`, and verify its

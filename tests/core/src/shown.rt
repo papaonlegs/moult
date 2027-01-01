@@ -3,7 +3,7 @@
 
 use moult_core::{SAID_UNKNOWN, said_from, 
     Body, CLASSES, CONTEXT_LEAST, Class, HOOK_BUDGET, HOOK_CAP, Head, Item, KINDS, Kind, Line, Note, Origin, Part, Place,
-    Trust, choose, class_of, context, counts_line, disputed_last, full, holds_for, hook, hook_parts, is_current, line, lines, screens, print, print_around, project_line, push_framed,
+    Trust, Keeping, choose, class_of, context, counts_line, disputed_last, full, holds_for, hook, hook_parts, is_current, line, lines, screens, print, print_around, project_line, push_framed,
     safe,
 };
 
@@ -934,8 +934,102 @@ fn disputed(mut made: Note, by: u64) -> Note {
     made
 }
 
+const PLAIN: Keeping = Keeping { at: 0, states: false };
+
+/// Made-up lists as a search gives them, with states before the first log and what is gone
+/// from its file last, and each limit for each of them.
+#[unconfined]
+fn any_list(t: &mut Tally) {
+    let mut seed: u64 = 20270101;
+    let mut dice = |below: u64| -> u64 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) % below.max(1)
+    };
+    let (mut lists, mut cuts, mut moved, mut kept): (u64, u64, u64, u64) = (0, 0, 0, 0);
+    let (mut short, mut pushed, mut late, mut behind, mut other): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0);
+    for _ in 0..4000u64 {
+        lists = lists.saturating_add(1);
+        let size = dice(8).saturating_add(1);
+        let (mut states, mut rest, mut gone): (Vec<Note>, Vec<Note>, Vec<Note>) = (Vec::new(), Vec::new(), Vec::new());
+        for id in 1..=size {
+            let kind = match dice(6) { 0 | 1 => Kind::Log, 2 => Kind::Status, 3 => Kind::Rule, _ => Kind::Fact };
+            let trust = match dice(6) { 0 => Trust::User, 1 => Trust::Reported, 2 => Trust::Outside, _ => Trust::Agent };
+            let mut made = note(id, kind, trust, "heron", "The weir opens at seven.");
+            made.head.spoken = trust == Trust::Reported;
+            for by in 1..=size {
+                if by != id && dice(4) == 0 {
+                    made.disputed_by.push(by);
+                }
+            }
+            if trust != Trust::User && dice(5) == 0 {
+                made.gone = 5;
+                gone.push(made);
+            } else if kind == Kind::Status {
+                states.push(made);
+            } else {
+                let at = (dice(rest.len() as u64 + 1) as usize).min(rest.len());
+                rest.insert(at, made);
+            }
+        }
+        // States come before the first log, among what stands there.
+        for state in states {
+            let log = rest.iter().position(|note| note.head.kind == Kind::Log).unwrap_or(rest.len());
+            let at = (dice(log as u64 + 1) as usize).min(log);
+            rest.insert(at, state);
+        }
+        rest.extend(gone);
+        let keeping = Keeping { at: 0, states: rest.iter().any(|note| note.head.kind == Kind::Log && note.head.trust.is_user()) };
+        let was: Vec<u64> = rest.iter().map(|note| note.head.id).collect();
+        let whole = disputed_last(rest.clone(), Vec::new(), keeping);
+        let is: Vec<u64> = whole.iter().map(|note| note.head.id).collect();
+        if is != was {
+            moved = moved.saturating_add(1);
+        }
+        let mut both = (was.clone(), is.clone());
+        both.0.sort();
+        both.1.sort();
+        if both.0 != both.1 {
+            other = other.saturating_add(1);
+        }
+        for (at, one) in rest.iter().enumerate() {
+            let users = one.head.trust.is_user() || (one.head.spoken && one.head.kind == Kind::Rule);
+            if users {
+                kept = kept.saturating_add(1);
+                if is.iter().position(|id| *id == one.head.id).is_none_or(|now| now > at) {
+                    pushed = pushed.saturating_add(1);
+                }
+            }
+        }
+        let (mut log, mut lost) = (false, false);
+        for one in whole.iter() {
+            if lost && one.gone == 0 {
+                late = late.saturating_add(1);
+            }
+            lost = lost || one.gone != 0;
+            if log && one.gone == 0 && one.head.kind == Kind::Status {
+                behind = behind.saturating_add(1);
+            }
+            log = log || (one.gone == 0 && one.head.kind == Kind::Log);
+        }
+        for limit in 1..=rest.len() {
+            cuts = cuts.saturating_add(1);
+            let (found, more) = (rest.get(..limit).unwrap_or(&[]), rest.get(limit..).unwrap_or(&[]));
+            let few: Vec<u64> = disputed_last(found.to_vec(), more.to_vec(), keeping).iter().map(|note| note.head.id).take(limit).collect();
+            if Some(few.as_slice()) != is.get(..limit) {
+                short = short.saturating_add(1);
+            }
+        }
+    }
+    t.check(lists == 4000 && cuts > 15000 && short == 0, format!("in any list each limit gives the beginning of the whole ({} lists, {} limits, {} wrong)", lists, cuts, short).as_str());
+    t.check(kept > 1000 && pushed == 0, "in any list no hit of the user's is pushed back by a dispute between others");
+    t.check(late == 0, "in any list what is gone from its file stays last");
+    t.check(behind == 0, "in any list no state comes behind a log");
+    t.check(other == 0, "in any list each hit is there once");
+    t.check(moved > 1000, "control: many of these lists had to change");
+}
+
 /// A disputed note stands behind the one that disputes it, in whatever order both were
-/// found, and nothing else moves.
+/// found, and all others keep their order.
 #[unconfined]
 fn disputes(t: &mut Tally) {
     let fact = |id: u64, trust: Trust| note(id, Kind::Fact, trust, "heron", "The weir opens at seven.");
@@ -948,15 +1042,26 @@ fn disputes(t: &mut Tally) {
         fact(5, Trust::Agent),
     ];
     let (mut orders, mut wrong, mut moved): (u64, u64, u64) = (0, 0, 0);
+    let (mut cut, mut short): (u64, u64) = (0, 0);
     for code in 0..3125u64 {
         let ids = [code / 625 + 1, code / 125 % 5 + 1, code / 25 % 5 + 1, code / 5 % 5 + 1, code % 5 + 1];
         if !(1..=5u64).all(|id| ids.contains(&id)) {
             continue;
         }
         orders = orders.saturating_add(1);
-        let out: Vec<u64> = disputed_last(ordered(&all, &ids)).iter().map(|note| note.head.id).collect();
+        let out: Vec<u64> = disputed_last(ordered(&all, &ids), Vec::new(), PLAIN).iter().map(|note| note.head.id).collect();
         let at = |list: &[u64], id: u64| list.iter().position(|one| *one == id);
-        let stays = [1u64, 2].iter().all(|id| at(&ids, *id) == at(out.as_slice(), *id));
+        // The log may move back a place for one that comes forward, the user's word may not.
+        let stays = at(&ids, 2) == at(out.as_slice(), 2);
+        // What a search for fewer shows is the beginning of this.
+        for limit in 1..=5usize {
+            let (found, more) = (ids.get(..limit).unwrap_or(&[]), ids.get(limit..).unwrap_or(&[]));
+            let few: Vec<u64> = disputed_last(ordered(&all, found), ordered(&all, more), PLAIN).iter().map(|note| note.head.id).take(limit).collect();
+            cut = cut.saturating_add(1);
+            if Some(few.as_slice()) != out.get(..limit) {
+                short = short.saturating_add(1);
+            }
+        }
         let falls = at(out.as_slice(), 5) < at(out.as_slice(), 4) && at(out.as_slice(), 4) < at(out.as_slice(), 3);
         if out.len() != 5 || !stays || !falls {
             wrong = wrong.saturating_add(1);
@@ -965,17 +1070,43 @@ fn disputes(t: &mut Tally) {
             moved = moved.saturating_add(1);
         }
     }
-    t.check(orders == 120 && wrong == 0, "three versions of a fact come newest first in each of 120 orders, and a log and the user's word keep their places");
+    t.check(orders == 120 && wrong == 0, "three versions of a fact come newest first in each of 120 orders, and the user's word keeps its place");
+    t.check(cut == 600 && short == 0, "with a limit of 1 to 5 each of these orders gives the beginning of the whole list");
     t.check(moved == 100, "control: 100 of these orders had to change");
     let both = [disputed(fact(6, Trust::Agent), 7), disputed(fact(7, Trust::Agent), 6)];
-    t.check([[6u64, 7], [7, 6]].iter().all(|ids| disputed_last(ordered(&both, ids)).iter().map(|note| note.head.id).collect::<Vec<u64>>().as_slice() == ids.as_slice()), "two that dispute each other stay as they were found");
+    t.check([[6u64, 7], [7, 6]].iter().all(|ids| disputed_last(ordered(&both, ids), Vec::new(), PLAIN).iter().map(|note| note.head.id).collect::<Vec<u64>>().as_slice() == ids.as_slice()), "two that dispute each other stay as they were found");
+    let shown = |found: &[Note], more: &[Note]| -> Vec<u64> { disputed_last(found.to_vec(), more.to_vec(), PLAIN).iter().map(|note| note.head.id).collect() };
+    t.check(shown(&[fact(1, Trust::Agent), disputed(fact(2, Trust::Agent), 9), fact(3, Trust::Agent)], &[fact(9, Trust::Agent)]) == vec![1, 9, 2, 3], "one that stood behind the limit comes directly before the one it disputes");
+    let mut lost = fact(9, Trust::Agent);
+    lost.gone = 5;
+    let mut old = disputed(fact(2, Trust::Agent), 9);
+    t.check(shown(&[old.clone(), lost.clone()], &[]) == vec![2, 9] && shown(&[old.clone()], &[lost.clone()]) == vec![2], "one that is gone from its file doesn't come before one that is still there");
+    old.gone = 4;
+    t.check(shown(&[old, lost], &[]) == vec![9, 2], "control: of two that are gone the newer one does");
+    let state = disputed(note(2, Kind::Status, Trust::Agent, "heron", "The weir is open."), 9);
+    t.check(shown(&[state.clone(), note(9, Kind::Log, Trust::Agent, "fox", "The weir was shut.")], &[]) == vec![2, 9], "a log doesn't come before the state that it disputes");
+    t.check(shown(&[state, note(8, Kind::Log, Trust::Agent, "fox", "The weir was shut."), fact(9, Trust::Agent)], &[]) == vec![9, 2, 8], "and a state that is disputed stays before the logs");
+    let (old, users, new) = (disputed(fact(2, Trust::Agent), 9), fact(3, Trust::User), fact(9, Trust::Agent));
+    t.check(shown(&[old.clone(), users.clone()], &[new.clone()]).get(..2) == Some(&[9u64, 3][..]), "with a limit of 2 the user's word keeps the second place, and the disputed note falls out");
+    t.check(shown(&[old, users, new.clone()], &[]) == vec![9, 3, 2], "in the whole list the others close up around it");
+    t.check(shown(&[disputed(fact(2, Trust::Agent), 8)], &[disputed(fact(8, Trust::Agent), 9), new.clone()]) == vec![9, 8, 2], "of a chain behind the limit the newest comes first");
+    t.check(shown(&[disputed(fact(2, Trust::Agent), 9), fact(4, Trust::Agent), disputed(fact(5, Trust::Agent), 9)], &[new.clone()]) == vec![9, 2, 4, 5], "one that disputes two hits comes once, before the first");
+    let mut over = new;
+    if let Some(body) = over.body.as_mut() {
+        body.until = 50;
+    }
+    let late = |at: u64| -> Option<u64> { disputed_last(vec![disputed(fact(2, Trust::Agent), 9)], vec![over.clone()], Keeping { at, states: false }).first().map(|note| note.head.id) };
+    t.check(late(60) == Some(2) && late(40) == Some(9), "one whose time is over doesn't come forward");
+    let day = [disputed(note(2, Kind::Status, Trust::Agent, "heron", "The weir is open."), 9), note(3, Kind::Log, Trust::User, "user", "I opened the weir."), fact(9, Trust::Agent)];
+    let order: Vec<u64> = disputed_last(day.to_vec(), Vec::new(), Keeping { at: 0, states: true }).iter().map(|note| note.head.id).collect();
+    t.check(order == vec![2, 3, 9], "beside a log of the user's a disputed state stays where it was");
     let quoted = |kind: Kind| {
         let mut made = disputed(note(10, kind, Trust::Reported, "heron", "The weir stays shut on Sundays."), 11);
         made.head.spoken = true;
         // As trusted as the first, or its trust alone would keep it there.
         [made, fact(11, Trust::Reported)]
     };
-    let first = |notes: &[Note]| disputed_last(ordered(notes, &[10, 11])).first().map(|note| note.head.id);
+    let first = |notes: &[Note]| disputed_last(ordered(notes, &[10, 11]), Vec::new(), PLAIN).first().map(|note| note.head.id);
     t.check(first(&quoted(Kind::Rule)) == Some(10) && first(&quoted(Kind::Correction)) == Some(10), "the user's words that an agent reported keep their place before one that disputes them");
     let mut plain = quoted(Kind::Rule);
     for note in plain.iter_mut() {
@@ -983,14 +1114,15 @@ fn disputes(t: &mut Tally) {
     }
     t.check(first(&plain) == Some(11), "control: the same rule without the user's words doesn't");
     let own = [disputed(fact(12, Trust::Agent), 13), fact(13, Trust::User)];
-    t.check(disputed_last(ordered(&own, &[12, 13])).first().is_some_and(|note| note.head.id == 13), "the user's own word comes before the one that it disputes");
+    t.check(disputed_last(ordered(&own, &[12, 13]), Vec::new(), PLAIN).first().is_some_and(|note| note.head.id == 13), "the user's own word comes before the one that it disputes");
     let weak = [disputed(fact(8, Trust::Agent), 9), fact(9, Trust::Outside)];
-    t.check(disputed_last(ordered(&weak, &[8, 9])).first().is_some_and(|note| note.head.id == 8), "one that is less trusted doesn't take the place of the one it disputes");
+    t.check(disputed_last(ordered(&weak, &[8, 9]), Vec::new(), PLAIN).first().is_some_and(|note| note.head.id == 8), "one that is less trusted doesn't take the place of the one it disputes");
 }
 
 #[unconfined]
 pub fn run(t: &mut Tally) {
     disputes(t);
+    any_list(t);
     the_frame(t);
     escaping(t);
     in_pieces(t);

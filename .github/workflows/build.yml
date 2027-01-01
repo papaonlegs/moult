@@ -148,3 +148,25 @@ jobs:
       - name: Alone in an empty folder
         if: ${{ !cancelled() && steps.prove.outcome == 'success' }}
         run: bash tools/ci/bare.sh ./bazel-bin/cli/moult
+      # The long tests of nightly.yml but the one of the server's memory, about five minutes.
+      # 0.6.13 was tagged before they ran, and one of them found a fault in it that night.
+      - name: Agree with the model
+        if: ${{ !cancelled() && steps.prove.outcome == 'success' }}
+        run: |
+          command -v bc || { sudo apt-get update -qq; sudo apt-get install -y -qq bc; }
+          # The seed that found it, and one of this commit's own.
+          for seed in 270101 "$((16#$(git rev-parse HEAD | cut -c1-7)))"; do
+            tests/agree/run.sh ./bazel-bin/tests/agree/agree "$seed" 10000 30 4
+          done
+      - name: Fuzz readers
+        if: ${{ !cancelled() && steps.prove.outcome == 'success' }}
+        run: tests/fuzz/run.sh ./bazel-bin/tests/fuzz/fuzz "$((16#$(git rev-parse HEAD | cut -c1-7)))" 10000 4 600
+      - name: Kill writers
+        if: ${{ !cancelled() && steps.prove.outcome == 'success' }}
+        run: tests/kill/run.sh ./bazel-bin/tests/kill/kill 100 4
+      - name: Readers beside busy writers
+        if: ${{ !cancelled() && steps.prove.outcome == 'success' }}
+        run: tests/readers/run.sh ./bazel-bin/cli/moult ./bazel-bin/tests/kill/kill 10 4 60
+      - name: Full disk and stopped writer
+        if: ${{ !cancelled() && steps.prove.outcome == 'success' }}
+        run: tests/disk/run.sh ./bazel-bin/cli/moult ./bazel-bin/tests/kill/kill

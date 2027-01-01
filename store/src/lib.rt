@@ -48,7 +48,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moult_core::show::decimal;
 use moult_core::{
-    Among, Answer, Body, Clock, Draft, FORGETTING_KEY, FORMAT, Finder, Head, Kind, MAX_LINKS, Names, Note, Origin, Place, Refusal, Stays, Trust, USER, Why, Writer, accept,
+    Among, Answer, Body, Clock, Draft, FORGETTING_KEY, FORMAT, Finder, Head, Kind, MAX_LINKS, Names, Note, Origin, Place, Refusal, Stays, Trust, USER, Keeping, Why, Writer, accept,
     archive as put_away, channel_of, fit, check, clean, close, decide, decode_body, decode_head, encode_body, encode_head, forget, head_of,
     covers, dated, disputed_last, gist_of, goes_early, is_current, is_expired, is_here, is_stale, is_under, last_look as latest_look, may_check, plan, said_in, state_first, purge, restore, sign, withdraw, without,
 };
@@ -521,6 +521,55 @@ impl Rows {
     }
 }
 
+/// The current records that dispute this one, as far as it is current itself.
+pub(crate) fn disputes_of(state: &State, heads: &[Head], head: &Head) -> Result<Vec<u64>, Error> {
+    let mut out: Vec<u64> = Vec::new();
+    let Some(key) = int(head.id) else {
+        return Ok(out);
+    };
+    if !is_current(head) {
+        return Ok(out);
+    }
+    // Those that were withdrawn don't count, however many there are.
+    let mut rows = Rows { table: DISPUTES, from: key1(&key), done: false };
+    loop {
+        let next = rows.next(state)?;
+        if next.is_empty() {
+            return Ok(out);
+        }
+        for row in next {
+            if int_in(&row.fields, 0) != head.id || out.len() >= MAX_LINKS {
+                return Ok(out);
+            }
+            let by = int_in(&row.fields, 1);
+            match head_at(heads, by) {
+                Some(other) => {
+                    if is_current(&other) {
+                        out.push(by);
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+/// Every record that one has disputed at some time. Few are, so a list asks only of these
+/// whether the dispute still counts.
+fn ever_disputed(state: &State) -> Result<BTreeSet<u64>, Error> {
+    let mut out: BTreeSet<u64> = BTreeSet::new();
+    let mut rows = Rows::of(DISPUTES);
+    loop {
+        let next = rows.next(state)?;
+        if next.is_empty() {
+            return Ok(out);
+        }
+        for row in next {
+            out.insert(int_in(&row.fields, 0));
+        }
+    }
+}
+
 fn about(state: &State, row: i64) -> Result<Option<u64>, Error> {
     match state.get(ABOUT, key1(&Value::Int(row)).as_slice()).map_err(refusal)? {
         Some(fields) => Ok(Some(int_in(&fields, 1))),
@@ -926,39 +975,6 @@ impl View {
         Ok(finder)
     }
 
-    /// The current records that dispute this one, as far as it is current itself.
-    fn disputes_of(&self, state: &State, head: &Head) -> Result<Vec<u64>, Error> {
-        let mut out: Vec<u64> = Vec::new();
-        let Some(key) = int(head.id) else {
-            return Ok(out);
-        };
-        if !is_current(head) {
-            return Ok(out);
-        }
-        // Those that were withdrawn don't count, however many there are.
-        let mut rows = Rows { table: DISPUTES, from: key1(&key), done: false };
-        loop {
-            let next = rows.next(state)?;
-            if next.is_empty() {
-                return Ok(out);
-            }
-            for row in next {
-                if int_in(&row.fields, 0) != head.id || out.len() >= MAX_LINKS {
-                    return Ok(out);
-                }
-                let by = int_in(&row.fields, 1);
-                match head_at(self.heads.as_slice(), by) {
-                    Some(other) => {
-                        if is_current(&other) {
-                            out.push(by);
-                        }
-                    }
-                    None => {}
-                }
-            }
-        }
-    }
-
     fn note(&self, state: &State, head: &Head) -> Result<Note, Error> {
         Ok(Note {
             head: *head,
@@ -967,7 +983,7 @@ impl View {
             key: String::from(self.names.text(head.key)),
             to: String::from(self.names.text(head.to)),
             body: body_of(state, head.id)?,
-            disputed_by: self.disputes_of(state, head)?,
+            disputed_by: disputes_of(state, self.heads.as_slice(), head)?,
             gone: self.gone_since(head),
             checked: if is_current(head) { self.checked.get(&head.id).copied().unwrap_or(0) } else { 0 },
         })
@@ -975,7 +991,7 @@ impl View {
 
     /// Which records a search may return: all that fit, or only those whose
     /// paragraph is gone from its file, or only the others.
-    fn among(&self, ask: &Ask, which: Which) -> Among {
+    fn among(&self, ask: &Ask, which: Which<'_>) -> Among {
         let mut scopes: Vec<u64> = Vec::new();
         for scope in ask.scopes.iter() {
             scopes.push(self.names.number(scope.as_str()));
@@ -983,14 +999,23 @@ impl View {
         let author = self.names.number(ask.author.as_str());
         let mut out = Among::new();
         for head in self.heads.iter() {
+            // The few that are meant by these come first, as the rest takes longer to tell.
+            let meant = match &which {
+                Which::These(ids) => ids.contains(&head.id),
+                Which::LogOfTheUser => head.kind == Kind::Log && head.trust.is_user(),
+                _ => true,
+            };
+            if !meant {
+                continue;
+            }
             let scope = self.names.text(head.scope);
             let projected = ask.history.head(scope, head);
             let fits = ask.history.allows(scope, head) && is_wanted(&projected, ask.archived)
                 && (ask.scopes.is_empty() || scopes.contains(&head.scope))
                 && (ask.kinds.is_empty() || ask.kinds.contains(&head.kind))
                 && (ask.author.is_empty() || head.author == author)
-                && match which {
-                    Which::All => true,
+                && match &which {
+                    Which::All | Which::These(_) | Which::LogOfTheUser => true,
                     Which::Gone => self.gone_since(head) != 0,
                     Which::Holding => self.gone_since(head) == 0,
                     Which::State => is_state(&projected),
@@ -1011,8 +1036,11 @@ fn is_state(head: &Head) -> bool {
 
 /// Of the records that fit a search, those that are asked for.
 #[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
-enum Which {
+enum Which<'a> {
     All,
+    /// Those of these numbers.
+    These(&'a [u64]),
+    LogOfTheUser,
     Holding,
     Gone,
     /// The current states that sessions keep under a key.
@@ -1030,6 +1058,8 @@ pub struct Ask {
     pub author: String,
     /// Only promises and questions for this session, or for "user". Just `listed` asks for it.
     pub to: String,
+    /// Only those that a current record says are wrong. Just `listed` asks for it.
+    pub disputed: bool,
     /// Look among the archived records instead.
     pub archived: bool,
     /// When it is asked. A state whose time is over isn't put before the logs
@@ -1040,7 +1070,7 @@ pub struct Ask {
 
 impl Ask {
     pub fn new(query: &str, limit: usize) -> Ask {
-        Ask { query: String::from(query), limit, scopes: Vec::new(), history: projects::History::empty(), kinds: Vec::new(), author: String::new(), to: String::new(), archived: false, at: 0 }
+        Ask { query: String::from(query), limit, scopes: Vec::new(), history: projects::History::empty(), kinds: Vec::new(), author: String::new(), to: String::new(), disputed: false, archived: false, at: 0 }
     }
 }
 
@@ -2951,13 +2981,15 @@ impl Notes {
     #[unconfined]
     pub fn listed(&self, ask: &Ask, after: u64) -> Result<Vec<Note>, Error> {
         let mut ids: Vec<u64> = Vec::new();
+        let disputed = if ask.disputed { ever_disputed(self.store.state())? } else { BTreeSet::new() };
         for head in self.view.heads.iter() {
             let scope = self.view.names.text(head.scope);
             if head.id > after && ask.history.allows(scope, head) && is_current(&ask.history.head(scope, head))
                 && (ask.scopes.is_empty() || ask.scopes.iter().any(|one| one.as_str() == scope))
                 && (ask.kinds.is_empty() || ask.kinds.contains(&head.kind))
                 && (ask.author.is_empty() || self.view.names.text(head.author) == ask.author.as_str())
-                && (ask.to.is_empty() || self.view.names.text(head.to) == ask.to.as_str()) {
+                && (ask.to.is_empty() || self.view.names.text(head.to) == ask.to.as_str())
+                && (!ask.disputed || (disputed.contains(&head.id) && !disputes_of(self.store.state(), self.view.heads.as_slice(), head)?.is_empty())) {
                 ids.push(head.id);
             }
         }
@@ -3073,7 +3105,46 @@ impl Notes {
                 None => {}
             }
         }
-        Ok(disputed_last(out))
+        if out.iter().all(|note| note.disputed_by.is_empty()) {
+            return Ok(out);
+        }
+        let more = self.behind_the_limit(finder, ask, out.as_slice())?;
+        // Only the place of a state depends on the user's logs.
+        let some = out.iter().chain(more.iter()).any(|note| note.head.kind == Kind::Status);
+        let keeping = Keeping { at: ask.at, states: some && self.has_log_of_the_user(finder, ask) };
+        let mut out = disputed_last(out, more, keeping);
+        out.truncate(ask.limit);
+        Ok(out)
+    }
+
+    /// The notes that dispute one of these hits, or one of themselves, and fit the search
+    /// as well, but aren't among the hits.
+    #[unconfined]
+    fn behind_the_limit(&self, finder: &Finder, ask: &Ask, hits: &[Note]) -> Result<Vec<Note>, Error> {
+        let mut out: Vec<Note> = Vec::new();
+        let mut seen: BTreeSet<u64> = hits.iter().map(|note| note.head.id).collect();
+        let mut next: Vec<u64> = hits.iter().flat_map(|note| note.disputed_by.iter().copied()).filter(|id| !seen.contains(id)).collect();
+        while !next.is_empty() {
+            let asked = self.view.among(ask, Which::These(next.as_slice()));
+            seen.extend(next.iter().copied());
+            let mut after: Vec<u64> = Vec::new();
+            for id in finder.search(ask.query.as_str(), next.len(), &asked) {
+                if let Some(mut note) = self.get(id)? {
+                    if ask.history.show(&mut note) {
+                        after.extend(note.disputed_by.iter().copied().filter(|id| !seen.contains(id)));
+                        out.push(note);
+                    }
+                }
+            }
+            next = after;
+        }
+        Ok(out)
+    }
+
+    /// Whether a log that the user wrote fits the search, among the hits or behind them.
+    fn has_log_of_the_user(&self, finder: &Finder, ask: &Ask) -> bool {
+        let logs = self.view.among(ask, Which::LogOfTheUser);
+        !logs.is_empty() && !finder.search(ask.query.as_str(), 1, &logs).is_empty()
     }
 
     /// Reads the months' files and searches what is there.

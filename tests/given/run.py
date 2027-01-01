@@ -184,6 +184,31 @@ class Cases(unittest.TestCase):
         self.assertEqual(self.run_moult("c", "list", "--to", "user", check=False), "")
         self.assertIn("Open questions to you: 1 (", self.run_moult("c", "status"))
 
+    def test_disputed_ones(self):
+        lamp, bell, rope, sail = (self.put("a", f"The {text}.") for text in ("lamp is amber", "bell is brass", "rope is hemp", "sail is red"))
+        nobody = self.run_moult("c", "list", "--disputed")
+        self.assertEqual(nobody, "")
+        by = [self.put("b", f"The {what} is something else.", "--disputes", str(old)) for what, old in (("rope", rope), ("lamp", lamp), ("bell", bell))]
+        found = self.run_moult("c", "list", "--disputed")
+        self.assertLess(found.index(f"[disputed by #{by[1]}]"), found.index("bell is brass"))
+        self.assertLess(found.index("bell is brass"), found.index("rope is hemp"))
+        for other in ("sail", "something else"):
+            self.assertNotIn(other, found)
+        first = self.run_moult("c", "list", "--disputed", "--limit", "1")
+        self.assertIn("lamp is amber", first)
+        self.assertNotIn("bell", first)
+        self.assertEqual(self.run_moult("c", "list", "--disputed", "--author", "b"), "")
+        self.assertEqual(self.run_moult("c", "list", "--disputed", "--kind", "decision"), "")
+        # A dispute ends with the note that disputes, and with the one that is disputed.
+        self.run_moult("b", "withdraw", str(by[2]))
+        self.run_moult("a", "withdraw", str(rope))
+        left = self.run_moult("c", "list", "--disputed")
+        self.assertIn("lamp is amber", left)
+        for other in ("bell", "rope"):
+            self.assertNotIn(other, left)
+        for wrong in (("--open",), ("--archived",), ("--from", "x"), ("--to", "user")):
+            self.assertEqual(self.run_moult("c", "list", "--disputed", *wrong, check=False), "")
+
     def test_handoff(self):
         self.put("a", "The gate is cobalt.")
         self.assertIn("cobalt", self.mcp("b", "search", query="cobalt"))
