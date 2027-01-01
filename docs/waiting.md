@@ -25,6 +25,13 @@ has all.
 Notes that an agent offered you to keep aren't here. Moult stores no text of an offer, so
 there would be nothing to look at.
 
+## What a session is told
+
+If you were asked something in this project, or a promise waits, a session that starts
+gets one line about it, in numbers only, and where to look if you ask. It stays away if
+nothing waits, and if your rules and the rest of the start text leave no room for it. An agent
+can look at the same view with `moult_get` and `waiting`.
+
 ## For a program
 
 `moult waiting --json` prints all of it on one line:

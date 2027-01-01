@@ -404,7 +404,10 @@ pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &s
     if is_new {
         keep_latest(dir, session);
     }
-    add(&mut out, waits.as_str());
+    // The user's rules and the rest come first: without room among them it stays away.
+    if out.len().saturating_add(waits.len()) <= HOOK_BUDGET {
+        out.push_str(waits.as_str());
+    }
     if !rules.damaged && out.len().saturating_add(MAY_OFFER.len()) <= HOOK_CAP && is_on(dir) {
         out.push_str(MAY_OFFER);
     }
@@ -433,7 +436,7 @@ pub fn start_size(rules: &Rules, dir: &str, project: &str, now: u64) -> usize {
     }
     let whole = start.saturating_add(status_part(rules, NEWCOMER, 0, now).len());
     let size = if whole <= HOOK_CAP { whole } else { start };
-    let size = if size.saturating_add(waits.len()) <= HOOK_CAP { size.saturating_add(waits.len()) } else { size };
+    let size = if size.saturating_add(waits.len()) <= HOOK_BUDGET { size.saturating_add(waits.len()) } else { size };
     if size.saturating_add(MAY_OFFER.len()) <= HOOK_CAP && is_on(dir) { size.saturating_add(MAY_OFFER.len()) } else { size }
 }
 

@@ -71,7 +71,7 @@ def main(moult):
             # A session gets the same view if it asks for it, and one line at its start.
             def start(project):
                 env = dict(os.environ, MOULT_SESSION="dove", MOULT_PROJECT=project)
-                return subprocess.run([moult, "hook", "start", "--as", "plugin"], env=env, input="", text=True, check=True, capture_output=True).stdout
+                return subprocess.run([moult, "hook", "start", "--as", "plugin"], env=env, input="", text=True, check=True, capture_output=True).stdout.replace("\\n", "\n")
 
             line = "Waiting for the user: 1 question, 2 promises. If they ask what is open: moult waiting\n"
             assert start("mill").count(line) == 1, start("mill")
