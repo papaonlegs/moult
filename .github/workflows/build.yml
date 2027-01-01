@@ -24,16 +24,16 @@ jobs:
       group: rattle-first-stage-main
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         id: compiler
         with:
           path: ${{ runner.temp }}/rattle/rattle/build/rattle
           key: ${{ env.RATTLE_CACHE_KEY }}
           lookup-only: true
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         id: stage
         if: steps.compiler.outputs.cache-hit != 'true'
         with:
@@ -45,7 +45,7 @@ jobs:
       - name: Build the first stage
         if: steps.compiler.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
         run: bash tools/ci/seed-rattle.sh first
-      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         if: steps.compiler.outputs.cache-hit != 'true' && steps.stage.outputs.cache-hit != 'true'
         with:
           path: |
@@ -63,10 +63,10 @@ jobs:
       group: rattle-compiler-main
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         id: compiler
         with:
           path: ${{ runner.temp }}/rattle/rattle/build/rattle
@@ -74,7 +74,7 @@ jobs:
       - name: Folder for the first stage
         if: steps.compiler.outputs.cache-hit != 'true'
         run: sudo mkdir -p /mnt/moult-bootstrap && sudo chown "$(id -u):$(id -g)" /mnt/moult-bootstrap
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         if: steps.compiler.outputs.cache-hit != 'true'
         with:
           path: |
@@ -87,7 +87,7 @@ jobs:
         run: bash tools/ci/seed-rattle.sh
       - name: Verify compiler checksum
         run: bash tools/ci/rattle.sh verify
-      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         if: steps.compiler.outputs.cache-hit != 'true'
         with:
           path: ${{ runner.temp }}/rattle/rattle/build/rattle
@@ -103,12 +103,12 @@ jobs:
       group: build-${{ github.ref }}
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
       - name: Get pinned Rattle source
         run: bash tools/ci/rattle.sh source
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ runner.temp }}/rattle/rattle/build/rattle
           key: ${{ env.RATTLE_CACHE_KEY }}
