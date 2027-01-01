@@ -499,6 +499,12 @@ MUTATIONS = [
      '("disabled", ["true", "yes", "on"]), ("enabled", ["false", "no", "off"])', '("disabled", ["never", "yes", "on"]), ("enabled", ["never", "no", "off"])', EDGES),
     ("setup takes a line in a longer string for the program that is started", "setup/src/toml.rt",
      "Some(command) if !in_value => out.push(command),", "Some(command) if !in_value || !out.is_empty() || out.is_empty() => out.push(command),", EDGES),
+    ("setup throws away what the user added to Moult's entry", "setup/src/programs.rt",
+     "names.iter().any(|name| !WRITTEN.contains(&name.as_str())", "names.iter().any(|name| name.is_empty() && !WRITTEN.contains(&name.as_str())", EDGES),
+    ("setup gives a hook back every step that the user had narrowed", "setup/src/programs.rt",
+     "|| matcher(found) != matcher(value)", "|| matcher(found) != matcher(found)", EDGES),
+    ("a table below Moult's hook is left to the hook before it", "setup/src/toml.rt",
+     "|| is_mine && is_below;", "|| is_mine && is_below && list.is_empty();", EDGES),
 ]
 
 

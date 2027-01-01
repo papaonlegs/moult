@@ -4,7 +4,7 @@ the guards' list, and texts that don't fit into AGENTS.md.
 
 Usage: python3 tests/hosts/edges.py MOULT
 """
-import json, os, re, resource, stat, subprocess, sys, tempfile, time
+import json, os, re, resource, shutil, stat, subprocess, sys, tempfile, time
 from pathlib import Path
 
 try:
@@ -240,6 +240,29 @@ def main():
             there.write_text(off)
             run("setup", name, "--undo", "--yes", **own)
             check(f"{name}: and --undo takes it out all the same", not there.exists() or "moult" not in there.read_text(), there.exists() and there.read_text())
+        # What somebody added to Moult's own entry isn't lost when setup writes it anew.
+        other = str(base / "other-store")
+        for name, path, old, new in (("gemini", ".gemini/settings.json", '"command": "', '"env": {"KETTLE": "blue"}, "command": "'), ("gemini", ".gemini/settings.json", '{"hooks": [{"type"', '{"matcher": "sluice", "hooks": [{"type"'),
+                                     ("gemini", ".gemini/settings.json", '"type": "command",', '"type": "command", "timeout": 9,'), ("copilot", ".copilot/mcp-config.json", '["*"]', '["moult_search"]'),
+                                     ("codex", ".codex/config.toml", "command =", 'env = { KETTLE = "blue" }\ncommand ='), ("vibe", ".vibe/config.d/moult.toml", "command =", "startup_timeout_sec = 30\ncommand ="),
+                                     ("vibe", ".vibe/hooks.toml", "# moult setup: to here", '[hooks.env]\nKETTLE = "blue"\n# moult setup: to here'), ("hermes", ".hermes/config.yaml", "    args:", "    env:\n      KETTLE: blue\n    args:")):
+            own = alone | {"HOME": str(home / f"added-{name}")}
+            shutil.rmtree(own["HOME"], ignore_errors=True)
+            (home / f"added-{name}/.{name}").mkdir(parents=True)
+            run("setup", name, "--yes", **own)
+            there = Path(own["HOME"]) / path
+            written = there.read_text()
+            assert old in written, (name, old, written)
+            there.write_text(written.replace(old, new, 1))
+            files = lambda: {file: file.read_bytes() for file in Path(own["HOME"]).rglob("*") if file.is_file() and "share/moult" not in str(file)}
+            before, out = files(), run("setup", name, "--dir", other, "--yes", code=None, **own)
+            check(f"{name}: {new.split(old)[0].strip() or new!r}: setup keeps it, and says why it changes nothing", files() == before and "didn't write, and would lose it" in out and "Nothing was changed" in out, out)
+            there.write_text(written)
+            run("setup", name, "--dir", other, "--yes", **own)
+            check(f"{name}: control: without it the entry is written anew", other in there.read_text())
+            there.write_text(there.read_text().replace(old, new, 1))
+            run("setup", name, "--undo", "--yes", **own)
+            check(f"{name}: and --undo takes the entry out with it", not there.exists() or "moult" not in there.read_text().replace("moult-", "") and "KETTLE" not in there.read_text(), there.exists() and there.read_text())
         there = home / ".kimi-code/config.toml"
         there.parent.mkdir()
         by_hand = 'model = "m"\n\n[[hooks]]\nevent = "PreToolUse"\ncommand = "moult hook tool --as claude"\n'

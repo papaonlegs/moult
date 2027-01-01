@@ -228,6 +228,34 @@ pub fn program(text: &str) -> Option<String> {
     commands(own.as_str()).into_iter().next()
 }
 
+/// The names that these tables give a value, without quotes.
+fn names(tables: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut open = Within::NOTHING;
+    for line in tables.lines() {
+        let in_value = open.is_value();
+        open = open.after(line);
+        let start = line.trim_start();
+        if in_value || start.starts_with("#") || start.starts_with("[") {
+            continue;
+        }
+        if let Some((name, _)) = start.split_once('=') {
+            out.push(String::from(name.trim().trim_matches(|c: char| c == '"' || c == '\'')));
+        }
+    }
+    out
+}
+
+/// The names in the block's server.
+pub fn own_names(text: &str) -> Vec<String> {
+    names(parts(block(text).unwrap_or(String::new()).as_str()).own.as_str())
+}
+
+/// The names in Moult's tables of a list, and in the tables below them.
+pub fn item_names(text: &str, list: &str) -> Vec<String> {
+    names(items_in(block(text).unwrap_or(String::new()).as_str(), list).0.as_str())
+}
+
 /// What the lines `command = "..."` name, but for those inside a list or a text over
 /// several lines.
 fn commands(tables: &str) -> Vec<String> {
@@ -338,11 +366,16 @@ pub fn is_one_list(text: &str, list: &str) -> bool {
     first.lines().any(|line| bare(line).starts_with(name.as_str()))
 }
 
-/// Moult's tables in the block, as they stand there, and what else is in it.
+/// Moult's tables in the block, as they stand there, and what else is in it. A table
+/// like `[hooks.env]` belongs to the item above it.
 fn items_in(block: &str, list: &str) -> (String, String) {
     let (mut own, mut others) = (String::new(), String::new());
+    let under = [format!("[{}.", list), format!("[[{}.", list)];
+    let mut is_mine = false;
     for table in tables(block).iter() {
-        if is_own(table.as_str(), list) { own.push_str(table.as_str()) } else { others.push_str(table.as_str()) }
+        let is_below = table.lines().map(|line| bare(line)).find(|line| line.starts_with("[")).is_some_and(|head| under.iter().any(|name| head.starts_with(name.as_str())));
+        is_mine = is_own(table.as_str(), list) || is_mine && is_below;
+        if is_mine { own.push_str(table.as_str()) } else { others.push_str(table.as_str()) }
     }
     (own, others)
 }

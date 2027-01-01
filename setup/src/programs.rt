@@ -509,6 +509,7 @@ const NO_ROOM: &str = "something else stands where the entry belongs";
 const NOT_OURS: &str = "it has an entry for Moult that this didn't write, or one that may be; take that out first";
 /// Somebody did that, and a setup that is run again for its hooks or a new path isn't a reason to undo it.
 pub const OFF: &str = "Moult's server is switched off there, and setup leaves that so. Take `disabled` or `enabled` out of its entry and run it again";
+const ADDED: &str = "Moult's entry there has something that setup didn't write, and would lose it. Take that out, or change the entry by hand";
 const UNCLEAR: &str = "a name in it stands there twice, or is written with \\u numbers, so it isn't clear what is meant";
 const SHARED: &str = "a hook of Moult's is in it that somebody changed, or that shares its group with another; take that out first";
 const STRANGE: &str = "it is written in a way that this doesn't read";
@@ -561,6 +562,43 @@ fn is_off_block(own: &str) -> bool {
     })
 }
 
+/// Every name that setup writes into an entry, or ever wrote, and the two that switch
+/// one off, which are looked at by themselves.
+const WRITTEN: [&str; 21] = [
+    "Authorization", "Moult-Project", "args", "bearerTokenEnvVar", "bearer_token_env_var", "command", "disabled", "enabled", "event", "headers", "hooks", "httpUrl",
+    "http_headers", "matcher", "name", "oauth", "serverUrl", "tools", "transport", "type", "url",
+];
+
+/// Whether there is a name among these that only somebody else can have put there, like
+/// `env` or `timeout`.
+fn is_more(names: &[String], wanted: &[String]) -> bool {
+    names.iter().any(|name| !WRITTEN.contains(&name.as_str()) && !wanted.contains(name))
+}
+
+/// Whether setup's own entry in JSON has more in it than setup writes, or was narrowed:
+/// to some of the tools, or as a hook to some of the steps.
+fn is_added_json(found: &str, value: &str) -> bool {
+    let tools = |text: &str| jsonc::value_at(text, &["tools"]).map(dense);
+    is_more(jsonc::names(found).as_slice(), jsonc::names(value).as_slice()) || tools(found).is_some() && tools(value).is_some() && tools(found) != tools(value) || matcher(found) != matcher(value)
+}
+
+/// The names in an entry in YAML, without its own.
+fn names_in(block: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in block.lines().skip(1) {
+        let line = line.trim_start_matches(|c: char| c == ' ' || c == '-');
+        if let Some((name, _)) = line.split_once(':').filter(|_| !line.starts_with("#")) {
+            out.push(String::from(name.trim().trim_matches(|c: char| c == '"' || c == '\'')));
+        }
+    }
+    out
+}
+
+/// The steps that a hook was narrowed to, if it was.
+fn matcher(text: &str) -> Option<String> {
+    jsonc::value_at(text, &["matcher"]).map(dense).filter(|value| !["\"\"", "\"*\"", "\".*\""].contains(&value.as_str()))
+}
+
 /// The text without those items of a list that are setup's own.
 fn without_own(text: &str, path: &[&str], item: &str) -> String {
     let mut out = String::from(text);
@@ -577,10 +615,6 @@ fn without_own(text: &str, path: &[&str], item: &str) -> String {
 /// Whether this item of a list has the program make its call at each time, as `item` does:
 /// for every tool, and as a command.
 fn is_run(found: &str, item: &str) -> bool {
-    let matcher = |text: &str| match jsonc::value_at(text, &["matcher"]).map(dense) {
-        Some(value) if value.as_str() != "\"\"" && value.as_str() != "\"*\"" && value.as_str() != "\".*\"" => Some(value),
-        _ => None,
-    };
     let typed = |text: &str| -> Vec<(Vec<String>, Option<String>)> {
         let inside = jsonc::items_at(text, &["hooks"]);
         let all = if inside.is_empty() { vec![String::from(text)] } else { inside };
@@ -645,6 +679,7 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 match jsonc::value_at(whole, path.as_slice()) {
                     Some(found) if !is_moults_json(found, value.as_str()) => return Err(if is_version(path.as_slice()) { OTHER_VERSION } else { NOT_OURS }),
                     Some(found) if is_off_json(found) => return Err(OFF),
+                    Some(found) if is_added_json(found, value.as_str()) => return Err(ADDED),
                     _ => {}
                 }
                 jsonc::set(whole, path.as_slice(), value.as_str())
@@ -662,6 +697,9 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 let is_strict = |own: &str| ["on_failure", "onFailure"].iter().any(|name| !behind(own, name).is_empty());
                 if jsonc::items_at(whole, path.as_slice()).iter().any(|own| is_moults_json(own.as_str(), item.as_str()) && is_strict(own.as_str())) {
                     return Err(SHARED);
+                }
+                if jsonc::items_at(whole, path.as_slice()).iter().any(|own| is_moults_json(own.as_str(), item.as_str()) && is_added_json(own.as_str(), item.as_str())) {
+                    return Err(ADDED);
                 }
                 let without = without_own(whole, path.as_slice(), item.as_str());
                 if jsonc::items_at(without.as_str(), path.as_slice()).iter().any(|other| speaks(jsonc::without_comments(other.as_str()).as_str(), word.as_str())) {
@@ -681,6 +719,9 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 if toml::has_off(out.as_str(), list) {
                     return Err(OFF);
                 }
+                if is_more(toml::item_names(out.as_str(), list).as_slice(), &[]) {
+                    return Err(ADDED);
+                }
                 if toml::is_one_list(rest.as_str(), list) {
                     return Err("its hooks or servers stand in one value, like `hooks = [...]`, and nothing can be added below that");
                 }
@@ -693,6 +734,9 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 }
                 if toml::is_off(out.as_str()) {
                     return Err(OFF);
+                }
+                if is_more(toml::own_names(out.as_str()).as_slice(), &[]) {
+                    return Err(ADDED);
                 }
                 if toml::is_closed(rest.as_str()) {
                     return Err("its servers stand in one line, `mcp_servers = {...}`, and nothing can be added below that");
@@ -710,6 +754,9 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 }
                 if own && there.as_ref().is_some_and(|found| is_off_block(found.as_str())) {
                     return Err(OFF);
+                }
+                if own && there.as_ref().is_some_and(|found| is_more(names_in(found.as_str()).as_slice(), &[])) {
+                    return Err(ADDED);
                 }
                 let without = if own { yaml::remove(out.as_str(), top, name) } else { out.clone() };
                 yaml::add(without.as_str(), top, name, block.as_str())
