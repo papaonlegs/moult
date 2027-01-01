@@ -103,7 +103,7 @@ fn steps(t: &mut Tally) {
     t.check(seen("bash -c 'bazel test' ; git push", "") == Some(vec![Turn::Needed, ran]), "one in quotes stays in its place");
     t.check(seen("git commit -m 'bazel test'; git push", "") == Some(vec![ran]) && seen("cat <<X\nbazel test\nX\ngit push", "") == Some(vec![ran]), "what stands in a text only doesn't count");
     t.check(seen("bash <<X\nbazel test\nX", "") == Some(vec![Turn::Needed]), "but what a shell reads does");
-    t.check(seen("bazel test", ",\"hook_event_name\":\"PostToolUseFailure\",\"error\":\"Exit code 3\"") == Some(Vec::new()), "a test that failed doesn't count");
+    t.check(seen("bazel test", ",\"hook_event_name\":\"PostToolUseFailure\",\"error\":\"Exit code 3\"") == Some(vec![Turn::Failed]), "a test that failed doesn't count");
     t.check(seen("git push", ",\"hook_event_name\":\"PostToolUseFailure\",\"error\":\"Exit code 1\"") == Some(vec![ran]), "a push that failed was tried");
     let ends = |more: &str| step_of(told("ls", more).as_str(), "").map(|step| step.end);
     t.check(ends("") == Some(End::Ran) && ends(",\"tool_status\":\"error\"") == Some(End::Unknown) && ends(",\"tool_response\":{\"interrupted\":true}") == Some(End::Unknown), "how it ended is taken from what the program says");

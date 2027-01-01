@@ -29,13 +29,14 @@ the new hook; until then Codex skips it without a word.
 ```
 Rules of yours that may not have been followed: 1
 #7 rule 2d Run the tests before you push.
-  `git push` was started; before it no `bazel test` in this session, or only a failed one (session mill-owl, Bash, 3 times, last 4min ago)
+  `git push` was started; before it, no `bazel test` was seen in this session (session mill-owl, Bash, 3 times, last 4min ago)
   looked at: moult seen 7
 
 Checks after a step: last heard from claude 4min ago. That nothing is reported doesn't mean that every rule was followed.
 ```
 
-There is at most one such entry for a rule and a session, with a count. `moult seen 7` takes
+If Moult saw a test that failed, it says "only a failed `bazel test` was seen". There is at most
+one such entry for a rule and a session, with a count. `moult seen 7` takes
 it away, and `moult seen` all of them; the rule is checked as before.
 
 ## How commands are compared
@@ -63,8 +64,8 @@ is removed, moved or given other rights in which a guarded path lies.
 - **Whether it succeeded, in some programs.** Claude Code, Qwen Code, Goose and Kimi Code say
   that a command failed, and then it doesn't count as run. Codex and Mistral Vibe don't, so
   there tests that failed count as run, and so does a command that Codex's sandbox stopped.
-  If several commands stand in one step and it failed,
-  nobody says which of them ran, and Moult reports nothing.
+  Codex with a sandbox that works hasn't been tried. If several commands stand in one step and
+  it failed, nobody says which of them ran, and Moult reports nothing.
 - **Whether it was the last of its line.** In `bazel test | tail` or `bazel test; git push`
   the shell hides that the tests failed. In `a || b` both count.
 - **A step that was started in the background** counts as run when it starts.

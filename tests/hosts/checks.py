@@ -155,6 +155,14 @@ def main(moult):
             step("bazel test //...", session, program=program, **failed)
             step("git push", session, program=program)
             assert len(found()) == size + 1, program
+        text = run(moult, "waiting", "--everywhere", "--limit", "1000")
+        assert "`git push` was started; before it, only a failed `bazel test` was seen in this session (session " in text, text[-900:]
+        step("git push", "failed-claude")
+        assert "`git push` was started; before it, no `bazel test` was seen in this session, or only a failed one (session " in run(moult, "waiting", "--everywhere", "--limit", "1000")
+        # A test that went well counts, though one after it failed.
+        size = len(found())
+        step("bazel test //...", "both"); step("bazel test //x", "both", **failed); step("git push", "both")
+        assert len(found()) == size
         # A push that never ran is none, and of two commands that failed together nobody knows.
         assert told(["git push"], event=1, error="Permission denied by the user") == [] and told(["bazel test //... && git push"], event=1, error="Exit code 1") == []
         assert told(["git push"], tool_response={"interrupted": True}) == []
@@ -175,7 +183,7 @@ def main(moult):
         step("git push", "two")
         assert len(found()) == size + 1
         text = run(moult, "waiting", "--everywhere", "--limit", "1000")
-        assert "`git push` was started; before it no `bazel test` in this session, or only a failed one (session " in text and "a step its guard is about was started, and Moult hadn't asked you" in text, text[-900:]
+        assert "`git push` was started; before it, no `bazel test` was seen in this session (session " in text and "a step its guard is about was started, and Moult hadn't asked you" in text, text[-900:]
         assert "last heard from claude" in text and "doesn't mean that every rule was followed" in text, text[-500:]
 
         # One line for each rule and session, with a count.

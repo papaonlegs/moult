@@ -171,9 +171,11 @@ fn said_of(check: &Check, report: &Report, now: u64) -> String {
     } else {
         out.push_str(if report.like { "something that looks like `" } else { "`" });
         out.push_str(check.before.as_str());
-        out.push_str("` was started; before it no `");
+        out.push_str("` was started; before it, ");
+        out.push_str(if report.failed == 0 || report.failed < report.times { "no `" } else { "only a failed `" });
         out.push_str(check.needs.as_str());
-        out.push_str("` in this session, or only a failed one");
+        out.push_str("` was seen in this session");
+        out.push_str(if report.failed > 0 && report.failed < report.times { ", or only a failed one" } else { "" });
     }
     out.push_str(" (session ");
     out.push_str(report.session.as_str());

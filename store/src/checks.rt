@@ -67,17 +67,19 @@ fn put(path: &str, text: &str, more: bool) -> io::Result<()> {
 }
 
 /// Which case a line is about.
-fn word_of(guarded: bool, how: Likeness) -> &'static str {
-    match (guarded, how) {
-        (true, Likeness::Ran) => "guarded",
-        (true, Likeness::LooksLike) => "guarded-like",
-        (false, Likeness::Ran) => "ran",
-        (false, Likeness::LooksLike) => "like",
+fn word_of(guarded: bool, tried: bool, how: Likeness) -> &'static str {
+    match (guarded, tried, how) {
+        (true, _, Likeness::Ran) => "guarded",
+        (true, _, Likeness::LooksLike) => "guarded-like",
+        (false, false, Likeness::Ran) => "ran",
+        (false, false, Likeness::LooksLike) => "like",
+        (false, true, Likeness::Ran) => "failed-ran",
+        (false, true, Likeness::LooksLike) => "failed-like",
     }
 }
 
 fn is_told(what: &str) -> bool {
-    ["guarded", "guarded-like", "ran", "like"].contains(&what)
+    ["guarded", "guarded-like", "ran", "like", "failed-ran", "failed-like"].contains(&what)
 }
 
 /// A line of a session's file.
@@ -113,9 +115,18 @@ fn read_lines(path: &str) -> Vec<Seen> {
     lines_of(text.as_str())
 }
 
-/// Whether what should have run before a step has run since that step last did.
-fn is_met(lines: &[Seen], id: u64) -> bool {
-    lines.iter().rev().find(|line| line.id == id && ["needed", "done", "ran", "like"].contains(&line.what.as_str())).is_some_and(|line| line.what.as_str() == "needed")
+/// Of what should run before a step: whether it has run since that step last did, and
+/// whether it was at least tried. One that failed takes back nothing that ran.
+fn since_last(lines: &[Seen], id: u64) -> (bool, bool) {
+    let mut tried = false;
+    for line in lines.iter().rev().filter(|line| line.id == id && !line.what.starts_with("guarded")) {
+        match line.what.as_str() {
+            "needed" => return (true, tried),
+            "failed" => tried = true,
+            _ => break,
+        }
+    }
+    (false, tried)
 }
 
 #[unconfined]
@@ -206,15 +217,17 @@ fn looked(dir: &str, program: &str, session: &str, project: &str, around: &[Stri
         if let (true, Some(guard)) = (one.check().guarded, guard) {
             if let Some(how) = guarded_step(guard, &step) {
                 if !was_asked(dir, one.id(), step.id.as_str(), now) {
-                    add_line(&mut lines, now, one.id(), word_of(true, how), tool.as_str(), name.as_str());
+                    add_line(&mut lines, now, one.id(), word_of(true, false, how), tool.as_str(), name.as_str());
                 }
             }
         }
         for turn in turns(one.check(), &step).iter() {
             match turn {
                 Turn::Needed => add_line(&mut lines, now, one.id(), "needed", tool.as_str(), name.as_str()),
+                Turn::Failed => add_line(&mut lines, now, one.id(), "failed", tool.as_str(), name.as_str()),
                 Turn::Before(how) => {
-                    let what = if is_met(lines.as_slice(), one.id()) { "done" } else { word_of(false, *how) };
+                    let (met, tried) = since_last(lines.as_slice(), one.id());
+                    let what = if met { "done" } else { word_of(false, tried, *how) };
                     add_line(&mut lines, now, one.id(), what, tool.as_str(), name.as_str());
                 }
             }
@@ -254,6 +267,8 @@ pub struct Report {
     pub guarded: bool,
     /// Whether it only looked like that.
     pub like: bool,
+    /// How often what should go before had been tried and had failed.
+    pub failed: u64,
     pub times: u64,
     pub first: u64,
     pub last: u64,
@@ -280,7 +295,7 @@ pub fn reports(dir: &str, rules: &[u64]) -> Vec<Report> {
             let (guarded, like) = (line.what.starts_with("guarded"), line.what.ends_with("like"));
             let mut one = match here.get(&line.id) {
                 Some(one) => one.clone(),
-                None => Report { id: line.id, session: line.session.clone(), tool: line.tool.clone(), guarded, like, times: 0, first: line.at, last: line.at },
+                None => Report { id: line.id, session: line.session.clone(), tool: line.tool.clone(), guarded, like, failed: 0, times: 0, first: line.at, last: line.at },
             };
             // What is surer stands for the rest.
             if !like || one.like {
@@ -289,6 +304,7 @@ pub fn reports(dir: &str, rules: &[u64]) -> Vec<Report> {
                 one.tool = line.tool.clone();
             }
             one.times = one.times.saturating_add(1);
+            one.failed = one.failed.saturating_add(if line.what.starts_with("failed") { 1 } else { 0 });
             one.last = line.at;
             let _ = here.insert(line.id, one);
         }

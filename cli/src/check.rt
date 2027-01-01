@@ -130,7 +130,7 @@ fn tried(args: &Args, command: &str) -> Result<(), Stop> {
         }
         for turn in turns(&check, &step) {
             let (how, words) = match turn {
-                Turn::Needed => ("this counts as", &check.needs),
+                Turn::Needed | Turn::Failed => ("this counts as", &check.needs),
                 Turn::Before(Likeness::Ran) => ("this is", &check.before),
                 Turn::Before(Likeness::LooksLike) => ("this looks like", &check.before),
             };

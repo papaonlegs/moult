@@ -475,6 +475,8 @@ pub fn guarded_step(guard: &Guard, step: &Step) -> Option<Likeness> {
 pub enum Turn {
     /// What should run before did.
     Needed,
+    /// It was tried, and the program says that it failed.
+    Failed,
     /// The step itself ran.
     Before(Likeness),
 }
@@ -488,9 +490,7 @@ pub fn turns(check: &Check, step: &Step) -> Vec<Turn> {
     }
     for words in step.commands.iter() {
         if likeness(check.needs.as_str(), words.as_slice()).is_some() {
-            if step.end == End::Ran {
-                out.push(Turn::Needed);
-            }
+            out.push(if step.end == End::Ran { Turn::Needed } else { Turn::Failed });
         } else if let Some(how) = likeness(check.before.as_str(), words.as_slice()) {
             out.push(Turn::Before(how));
         }
