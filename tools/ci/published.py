@@ -2,11 +2,9 @@
 """Compares what is public with the repository. It only reads, and needs no sign-in.
 
 python3 tools/ci/published.py site INDEX_HTML    the site against its release and this checkout
-python3 tools/ci/published.py release vX.Y.Z     a release's files against its tag, and install.sh
-                                                 of this checkout against both; needs git's tags
-python3 tools/ci/published.py mine               the same for the version that install.sh names; if
-                                                 that one isn't public yet, it says so and ends well
-python3 tools/ci/published.py mine --public      the same, and it has to be public, as on main
+python3 tools/ci/published.py release vX.Y.Z     a release's files against its tag; needs git's tags
+python3 tools/ci/published.py mine               install.sh of this checkout against the public files
+                                                 of the version that it names, and those as above
 """
 import hashlib, io, json, re, subprocess, sys, tarfile, urllib.error, urllib.request, zipfile
 from pathlib import Path
@@ -103,33 +101,37 @@ def release(tag):
     for path in git("ls-tree", "-r", "--name-only", tag, "packaging/plugins").decode().split():
         if path.endswith("plugin.json"):
             check(f"{path} names the version", json.loads(at_tag(path))["version"] == version)
-    before, now = at_tag("install.sh").splitlines(), (ROOT / "install.sh").read_text().splitlines()
-    changed = [(old, new) for old, new in zip(before, now) if old != new]
-    # Between two releases too: what the public line installs is what was released.
-    check("install.sh differs from the tag in two checksums", len(before) == len(now) and [new for _, new in changed] == [
-        f"    linux_sha256='{sums[names['linux']]}'", f"    mac_sha256='{sums[names['mac']]}'"], f"install.sh was changed since {tag}; any other change belongs with a new version. {changed}")
-    check("install.sh names the version", f"version='{version}'" in "\n".join(now))
 
 
-def mine(must):
-    version = re.search(r"^    version='(\d+\.\d+\.\d+)'$", (ROOT / "install.sh").read_text(), re.M)[1]
+def installer(text):
+    """The version that install.sh installs, if that is public with just these checksums."""
+    found = [re.findall(rf"^ *{name}=(.*)$", text, re.M) for name in ("version", "linux_sha256", "mac_sha256")]
+    check("install.sh has one version and two checksums", all(len(one) == 1 for one in found), found)
+    if bad:
+        return None
+    version = found[0][0].strip("'")
     try:
-        sums_of(version)
+        sums = sums_of(version)
     except urllib.error.HTTPError as why:
-        # Only this says that there is no such file. Anything else is a check that didn't run.
+        # Only this says that there is no such file. Anything else ends this with an error.
         if why.code != 404:
             raise
-        if must:
-            check(f"install.sh names a version that can be downloaded: {version}", False, why)
-            return
-        print(f"::warning::NOT COMPARED: there are no public files of {version} yet. This has to run again once there are.")
-        sys.exit(0)
-    release(f"v{version}")
+        check(f"install.sh names a version that can be downloaded: {version}", False, why)
+        return None
+    public = [[f"'{one}'"] for one in (version, sums.get(f"moult-{version}-linux-x86_64.tar.gz"), sums.get(f"moult-{version}-macos-arm64.tar.gz"))]
+    check(f"install.sh installs the public {version}, by its checksums", found == public, (found, public))
+    return version
+
+
+def mine():
+    version = installer((ROOT / "install.sh").read_text())
+    if version:
+        release(f"v{version}")
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] in (["mine"], ["mine", "--public"]):
-        mine("--public" in sys.argv)
+    if sys.argv[1:] == ["mine"]:
+        mine()
     elif len(sys.argv) == 3 and sys.argv[1] in ("site", "release"):
         (site if sys.argv[1] == "site" else release)(sys.argv[2])
     else:

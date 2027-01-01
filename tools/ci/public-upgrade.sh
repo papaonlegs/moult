@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # Installs the release before the latest one through a public way, upgrades it
-# through the same way, and goes back to it. Needs the whole history of main.
+# through the same way, and goes back to it. Needs the whole history of the branch.
 set -euo pipefail
 
 raw=https://raw.githubusercontent.com/papaonlegs/moult
+branch=${BRANCH:-main}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/home" "$work/project/.git"
 
-# The newest commit of a file whose version isn't the one that main has.
+# The newest commit of a file whose version isn't the one that the branch has.
 before() {
     local repo=$1 file=$2 pattern=$3 now then commit
-    now=$(git -C "$repo" show "origin/main:$file" | sed -n "$pattern" | head -1)
-    for commit in $(git -C "$repo" log --first-parent --format=%H origin/main -- "$file"); do
+    now=$(git -C "$repo" show "origin/$branch:$file" | sed -n "$pattern" | head -1)
+    for commit in $(git -C "$repo" log --first-parent --format=%H "origin/$branch" -- "$file"); do
         then=$(git -C "$repo" show "$commit:$file" | sed -n "$pattern" | head -1)
         [[ $then == "$now" ]] || { printf '%s %s %s\n' "$commit" "$then" "$now"; return; }
     done
@@ -30,7 +31,7 @@ case "${1:?usage: public-upgrade.sh installer|homebrew}" in
             HOME="$work/home" MOULT_BIN="$work/bin" sh "$work/install.sh"
         }
         put_old() { put "$commit"; }
-        put_new() { put main; }
+        put_new() { put "$branch"; }
         ;;
     homebrew)
         if ! command -v brew >/dev/null && [[ $(uname -s) == Linux ]]; then
@@ -44,7 +45,7 @@ case "${1:?usage: public-upgrade.sh installer|homebrew}" in
         read -r commit old new <<< "$found"
         program="$(brew --prefix)/bin/moult"
         put_old() { git -C "$tap" checkout -q "$commit"; brew install papaonlegs/tap/moult; }
-        put_new() { git -C "$tap" checkout -q main; brew upgrade papaonlegs/tap/moult; }
+        put_new() { git -C "$tap" checkout -q "$branch"; brew upgrade papaonlegs/tap/moult; }
         ;;
     *) echo 'Expected installer or homebrew' >&2; exit 2 ;;
 esac

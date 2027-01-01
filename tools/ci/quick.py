@@ -217,7 +217,6 @@ def version(_files, errors):
     release = canonical[0]
     declarations = {
         "mcp/src/lib.rt": find("mcp/src/lib.rt", r'^pub const VERSION: &str = "' + expected + r'";'),
-        "install.sh": find("install.sh", r"^    version='" + expected + r"'$"),
         "packaging/homebrew/moult.rb": find(
             "packaging/homebrew/moult.rb",
             r"/releases/download/v" + expected + r"/moult-" + expected + r"-(?:macos-arm64|linux-x86_64)",
@@ -236,6 +235,12 @@ def version(_files, errors):
         url = f"/releases/download/v{release}/moult-{release}.mcpb"
         if not package["identifier"].endswith(url):
             errors.append(f"server.json: package URL must end with {url}")
+
+    # The public install line changes last: until then it names a version before this one.
+    numbers = lambda text: [int(part) for part in text.split("-")[0].split(".")]
+    installs = find("install.sh", r"^    version='" + expected + r"'$")
+    if installs and numbers(installs[0]) > numbers(release):
+        errors.append(f"install.sh: {installs[0]} is newer than {release}")
 
     for path, entries in declarations.items():
         for entry in entries:

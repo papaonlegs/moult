@@ -34,35 +34,39 @@ installer and the formula link.
    client and call a tool, once without a store.
 
 3. **GitHub, as `papaonlegs`.** `main` takes changes by pull request only, with
-   Quick checks and Proofs and tests green. It never holds an `install.sh` without
-   the checksums of its version, so the pull request waits for them:
+   Quick checks and Proofs and tests green. The public install line takes
+   `install.sh` from `main`, so that file changes last:
 
    - Open the pull request with the release's source. The version check wants the
-     new version everywhere, so `install.sh` and the formula name it already, and
-     `install.sh` still has the checksums of the version before: it would refuse
-     the download, which is why this isn't merged yet. When both checks are green,
-     tag that commit `v$V`. Don't merge yet. The check "Ready to merge" stays red
-     until the last of these steps; merged before, the public install line refuses.
+     new version everywhere but in `install.sh`, which goes on naming the version
+     before, with its checksums. When the checks are green, tag that commit `v$V`
+     and merge with a merge commit, so that the tag stays in the history of `main`.
    - Create a release for the tag as a **pre-release**, with the two `.tar.gz` files,
      `moult-$V.mcpb` and `SHA256SUMS`. The version before stays the latest one.
-     Confirm that the public assets download and match the sums.
-   - Copy the generated `install.sh` to the root of the branch, keep it executable,
-     commit and push it. When both checks are green again, merge with a merge
-     commit, so that the tag stays in the history of `main`.
+     Confirm that the public assets download and match the sums, and compare them
+     with the tag: `python3 tools/ci/published.py release "v$V"`.
    - From the tag on, a fault means a new version. The tag never moves, and the
      pre-release never becomes the latest.
 
-4. **Homebrew tap, as `papaonlegs`.** Create `papaonlegs/homebrew-tap` if
-   needed. In that checkout copy `$out/moult.rb` to `Formula/moult.rb`. With
-   the tap added, run `brew trust --formula papaonlegs/tap/moult` and
-   `brew audit --strict papaonlegs/tap/moult`,
-   `brew style Formula/moult.rb`, `brew install papaonlegs/tap/moult`, and
-   `brew test papaonlegs/tap/moult`. Commit and push the formula after the
-   checks pass.
+4. **The install line and Homebrew, together and last.** Nobody gets the new version
+   by either before its upgrade was tried.
 
-   Then make the release the latest one: `gh release edit "v$V" --prerelease=false
-   --latest`. Test the public install command and `brew` on each target. The switch
-   should start the workflow Released Moult; if it doesn't, run it by hand.
+   - On a branch `install-$V` from `main`, copy the generated `install.sh` to the
+     root, keep it executable, and open a pull request with nothing else. The check
+     Published files wants the version and both checksums to be the public ones.
+   - In `papaonlegs/homebrew-tap`, copy `$out/moult.rb` to `Formula/moult.rb` on a
+     branch of the same name and push it. With the tap added and that branch checked
+     out, run `brew trust --formula papaonlegs/tap/moult`,
+     `brew audit --strict papaonlegs/tap/moult`, `brew style Formula/moult.rb` and
+     `brew test papaonlegs/tap/moult`.
+   - Try both ways on both systems, from the version before and back:
+     `gh workflow run released.yml --ref "install-$V" -f release="v$V"`.
+   - When all eight jobs are green, one right after the other: merge the pull request,
+     bring the tap's branch to its `main`, and make the release the latest one:
+     `gh release edit "v$V" --prerelease=false --latest`. In between, the daily
+     run of Released Moult (05:37 UTC) would be red.
+   - The switch starts the workflow Released Moult, now with what everybody gets; if
+     it doesn't, run it by hand.
 
 5. **MCP Registry.** Making the release the latest one starts the workflow MCP
    Registry. It compares the public bundle with `SHA256SUMS`, fills the checksum
