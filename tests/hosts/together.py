@@ -114,6 +114,14 @@ def main(moult):
             top += 2
             assert count(moult, root / "many") == count(moult, root / "one") == top
 
+            # A later note of a call takes the place of an earlier one. Nobody is warned of that.
+            call = [dict(kind="fact", text=f"The oars hang on rack {at}.", key="oars/rack") for at in (3, 5)]
+            alone = [firsts(ask(one, each))[0] for each in call]
+            said = ask(many, dict(call[0], more=call[1:]))
+            assert firsts(said) == alone and alone[1].endswith(f"replaces #{top + 1}"), (said, alone)
+            assert CHANGED not in said and CHANGED not in many.tool("moult_search", query="oars"), said
+            top += 2
+
             # A note that was stored before stands in a call behind one that disputes it, or
             # behind one that replaces the one that did. What its writer is told depends on that.
             for number in (0, 1):
