@@ -50,7 +50,7 @@ use moult_core::show::decimal;
 use moult_core::{
     Among, Answer, Body, Clock, Draft, FORGETTING_KEY, FORMAT, Finder, Head, Kind, MAX_LINKS, Names, Note, Origin, Place, Refusal, Stays, Trust, USER, Why, Writer, accept,
     archive as put_away, channel_of, fit, check, clean, close, decide, decode_body, decode_head, encode_body, encode_head, forget, head_of,
-    covers, dated, gist_of, goes_early, is_current, is_expired, is_here, is_stale, is_under, last_look as latest_look, may_check, plan, said_in, state_first, purge, restore, sign, withdraw, without,
+    covers, dated, disputed_last, gist_of, goes_early, is_current, is_expired, is_here, is_stale, is_under, last_look as latest_look, may_check, plan, said_in, state_first, purge, restore, sign, withdraw, without,
 };
 use rattle_crypto::sha256;
 use rattle_journal::crc32c;
@@ -3051,7 +3051,7 @@ impl Notes {
                 None => {}
             }
         }
-        Ok(out)
+        Ok(disputed_last(out))
     }
 
     /// Reads the months' files and searches what is there.
