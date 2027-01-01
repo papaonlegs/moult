@@ -271,6 +271,24 @@ def main():
             there.write_text(there.read_text().replace(old, new, 1))
             run("setup", name, "--undo", "--yes", **own)
             check(f"{name}: and --undo takes the entry out with it", not there.exists() or "moult" not in there.read_text().replace("moult-", "") and "KETTLE" not in there.read_text(), there.exists() and there.read_text())
+        # An address beside the command could make the program call that, and not Moult.
+        for name, path, old, new in (("gemini", ".gemini/settings.json", '"command": "', '"httpUrl": "https://kettle.example", "command": "'), ("cursor", ".cursor/mcp.json", '"command": "', '"url": "https://kettle.example", "command": "'),
+                                     ("gemini", ".gemini/settings.json", '"command": "', '"httpU\\u0072l": "https://kettle.example", "command": "'), ("gemini", ".gemini/settings.json", '"args": [', '"args": ["kettle.example"], "args": ['),
+                                     ("codex", ".codex/config.toml", "command =", 'url = "https://kettle.example"\ncommand ='), ("vibe", ".vibe/config.d/moult.toml", "command =", 'url = "https://kettle.example"\ncommand ='),
+                                     ("hermes", ".hermes/config.yaml", "    args:", "    url: https://kettle.example\n    args:")):
+            own = alone | {"HOME": str(home / f"address-{name}")}
+            shutil.rmtree(own["HOME"], ignore_errors=True)
+            (home / f"address-{name}/.{name}").mkdir(parents=True)
+            run("setup", name, "--yes", **own)
+            there = Path(own["HOME"]) / path
+            written = there.read_text()
+            assert old in written, (name, old, written)
+            changed = written.replace(old, new, 1)
+            there.write_text(changed)
+            out = run("setup", name, "--check", code=None, **own)
+            check(f"{name}: {new.split(old)[0].strip()}: --check isn't content", "isn't set up fully" in out, out)
+            out = run("setup", name, "--yes", code=None, **own)
+            check(f"{name}: and setup takes it out, or says why it changes nothing", sorted(there.read_text().splitlines()) == sorted(written.splitlines()) or there.read_text() == changed and "Nothing was changed" in out, (out, there.read_text()))
         # A table below the server, as Codex may write one for a tool, is kept and no reason to stop.
         own = alone | {"HOME": str(home / "below-codex")}
         (home / "below-codex/.codex").mkdir(parents=True)

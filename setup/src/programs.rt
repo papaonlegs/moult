@@ -593,11 +593,11 @@ fn is_added_json(found: &str, value: &str) -> bool {
 }
 
 /// Whether setup's own entry in JSON holds all that setup writes, each name with the same
-/// value, and beside it only what setup never writes.
+/// value, and beside it only what setup never writes: an address beside the command could
+/// make the program call that instead. A name that is there twice isn't the same.
 fn is_kept_json(found: &str, value: &str) -> bool {
-    let wanted = jsonc::names(value);
-    let same = |name: &String| jsonc::value_at(found, &[name.as_str()]).map(dense) == jsonc::value_at(value, &[name.as_str()]).map(dense);
-    is_moults_json(found, value) && !is_off_json(found) && wanted.iter().all(same) && !(jsonc::value_at(found, &["tools"]).is_some() && jsonc::value_at(value, &["tools"]).is_none())
+    let same = |name: &&str| !jsonc::is_unclear(found, &[*name]) && jsonc::value_at(found, &[*name]).map(dense) == jsonc::value_at(value, &[*name]).map(dense);
+    is_moults_json(found, value) && IN_JSON.iter().all(same)
 }
 
 /// An entry in YAML without what gives a name a value that setup never writes, and what
