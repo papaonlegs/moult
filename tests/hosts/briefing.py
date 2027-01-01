@@ -120,6 +120,18 @@ def main():
         check("the project's own news stands before that of others", near >= 8 and far <= 1, (reports, near, far))
         said, alone, _, _ = crowd("/fourth", 0)
         check("without any news the reports get the other half too", alone >= reports + 2, (reports, alone, said))
+        # A program that gives all its conversations one name: what the one before stored is the
+        # session's own, and so neither news nor open.
+        env["MOULT_DIR"] = base + "/fifth"
+        run("init")
+        run("remember", "--kind", "status", "The big kettle boils after 17 minutes.")
+        for task in ("", " "):
+            said = brief("calm-egret", task=task)
+            check("control: without a task the note isn't shown", "17 minutes" not in said and "hits 0/0" in said, said)
+            check("and it is said that none was looked up, and how to", "You gave no task" in said and "moult_search" in said, said)
+        said = brief("calm-egret", task="how long the big kettle takes")
+        check("with one it is there, and nothing is said of that", "17 minutes" in said and "You gave no task" not in said, said)
+        check("nor if nothing fits a task", "You gave no task" not in brief("calm-egret", task="polish a mirror"))
     print("FAILED" if bad else "PASS")
     return 1 if bad else 0
 

@@ -484,6 +484,8 @@ MUTATIONS = [
      "if depth == 0 { below.push(path); }", "if depth > 0 { below.push(path); }", RESTORES),
     ("the question says every session of a rule for one project", "cli/src/main.rt",
      'format!("for the project {}", safe(name, false))', 'format!("for every session{}", safe("", false))', TERMINAL),
+    ("a briefing without a task doesn't say that nothing was looked up", "mcp/src/lib.rt",
+     "if ask.query.trim().is_empty() {", "if ask.query.trim().is_empty() && !ask.query.is_empty() {", BRIEFING),
 ]
 
 
