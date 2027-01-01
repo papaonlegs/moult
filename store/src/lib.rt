@@ -135,6 +135,10 @@ pub enum Error {
     /// The id of a note from before two projects were told apart.
     SharedPast(u64),
     EarlierRun(u64),
+    /// The key is the own status of another session.
+    AnothersStatus,
+    /// At a session's own status stands a note that no session can replace.
+    StatusHeld(u64),
     RetryDenied(Why, retry::Previous),
     /// Another version of Moult made it.
     OtherFormat(u64),
@@ -198,6 +202,8 @@ impl Error {
             Error::Busy => String::from("busy: another process has had the store open for 5 seconds"),
             Error::RetryDenied(why, earlier) => format!("{} {}", denial(*why), earlier.say()),
             Error::EarlierRun(id) => with_number("an earlier session wrote #", *id),
+            Error::AnothersStatus => String::from("a key that begins with `session/` and a name is the own status of the session with that name. Nobody else writes there but the user, or anyone if the note that stands there is open. Nothing was stored"),
+            Error::StatusHeld(id) => format!("#{} stands under your own status key. It is the user's or quotes the user, so no session can take its place. Keep to it. Only the user can free the key, at a terminal with `moult retire {}`", id, id),
             Error::ProjectsUnread(id) => format!("the list of projects can't be read, so it can't be told whether #{} holds in two of them, and nothing took its place. `moult doctor` says more", id),
             Error::SharedPast(id) => format!("#{} is from before two projects of one name were told apart, and holds in both, so nothing outside its own project can take its place. Either replace it there, with the scope it has; the other project then keeps the old one. Or withdraw it, which holds for both, and store a new note for each", id),
             Error::NoSuggested => String::from("the file `suggested` in the store's folder is damaged, so agents offer nothing. `moult suggestions clear` makes a new one"),
@@ -295,6 +301,64 @@ fn denial(why: Why) -> String {
             }
         }
         _ => {}
+    }
+    out
+}
+
+impl Error {
+    /// The same for a session of this name, which is told where its own status goes.
+    pub fn message_to(&self, session: &str) -> String {
+        let mut out = self.message();
+        if *self == Error::AnothersStatus {
+            out.push_str(". Your own status goes under session/");
+            out.push_str(moult_core::show::safe(session, false).as_str());
+            out.push_str(", and anything else under another key");
+        }
+        out
+    }
+}
+
+/// What a draft's key is to its author, if it is one for the status of a session.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+enum Post {
+    /// No such key, or one below the author's own.
+    Free,
+    /// The author's own status, and the note of another that holds the key now.
+    Own(Option<u64>),
+    /// Another session's, where an open note stands.
+    Open,
+    Anothers,
+}
+
+/// In the scope `shared`, `session/NAME` is the status of the session NAME, and what is
+/// below it is that session's too. So `session/a/b` is the status of `a/b`, and below
+/// that of `a`. Other scopes are free, and so is the user.
+fn post_of(draft: &Draft, heads: &[Head], names: &Names) -> Post {
+    let Some(place) = draft.key.strip_prefix(rules::OWN) else { return Post::Free; };
+    if draft.channel.is_user() || draft.scope.as_str() != "shared" {
+        return Post::Free;
+    }
+    let (key, scope) = (names.number(draft.key.as_str()), names.number(draft.scope.as_str()));
+    let holder = heads.iter().find(|head| key != 0 && head.key == key && head.scope == scope && is_current(*head));
+    let name = draft.author.as_str();
+    if place == name {
+        let author = names.number(name);
+        return Post::Own(holder.filter(|head| head.author != author && !head.trust.is_user()).map(|head| head.id));
+    }
+    if place.strip_prefix(name).is_some_and(|below| below.starts_with("/")) {
+        return Post::Free;
+    }
+    if holder.is_some_and(|head| head.open) { Post::Open } else { Post::Anothers }
+}
+
+/// The records as `decide` sees them where a session puts its own status in the place of
+/// another's note: that one note as if it were open. Nothing is stored of this.
+fn with_open(heads: &[Head], id: u64) -> Vec<Head> {
+    let mut out = heads.to_vec();
+    for head in out.iter_mut() {
+        if head.id == id {
+            head.open = true;
+        }
     }
     out
 }
@@ -1706,6 +1770,16 @@ impl Notes {
         self.remember_shown(draft, &[], now)
     }
 
+    /// Whether only the user may store this, as its key is the status of another session,
+    /// and the note that it would take the place of.
+    pub fn anothers_status(&self, draft: &Draft) -> Option<Option<u64>> {
+        if post_of(draft, self.view.heads.as_slice(), &self.view.names) != Post::Anothers {
+            return None;
+        }
+        let (key, scope) = (self.view.names.number(draft.key.as_str()), self.view.names.number(draft.scope.as_str()));
+        Some(self.view.heads.iter().find(|head| key != 0 && head.key == key && head.scope == scope && is_current(*head)).map(|head| head.id))
+    }
+
     /// Stores a note if the records shown with it are still as shown.
     #[unconfined]
     pub fn remember_shown(&mut self, draft: Draft, shown: &[Note], now: u64) -> Result<Saved, Error> {
@@ -1929,6 +2003,13 @@ impl Notes {
                 out.push(Saved { id: old, replaced: Vec::new(), blanked: false, previous });
                 continue;
             }
+            let post = post_of(&draft, heads.as_slice(), &names);
+            match post {
+                Post::Anothers => return Err(Error::AnothersStatus),
+                // Whoever writes there without being the session leaves it open, too.
+                Post::Open => draft.open = true,
+                Post::Free | Post::Own(_) => {}
+            }
             // A key is held in one scope. What this session wrote under it in a project that
             // the user joined to this one since would stand beside the new note.
             if !draft.channel.is_user() && !draft.key.is_empty() && draft.scope.starts_with("project:") && turn.is_none() && asked.is_none() {
@@ -1955,8 +2036,12 @@ impl Notes {
             let channel = channel_of(&draft, heads.as_slice());
             let head = head_of(&draft, channel, id, &names);
             let by = Writer { channel, author: head.author };
-            let answer = decide(by, &head, draft.body.replaces.as_slice(), draft.body.disputes.as_slice(), heads.as_slice());
+            let answer = match post {
+                Post::Own(Some(held)) => decide(by, &head, draft.body.replaces.as_slice(), draft.body.disputes.as_slice(), with_open(heads.as_slice(), held).as_slice()),
+                _ => decide(by, &head, draft.body.replaces.as_slice(), draft.body.disputes.as_slice(), heads.as_slice()),
+            };
             match answer {
+                Answer::Refused(Why::KeyHeld(held)) if previous.is_none() && matches!(post, Post::Own(_)) => return Err(Error::StatusHeld(held)),
                 Answer::Refused(why) => return Err(previous.map(|old| Error::RetryDenied(why, old)).unwrap_or(Error::Denied(why))),
                 Answer::Accepted { replaces, disputes } => {
                     // The terminal showed which settings this would replace.

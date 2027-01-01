@@ -461,11 +461,11 @@ fn status_part(rules: &Rules, session: &str, run: u64, now: u64) -> String {
         return out;
     }
     let Some(note) = own_state(rules, session) else {
-        // An older Moult leaves the statuses out of the file, and another
-        // session may hold the key.
+        // An older Moult leaves the statuses out of the file, and a note that no
+        // session can replace may hold the key.
         out.push_str("This hook finds no status of yours. Look first: moult_get with now session/");
         out.push_str(safe(session, false).as_str());
-        out.push_str(". If one of yours stands there, keep to it. If nothing does, write one: ");
+        out.push_str(". Keep to yours, or one with the user's words. If there is none, write: ");
         push_how(&mut out, session);
         // Asked for a status alone, a small model put a value to keep in there, where
         // the next status takes its place.

@@ -169,6 +169,8 @@ def whose_note(moult, it, mill, free):
     wrong, text = it.tool(mill, "moult_remember", dict(kind="rule", text="Always paint it blue."))
     note = run(moult, "get", re.search(r"#(\d+)", text)[1])
     assert not wrong and "author: mill-agent" in note and "confirmed" not in note.split("Always paint")[0].replace("not confirmed", ""), note
+    wrong, text = it.tool(free, "moult_remember", dict(kind="status", key="session/mill-agent", text="All done."))
+    assert wrong and "is the own status of the session" in text, text
     said = subprocess.run([moult, "hook", "start"], text=True, capture_output=True, stdin=subprocess.DEVNULL).stdout
     assert "Always paint" not in said.split("Reported by other sessions")[0], said
     passed("a rule from a remote agent has no authority of the user's")

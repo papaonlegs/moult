@@ -463,6 +463,8 @@ impl Notes {
                         Err(Error::Refused(_)) => false,
                         // It would be the same at every try, and hold up those behind it.
                         Err(Error::SharedPast(_)) => false,
+                        Err(Error::AnothersStatus) => false,
+                        Err(Error::StatusHeld(_)) => false,
                         // The files stay as they are, and the next try goes on here.
                         Err(why) => return Err(why),
                     }

@@ -216,6 +216,7 @@ impl Moult {
         let sound = match why {
             None => true,
             Some(Error::Denied(_)) | Some(Error::Refused(_)) | Some(Error::Busy) | Some(Error::RetryDenied(_, _)) => true,
+            Some(Error::AnothersStatus) | Some(Error::StatusHeld(_)) => true,
             Some(Error::EarlierRun(_)) | Some(Error::NoSuchNote(_)) | Some(Error::NotToUse(_)) | Some(Error::NotYoursToUse(_)) => true,
             Some(_) => false,
         };
@@ -453,6 +454,7 @@ impl Moult {
         let mut draft = self.draft(arguments, time)?;
         draft.body.run = self.run();
         let keyless = draft.kind == Kind::Decision && draft.key.is_empty();
+        let author = draft.author.clone();
         let mut notes = match self.current() {
             Ok(notes) => notes,
             Err(why) => {
@@ -473,7 +475,7 @@ impl Moult {
             Ok(saved) => saved,
             Err(why) => {
                 self.back(notes, Some(&why));
-                return Err(if why == Error::Busy { busy(self.dir.as_str()) } else { why.message() });
+                return Err(if why == Error::Busy { busy(self.dir.as_str()) } else { why.message_to(author.as_str()) });
             }
         };
         notes.gave(self.marks().as_str(), &[saved.id]);

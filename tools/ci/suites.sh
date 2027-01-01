@@ -44,6 +44,7 @@ copies python3 tests/hosts/copies.py
 suggestions python3 tests/hosts/suggestions.py
 edges python3 tests/hosts/edges.py
 holds python3 tests/hosts/holds.py
+status python3 tests/hosts/status.py
 agents-md python3 tests/hosts/agents_md.py
 rules python3 tests/hosts/rules.py
 standing python3 tests/hosts/standing.py

@@ -45,6 +45,7 @@ START = ["python3", "tests/hosts/start.py"]
 COPIES = ["python3", "tests/hosts/copies.py"]
 EDGES = ["python3", "tests/hosts/edges.py"]
 HOLDS = ["python3", "tests/hosts/holds.py"]
+STATUS = ["python3", "tests/hosts/status.py"]
 SETUP = ["bash", "tests/setup/run.sh"]
 TERMINAL = ["bash", "tests/terminal/run.sh"]
 # A fault that the build itself has to refuse, at the proof that is named beside this.
@@ -517,6 +518,28 @@ MUTATIONS = [
      "        for want in wanted.iter() {\n            near.push(", "        let known = self.index.vocabulary();\n        let wanted: Vec<Want> = wanted.into_iter().filter(|want| !known.contains(&want.text.as_str())).collect();\n        for want in wanted.iter() {\n            near.push(", COPIES),
     ("a search cuts a permission short and doesn't say so", "core/src/show.rt",
      "if line.all > 0 && [Kind::Rule,", "if line.all > 0 && line.expired && [Kind::Rule,", SHOWN),
+    ("a session writes another's status", "store/src/lib.rt",
+     "Post::Anothers => return Err(Error::AnothersStatus),", "Post::Anothers => {}", STATUS),
+    ("a status that was left open is closed to others", "store/src/lib.rt",
+     "if holder.is_some_and(|head| head.open) {", "if holder.is_some_and(|head| head.open && head.id == 0) {", STATUS),
+    ("a session can't write below its own status", "store/src/lib.rt",
+     "below.starts_with(\"/\")) {", "below.starts_with(\"//\")) {", STATUS),
+    ("the user can't write at a session's status", "store/src/lib.rt",
+     "if draft.channel.is_user() || draft.scope.as_str() != \"shared\" {", "if draft.scope.as_str() != \"shared\" {", STATUS),
+    ("a note that makes way for a session's status stays as an open one", "store/src/lib.rt",
+     "heads = accept(heads.as_slice(), &head, replaces.as_slice(), now);", "heads = accept(with_open(heads.as_slice(), replaces.first().copied().unwrap_or(0)).as_slice(), &head, replaces.as_slice(), now);", STATUS),
+    ("a project's keys belong to sessions, too", "store/src/lib.rt",
+     "if draft.channel.is_user() || draft.scope.as_str() != \"shared\" {", "if draft.channel.is_user() {", STATUS),
+    ("a session writes the status of every longer name", "store/src/lib.rt",
+     "below.starts_with(\"/\")) {", "!below.is_empty()) {", STATUS),
+    ("a session doesn't get its own status back", "store/src/lib.rt",
+     "head.author != author && !head.trust.is_user()).map(", "head.author != author && head.trust.is_user()).map(", STATUS),
+    ("whoever writes in an open status closes it", "store/src/lib.rt",
+     "Post::Open => draft.open = true,", "Post::Open => {}", STATUS),
+    ("a refused status holds up all notes that wait behind it", "store/src/damage.rt",
+     "                        Err(Error::AnothersStatus) => false,\n", "", STATUS),
+    ("the user's yes at a session's status holds for a note that wasn't shown", "cli/src/main.rt",
+     "            draft.body.replaces = ends;\n", "", STATUS),
 ]
 
 

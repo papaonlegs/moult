@@ -323,7 +323,12 @@ fn store_in(mut notes: Notes, draft: Draft, shown: &[Note]) -> Result<(), Stop> 
     if !scopes.contains(&draft.scope) {
         scopes.push(draft.scope.clone());
     }
-    let saved = notes.remember_shown(draft, shown, time).map_err(failed)?;
+    let author = draft.author.clone();
+    let saved = match notes.remember_shown(draft, shown, time) {
+        Ok(saved) => saved,
+        Err(why @ Error::AnothersStatus) => return Err(Stop::Failed(why.message_to(author.as_str()))),
+        Err(why) => return Err(failed(why)),
+    };
     let reader = notes.reader();
     notes.gave(reader.as_str(), &[saved.id]);
     if saved.blanked {
@@ -383,7 +388,32 @@ fn remember(given: Vec<String>) -> Result<(), Stop> {
         None => {}
         Some(_) => return Err(usage("--open is yes or no")),
     }
-    store(&args, draft)
+    let notes = open(&args)?;
+    let Some(held) = notes.anothers_status(&draft).filter(|_| !draft.channel.is_outside()) else {
+        return store_in(notes, draft, &[]);
+    };
+    let mut ends = draft.body.replaces.clone();
+    if let Some(id) = held.filter(|id| !ends.contains(id)) {
+        ends.push(id);
+    }
+    let (mut proposal, shown) = proposed(&args, &notes, text, ends.as_slice())?;
+    for name in ["--kind", "--to", "--open", "--covers"].iter() {
+        if let Some(value) = args.option(name) {
+            proposal.push_str(format!("\n{} {}", name, value).as_str());
+        }
+    }
+    match ask("The key is the own status of another session. This is stored there as your own note, and no session can replace it:", proposal.as_str()) {
+        Consent::Given => {
+            draft.channel = Trust::User;
+            draft.author = String::from(USER);
+            // The note that was shown, and no other that took its place meanwhile.
+            draft.body.replaces = ends;
+            store_in(notes, draft, shown.as_slice())
+        }
+        Consent::Refused => Err(Stop::Failed(String::from("the code wasn't typed, so nothing was stored"))),
+        // Refused there, with the reason.
+        Consent::NobodyThere => store_in(notes, draft, &[]),
+    }
 }
 
 /// All that the user agrees to with a new note: its text, every option that was

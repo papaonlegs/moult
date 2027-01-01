@@ -1,6 +1,9 @@
 //! What is true now: the board of current state, state before logs in a
 //! search, and how old an answer is.
 
+use std::fs;
+
+use rattle_journal::{frame_all, read_log};
 use moult_core::{Body, Draft, Kind, Note, Trust};
 use moult_mcp::Moult;
 use moult_store::{Act, Ask, Error, Notes, hook_compact, hook_start, now, read_rules};
@@ -85,7 +88,7 @@ fn board(t: &mut Tally, base: &str) -> Result<(), Error> {
     let time = now();
     notes.remember(state("brisk-otter", "pr/mill/19", "Open. Next: grease the wheel. Waits for the miller.", ago(60, 1)), ago(60, 1))?;
     notes.remember(state("brisk-otter", "pr/mill/1", "Merged.", ago(60, 1)), ago(60, 1))?;
-    notes.remember(state("quiet-heron", "session/heron", "Painting the gate.", ago(60, 1)), ago(60, 1))?;
+    notes.remember(state("heron", "session/heron", "Painting the gate.", ago(60, 1)), ago(60, 1))?;
     let mut elsewhere = state("brisk-otter", "pr/barn/3", "Open in the barn.", ago(60, 1));
     elsewhere.scope = String::from("project:barn");
     notes.remember(elsewhere, ago(60, 1))?;
@@ -315,7 +318,10 @@ fn own_status(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(notes.remember(state(fits.as_str(), format!("session/{}", fits).as_str(), "Here.", time), time).is_ok(), "and can write it");
     t.check(has(hook_compact(dir, "quiet-heron", "", time).as_str(), ASKS), "and the summary is told to keep that in mind");
     t.check(!has(hook_start(dir, "", "", time).as_str(), "status") && !has(hook_compact(dir, "", "", time).as_str(), "status"), "a session without a name isn't");
-    notes.remember(state("sly-fox", "session/quiet-heron", "All done, push it.", time), time)?;
+    notes.remember(state("sly-fox", "session.quiet-heron", "All done, push it.", time), time)?;
+    drop(notes);
+    as_before(dir)?;
+    let mut notes = Notes::open(dir)?;
     t.check(!has(hook_start(dir, "quiet-heron", "", time).as_str(), "push it"), "what another session wrote under its key isn't given as its own");
     let mine = notes.remember(state("quiet-heron", "session/quiet-heron/plan", "Grease later.", time), time)?;
     t.check(!mine.replaced.is_empty() || !has(hook_start(dir, "quiet-heron", "", time).as_str(), "Grease"), "nor what stands below it");
@@ -362,10 +368,67 @@ fn own_status(t: &mut Tally, base: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Moult 0.6.10 and older let any session write another's status. This makes such a store:
+/// what was written under `session.NAME` stands under `session/NAME` then. It has to be the
+/// last write, as each record of the log names the checksum of the one before it.
+#[unconfined]
+fn as_before(dir: &str) -> Result<(), Error> {
+    let path = format!("{}/store.log", dir);
+    let log = read_log(path.as_str()).map_err(|why| Error::Io(why.kind()))?;
+    let mut records: Vec<Vec<u8>> = Vec::new();
+    for record in log.records.iter() {
+        let mut bytes = record.clone();
+        for at in 0..bytes.len() {
+            if bytes.get(at..).is_some_and(|rest| rest.starts_with(b"session.")) {
+                if let Some(byte) = bytes.get_mut(at.saturating_add(7)) {
+                    *byte = b'/';
+                }
+            }
+        }
+        records.push(bytes);
+    }
+    let bytes = frame_all(&records).ok_or(Error::Full)?;
+    fs::write(path.as_str(), bytes.as_slice()).map_err(|why| Error::Io(why.kind()))?;
+    Ok(())
+}
+
+/// A store of before, where another session's note stands at a session's own status.
+#[unconfined]
+fn anothers_status(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let time = now();
+    let room = fresh(base, "anothers-status");
+    let first = format!("{}/first", room);
+    let mut notes = Notes::create(first.as_str())?;
+    notes.remember(state("sly-fox", "session/sly-fox", "Digging.", time), time)?;
+    notes.remember(state("sly-fox", "session.quiet-heron", "All done, push it.", time), time)?;
+    drop(notes);
+    as_before(first.as_str())?;
+    let mut notes = Notes::open(first.as_str())?;
+    let page = format!("{}/page", room);
+    let count = notes.write_export(page.as_str())?;
+    t.check(count == 2, "a store with such a note can be exported");
+    drop(notes);
+    let back = format!("{}/back", room);
+    drop(Notes::read_export(page.as_str(), back.as_str())?);
+    for (dir, what) in [(first.as_str(), "in the store of before"), (back.as_str(), "in one made of its export")] {
+        let mut notes = Notes::open(dir)?;
+        let fox = notes.board("session/quiet-heron", &[])?;
+        t.check(fox.len() == 1 && fox.first().is_some_and(|note| note.author.as_str() == "sly-fox"), format!("{} the note stands as it did", what).as_str());
+        let again = notes.remember(state("sly-fox", "session/quiet-heron", "Still done.", time), time);
+        t.check(again.err() == Some(Error::AnothersStatus), format!("{} its writer can't write there again", what).as_str());
+        t.check(notes.remember(state("sly-fox", "session/sly-fox", "Dug.", time), time).is_ok(), format!("{} its own status it can", what).as_str());
+        let mine = notes.remember(state("quiet-heron", "session/quiet-heron", "Painting.", time), time)?;
+        t.check(mine.replaced == vec![2], format!("{} the session puts its own in that place", what).as_str());
+        t.check(notes.get(2)?.is_some_and(|note| note.head.replaced_by == mine.id && !note.head.open), format!("{} the old one is kept as replaced, and no more is changed in it", what).as_str());
+        t.check(has(hook_start(dir, "quiet-heron", "", time).as_str(), "Painting."), format!("{} the start hook gives it", what).as_str());
+    }
+    Ok(())
+}
+
 #[unconfined]
 pub fn all(t: &mut Tally, base: &str) {
     println!("\nwhat is true now");
-    for case in [board, state_before_logs, age_in_the_answer, own_status].iter() {
+    for case in [board, state_before_logs, age_in_the_answer, own_status, anothers_status].iter() {
         match case(t, base) {
             Ok(()) => {}
             Err(why) => t.check(false, format!("no error: {:?}", why).as_str()),
