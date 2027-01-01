@@ -171,7 +171,9 @@ nobody here. If one of those doesn't work for you, please say so in an issue.
 
 **Eight more, with settings written by hand:** Qwen Code, Goose, Pi, OpenClaw, Cline,
 Kilo Code, Mistral Vibe and Kimi Code, each in a session with one model. `moult setup`
-has learned Qwen Code and Goose since. What was tried,
+has learned Qwen Code and Goose since: what it writes was tried on 1 January 2027 with
+Qwen Code 0.34.0 and Goose 1.64.0 and a stand-in for the model, which got the tools and was
+stopped by a guard. What was tried,
 and why Crush isn't among them: [tests/programs](../tests/programs/README.md).
 
 **Two programs on one store.** Claude Code and Copilot's terminal worked on one made-up
