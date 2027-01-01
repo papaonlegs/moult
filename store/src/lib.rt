@@ -48,7 +48,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moult_core::show::decimal;
 use moult_core::{
-    Among, Answer, Body, Clock, Draft, FORGETTING_KEY, FORMAT, Finder, Head, Kind, MAX_LINKS, Names, Note, Origin, Place, Refusal, Stays, Trust, USER, Why, Writer, accept,
+    Among, Answer, Body, Clock, Draft, FORGETTING_KEY, FORMAT, Finder, Head, Kind, MAX_LINKS, Names, Note, Origin, Place, Refusal, Stays, Trust, USER, Turn, Why, Writer, accept,
     archive as put_away, channel_of, fit, check, clean, close, decide, decode_body, decode_head, encode_body, encode_head, forget, head_of,
     covers, dated, disputed_last, gist_of, goes_early, is_current, is_expired, is_here, is_stale, is_under, last_look as latest_look, may_check, plan, said_in, state_first, purge, restore, sign, withdraw, without,
 };
@@ -3093,7 +3093,56 @@ impl Notes {
                 None => {}
             }
         }
-        Ok(disputed_last(out))
+        if out.iter().all(|note| note.disputed_by.is_empty()) {
+            return Ok(out);
+        }
+        let fits = self.view.among(ask, Which::All);
+        let more = self.behind_the_limit(finder, ask, &fits, out.as_slice())?;
+        let turn = Turn { at: ask.at, states: self.has_log_of_the_user(finder, ask, &fits) };
+        let mut out = disputed_last(out, more, turn);
+        out.truncate(ask.limit);
+        Ok(out)
+    }
+
+    /// The notes that dispute one of these hits, or one of themselves, and fit the search
+    /// as well, but aren't among the hits.
+    #[unconfined]
+    fn behind_the_limit(&self, finder: &Finder, ask: &Ask, fits: &Among, hits: &[Note]) -> Result<Vec<Note>, Error> {
+        let mut out: Vec<Note> = Vec::new();
+        let mut seen: BTreeSet<u64> = hits.iter().map(|note| note.head.id).collect();
+        let mut next: Vec<u64> = hits.iter().flat_map(|note| note.disputed_by.iter().copied()).filter(|id| !seen.contains(id)).collect();
+        while !next.is_empty() {
+            let mut asked = Among::new();
+            for id in next.iter() {
+                if seen.insert(*id) && fits.has(*id) {
+                    asked.add(*id);
+                }
+            }
+            let mut after: Vec<u64> = Vec::new();
+            for id in finder.search(ask.query.as_str(), next.len(), &asked) {
+                if let Some(mut note) = self.get(id)? {
+                    if ask.history.show(&mut note) {
+                        after.extend(note.disputed_by.iter().copied().filter(|id| !seen.contains(id)));
+                        out.push(note);
+                    }
+                }
+            }
+            next = after;
+        }
+        Ok(out)
+    }
+
+    /// Whether a log that the user wrote fits the search, among the hits or behind them.
+    fn has_log_of_the_user(&self, finder: &Finder, ask: &Ask, fits: &Among) -> bool {
+        let mut logs = Among::new();
+        let mut some = false;
+        for head in self.view.heads.iter() {
+            if head.kind == Kind::Log && head.trust.is_user() && fits.has(head.id) {
+                logs.add(head.id);
+                some = true;
+            }
+        }
+        some && !finder.search(ask.query.as_str(), 1, &logs).is_empty()
     }
 
     /// Reads the months' files and searches what is there.

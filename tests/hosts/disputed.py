@@ -45,6 +45,41 @@ def main(moult):
             assert other not in tool and {first, second, third, log, status} == set(tool), tool
             at = [tool.index(one) for one in (third, second, first)]
             assert at == sorted(at), (at, tool)
+            # A short list is the beginning of the long one, also where the one that disputes
+            # stood behind its end: a limit of 1 to 5, and that one just outside.
+            for limit in range(1, 6):
+                word = ("mast", "keel", "rudder", "anchor", "tiller")[limit - 1]
+                crowd = [write("fox", "fact", f"The {word} {word} {word}, number {number}.") for number in range(limit - 1)]
+                old = write("heron", "fact", f"The {word} {word} is oak.")
+                new = write("owl", "fact", f"Somebody who came by on the towpath last week says that the {word} is made of elm, and not of oak at all.", disputes=[int(old)])
+                shown = lambda most: re.findall(r"(?m)^#(\d+) ", peers["heron"].tool("moult_search", query=word, limit=most))
+                long = shown(20)
+                assert sorted(long) == sorted([*crowd, old, new]) and long[-2:] == [new, old], (limit, crowd, old, new, long)
+                for most in range(1, limit + 2):
+                    assert shown(most) == long[:most], (limit, most, long, shown(most))
+                    assert re.findall(r"(?m)^#(\d+) ", run(moult, "search", word, "--limit", str(most))) == long[:most], (limit, most)
+            # Of a chain both stand behind the limit, and the newest comes first.
+            old = write("heron", "fact", "The bollard bollard is iron.")
+            new = write("owl", "fact", "Somebody at the quay said of the bollard that it is made of brass and was painted black.", disputes=[int(old)])
+            last = write("fox", "fact", "The keeper, who has seen to these for thirty years and more, says that each bollard here is granite, whatever colour it has.", disputes=[int(new)])
+            shown = lambda word, most, **more: re.findall(r"(?m)^#(\d+) ", peers["heron"].tool("moult_search", query=word, limit=most, **more))
+            assert shown("bollard", 1) == [last] and shown("bollard", 9) == [last, new, old], shown("bollard", 9)
+            # The user's words keep their place between the two, and in a short list too.
+            old = write("heron", "fact", "The capstan capstan is oak.")
+            said = write("heron", "rule", "Never grease the capstan on a Sunday.", quote="never grease the capstan on a Sunday")
+            new = write("owl", "fact", "Somebody who came by on the towpath last week says that the capstan is made of elm, and not of oak at all.", disputes=[int(old)])
+            long = shown("capstan", 9)
+            assert long == [new, said, old] and shown("capstan", 2) == [new, said] and shown("capstan", 1) == [new], (old, said, new, long)
+            # One that doesn't fit the search isn't brought in.
+            old = write("heron", "fact", "The windlass windlass is oak.")
+            new = write("owl", "decision", "Since last week we go by what was said on the towpath, that the windlass is made of elm and not of oak.", disputes=[int(old)])
+            assert shown("windlass", 1) == [new] and shown("windlass", 1, kinds=["fact"]) == [old] and shown("windlass", 1, author="heron") == [old]
+            assert shown("oak windlass oak", 9)[:2] == [new, old] and shown("windlass iron", 1) == [new]
+            peers["owl"].tool("moult_update", id=int(new), action="withdraw")
+            assert shown("windlass", 1) == [old] and shown("windlass", 9) == [old]
+            old = write("heron", "fact", "The gangway gangway is oak.")
+            write("owl", "fact", "It was said on the towpath that this one is made of elm and not of oak.", disputes=[int(old)])
+            assert shown("gangway", 1) == [old] == shown("gangway", 9), shown("gangway", 9)
             # What the user said, as a session reported it, stays before the one that disputes it.
             # The one that disputes it quotes the user, too, or its trust alone would keep it
             # behind. The same pair with a fact in the place of the rule changes places.

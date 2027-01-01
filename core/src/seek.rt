@@ -311,35 +311,90 @@ impl Finder {
     }
 }
 
-/// Whether `new` disputes `old` and may stand before it. What the user said holds until
-/// the user changes it, so that stays where it is. Of two that dispute each other neither
-/// is the newer word.
-fn is_against(new: &Note, old: &Note) -> bool {
+/// Whether `new` disputes `old` and may come before it at the time `at`. What the user said
+/// holds until the user changes it, so that stays where it is. Of two that dispute each
+/// other neither is the newer word. What is gone from its file never comes before what is
+/// still there, and a log never comes forward: states stand before logs.
+fn is_against(new: &Note, old: &Note, at: u64) -> bool {
     old.disputed_by.contains(&new.head.id) && !new.disputed_by.contains(&old.head.id) && !old.head.trust.is_user() && !quotes_user(&old.head) && new.head.trust.rank() >= old.head.trust.rank()
+        && (new.gone == 0 || old.gone != 0) && new.head.kind != crate::Kind::Log && (at == 0 || !is_expired(&new.body, at))
 }
 
-/// The hits with each disputed one in the place of the one that disputes it, and that one
-/// in its place, if it stood behind. Every other hit keeps its place.
-pub fn disputed_last(notes: Vec<Note>) -> Vec<Note> {
-    let mut notes = notes;
-    // One that came to the front may be disputed itself, by one that was passed already.
-    for _ in 0..notes.len() {
-        let mut moved = false;
-        for at in 0..notes.len() {
-            for other in at.saturating_add(1)..notes.len() {
-                let turn = match (notes.get(other), notes.get(at)) {
-                    (Some(new), Some(old)) => is_against(new, old),
-                    _ => false,
-                };
-                if turn {
-                    notes.swap(at, other);
-                    moved = true;
+/// How `disputed_last` goes about it.
+#[derive(Drop, Clone, Copy)]
+pub struct Turn {
+    /// When it is asked, or 0 if ages don't matter.
+    pub at: u64,
+    /// Whether states keep their places, too. They have to if a log of the user's fits the
+    /// search: it keeps its own, and a state that is pushed back would come behind it.
+    pub states: bool,
+}
+
+/// Whether nothing may push this hit back: it is the user's word, or quotes the user.
+fn is_firm(note: &Note, turn: Turn) -> bool {
+    note.head.trust.is_user() || quotes_user(&note.head) || (turn.states && note.head.kind == crate::Kind::Status)
+}
+
+/// The newest note that is against the one at `top`, that has no place yet and isn't one
+/// that is waiting for its own place.
+fn next_against(all: &[Note], top: usize, placed: &[usize], waiting: &[usize], turn: Turn) -> Option<usize> {
+    let old = all.get(top)?;
+    if is_firm(old, turn) {
+        return None;
+    }
+    let mut best: Option<(u64, usize)> = None;
+    for (at, new) in all.iter().enumerate() {
+        if is_against(new, old, turn.at) && !placed.contains(&at) && !waiting.contains(&at) && best.is_none_or(|one| one.0 < new.head.id) {
+            best = Some((new.head.id, at));
+        }
+    }
+    best.map(|one| one.1)
+}
+
+/// The hits with each note that disputes one of them before it. `more` are those that fit
+/// the search too, but stood behind its limit. A firm hit keeps its place or comes forward,
+/// and the others close up around it in the order that they had. What stands at a place
+/// depends on no hit further back, so a search for fewer gives the beginning of one for more.
+pub fn disputed_last(found: Vec<Note>, more: Vec<Note>, turn: Turn) -> Vec<Note> {
+    let hits = found.len();
+    let mut all = found;
+    all.extend(more);
+    let steps = all.len().saturating_mul(2).saturating_add(1);
+    let mut placed: Vec<usize> = Vec::new();
+    for hit in 0..hits {
+        let mut waiting: Vec<usize> = vec![hit];
+        // Each note is put on once and taken off once.
+        for _ in 0..steps {
+            let Some(&top) = waiting.last() else { break; };
+            if placed.contains(&top) {
+                let _ = waiting.pop();
+                continue;
+            }
+            match next_against(all.as_slice(), top, placed.as_slice(), waiting.as_slice(), turn) {
+                Some(new) => waiting.push(new),
+                None => {
+                    // The firm hits whose places come now go first.
+                    for _ in 0..hits {
+                        let here = placed.len();
+                        if here >= hits || placed.contains(&here) || !all.get(here).is_some_and(|note| is_firm(note, turn)) {
+                            break;
+                        }
+                        placed.push(here);
+                    }
+                    if !placed.contains(&top) {
+                        placed.push(top);
+                    }
+                    let _ = waiting.pop();
                 }
             }
         }
-        if !moved {
-            break;
+    }
+    let mut left: Vec<Option<Note>> = all.into_iter().map(|note| Some(note)).collect();
+    let mut out: Vec<Note> = Vec::new();
+    for at in placed {
+        if let Some(note) = left.get_mut(at).and_then(|place| place.take()) {
+            out.push(note);
         }
     }
-    notes
+    out
 }
