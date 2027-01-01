@@ -245,7 +245,9 @@ def main():
         for name, path, old, new in (("gemini", ".gemini/settings.json", '"command": "', '"env": {"KETTLE": "blue"}, "command": "'), ("gemini", ".gemini/settings.json", '{"hooks": [{"type"', '{"matcher": "sluice", "hooks": [{"type"'),
                                      ("gemini", ".gemini/settings.json", '"type": "command",', '"type": "command", "timeout": 9,'), ("copilot", ".copilot/mcp-config.json", '["*"]', '["moult_search"]'),
                                      ("codex", ".codex/config.toml", "command =", 'env = { KETTLE = "blue" }\ncommand ='), ("vibe", ".vibe/config.d/moult.toml", "command =", "startup_timeout_sec = 30\ncommand ="),
-                                     ("vibe", ".vibe/hooks.toml", "# moult setup: to here", '[hooks.env]\nKETTLE = "blue"\n# moult setup: to here'), ("hermes", ".hermes/config.yaml", "    args:", "    env:\n      KETTLE: blue\n    args:")):
+                                     ("vibe", ".vibe/hooks.toml", "# moult setup: to here", '[hooks.env]\nKETTLE = "blue"\n# moult setup: to here'), ("hermes", ".hermes/config.yaml", "    args:", "    env:\n      KETTLE: blue\n    args:"),
+                                     ("hermes", ".hermes/config.yaml", "    args:", "    tools: {include: [moult_search]}\n    args:"), ("vibe", ".vibe/hooks.toml", "command =", 'matcher = "sluice"\ncommand ='),
+                                     ("kimi", ".kimi-code/config.toml", "command =", 'matcher = "sluice"\ncommand ='), ("gemini", ".gemini/settings.json", '"command": "', '"tools": ["moult_search"], "command": "')):
             own = alone | {"HOME": str(home / f"added-{name}")}
             shutil.rmtree(own["HOME"], ignore_errors=True)
             (home / f"added-{name}/.{name}").mkdir(parents=True)
@@ -263,6 +265,15 @@ def main():
             there.write_text(there.read_text().replace(old, new, 1))
             run("setup", name, "--undo", "--yes", **own)
             check(f"{name}: and --undo takes the entry out with it", not there.exists() or "moult" not in there.read_text().replace("moult-", "") and "KETTLE" not in there.read_text(), there.exists() and there.read_text())
+        # A table below the server, as Codex may write one for a tool, is kept and no reason to stop.
+        own = alone | {"HOME": str(home / "below-codex")}
+        (home / "below-codex/.codex").mkdir(parents=True)
+        run("setup", "codex", "--yes", **own)
+        there = home / "below-codex/.codex/config.toml"
+        below = '[mcp_servers.moult.tools.moult_search]\napproval_mode = "approve"\n'
+        there.write_text(there.read_text().replace("# moult setup: to here", below + "# moult setup: to here"))
+        run("setup", "codex", "--dir", other, "--yes", **own)
+        check("codex: a table for one tool below the server is kept, and the entry written anew", below in there.read_text() and other in there.read_text(), there.read_text())
         there = home / ".kimi-code/config.toml"
         there.parent.mkdir()
         by_hand = 'model = "m"\n\n[[hooks]]\nevent = "PreToolUse"\ncommand = "moult hook tool --as claude"\n'
