@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use moult_core::{Draft, Head, Place, encode_body};
 use rattle_crypto::hmac_sha256;
-use rattle_store::{State, key1};
+use rattle_store::State;
 
-use crate::{DISPUTES, Error, archived_body, body_of, carry, int, int_in, refusal};
+use crate::{Error, archived_body, body_of, carry, disputes_of};
 
 #[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Previous {
@@ -190,7 +190,7 @@ pub(crate) fn previous(dir: &str, state: &State, heads: &[Head], marks: &Marks, 
             Previous::Archived(id)
         } else if moult_core::show::is_past(body.until, now) {
             Previous::Expired(id)
-        } else if disputed(state, id)? {
+        } else if !disputes_of(state, heads, &head)?.is_empty() {
             Previous::Disputed(id)
         } else {
             Previous::Holds(id)
@@ -198,10 +198,4 @@ pub(crate) fn previous(dir: &str, state: &State, heads: &[Head], marks: &Marks, 
         return Ok(Some(answer));
     }
     Ok(None)
-}
-
-fn disputed(state: &State, id: u64) -> Result<bool, Error> {
-    let Some(key) = int(id) else { return Ok(false); };
-    let rows = state.scan(DISPUTES, key1(&key).as_slice(), 1).map_err(refusal)?;
-    Ok(rows.first().is_some_and(|row| int_in(&row.fields, 0) == id))
 }

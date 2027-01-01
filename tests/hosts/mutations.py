@@ -632,6 +632,10 @@ MUTATIONS = [
     ("a note that was stored before is judged without what its call changed", "store/src/lib.rt",
      "                    Some(earlier) if several =>",
      "                    Some(earlier) if several && earlier.id() == 0 =>", TOGETHER),
+    ("a dispute counts for a repeated try after its note was withdrawn", "store/src/retry.rt",
+     "} else if !disputes_of(state, heads, &head)?.is_empty() {",
+     "} else if state.scan(crate::DISPUTES, rattle_store::key1(&rattle_store::Value::Int(id as i64)).as_slice(), 1).is_ok_and(|rows| rows.first().is_some_and(|row| crate::int_in(&row.fields, 0) == id)) {",
+     [CASES, "a dispute by a note that was withdrawn doesn't count for a repeated try, as in the list"]),
 ]
 
 

@@ -138,7 +138,9 @@ def main(moult):
                     alone = [firsts(ask(one, each))[0] for each in call]
                     said = ask(many, dict(call[0], more=call[1:]) if call[1:] else call[0])
                     assert firsts(said) == alone, (said, alone)
-                assert "was disputed" in said and "still holds" not in said, said
+                # The dispute stands in the first round. In the second it went with its note.
+                told = ("was disputed", "still holds")
+                assert told[number] in said and told[1 - number] not in said, said
                 top = count(moult, root / "one")
                 assert count(moult, root / "many") == top
 

@@ -44,6 +44,13 @@ def main(moult):
             retry = write(a, kind="fact", text="The spigot is lead.")
             assert stored(retry) != old and f"The earlier #{old} was disputed." in retry, retry
 
+            # A dispute that was withdrawn counts no more, and the note isn't stored twice.
+            old = stored(write(a, kind="fact", text="The hopper is round."))
+            wrong = stored(write(b, kind="correction", text="The hopper is square.", disputes=[int(old)]))
+            b.tool("moult_update", id=int(wrong), action="withdraw")
+            held = write(a, kind="fact", text="The hopper is round.")
+            assert f"#{old} still holds" in held, held
+
             promise = dict(kind="promise", text="I will inventory the jars.")
             old = stored(write(a, **promise))
             a.tool("moult_update", id=int(old), action="close")

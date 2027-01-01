@@ -521,6 +521,39 @@ impl Rows {
     }
 }
 
+/// The current records that dispute this one, as far as it is current itself.
+pub(crate) fn disputes_of(state: &State, heads: &[Head], head: &Head) -> Result<Vec<u64>, Error> {
+    let mut out: Vec<u64> = Vec::new();
+    let Some(key) = int(head.id) else {
+        return Ok(out);
+    };
+    if !is_current(head) {
+        return Ok(out);
+    }
+    // Those that were withdrawn don't count, however many there are.
+    let mut rows = Rows { table: DISPUTES, from: key1(&key), done: false };
+    loop {
+        let next = rows.next(state)?;
+        if next.is_empty() {
+            return Ok(out);
+        }
+        for row in next {
+            if int_in(&row.fields, 0) != head.id || out.len() >= MAX_LINKS {
+                return Ok(out);
+            }
+            let by = int_in(&row.fields, 1);
+            match head_at(heads, by) {
+                Some(other) => {
+                    if is_current(&other) {
+                        out.push(by);
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+}
+
 fn about(state: &State, row: i64) -> Result<Option<u64>, Error> {
     match state.get(ABOUT, key1(&Value::Int(row)).as_slice()).map_err(refusal)? {
         Some(fields) => Ok(Some(int_in(&fields, 1))),
@@ -926,39 +959,6 @@ impl View {
         Ok(finder)
     }
 
-    /// The current records that dispute this one, as far as it is current itself.
-    fn disputes_of(&self, state: &State, head: &Head) -> Result<Vec<u64>, Error> {
-        let mut out: Vec<u64> = Vec::new();
-        let Some(key) = int(head.id) else {
-            return Ok(out);
-        };
-        if !is_current(head) {
-            return Ok(out);
-        }
-        // Those that were withdrawn don't count, however many there are.
-        let mut rows = Rows { table: DISPUTES, from: key1(&key), done: false };
-        loop {
-            let next = rows.next(state)?;
-            if next.is_empty() {
-                return Ok(out);
-            }
-            for row in next {
-                if int_in(&row.fields, 0) != head.id || out.len() >= MAX_LINKS {
-                    return Ok(out);
-                }
-                let by = int_in(&row.fields, 1);
-                match head_at(self.heads.as_slice(), by) {
-                    Some(other) => {
-                        if is_current(&other) {
-                            out.push(by);
-                        }
-                    }
-                    None => {}
-                }
-            }
-        }
-    }
-
     fn note(&self, state: &State, head: &Head) -> Result<Note, Error> {
         Ok(Note {
             head: *head,
@@ -967,7 +967,7 @@ impl View {
             key: String::from(self.names.text(head.key)),
             to: String::from(self.names.text(head.to)),
             body: body_of(state, head.id)?,
-            disputed_by: self.disputes_of(state, head)?,
+            disputed_by: disputes_of(state, self.heads.as_slice(), head)?,
             gone: self.gone_since(head),
             checked: if is_current(head) { self.checked.get(&head.id).copied().unwrap_or(0) } else { 0 },
         })
