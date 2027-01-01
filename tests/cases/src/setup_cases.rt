@@ -161,14 +161,17 @@ fn programs(t: &mut Tally) {
         }
     }
     let Some(codex) = plan("codex", &homes, &plain) else {
+        t.check(false, "there is a plan for codex");
         return;
     };
     let Some(config) = codex.files.first() else {
+        t.check(false, "there is a plan for codex and it names a file");
         return;
     };
     t.check(applied("[mcp_servers.moult]\ncommand = \"old\"\n", config).is_err(), "an entry of somebody else's by that name is refused, not doubled");
     t.check(applied("[mcp_servers]\nx = [\n  [\"a\"],\n]\nmoult = { command = \"old\" }\n", config).is_err(), "nor is one that stands below a list of several lines");
     let Some(hermes) = plan("hermes", &homes, &plain) else {
+        t.check(false, "there is a plan for hermes");
         return;
     };
     for want in hermes.files.iter() {
@@ -177,6 +180,7 @@ fn programs(t: &mut Tally) {
         }
     }
     let Some(claude) = plan("claude", &homes, &plain) else {
+        t.check(false, "there is a plan for claude");
         return;
     };
     for want in claude.files.iter() {

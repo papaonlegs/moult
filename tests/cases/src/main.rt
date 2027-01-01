@@ -55,6 +55,9 @@ impl Tally {
 
 pub const TIME: u64 = 1767225600;
 
+/// So many cases there are, or more.
+const AT_LEAST: u32 = 2735;
+
 /// A made-up note, as one comes before it is stored.
 pub fn note(kind: Kind, text: &str) -> Draft {
     Draft::new(kind, "amber-otter", TIME, Body::new(text))
@@ -115,6 +118,9 @@ fn main() -> u8 {
     codex_cases::all(&mut t, base.as_str());
     said_cases::all(&mut t, base.as_str());
     setup_cases::all(&mut t);
+    // A part that stopped early would otherwise pass without a word. Raise it with the cases.
+    let ran = t.passes;
+    t.check(ran >= AT_LEAST, format!("as many cases ran as there are: {}", ran).as_str());
     if t.failed.is_empty() {
         println!("\nPASS: {} cases", t.passes);
         0
