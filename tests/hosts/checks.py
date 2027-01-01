@@ -217,6 +217,24 @@ def main(moult):
         cut = view()["checks"]["cut_short"]
         assert cut == 5 and f"{cut} of these looks didn't come to an end" in run(moult, "waiting", "--everywhere"), cut
 
+        # One that hangs: the file with the rules is a pipe that nobody writes to. The step goes on, and the view says it.
+        for path in beside.glob("look-*"):
+            path.unlink()
+        rules = store / "rules"
+        aside = rules.with_name("aside")
+        rules.rename(aside)
+        os.mkfifo(rules)
+        begun = time.monotonic()
+        done = subprocess.run([moult, "hook", "after", "--as", "claude"], input=json.dumps(packet("git push", "hangs")), text=True, capture_output=True, env=env, cwd=work, timeout=30)
+        took = time.monotonic() - begun
+        rules.unlink()
+        aside.rename(rules)
+        assert (done.returncode, done.stdout) == (0, "") and took < 10, (done, took)
+        for path in beside.glob("look-*"):
+            path.rename(path.with_name("look-" + str(int(time.time()) - 60) + "-" + path.name.split("-", 2)[2]))
+        assert view()["checks"]["cut_short"] == 1, took
+        print(f"a hook that hangs ended after {took:.1f} s")
+
         # Only the user, at a terminal, takes a report out of the view.
         assert subprocess.run([moult, "seen", str(push)], stdin=subprocess.DEVNULL, capture_output=True, start_new_session=True).returncode != 0
         time.sleep(1.1)

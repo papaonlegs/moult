@@ -61,15 +61,14 @@ fn kept(t: &mut Tally, base: &str) {
     let cut = (1..bytes.len()).all(|end| bytes.get(..end).and_then(|part| decode_body(part)).is_none_or(|body| body.check.is_none()));
     t.check(cut, "one that is cut anywhere isn't read as a check");
     t.check(without(&body_with(pair("git push", "bazel test")), "bazel").is_some_and(|body| body.check.is_none()), "a purge of one of its words takes the check away");
-    let secret = body_with(pair("mysql --password=hunter2-Xk93jfQ0aLm", "bazel test"));
+    let secret = body_with(pair("git push https://sam:hunter2-Xk93@example.org/quay", "bazel test"));
     t.check(clean(&secret).is_some_and(|body| body.check.is_none()), "a check with a password in it is none");
     // Through an export and back.
     let dir = fresh(base, "checked");
-    let there = format!("{}-pages", dir);
-    let back = format!("{}-back", dir);
+    let (store, there, back) = (format!("{}/store", dir), format!("{}/pages", dir), format!("{}/back", dir));
     let mut rule = users(Kind::Rule, "Run the tests before you push.");
     rule.body.check = Some(pair("git push", "bazel test"));
-    let done = Notes::create(dir.as_str()).and_then(|mut notes| {
+    let done = Notes::create(store.as_str()).and_then(|mut notes| {
         notes.remember(rule, TIME)?;
         notes.write_export(there.as_str())?;
         Ok(Notes::read_export(there.as_str(), back.as_str())?.get(1)?.and_then(|note| note.body).and_then(|body| body.check))

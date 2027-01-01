@@ -23,8 +23,10 @@ const HEARD: &str = "heard-";
 const MARK: &str = "look-";
 const SESSION: &str = "s-";
 const SEEN: &str = "seen";
-/// The whole look takes at most so long. The step is over, but its program waits.
-const WHOLE_MILLIS: u64 = 3_000;
+/// Whether there is a check at all is known within so long, or the look ends there.
+const FIRST_MILLIS: u64 = 1_000;
+/// The rest of it takes at most so long. The step is over, but its program waits.
+const WHOLE_MILLIS: u64 = 2_000;
 /// A mark that is older is of a look that ended early.
 const LOOK_SECONDS: u64 = 10;
 /// A session's file that says nothing to the user goes after so long.
@@ -168,7 +170,9 @@ pub fn has_checks(dir: &str) -> Option<bool> {
 #[unconfined]
 pub fn look_after(dir: &str, program: &str, session: &str, project: &str, around: &[String], input: &str, home: &str, now: u64) {
     // The last check may have ended, and the hook is still there.
-    if has_checks(dir) == Some(false) {
+    let of_store = String::from(dir);
+    let has = within(FIRST_MILLIS, move || has_checks(of_store.as_str()));
+    if has == Some(Some(false)) {
         return;
     }
     if fs::DirBuilder::new().mode(0o700).create(folder(dir).as_str()).is_err() && fs::symlink_metadata(folder(dir).as_str()).is_err() {
@@ -178,6 +182,9 @@ pub fn look_after(dir: &str, program: &str, session: &str, project: &str, around
     let mark = inside(dir, format!("{}{}-{}-{}", MARK, now, std::process::id(), nanos).as_str());
     let _ = put(mark.as_str(), "", false);
     let _ = put(inside(dir, format!("{}{}", HEARD, plain(program)).as_str()).as_str(), format!("{}\n", now).as_str(), false);
+    if has.is_none() {
+        return;
+    }
     let (at, program, who, of, others, input, home) = (String::from(dir), String::from(program), String::from(session), String::from(project), around.to_vec(), String::from(input), String::from(home));
     let done = within(WHOLE_MILLIS, move || looked(at.as_str(), program.as_str(), who.as_str(), of.as_str(), others.as_slice(), input.as_str(), home.as_str(), now));
     if done == Some(true) {

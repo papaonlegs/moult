@@ -724,6 +724,8 @@ MUTATIONS = [
      "    let (tool, name) = (plain(step.commands.concat().concat().as_str()), plain(session));", CHECKS),
     ("the files beside the store are open to others", "store/src/checks.rt",
      ".truncate(!more).mode(0o600)", ".truncate(!more).mode(0o644)", CHECKS),
+    ("the first look at the rules may take for ever", "store/src/checks.rt",
+     "    let has = within(FIRST_MILLIS, move || has_checks(of_store.as_str()));", "    let has = Some(has_checks(of_store.as_str()));", CHECKS),
     ("a look that was cut short leaves no trace", "store/src/checks.rt",
      "    if done == Some(true) {", "    if done != None {", CHECKS),
     ("a report of the second in which the user looks is lost", "store/src/checks.rt",
