@@ -2,6 +2,11 @@
 
     tests/hosts/mutations.py [NUMBER...]     those faults, or all
     tests/hosts/mutations.py --part 2/6      every sixth one, from the second on
+    tests/hosts/mutations.py --part 2/6 --added FILE    the same of those alone that FILE,
+                                             an older mutations.py, doesn't have as they are
+    tests/hosts/mutations.py --part 2/6 --others FILE   and of all the others
+                                             (a fault is its five fields here; if only its
+                                             suite changed, it is one of the others)
     tests/hosts/mutations.py --look          only whether each still fits the source
 
 It changes files of the source and puts them back, so use a copy of your own. A suite
@@ -9,6 +14,7 @@ has to pass first without any fault: one that always fails would catch everythin
 Where a proof is named instead of a suite, the build has to fail at that proof.
 BUILD is the command that builds //cli:moult, if it isn't `bazel build`.
 """
+import importlib.util
 import os
 from pathlib import Path
 import shlex
@@ -434,11 +440,25 @@ def misfits():
             if Path(filename).read_text().count(old) != 1 or old == new]
 
 
-def chosen(words):
+def older(filename):
+    """The faults of another mutations.py."""
+    spec = importlib.util.spec_from_file_location("older", filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.MUTATIONS, f"no faults in {filename}"
+    return module.MUTATIONS
+
+
+def chosen(words, before=None):
     everything = list(range(1, len(MUTATIONS) + 1))
     if words[:1] == ["--part"]:
         which, parts = map(int, words[1].split("/"))
         assert 1 <= which <= parts
+        if words[2:]:
+            how, filename = words[2:]
+            assert how in ("--added", "--others")
+            before = older(filename) if before is None else before
+            everything = [n for n in everything if (MUTATIONS[n - 1] not in before) == (how == "--added")]
         return everything[which - 1::parts]
     return [int(word) for word in words] or everything
 
@@ -448,9 +468,16 @@ def main():
     if wrong:
         raise SystemExit("Faults that no longer fit the source:\n" + "\n".join(wrong))
     if sys.argv[1:] == ["--look"]:
+        # The added ones and the others are all there are, each once, whatever was there before.
+        for before in ([], MUTATIONS, MUTATIONS[:-5], MUTATIONS[3:]):
+            parts = [chosen(["--part", f"{n}/6", how, ""], before) for n in range(1, 7) for how in ("--added", "--others")]
+            assert sorted(sum(parts, [])) == chosen([]), "a fault is in no part, or in two"
         print(f"{len(MUTATIONS)} faults fit the source")
         return
     numbers = chosen(sys.argv[1:])
+    if not numbers and "--added" in sys.argv:
+        print("no fault of this part is new")
+        return
     assert numbers, "nothing to do"
     built = build()
     if built.returncode:
@@ -493,7 +520,8 @@ def main():
             path.write_bytes(intact)
     print(f"{len(numbers) - len(failed)} of {len(numbers)} faults caught")
     if failed:
-        raise SystemExit(f"Not caught: {failed}")
+        raise SystemExit(f"Not caught: {failed}\nEither the suite has a gap, or another check in the source "
+                         "does the same, and then this fault can't be caught by itself.")
 
 
 if __name__ == "__main__":
