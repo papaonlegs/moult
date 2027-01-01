@@ -41,11 +41,14 @@ def firsts(said):
     return [re.sub(r"^NOT STORED, note \d+ of this call: ", "NOT STORED: ", line) for line in lines]
 
 
-def note(dice, top):
+def note(dice, top, calm):
     """Most are fine. Some replace, hold a key, are closed to this session or don't fit."""
     text = " ".join(dice.choices(WORDS, k=6)) + f" {dice.randrange(40)}"
     out = dict(kind=dice.choice(["fact", "fact", "decision", "status", "promise"]), text=text)
     turn = dice.randrange(14)
+    if calm and (turn in (5, 6, 7, 8) or turn < 3 and out["kind"] == "promise"):
+        # One that is refused or was stored before sends its whole call one by one.
+        return out
     if turn < 3:
         out["key"] = dice.choice(["gate/port", "mill/holder", "pump/state"])
     elif turn == 3 and top:
@@ -79,7 +82,8 @@ def main(moult):
             dice = random.Random(SEED)
             top = mixed = whole = 0
             for _ in range(60):
-                call = [note(dice, top) for _ in range(dice.randrange(2, 21))]
+                calm = dice.randrange(2) == 0
+                call = [note(dice, top, calm) for _ in range(dice.randrange(2, 21))]
                 if call[0]["kind"] == "nonsense":
                     # The first one's fields are checked with the call itself.
                     call[0]["kind"] = "fact"
@@ -89,6 +93,7 @@ def main(moult):
                     warned = warned or CHANGED in said
                     alone += firsts(said) or ["NOT STORED: " + said.splitlines()[0]]
                 said = ask(many, dict(call[0], more=call[1:]))
+                before = "still holds" in said or "The earlier #" in said
                 # Nobody is warned of what the call itself did.
                 assert (CHANGED in said) == warned, said
                 said = firsts(said)
@@ -99,9 +104,10 @@ def main(moult):
                         assert mine == other, (mine, other)
                 refused = sum(line.startswith("NOT STORED") for line in said)
                 mixed += 0 < refused < len(call)
-                whole += refused == 0
+                # Only these can have gone in one step.
+                whole += refused == 0 and not before
                 top = count(moult, root / "one")
-            assert mixed > 10 and whole > 10, (mixed, whole)
+            assert mixed > 20 and whole > 20, (mixed, whole)
             assert count(moult, root / "many") == top
             assert state(moult, root / "one", top) == state(moult, root / "many", top)
 
