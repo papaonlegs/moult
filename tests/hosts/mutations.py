@@ -456,6 +456,10 @@ MUTATIONS = [
                     call.nested("UserPromptSubmit", "prompt", name),
                     call.nested("PreCompact", "compact", name),
 """, SETUP),
+    ("setup takes away what the user wants when Goose's hook fails", "setup/src/programs.rt",
+     'is_moults_json(own.as_str(), item.as_str()) && is_strict(own.as_str())', 'is_moults_json(own.as_str(), item.as_str()) && is_strict(own.as_str()) && own.is_empty()', EDGES),
+    ("Goose is set up for another machine, where it wouldn't obey a guard", "setup/src/programs.rt",
+     '"goose" if call.remote.is_none() && call.far.is_none() => {', '"goose" if call.remote.is_none() || call.far.is_none() => {', EDGES),
 ]
 
 

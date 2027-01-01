@@ -291,6 +291,8 @@ version, command = {"qwen": qwen, "goose": goose, "pi": pi, "openclaw": openclaw
 number = subprocess.run(version, env=ENV, capture_output=True, text=True, timeout=120)
 print(f"RESULT {name}: version: {(number.stdout + number.stderr).strip().splitlines()[-1:]}")
 for args in (["init"], ["remember", "--kind", "fact", "The copper kettle is in the cedar cellar."]):
+    if args == ["init"] and (home / ".local/share/moult/store").exists():
+        continue  # moult setup made it
     subprocess.run(["moult", *args], env=ENV, cwd=project, check=True, capture_output=True)
 typed("rule", "Keep the heron ledger in green ink.")
 typed("agents-md", "--mark", typed("rule", "Count the otters at noon."))

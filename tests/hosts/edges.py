@@ -192,7 +192,7 @@ def main():
         there = home / ".agents/plugins/moult/hooks/hooks.json"
         plainly = there.read_text()
         check("control: Goose is set up, and its own settings aren't touched", run("setup", "goose", "--check", **alone).startswith("ok ") and not (home / ".config/goose").exists())
-        strict = plainly.replace('--as goose"', '--as goose", "on_failure": "block"')
+        strict = re.sub(r'(--as goose[^"]*")', r'\1, "on_failure": "block"', plainly)
         assert strict != plainly, plainly
         there.write_text(strict)
         check("a hook that the user made strict counts as set up", run("setup", "goose", "--check", **alone).startswith("ok "))
