@@ -213,6 +213,10 @@ def main():
         there.write_text(by_hand)
         out = run("setup", "kimi", "--yes", code=None, **alone)
         check("a hook for Moult by hand in Kimi Code isn't doubled", there.read_text() == by_hand and "take that out first" in out, out)
+        one_value = 'x = [\n  ["a"],\n]\nhooks = [{ event = "Stop", command = "bell" }]\n'
+        there.write_text(one_value)
+        out = run("setup", "kimi", "--yes", code=None, **alone)
+        check("hooks in one value in Kimi Code are left alone, also below a list of several lines", there.read_text() == one_value and "stand in one value" in out, out)
         there.write_text('model = "m"\n')
         run("setup", "kimi", "--yes", **alone)
         bell = '[[hooks]]\nevent = "Stop"\ncommand = "bell"\n'

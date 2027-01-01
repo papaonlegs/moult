@@ -284,7 +284,7 @@ MUTATIONS = [
     ("the preview shows whole lines", "cli/src/setup.rt", "text.push_str(changed(change.old", "text.push_str(moult_setup::programs::difference(change.old", HOLDS),
     ("a settings file's mode is cut by the umask", "cli/src/setup.rt", "fs::Permissions::from_mode(mode));\n    let written", "fs::Permissions::from_mode(mode & 0o755));\n    let written", HOLDS),
     ("a torn string in YAML is taken for names", "setup/src/yaml.rt", "|| is_torn(lines) {", "|| is_torn(&[]) {", HOLDS),
-    ("marks in a TOML string count", "setup/src/toml.rt", "let within = open.is_some();", "let within = false;", HOLDS),
+    ("marks in a TOML string count", "setup/src/toml.rt", "let within = open.quotes.is_some();", "let within = false;", HOLDS),
     ("a failed backup takes the guards beside it", "store/src/lib.rt", "if !guarded {", "if guarded || !guarded {", HOLDS),
     ("quotes hold after eval", "core/src/guard.rt", "self.now.again = self.now.again || word.as_str() == \"eval\";", "self.now.again = false;", EDGES),
     ("a name that poses as the user's has no mark", "core/src/show.rt", "if !head.trust.is_user() && poses(line.author.as_str()) {", "if head.trust.is_user() && poses(line.author.as_str()) {", HOLDS),
@@ -478,6 +478,8 @@ MUTATIONS = [
      '"vibe" if call.remote.is_none() && call.far.is_none() => {', '"vibe" if call.remote.is_none() || call.far.is_none() => {', EDGES),
     ("setup takes away what the user wants when Vibe's hook fails", "setup/src/programs.rt",
      "if toml::has_strict(out.as_str(), list) {", "if toml::has_strict(out.as_str(), list) && out.is_empty() {", EDGES),
+    ("a list of several lines hides the hooks that Kimi Code has in one value", "setup/src/toml.rt",
+     "self.quotes.is_some() || self.brackets > 0", "self.quotes.is_some()", EDGES),
 ]
 
 
