@@ -229,6 +229,12 @@ def main():
                     there.write_text(off.replace("enabled: false", word))
                     is_off = word not in ("enabled: 'off'", "enabled: true", "disabled: no", "is_enabled: false")
                     check(f"{name}: {word}: {'off' if is_off else 'not off'}", ("is switched off there" in run("setup", name, "--check", code=None, **own)) == is_off)
+                # Right below an entry, and not further in.
+                for what, near, more, is_off in (("a variable of that name for the server", "    args:", "    env:\n      disabled: true\n", False), ("a hook that is switched off", "", "      enabled: false\n", True)):
+                    there.write_text(on.replace(near, more + near, 1) if near else on.rstrip("\n") + "\n" + more)
+                    assert there.read_text() != on
+                    out = run("setup", name, "--check", code=None, **own)
+                    check(f"{name}: {what}: {'off' if is_off else 'not off'}", ("is switched off there" in out) == is_off, there.read_text() + out)
             there.write_text(on)
             check(f"{name}: control: without that word it is set up", "isn't set up fully" not in run("setup", name, "--check", code=None, **own))
             there.write_text(off)

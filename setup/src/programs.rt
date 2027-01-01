@@ -545,10 +545,16 @@ fn is_off_json(own: &str) -> bool {
 }
 
 /// The same of a block in YAML, where the older readers take more words for yes and
-/// no, in small letters or large ones.
+/// no, in small letters or large ones. What stands further in, as below `env`, says
+/// nothing of the server. In a list an item's names stand behind its sign.
 fn is_off_block(own: &str) -> bool {
-    own.lines().any(|line| {
-        let Some((name, value)) = line.split('#').next().unwrap_or("").split_once(':') else { return false; };
+    let plain = |line: &str| String::from(line.trim_start_matches(|c: char| c == ' ' || c == '-'));
+    let depth = |line: &str| line.len().saturating_sub(plain(line).as_str().len());
+    let inside: Vec<&str> = own.lines().skip(1).filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#')).collect();
+    let first = inside.first().map_or(0, |line| depth(line));
+    inside.iter().filter(|line| depth(line) == first).any(|line| {
+        let line = plain(line);
+        let Some((name, value)) = line.as_str().split('#').next().unwrap_or("").split_once(':') else { return false; };
         let name = name.trim().trim_matches(|c: char| c == '"' || c == '\'');
         let value = value.trim().to_ascii_lowercase();
         [("disabled", ["true", "yes", "on"]), ("enabled", ["false", "no", "off"])].iter().any(|(word, all)| name == *word && all.contains(&value.as_str()))
