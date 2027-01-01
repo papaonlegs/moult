@@ -40,6 +40,7 @@ RESTORES = ["python3", "tests/hosts/restores.py"]
 SUGGESTIONS = ["python3", "tests/hosts/suggestions.py"]
 BRIEFING = ["python3", "tests/hosts/briefing.py"]
 START = ["python3", "tests/hosts/start.py"]
+COPIES = ["python3", "tests/hosts/copies.py"]
 EDGES = ["python3", "tests/hosts/edges.py"]
 HOLDS = ["python3", "tests/hosts/holds.py"]
 SETUP = ["bash", "tests/setup/run.sh"]
@@ -412,6 +413,35 @@ MUTATIONS = [
      "if history.allows(scope, head) {\n                if let Some(mut note) = self.get(head.id)? {\n                    if history.show(&mut note) && !is_expired", START),
     ("`moult status` leaves the project's line out", 'store/src/hooks.rt',
      "        start = start.saturating_add(near.len());\n", "", START),
+    ("a search offers words of other projects", 'store/src/lib.rt',
+     "if !self.found(finder, &one)?.is_empty() {", "if true {", COPIES),
+    ("a settings folder gets the system's rights", 'cli/src/setup.rt',
+     "fs::DirBuilder::new().recursive(true).mode(0o700).create(", "fs::DirBuilder::new().recursive(true).create(", COPIES),
+    ("a backup's store is written before the rest of it", 'store/src/lib.rt',
+     "        let mut by_month: BTreeMap<u64, Vec<(u64, Vec<u8>)>> = BTreeMap::new();\n"
+     "        for (id, (month, bytes)) in texts.into_iter() {\n"
+     "            by_month.entry(month).or_insert(Vec::new()).push((id, bytes));\n"
+     "        }\n"
+     "        for (&month, texts) in by_month.iter() {\n"
+     "            archive::add(dir, month, texts)?;\n"
+     "        }\n"
+     "        projects::copy_list(self.dir.as_str(), dir)?;\n"
+     "        suggested::copy(self.dir.as_str(), dir)?;\n"
+     "        rules::pass_cut(self.dir.as_str(), dir)?;\n"
+     "        // Last, so that a copy that was cut short holds no store and passes for none.\n"
+     "        self.store.copy_to(dir, patience()).map_err(refusal)?;\n",
+     "        self.store.copy_to(dir, patience()).map_err(refusal)?;\n"
+     "        let mut by_month: BTreeMap<u64, Vec<(u64, Vec<u8>)>> = BTreeMap::new();\n"
+     "        for (id, (month, bytes)) in texts.into_iter() {\n"
+     "            by_month.entry(month).or_insert(Vec::new()).push((id, bytes));\n"
+     "        }\n"
+     "        for (&month, texts) in by_month.iter() {\n"
+     "            archive::add(dir, month, texts)?;\n"
+     "        }\n"
+     "        projects::copy_list(self.dir.as_str(), dir)?;\n"
+     "        suggested::copy(self.dir.as_str(), dir)?;\n"
+     "        rules::pass_cut(self.dir.as_str(), dir)?;\n"
+     "        // Last, so that a copy that was cut short holds no store and passes for none.\n", COPIES),
 ]
 
 

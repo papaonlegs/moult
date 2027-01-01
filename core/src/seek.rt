@@ -263,11 +263,11 @@ impl Finder {
         let _ = self.index.remove(id);
     }
 
-    /// For the words of a query that no record here has: the known words that
-    /// are most like them, at most three for each.
-    pub fn nearest(&self, query: &str) -> Vec<String> {
+    /// For each word of a query that no record here has: the known words that
+    /// are most like it, the most alike first, at most 30.
+    pub fn nearest(&self, query: &str) -> Vec<Vec<String>> {
         let known = self.index.vocabulary();
-        let mut out: Vec<String> = Vec::new();
+        let mut out: Vec<Vec<String>> = Vec::new();
         for want in wants(query) {
             if known.contains(&want.text.as_str()) {
                 continue;
@@ -285,12 +285,11 @@ impl Finder {
                 }
             }
             near.sort_by(|a, b| b.0.cmp(&a.0));
-            for (_, word) in near.into_iter().take(3) {
-                let word = String::from(word);
-                if !out.contains(&word) {
-                    out.push(word);
-                }
+            let mut words: Vec<String> = Vec::new();
+            for (_, word) in near.into_iter().take(30) {
+                words.push(String::from(word));
             }
+            out.push(words);
         }
         out
     }

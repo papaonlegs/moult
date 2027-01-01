@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::time::Duration;
 
 use moult_setup::who::{above, project_name, under};
@@ -189,7 +189,7 @@ fn own(store: &str) -> Option<String> {
         return None;
     }
     let dir = under(variable("HOME")?.as_str(), ".config/moult");
-    fs::create_dir_all(dir.as_str()).ok()?;
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir.as_str()).ok()?;
     own_number(under(dir.as_str(), "machine").as_str())
 }
 

@@ -3,7 +3,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
 use moult_setup::programs::{Call, Homes, PROGRAMS, Plan, Server, Want, any, applied, changed, claude_server, count, is_bare, left, plan, project_in, remains, started, strays, switched_off, taken_out, title, undo_by_hand};
 use moult_setup::who::{above, dotted, lasting, under};
@@ -85,7 +85,8 @@ fn write(change: &Change) -> Result<(), Stop> {
     }
     let failed = |_| stop(file, "can't be written");
     match file.rfind('/') {
-        Some(at) => fs::create_dir_all(file.get(..at).unwrap_or("/")).map_err(failed)?,
+        // A folder that is missing is made for the user alone; one that is there stays as it is.
+        Some(at) => fs::DirBuilder::new().recursive(true).mode(0o700).create(file.get(..at).unwrap_or("/")).map_err(failed)?,
         None => {}
     }
     let mode = fs::metadata(file).map_or(0o600, |about| about.permissions().mode() & 0o777);
