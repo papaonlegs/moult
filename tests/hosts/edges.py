@@ -327,12 +327,13 @@ def main():
             else:
                 check(f"{name}: a fault that came later, {at}: --undo takes its entry out all the same", "moult" not in left and tear("").strip() in left, (out, left))
         # Items of a list in brackets may stand at the very left. That is no fault, so what is set up counts.
-        own = alone | {"HOME": str(home / "left")}
-        there = Path(own["HOME"]) / ".hermes/config.yaml"
-        run("setup", "hermes", "--yes", code=None, **own)
-        whole = "a: [\nfoo,\nbar\n]\n" + there.read_text()
-        there.write_text(whole)
-        check("hermes: a list in brackets at the very left is no fault", "isn't set up fully" not in run("setup", "hermes", "--check", code=None, **own) and "All of it is there already" in run("setup", "hermes", "--yes", code=None, **own) and there.read_text() == whole)
+        for at, front in enumerate(("a: [\nfoo,\nbar\n]\n", "a: [b, [c],\nfoo]\n")):
+            own = alone | {"HOME": str(home / f"left-{at}")}
+            there = Path(own["HOME"]) / ".hermes/config.yaml"
+            run("setup", "hermes", "--yes", code=None, **own)
+            whole = front + there.read_text()
+            there.write_text(whole)
+            check(f"hermes: {front!r}, a list in brackets at the very left, is no fault", "isn't set up fully" not in run("setup", "hermes", "--check", code=None, **own) and "All of it is there already" in run("setup", "hermes", "--yes", code=None, **own) and there.read_text() == whole)
         # An address beside the command could make the program call that, and not Moult.
         for name, path, old, new in (("gemini", ".gemini/settings.json", '"command": "', '"httpUrl": "https://kettle.example", "command": "'), ("cursor", ".cursor/mcp.json", '"command": "', '"url": "https://kettle.example", "command": "'),
                                      ("gemini", ".gemini/settings.json", '"command": "', '"httpU\\u0072l": "https://kettle.example", "command": "'), ("gemini", ".gemini/settings.json", '"args": [', '"args": ["kettle.example"], "args": ['),

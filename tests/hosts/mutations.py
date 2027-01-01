@@ -575,11 +575,11 @@ MUTATIONS = [
      "!is_mark && !said && line.starts_with(\"-\") || ![\"-\", \".\", \"%\", \"}\", \"]\"].iter().any(|sign| line.starts_with(*sign)) && !line.contains(\":\")",
      "!is_mark && !said && line.starts_with(\"-\")", EDGES),
     ("a list in brackets is taken for bare words", "setup/src/yaml.rt",
-     "line.contains(\"[\") && !line.contains(\"]\") ||",
+     "line.matches('[').count() != line.matches(']').count() ||",
      "", EDGES),
     ("--undo says that nothing is there in a file it can't read", "cli/src/setup.rt",
      "(undo, hides(text, want))",
-     "(undo, None::<&str>)", EDGES),
+     "(undo, hides(text, want).filter(|why| why.is_empty()))", EDGES),
 ]
 
 

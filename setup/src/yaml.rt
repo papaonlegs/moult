@@ -232,7 +232,7 @@ pub fn is_broken(text: &str) -> bool {
             said = said || !is_mark;
         }
         // From a bracket on nothing is judged: what stands in it may begin at the very left.
-        if line.contains("[") && !line.contains("]") || line.contains("{") && !line.contains("}") {
+        if line.matches('[').count() != line.matches(']').count() || line.matches('{').count() != line.matches('}').count() {
             return false;
         }
     }
