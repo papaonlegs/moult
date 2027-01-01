@@ -54,12 +54,17 @@ SETUP = ["bash", "tests/setup/run.sh"]
 TERMINAL = ["bash", "tests/terminal/run.sh"]
 # A fault that the build itself has to refuse, at the proof that is named beside this.
 PROOF = "proof"
-# A fault that only the inner cases can see, as they set the clock. The case that has to
-# fail is named beside this, by the whole text that it prints.
+# A fault that only an inner case can see, of the store, which sets the clock, or of the
+# core. The case that has to fail is named beside this, by the whole text that it prints.
 CASES = "cases"
+CORE = "core"
+# For each: what is built, the program and where its cases stand.
+INSIDE = {
+    CASES: ("//tests/cases:cases", "bazel-bin/tests/cases/cases", "tests/cases/src"),
+    CORE: ("//tests/core:core_cases", "bazel-bin/tests/core/core_cases", "tests/core/src"),
+}
 LEAST_FREE_GB = 5
 BINARY = "bazel-bin/cli/moult"
-INNER = "bazel-bin/tests/cases/cases"
 
 MUTATIONS = [
     ("a dispute is told as if it ended the user's rule", "store/src/given.rt",
@@ -649,19 +654,34 @@ MUTATIONS = [
     ("one that disputes is brought in though it doesn't fit the search", "store/src/lib.rt",
      "                if seen.insert(*id) && fits.has(*id) {",
      "                if seen.insert(*id) {", DISPUTED),
+    ("a log comes before the state that it disputes", "core/src/seek.rt",
+     " && new.head.kind != crate::Kind::Log && (at == 0", " && (at == 0",
+     (CORE, "a log doesn't come before the state that it disputes")),
+    ("what is gone from its file comes before what is there", "core/src/seek.rt",
+     "        && (new.gone == 0 || old.gone != 0) && new.head", "        && new.head",
+     (CORE, "one that is gone from its file doesn't come before one that is still there")),
+    ("one whose time is over comes before the one it disputes", "core/src/seek.rt",
+     " && (at == 0 || !is_expired(&new.body, at))", " && (at == 0 || at != 0)",
+     (CORE, "one whose time is over doesn't come forward")),
+    ("a state is pushed behind a log of the user's", "core/src/seek.rt",
+     "quotes_user(&note.head) || (keeping.states && note.head.kind == crate::Kind::Status)",
+     "quotes_user(&note.head) || (keeping.states && note.head.kind == crate::Kind::Log)",
+     (CORE, "beside a log of the user's a disputed state stays where it was")),
+    ("a search doesn't ask for a log of the user's", "store/src/lib.rt",
+     "states: self.has_log_of_the_user(finder, ask, &fits) };", "states: false && self.has_log_of_the_user(finder, ask, &fits) };", DISPUTED),
 ]
 
 
 def build(test=()):
     command = shlex.split(os.environ.get("BUILD", "bazel build --jobs=2"))
-    target = "//tests/cases:cases" if test[:1] == (CASES,) else "//cli:moult"
+    target = INSIDE[test[0]][0] if test[:1] and test[0] in INSIDE else "//cli:moult"
     return subprocess.run([*command, target], capture_output=True, text=True)
 
 
-def cases():
-    """Which of the inner cases fail, or None if they didn't come to their end."""
+def cases(kind):
+    """Which of these inner cases fail, or None if they didn't come to their end."""
     try:
-        result = subprocess.run([INNER], capture_output=True, text=True, errors="replace", timeout=600, stdin=subprocess.DEVNULL)
+        result = subprocess.run([INSIDE[kind][1]], capture_output=True, text=True, errors="replace", timeout=600, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return None
     lines = result.stdout.splitlines()
@@ -695,11 +715,11 @@ def misfits():
 
 def unknown(mutations):
     """Faults whose suite, or whose inner case, isn't there."""
-    source = "".join(path.read_text() for path in sorted(Path("tests/cases/src").glob("*.rt")))
+    source = {kind: "".join(path.read_text() for path in sorted(Path(folder).glob("*.rt"))) for kind, (_, _, folder) in INSIDE.items()}
     out = []
     for number, (label, _, _, _, test) in enumerate(mutations, 1):
-        if test[0] == CASES:
-            fine = len(test) == 2 and source.count(f'"{test[1]}"') == 1
+        if test[0] in INSIDE:
+            fine = len(test) == 2 and source[test[0]].count(f'"{test[1]}"') == 1
         elif test[0] == PROOF:
             fine = len(test) == 2
         else:
@@ -760,17 +780,17 @@ def main():
     if built.returncode:
         raise SystemExit(f"The program doesn't build without a fault either:\n{built.stdout}{built.stderr}")
     suites = {tuple(MUTATIONS[number - 1][4]) for number in numbers}
-    if any(test[0] == CASES for test in suites):
-        built = build((CASES,))
+    for kind in sorted({test[0] for test in suites if test[0] in INSIDE}):
+        built = build((kind,))
         if built.returncode:
-            raise SystemExit(f"The inner cases don't build without a fault either:\n{built.stdout}{built.stderr}")
+            raise SystemExit(f"The inner cases of {INSIDE[kind][2]} don't build without a fault either:\n{built.stdout}{built.stderr}")
         room()
-        red = cases()
+        red = cases(kind)
         if red is None or red:
-            raise SystemExit(f"The inner cases fail without any fault: {red}")
-        print("the inner cases pass without a fault", flush=True)
+            raise SystemExit(f"The inner cases of {INSIDE[kind][2]} fail without any fault: {red}")
+        print(f"the inner cases of {INSIDE[kind][2]} pass without a fault", flush=True)
     for test in suites:
-        if test[0] in (PROOF, CASES):
+        if test[0] == PROOF or test[0] in INSIDE:
             continue
         said = fails(test)
         if said:
@@ -795,8 +815,8 @@ def main():
                 failed.append(number)
                 continue
             room()
-            if test[0] == CASES:
-                red = cases()
+            if test[0] in INSIDE:
+                red = cases(test[0])
                 if red is not None and test[1] in red:
                     print(f"{number}: CAUGHT by the inner case \"{test[1]}\" ({label}); {len(red)} failed in all", flush=True)
                 else:
