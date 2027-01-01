@@ -2,7 +2,7 @@
 //! documentation as of 27 December 2026; `docs/harnesses.md` says where, and
 //! which of them were tried. Pure.
 
-use crate::calls::{behind, call, call as call_of, commands, is_same, speaks};
+use crate::calls::{behind, call, call as call_of, commands, is_same, speaks, words as words_of};
 use crate::jsonc;
 use crate::http::Far;
 use crate::remote::{Remote, local_failure, ssh_args};
@@ -14,11 +14,15 @@ use crate::yaml;
 #[derive(Drop, Clone, Debug)]
 pub struct Homes {
     pub home: String,
-    /// `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `HERMES_HOME`, `XDG_CONFIG_HOME`, if set.
+    /// `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `HERMES_HOME`, `QWEN_HOME`, `GOOSE_PATH_ROOT`, `KIMI_CODE_HOME`, `VIBE_HOME`, `XDG_CONFIG_HOME`, if set.
     pub claude: Option<String>,
     pub codex: Option<String>,
     pub copilot: Option<String>,
     pub hermes: Option<String>,
+    pub qwen: Option<String>,
+    pub goose: Option<String>,
+    pub kimi: Option<String>,
+    pub vibe: Option<String>,
     pub config: Option<String>,
 }
 
@@ -27,10 +31,14 @@ pub struct Homes {
 pub enum Entry {
     /// In JSON, a value under names.
     Json { path: Vec<&'static str>, value: String },
+    /// In JSON, a plain value in a file of Moult's own: the very same is setup's.
+    Word { path: Vec<&'static str>, value: String },
     /// In JSON, an item of the list under names; the word tells it from others.
     Item { path: Vec<&'static str>, item: String, word: String },
     /// In TOML, tables at the end.
     Toml(String),
+    /// In TOML, tables of one list at the end.
+    TomlList { list: &'static str, tables: String },
     /// In YAML, an entry below a name at the top.
     Yaml { top: &'static str, name: &'static str, block: String },
 }
@@ -54,7 +62,7 @@ pub struct Plan {
 }
 
 /// The names that `moult setup` takes, and what they stand for.
-pub const PROGRAMS: [(&str, &str); 8] = [
+pub const PROGRAMS: [(&str, &str); 12] = [
     ("claude", "Claude Code"),
     ("codex", "OpenAI Codex CLI"),
     ("copilot", "GitHub Copilot, in the terminal and in VS Code"),
@@ -63,6 +71,10 @@ pub const PROGRAMS: [(&str, &str); 8] = [
     ("cursor", "Cursor"),
     ("hermes", "Hermes Agent"),
     ("opencode", "OpenCode"),
+    ("qwen", "Qwen Code"),
+    ("goose", "Goose"),
+    ("kimi", "Kimi Code"),
+    ("vibe", "Mistral Vibe"),
 ];
 
 pub fn title(name: &str) -> &'static str {
@@ -178,11 +190,19 @@ impl<'a> Invocation<'a> {
 
     /// The tool server as most programs take it.
     fn server(&self, name: &str, more: &str) -> String {
+        if let Some(far) = self.far.filter(|_| name == "kimi") {
+            // Kimi Code puts no variable into a header, but has a name for this one.
+            let project = match &far.project {
+                Some(project) => format!(",\n  \"headers\": {{\"Moult-Project\": {}}}", quoted(project.as_str())),
+                None => String::new(),
+            };
+            return format!("{{\n  \"url\": {},\n  \"bearerTokenEnvVar\": \"MOULT_KEY\"{}\n}}", quoted(far.tools().as_str()), project);
+        }
         if let Some(far) = self.far {
             // Each program has its own word for the address and for a variable.
             let (kind, address, key) = match name {
                 "copilot" => ("\"type\": \"http\",\n  \"tools\": [\"*\"],\n  ", "url", "${MOULT_KEY}"),
-                "gemini" => ("", "httpUrl", "${MOULT_KEY}"),
+                "gemini" | "qwen" => ("", "httpUrl", "${MOULT_KEY}"),
                 "antigravity" => ("", "serverUrl", "${MOULT_KEY}"),
                 "opencode" => ("\"type\": \"remote\",\n  \"oauth\": false,\n  ", "url", "{env:MOULT_KEY}"),
                 _ => ("", "url", "${env:MOULT_KEY}"),
@@ -207,7 +227,7 @@ impl<'a> Invocation<'a> {
         out
     }
 
-    /// A hook as Claude Code, Codex and Gemini CLI take it.
+    /// A hook as Claude Code, Codex, Gemini CLI and Qwen Code take it.
     fn nested(&self, event: &'static str, which: &str, name: &str) -> Entry {
         let mut item = String::from("{\"hooks\": [{\"type\": \"command\", \"command\": ");
         item.push_str(quoted(self.hook(which, name).as_str()).as_str());
@@ -366,6 +386,62 @@ fn plan_for(name: &str, homes: &Homes, call: &Invocation<'_>) -> Option<Plan> {
             by_hand.push(String::from("OpenCode runs no commands as hooks, so say in its AGENTS.md: call moult_context with your task before you start"));
             place
         }
+        "qwen" => {
+            let place = folder(&homes.qwen, home, ".qwen");
+            files.push(Want {
+                file: under(place.as_str(), "settings.json"),
+                entries: vec![
+                    servers(""),
+                    call.nested("SessionStart", "start", name),
+                    call.nested("UserPromptSubmit", "prompt", name),
+                    call.nested("PreCompact", "compact", name),
+                    call.nested("PreToolUse", "tool", name),
+                ],
+            });
+            place
+        }
+        "kimi" => {
+            let place = folder(&homes.kimi, home, ".kimi-code");
+            files.push(Want { file: under(place.as_str(), "mcp.json"), entries: vec![servers("")] });
+            let mut hooks = String::new();
+            for (event, which) in [("SessionStart", "start"), ("UserPromptSubmit", "prompt"), ("PreToolUse", "tool")] {
+                hooks.push_str(format!("[[hooks]]\nevent = \"{}\"\ncommand = {}\n\n", event, toml::quoted(call.hook(which, name).as_str())).as_str());
+            }
+            files.push(Want { file: under(place.as_str(), "config.toml"), entries: vec![Entry::TomlList { list: "hooks", tables: String::from(hooks.trim_end()) }] });
+            place
+        }
+        // Vibe rewrites its config.toml, but never a file in config.d.
+        // A guard's answer from another machine isn't in the form that Vibe obeys.
+        "vibe" if call.remote.is_none() && call.far.is_none() => {
+            let place = folder(&homes.vibe, home, ".vibe");
+            let server = format!("[[mcp_servers]]\nname = \"moult\"\ntransport = \"stdio\"\ncommand = {}\nargs = {}", toml::quoted(call.program), call.list(name, false));
+            files.push(Want { file: under(place.as_str(), "config.d/moult.toml"), entries: vec![Entry::TomlList { list: "mcp_servers", tables: server }] });
+            let mut hooks = String::new();
+            for (event, which) in [("session_start", "start"), ("pre_agent", "prompt"), ("pre_tool", "tool")] {
+                hooks.push_str(format!("[[hooks]]\nname = \"moult-{}\"\ntype = \"{}\"\ncommand = {}\n\n", which, event, toml::quoted(call.hook(which, name).as_str())).as_str());
+            }
+            files.push(Want { file: under(place.as_str(), "hooks.toml"), entries: vec![Entry::TomlList { list: "hooks", tables: String::from(hooks.trim_end()) }] });
+            place
+        }
+        // Goose rewrites its config.yaml, so Moult comes as a plugin, in files of its own.
+        // A guard's answer from another machine isn't in the form that Goose obeys.
+        "goose" if call.remote.is_none() && call.far.is_none() => {
+            let config = folder(&homes.config, home, ".config");
+            let (place, plugins) = match &homes.goose {
+                // Goose itself passes over one that isn't a whole path.
+                Some(root) if root.starts_with("/") => (under(root.as_str(), "config"), under(root.as_str(), ".agents/plugins")),
+                _ => (under(config.as_str(), "goose"), under(home, ".agents/plugins")),
+            };
+            let plugin = under(plugins.as_str(), "moult");
+            files.push(Want {
+                file: under(plugin.as_str(), "plugin.json"),
+                entries: vec![Entry::Word { path: vec!["name"], value: String::from("\"moult\"") }, Entry::Word { path: vec!["description"], value: String::from("\"Notes shared by AI agents\"") }],
+            });
+            files.push(Want { file: under(plugin.as_str(), ".mcp.json"), entries: vec![servers("")] });
+            files.push(Want { file: under(plugin.as_str(), "hooks/hooks.json"), entries: vec![call.nested("PreToolUse", "tool", name)] });
+            by_hand.push(String::from("Goose's hooks pass nothing on to the model, so say in its AGENTS.md: call moult_context with your task before you start"));
+            place
+        }
         _ => return None,
     };
     finish(name, place, files, by_hand)
@@ -408,9 +484,10 @@ fn dense(text: &str) -> String {
 /// Whether the entry stands in the text just so.
 fn is_there(text: &str, entry: &Entry) -> bool {
     match entry {
-        Entry::Json { path, value } => jsonc::value_at(text, path.as_slice()).map(dense) == Some(dense(value.as_str())),
+        Entry::Json { path, value } | Entry::Word { path, value } => jsonc::value_at(text, path.as_slice()).map(dense) == Some(dense(value.as_str())),
         Entry::Item { path, item, word } => is_among(jsonc::items_at(text, path.as_slice()).as_slice(), item.as_str(), word.as_str()),
         Entry::Toml(block) => toml::has(text, block.as_str()),
+        Entry::TomlList { list, tables } => toml::has_items(text, list, tables.as_str()) && !toml::has_item(toml::remove_items(text, list).as_str(), list),
         Entry::Yaml { top, name, block } => yaml::entry(text, top, name).map(|found| dense(found.as_str())) == Some(dense(block.as_str())),
     }
 }
@@ -420,7 +497,7 @@ fn is_there(text: &str, entry: &Entry) -> bool {
 pub fn count(text: &str, want: &Want) -> (usize, usize) {
     let is_read = |entry: &Entry| match entry {
         // With a name twice, or text behind its end, a program may read another thing.
-        Entry::Json { path, .. } | Entry::Item { path, .. } => jsonc::is_object(text) && !jsonc::is_unclear(text, path.as_slice()),
+        Entry::Json { path, .. } | Entry::Word { path, .. } | Entry::Item { path, .. } => jsonc::is_object(text) && !jsonc::is_unclear(text, path.as_slice()),
         _ => true,
     };
     (want.entries.iter().filter(|entry| is_read(entry) && is_there(text, entry)).count(), want.entries.len())
@@ -494,6 +571,7 @@ pub fn switched_off(text: &str, name: &str) -> Option<&'static str> {
     let is = |path: &[&str], value: &str| jsonc::last_at(text, path).map(dense).as_deref() == Some(value);
     match name {
         "claude" if is(&["disableAllHooks"], "true") => Some("disableAllHooks is true there, so Claude Code runs no hook"),
+        "qwen" if is(&["disableAllHooks"], "true") => Some("disableAllHooks is true there, so Qwen Code runs no hook"),
         "gemini" if is(&["hooksConfig", "enabled"], "false") => Some("hooksConfig.enabled is false there, so Gemini runs no hook"),
         "codex" if toml::is_false(text, "features", "hooks") || toml::is_false(text, "features", "codex_hooks") => Some("the hooks are switched off under [features] there, so Codex runs none"),
         _ => None,
@@ -527,7 +605,7 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
     for entry in want.entries.iter() {
         // Before anything is taken for done: `count` doesn't take such a file for read either.
         match entry {
-            Entry::Json { path, .. } | Entry::Item { path, .. } => {
+            Entry::Json { path, .. } | Entry::Word { path, .. } | Entry::Item { path, .. } => {
                 if jsonc::is_unclear(json(out.as_str())?, path.as_slice()) {
                     return Err(UNCLEAR);
                 }
@@ -546,13 +624,39 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 }
                 jsonc::set(whole, path.as_slice(), value.as_str())
             }
+            Entry::Word { path, value } => {
+                let whole = json(out.as_str())?;
+                if jsonc::value_at(whole, path.as_slice()).is_some() {
+                    return Err(NOT_OURS);
+                }
+                jsonc::set(whole, path.as_slice(), value.as_str())
+            }
             Entry::Item { path, item, word } => {
                 let whole = json(out.as_str())?;
+                // What the user wants when the hook fails isn't thrown away.
+                let is_strict = |own: &str| ["on_failure", "onFailure"].iter().any(|name| !behind(own, name).is_empty());
+                if jsonc::items_at(whole, path.as_slice()).iter().any(|own| is_moults_json(own.as_str(), item.as_str()) && is_strict(own.as_str())) {
+                    return Err(SHARED);
+                }
                 let without = without_own(whole, path.as_slice(), item.as_str());
                 if jsonc::items_at(without.as_str(), path.as_slice()).iter().any(|other| speaks(jsonc::without_comments(other.as_str()).as_str(), word.as_str())) {
                     return Err(SHARED);
                 }
                 jsonc::push(without.as_str(), path.as_slice(), item.as_str())
+            }
+            Entry::TomlList { list, tables } => {
+                let rest = toml::remove_items(out.as_str(), list);
+                if toml::has_item(rest.as_str(), list) {
+                    return Err(NOT_OURS);
+                }
+                // What the user wants when the hook fails isn't thrown away.
+                if toml::has_strict(out.as_str(), list) {
+                    return Err(SHARED);
+                }
+                if toml::is_one_list(rest.as_str(), list) {
+                    return Err("its hooks or servers stand in one value, like `hooks = [...]`, and nothing can be added below that");
+                }
+                Some(toml::add_items(out.as_str(), list, tables.as_str()))
             }
             Entry::Toml(block) => {
                 let rest = toml::remove(out.as_str());
@@ -600,8 +704,10 @@ pub fn taken_out(text: &str, want: &Want) -> String {
                 let own = !is_version(path.as_slice()) && jsonc::value_at(out.as_str(), path.as_slice()).is_some_and(|found| is_moults_json(found, value.as_str()));
                 if own { jsonc::remove(out.as_str(), path.as_slice()) } else { out }
             }
+            Entry::Word { path, .. } => if is_there(out.as_str(), entry) { jsonc::remove(out.as_str(), path.as_slice()) } else { out },
             Entry::Item { path, item, .. } => without_own(out.as_str(), path.as_slice(), item.as_str()),
             Entry::Toml(_) => toml::remove(out.as_str()),
+            Entry::TomlList { list, .. } => toml::remove_items(out.as_str(), list),
             Entry::Yaml { top, name, block } => {
                 let own = yaml::entry(out.as_str(), top, name).is_some_and(|found| is_moults_block(found.as_str(), block.as_str()));
                 if own { yaml::remove(out.as_str(), top, name) } else { out }
@@ -629,7 +735,14 @@ pub fn started(text: &str, want: &Want) -> Vec<String> {
                     }
                 }
             }
+            Entry::Word { .. } => {}
             Entry::Toml(_) => found.push(toml::program(text)),
+            Entry::TomlList { list, .. } => {
+                for command in toml::item_commands(text, list).iter() {
+                    // A hook is a line for a shell, a server names its program.
+                    found.push(if *list == "hooks" { words_of(command.as_str()).and_then(|words| words.first().cloned()) } else { Some(command.clone()) });
+                }
+            }
             Entry::Yaml { top, name, block } => match yaml::entry(text, top, name) {
                 Some(own) if is_moults_block(own.as_str(), block.as_str()) => found.push(program(own.as_str())),
                 _ => {}
@@ -666,8 +779,9 @@ pub fn project_in(text: &str, want: &Want) -> Option<String> {
 pub fn remains(text: &str, want: &Want) -> bool {
     want.entries.iter().any(|entry| match entry {
         Entry::Json { path, .. } => !is_version(path.as_slice()) && jsonc::value_at(text, path.as_slice()).is_some(),
-        Entry::Item { .. } => false,
+        Entry::Item { .. } | Entry::Word { .. } => false,
         Entry::Toml(_) => toml::has_moult(text),
+        Entry::TomlList { list, .. } => toml::has_item(text, list),
         Entry::Yaml { top, name, .. } => *name == "moult" && yaml::entry(text, top, name).is_some(),
     })
 }
@@ -702,6 +816,7 @@ pub fn undo_by_hand(name: &str) -> Option<&'static str> {
         "claude" => Some("claude mcp remove --scope user moult"),
         "cursor" => Some("if you turned off Claude's hooks in Cursor's settings (third-party hooks) for Moult, turn them on again"),
         "opencode" => Some("if you put the line about moult_context in its AGENTS.md, take it out"),
+        "goose" => Some("delete the folder .agents/plugins/moult if nothing of yours is in it, and the line about moult_context in AGENTS.md if you put it there"),
         _ => None,
     }
 }

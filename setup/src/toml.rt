@@ -246,6 +246,133 @@ pub fn add(text: &str, wanted: &str) -> String {
     out
 }
 
+/// The tables of a text, each from its name to the next one, with the comments above it.
+/// What stands before the first name is the first of them.
+fn tables(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut now = String::new();
+    let mut held = String::new();
+    let mut open: Option<&'static str> = None;
+    for line in text.lines() {
+        let inside = open.is_some();
+        open = open_after(line, open);
+        let start = line.trim_start();
+        if !inside && (start.is_empty() || start.starts_with("#")) {
+            held.push_str(line);
+            held.push_str("\n");
+            continue;
+        }
+        if !inside && start.starts_with("[") {
+            out.push(now);
+            now = String::new();
+        }
+        now.push_str(held.as_str());
+        held.clear();
+        now.push_str(line);
+        now.push_str("\n");
+    }
+    now.push_str(held.as_str());
+    out.push(now);
+    out
+}
+
+/// Whether this table is Moult's, in the list of this name: of the hooks one that calls
+/// it, of any other list the one with its name.
+fn is_own(table: &str, list: &str) -> bool {
+    let head = format!("[[{}]]", list);
+    let says = |line: &str| !line.trim_start().starts_with("#") && if list == "hooks" {
+        line.contains(" hook ") && ["moult", " --as kimi", " --as vibe"].iter().any(|word| line.contains(*word))
+    } else {
+        bare(line).split('#').next() == Some("name=moult")
+    };
+    table.lines().any(|line| bare(line).starts_with(head.as_str())) && table.lines().any(says)
+}
+
+/// Whether one of Moult's stands in the text, in a table of this list.
+pub fn has_item(text: &str, list: &str) -> bool {
+    tables(text).iter().any(|table| is_own(table.as_str(), list))
+}
+
+/// Whether the list stands in one value, `hooks = [ ... ]`, which no table may add to.
+pub fn is_one_list(text: &str, list: &str) -> bool {
+    let first = tables(text).first().cloned().unwrap_or(String::new());
+    let name = format!("{}=", list);
+    first.lines().any(|line| bare(line).starts_with(name.as_str()))
+}
+
+/// Moult's tables in the block, as they stand there, and what else is in it.
+fn items_in(block: &str, list: &str) -> (String, String) {
+    let (mut own, mut others) = (String::new(), String::new());
+    for table in tables(block).iter() {
+        if is_own(table.as_str(), list) { own.push_str(table.as_str()) } else { others.push_str(table.as_str()) }
+    }
+    (own, others)
+}
+
+/// Whether this line has the program stop a step if the hook itself fails.
+fn is_strict(line: &str) -> bool {
+    bare(line).split('#').next() == Some("strict=true")
+}
+
+/// Whether Moult's tables between the two comments are these, whatever else stands there.
+/// A hook that the user made strict is still the same.
+pub fn has_items(text: &str, list: &str, wanted: &str) -> bool {
+    let Some(found) = block(text) else { return false; };
+    let mut own = String::new();
+    for line in items_in(found.as_str(), list).0.as_str().lines() {
+        if !is_strict(line) {
+            own.push_str(line);
+            own.push_str("\n");
+        }
+    }
+    own.as_str().trim() == wanted.trim()
+}
+
+/// Whether the user made one of Moult's tables in the block strict.
+pub fn has_strict(text: &str, list: &str) -> bool {
+    items_in(block(text).unwrap_or(String::new()).as_str(), list).0.as_str().lines().any(is_strict)
+}
+
+/// The text without the block, but with what others put into it.
+pub fn remove_items(text: &str, list: &str) -> String {
+    let Some((from, to)) = place(text) else { return String::from(text); };
+    let mut out = String::from(text.get(..from).unwrap_or("").trim_end_matches('\n'));
+    if !out.is_empty() {
+        out.push_str("\n");
+    }
+    out.push_str(items_in(block(text).unwrap_or(String::new()).as_str(), list).1.as_str());
+    out.push_str(text.get(to..).unwrap_or(""));
+    out
+}
+
+/// The text with these tables in a block at its end.
+pub fn add_items(text: &str, list: &str, wanted: &str) -> String {
+    let mut out = remove_items(text, list);
+    if !out.is_empty() {
+        if !out.ends_with("\n") {
+            out.push_str("\n");
+        }
+        out.push_str("\n");
+    }
+    for part in [FROM, "\n", wanted.trim(), "\n", TO, "\n"] {
+        out.push_str(part);
+    }
+    out
+}
+
+/// The commands of Moult's tables in the block.
+pub fn item_commands(text: &str, list: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in items_in(block(text).unwrap_or(String::new()).as_str(), list).0.as_str().lines() {
+        let value = line.trim_start().strip_prefix("command").and_then(|rest| rest.trim_start().strip_prefix("="));
+        match value.and_then(|value| string(value.trim_start())) {
+            Some(command) => out.push(command),
+            None => {}
+        }
+    }
+    out
+}
+
 /// A text as a TOML string.
 pub fn quoted(text: &str) -> String {
     let mut out = String::from("\"");

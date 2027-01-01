@@ -106,6 +106,10 @@ to the model:
 | Cursor | yes, new conversations only | no | no | no |
 | Hermes Agent | with the first prompt, those of every project | yes, also of every project | no | no |
 | OpenCode | no | no | no | no |
+| Qwen Code | yes, and after a compaction | yes | yes | yes |
+| Goose | no | no | no | yes |
+| Kimi Code | yes, not after a compaction | yes | no | yes |
+| Mistral Vibe | yes, not after a compaction | yes | no | yes |
 
 **Hermes doesn't say in which project a session works**, neither to a hook nor for
 certain to the tools. So Moult gives it your rules of every project and says which
@@ -168,7 +172,10 @@ rest follows the program's documentation as of 27 December 2026 and was run by
 nobody here. If one of those doesn't work for you, please say so in an issue.
 
 **Eight more, with settings written by hand:** Qwen Code, Goose, Pi, OpenClaw, Cline,
-Kilo Code, Mistral Vibe and Kimi Code, each in a session with one model. What was tried,
+Kilo Code, Mistral Vibe and Kimi Code, each in a session with one model. `moult setup`
+has learned Qwen Code, Goose, Kimi Code and Mistral Vibe since: what it writes was tried on
+1 January 2027 with Qwen Code 0.34.0, Goose 1.64.0, Kimi Code 2.11.1 and Mistral Vibe 3.2.9
+and a stand-in for the model. It reached the tools and was stopped by a guard. What was tried,
 and why Crush isn't among them: [tests/programs](../tests/programs/README.md).
 
 **Two programs on one store.** Claude Code and Copilot's terminal worked on one made-up
@@ -222,6 +229,29 @@ no servers in a folder that you haven't told it to trust.
 
 **Antigravity.** `mcpServers.moult` in `~/.gemini/config/mcp_config.json`, and
 `moult` in `hooks.json` there.
+
+**Qwen Code.** `mcpServers.moult` and four hooks in `~/.qwen/settings.json`, or in the
+folder that `QWEN_HOME` names. It asks you before it uses one of Moult's tools.
+
+**Goose.** A plugin of its own in `~/.agents/plugins/moult`: `plugin.json`, `.mcp.json` and
+`hooks/hooks.json`. With `GOOSE_PATH_ROOT` it goes below that folder. Goose's `config.yaml`
+stays as it is; Goose itself notes the plugin there. Its hooks pass nothing on to the
+model, so your rules come by `AGENTS.md` or when the agent asks. Setup does this only on the
+machine with the store: from another one Goose wouldn't obey a guard. If you made the hook
+strict (`"on_failure": "block"`), setup leaves it alone.
+
+**Kimi Code.** `mcpServers.moult` in `~/.kimi-code/mcp.json`, and three hooks between two
+comments in `config.toml` there, or in the folder that `KIMI_CODE_HOME` names. Before a tool
+call it takes only a stop, so a guard works and a reminder isn't shown. If its hooks stand in
+one value, `hooks = [...]`, setup leaves the file alone and says so.
+
+**Mistral Vibe.** The tools in a file of their own, `~/.vibe/config.d/moult.toml`, because
+Vibe rewrites its `config.toml`, and three hooks between two comments in `~/.vibe/hooks.toml`;
+or both in the folder that `VIBE_HOME` names. A server named `moult` in your `config.toml` or
+in a project's comes before that one, so take yours out if you want setup's. A guard works, a
+reminder before a tool call isn't shown. Setup does this only on the machine with the store:
+from another one Vibe wouldn't obey a guard. If the hook crashes, Vibe runs the step. To have
+it stop then, put `strict = true` into the hook `moult-tool`; setup leaves such a hook alone.
 
 **Cursor.** `mcpServers.moult` in `~/.cursor/mcp.json`, and one hook in
 `~/.cursor/hooks.json`. Cursor also runs Claude Code's hooks by default. If you set

@@ -47,7 +47,25 @@ jobs:
           fi
       - name: strace, for tests/hosts/swapped.py
         run: command -v strace || { sudo apt-get update -q; sudo apt-get install -y -q -o Acquire::Retries=3 strace; }
+      # A new fault that no suite catches ends the job here, after minutes and not after an hour.
+      - name: Those that this pull request adds or changes
+        if: github.event_name == 'pull_request'
+        env:
+          BUILD: bash tools/ci/bazel.sh build
+          PART: ${{ matrix.part }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch -q --depth=1 origin "$BASE"
+          git show "$BASE:tests/hosts/mutations.py" > "$RUNNER_TEMP/before.py"
+          python3 -B tests/hosts/mutations.py --part "$PART/6" --added "$RUNNER_TEMP/before.py"
+      - name: All the others
+        if: github.event_name == 'pull_request'
+        env:
+          BUILD: bash tools/ci/bazel.sh build
+          PART: ${{ matrix.part }}
+        run: python3 -B tests/hosts/mutations.py --part "$PART/6" --others "$RUNNER_TEMP/before.py"
       - name: Plant them one by one
+        if: github.event_name != 'pull_request'
         env:
           BUILD: bash tools/ci/bazel.sh build
           PART: ${{ matrix.part }}

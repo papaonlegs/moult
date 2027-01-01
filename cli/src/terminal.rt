@@ -32,34 +32,64 @@ fn code() -> Option<String> {
     Some(decimal(1000 + n % 9000))
 }
 
+/// How often, and with what pause, something below /dev is looked for again. On a Mac a
+/// look there can fail while other terminals come and go, also one at an open file.
+const LOOKS: u32 = 20;
+
+#[unconfined]
+fn pause() -> bool {
+    std::thread::try_sleep(std::time::Duration::from_millis(5)).is_ok()
+}
+
+/// The device behind this open file, or 0 if it is none.
+#[unconfined]
+fn device_of(open: &str) -> u64 {
+    for _ in 0..LOOKS {
+        match std::fs::metadata(open) {
+            Ok(about) => return about.rdev(),
+            Err(_) => if !pause() { return 0; },
+        }
+    }
+    0
+}
+
 /// Whether this open file, 0 or 1, is one of the terminals in /dev: the very same
 /// device. On a Mac Rattle's library asks the system in the way of Linux and
 /// gets no answer, so `is_terminal` says no there to every terminal.
 #[unconfined]
 fn is_a_ttys(open: &str) -> bool {
-    let Ok(device) = std::fs::metadata(open).map(|about| about.rdev()) else {
+    let device = device_of(open);
+    if device == 0 {
         return false;
-    };
-    // While other terminals come and go, the list can lack one that is there.
-    for _ in 0..3 {
+    }
+    // A Mac names a terminal by the lower 24 bits of its device's number.
+    let named = format!("/dev/ttys{:03}", device & 0xff_ffff);
+    for _ in 0..LOOKS {
+        if std::fs::metadata(named.as_str()).is_ok_and(|about| about.rdev() == device) {
+            return true;
+        }
         let Ok(all) = std::fs::read_dir("/dev") else {
             return false;
         };
-        let mut any = false;
+        // What isn't of the kind of any terminal, such as /dev/null, needs no second look.
+        let mut is_of_their_kind = false;
         for entry in all {
             let Some(name) = entry.ok().and_then(|entry| entry.file_name().to_str().map(|name| String::from(name))) else {
                 continue;
             };
             if name.starts_with("ttys") {
-                any = true;
                 let mut path = String::from("/dev/");
                 path.push_str(name.as_str());
-                if device != 0 && std::fs::metadata(path.as_str()).is_ok_and(|about| about.rdev() == device) {
+                let Ok(other) = std::fs::metadata(path.as_str()).map(|about| about.rdev()) else {
+                    continue;
+                };
+                if other == device {
                     return true;
                 }
+                is_of_their_kind = is_of_their_kind || other >> 24 == device >> 24;
             }
         }
-        if !any || device == 0 {
+        if !is_of_their_kind || !pause() {
             return false;
         }
     }

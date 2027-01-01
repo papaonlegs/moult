@@ -30,9 +30,12 @@ pub fn spoken(program: &str, which: &str, text: &str) -> String {
         "copilot" => ("{\"additionalContext\": ", "}"),
         "cursor" | "plugin" => ("{\"additional_context\": ", "}"),
         "hermes" => ("{\"context\": ", "}"),
+        "vibe" => ("{\"hook_specific_output\": {\"additional_context\": ", "}}"),
         "antigravity" => ("{\"injectSteps\": [{\"systemMessage\": {\"systemMessage\": ", "}}]}"),
         "gemini" if which == "prompt" => ("{\"hookSpecificOutput\": {\"hookEventName\": \"BeforeAgent\", \"additionalContext\": ", "}}"),
-        "gemini" => ("{\"hookSpecificOutput\": {\"hookEventName\": \"SessionStart\", \"additionalContext\": ", "}}"),
+        // At a prompt Kimi Code takes the text as it is.
+        "kimi" if which == "prompt" => return String::from(text),
+        "gemini" | "kimi" => ("{\"hookSpecificOutput\": {\"hookEventName\": \"SessionStart\", \"additionalContext\": ", "}}"),
         _ => return String::from(text),
     };
     let mut out = String::from(front);

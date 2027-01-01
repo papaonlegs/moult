@@ -2575,7 +2575,6 @@ impl Notes {
     #[unconfined]
     fn fill_copy(&mut self, dir: &str, texts: Texts) -> Result<(), Error> {
         shut(dir)?;
-        self.store.copy_to(dir, patience()).map_err(refusal)?;
         let mut by_month: BTreeMap<u64, Vec<(u64, Vec<u8>)>> = BTreeMap::new();
         for (id, (month, bytes)) in texts.into_iter() {
             by_month.entry(month).or_insert(Vec::new()).push((id, bytes));
@@ -2586,6 +2585,8 @@ impl Notes {
         projects::copy_list(self.dir.as_str(), dir)?;
         suggested::copy(self.dir.as_str(), dir)?;
         rules::pass_cut(self.dir.as_str(), dir)?;
+        // Last, so that a copy that was cut short holds no store and passes for none.
+        self.store.copy_to(dir, patience()).map_err(refusal)?;
         rules::publish(dir, self.store.state(), &self.view);
         Ok(())
     }
@@ -2778,14 +2779,29 @@ impl Notes {
         Ok(out)
     }
 
-    /// Known words like those of a query that nobody used.
+    /// Known words like those of `ask` that nobody used, at most three for each: only
+    /// those that find something where it asks.
     #[unconfined]
-    pub fn nearest(&mut self, query: &str) -> Result<Vec<String>, Error> {
+    pub fn nearest(&mut self, ask: &Ask) -> Result<Vec<String>, Error> {
         self.view.with_finder(self.store.state())?;
-        match &self.view.finder {
-            Some(finder) => Ok(finder.nearest(query)),
-            None => Ok(Vec::new()),
+        let mut out: Vec<String> = Vec::new();
+        if let Some(finder) = &self.view.finder {
+            for near in finder.nearest(ask.query.as_str()) {
+                let mut offered: usize = 0;
+                for word in near {
+                    if offered < 3 && !out.contains(&word) {
+                        let mut one = ask.clone();
+                        one.query = word.clone();
+                        one.limit = 1;
+                        if !self.found(finder, &one)?.is_empty() {
+                            out.push(word);
+                            offered += 1;
+                        }
+                    }
+                }
+            }
         }
+        Ok(out)
     }
 
     /// The same as `search`, for a process that asks only once: it makes no

@@ -245,7 +245,7 @@ fn admitted(grant: &Grant) -> Result<Credential, String> {
 /// or which conversation this is. Another program might never close it.
 #[total]
 pub fn has_input(program: &str, event: &str) -> bool {
-    event == "tool" || program == "hermes" && event == "prompt" || ["claude", "codex"].contains(&program)
+    event == "tool" || program == "hermes" && event == "prompt" || ["claude", "codex", "qwen", "kimi"].contains(&program)
 }
 
 /// A remote agent, as its credential says.
@@ -319,7 +319,7 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
 
 #[total]
 fn homes() -> Homes {
-    Homes { home: String::from("~"), claude: None, codex: None, copilot: None, hermes: None, config: None }
+    Homes { home: String::from("~"), claude: None, codex: None, copilot: None, hermes: None, qwen: None, goose: None, kimi: None, vibe: None, config: None }
 }
 
 /// Prints what to put into the settings on the agent's host.

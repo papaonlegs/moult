@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::time::{Duration, Instant};
 
 use moult_core::{Cover, Draft, Entry, Given, Head, Note, Origin, Place, Taken, Trust, brought, check, clean, known_by, page_cover, page_entry, page_heading, pieces, read_cover, read_page, to_exchange};
@@ -1027,13 +1027,50 @@ fn held_name(ready: &str) -> String {
     format!("{}.held", ready)
 }
 
-/// Locks what a restore makes ready. Without the lock it is only taken for one of an
-/// older Moult.
+/// Whether this open file is still the one of that name.
 #[unconfined]
-fn held(ready: &str) -> Option<fs::File> {
-    let file = fs::OpenOptions::new().write(true).create(true).open(held_name(ready).as_str()).ok()?;
-    file.try_lock().ok()?;
-    Some(file)
+fn is_still(file: &fs::File, path: &str) -> bool {
+    match (file.metadata(), fs::symlink_metadata(path)) {
+        (Ok(one), Ok(other)) => one.dev() == other.dev() && one.ino() == other.ino(),
+        _ => false,
+    }
+}
+
+/// A new folder for what a restore makes ready, and the lock on it. The lock is there
+/// before the folder: one that nobody holds yet would be taken for left over. Where the
+/// file system has no locks it is only taken for one of an older Moult.
+#[unconfined]
+fn ready_folder(dir: &str, begin: &str, now: u64) -> Result<(String, Option<fs::File>), Error> {
+    let end = own_end();
+    let mut number = now;
+    loop {
+        let path = format!("{}/{}{}{}", dir, begin, number, end);
+        let name = held_name(path.as_str());
+        match fs::OpenOptions::new().write(true).create_new(true).open(name.as_str()) {
+            Ok(file) => {
+                let held = match file.try_lock() {
+                    // Another one may have held it for a moment, and taken its name away.
+                    Ok(()) if is_still(&file, name.as_str()) => Some(Some(file)),
+                    Ok(()) | Err(fs::TryLockError::WouldBlock) => None,
+                    Err(fs::TryLockError::Error(_)) => Some(None),
+                };
+                if let Some(held) = held {
+                    match fs::create_dir(path.as_str()) {
+                        Ok(()) => return Ok((path, held)),
+                        Err(why) => {
+                            let _ = fs::remove_file(name.as_str());
+                            if why.kind() != io::ErrorKind::AlreadyExists { return Err(io_error(why)); }
+                        }
+                    }
+                }
+            }
+            Err(why) => if why.kind() != io::ErrorKind::AlreadyExists { return Err(io_error(why)); },
+        }
+        if number == u64::MAX {
+            return Err(Error::Busy);
+        }
+        number = number.saturating_add(1);
+    }
 }
 
 /// Takes away what a restore left that was stopped at its question, by a closed window
@@ -1047,9 +1084,11 @@ pub fn clear_ready(dir: &str, now: u64) {
         let rest = rest.strip_prefix("export-").unwrap_or(rest);
         let whole = joined(dir, name.as_str());
         let ready = whole.strip_suffix(".held").or(whole.strip_suffix(".guards")).unwrap_or(whole.as_str());
-        match fs::File::open(held_name(ready).as_str()) {
+        let name = held_name(ready);
+        match fs::File::open(name.as_str()) {
             Ok(file) => {
-                if file.try_lock().is_ok() {
+                // Under the same name there may be a newer one, which somebody holds.
+                if file.try_lock().is_ok() && is_still(&file, name.as_str()) {
                     take_away(ready);
                 }
             }
@@ -1093,8 +1132,7 @@ impl Ready {
         let made = fs::symlink_metadata(dir).is_err();
         private_folder(dir)?;
         clear_ready(dir, now);
-        let folder = new_folder(dir, "restoring-", own_end().as_str(), now)?;
-        let held = held(folder.as_str());
+        let (folder, held) = ready_folder(dir, "restoring-", now)?;
         let ready = Ready { dir: String::from(dir), folder, is_export, made, held };
         match ready.fill(from, now) {
             Ok(()) => Ok(ready),
@@ -1111,8 +1149,7 @@ impl Ready {
         if !self.is_export {
             return Notes::open(from)?.copy_to(self.folder.as_str()).map(|_| ());
         }
-        let made = new_folder(self.dir.as_str(), "restoring-export-", own_end().as_str(), now)?;
-        let _held = held(made.as_str());
+        let (made, _held) = ready_folder(self.dir.as_str(), "restoring-export-", now)?;
         let done = Notes::read_export(from, made.as_str()).and_then(|mut notes| notes.copy_to(self.folder.as_str()).map(|_| ()));
         take_away(made.as_str());
         done

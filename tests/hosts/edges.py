@@ -183,6 +183,68 @@ def main():
         there = home / ".gemini" / "settings.json"
         there.write_text(there.read_text().replace("{", '{\n  "hooksConfig": {"enabled": false},', 1))
         check("nor with Gemini's switch", "isn't set up fully" in run("setup", "gemini", "--check", code=None, **alone))
+        run("setup", "qwen", "--yes", **alone)
+        there = home / ".qwen" / "settings.json"
+        check("control: Qwen Code is set up", run("setup", "qwen", "--check", **alone).startswith("ok "))
+        there.write_text(there.read_text().replace("{", '{\n  "disableAllHooks": true,', 1))
+        check("nor with that of Qwen Code", "isn't set up fully" in run("setup", "qwen", "--check", code=None, **alone))
+        run("setup", "goose", "--yes", **alone)
+        there = home / ".agents/plugins/moult/hooks/hooks.json"
+        plainly = there.read_text()
+        check("control: Goose is set up, and its own settings aren't touched", run("setup", "goose", "--check", **alone).startswith("ok ") and not (home / ".config/goose").exists())
+        strict = re.sub(r'(--as goose[^"]*")', r'\1, "on_failure": "block"', plainly)
+        assert strict != plainly, plainly
+        there.write_text(strict)
+        check("a hook that the user made strict counts as set up", run("setup", "goose", "--check", **alone).startswith("ok "))
+        # From before Moult was moved: the call is setup's own, the word beside it isn't.
+        there.write_text(re.sub(r'"command": "\S+ hook', '"command": "/old/moult hook', strict))
+        kept = there.read_text()
+        out = run("setup", "goose", "--yes", code=None, **alone)
+        check("and setup doesn't take that from it", there.read_text() == kept and "take that out first" in out, out)
+        there.write_text(plainly)
+        out = run("setup", "goose", "--undo", "--yes", **alone)
+        check("undo leaves nothing of Moult in the plugin", not any("moult" in file.read_text() for file in (home / ".agents/plugins/moult").rglob("*") if file.is_file()) and "delete the folder" in out, out)
+        out = run("setup", "goose", "--yes", **alone | {"GOOSE_PATH_ROOT": str(home / "g")})
+        check("GOOSE_PATH_ROOT moves the plugin", (home / "g/.agents/plugins/moult/hooks/hooks.json").is_file(), out)
+        check("from another machine Goose isn't set up: it wouldn't obey a guard", "give a supported program" in run("setup", "goose", "--remote", "mill-host", code=None, **alone))
+        there = home / ".kimi-code/config.toml"
+        there.parent.mkdir()
+        by_hand = 'model = "m"\n\n[[hooks]]\nevent = "PreToolUse"\ncommand = "moult hook tool --as claude"\n'
+        there.write_text(by_hand)
+        out = run("setup", "kimi", "--yes", code=None, **alone)
+        check("a hook for Moult by hand in Kimi Code isn't doubled", there.read_text() == by_hand and "take that out first" in out, out)
+        there.write_text('model = "m"\n')
+        run("setup", "kimi", "--yes", **alone)
+        bell = '[[hooks]]\nevent = "Stop"\ncommand = "bell"\n'
+        there.write_text(there.read_text().replace("# moult setup: to here", bell + "# moult setup: to here"))
+        check("control: with a hook of the user's between the marks it is set up", run("setup", "kimi", "--check", **alone).startswith("ok "))
+        run("setup", "kimi", "--undo", "--yes", **alone)
+        check("and that one stays when Moult's are taken out", bell in there.read_text() and "moult" not in there.read_text(), there.read_text())
+        vibe = home / ".vibe"
+        vibe.mkdir()
+        (vibe / "config.toml").write_text('active_model = "m"\n')
+        run("setup", "vibe", "--yes", **alone)
+        check("Vibe's own config.toml isn't touched", (vibe / "config.toml").read_text() == 'active_model = "m"\n' and "moult" in (vibe / "config.d/moult.toml").read_text())
+        check("from another machine Vibe isn't set up: it wouldn't obey a guard", "give a supported program" in run("setup", "vibe", "--remote", "mill-host", code=None, **alone))
+        there = vibe / "config.d/moult.toml"
+        plainly = there.read_text()
+        by_hand = '[[mcp_servers]]\nname = "moult"\ntransport = "stdio"\ncommand = "/mine/moult"\nargs = ["mcp"]\n'
+        there.write_text(by_hand)
+        out = run("setup", "vibe", "--yes", code=None, **alone)
+        check("a server that the user wrote there isn't replaced", there.read_text() == by_hand and "take that out first" in out, out)
+        there.write_text(plainly)
+        there = vibe / "hooks.toml"
+        plainly = there.read_text()
+        strict = plainly.replace('type = "pre_tool"\n', 'type = "pre_tool"\nstrict = true # mine\n')
+        there.write_text(strict)
+        check("a hook that the user made strict in Vibe counts as set up", strict != plainly and run("setup", "vibe", "--check", **alone).startswith("ok "))
+        there.write_text(strict.replace("hook prompt", "hook prompt --old"))
+        out = run("setup", "vibe", "--yes", code=None, **alone)
+        check("and if another one isn't setup's any more, it says so and loses nothing", "strict = true # mine" in there.read_text() and "take that out first" in out, out)
+        there.write_text(plainly)
+        there = vibe / "config.d/moult.toml"
+        run("setup", "vibe", "--undo", "--yes", **alone)
+        check("undo leaves nothing of Moult in Vibe's files", "moult" not in there.read_text() + (vibe / "hooks.toml").read_text())
         run("setup", "codex", "--yes", **alone)
         there = home / ".codex" / "config.toml"
         plainly = there.read_text()
@@ -210,7 +272,7 @@ def main():
         run("setup", "codex", "--undo", "--yes", **alone)
         seen = there.read_text()
         check("undo takes the server and what is below it, and leaves the rest", "moult" not in seen and "# The mill.\n[projects.\"/mill\"]" in seen and "# Until spring." in seen, seen)
-        for name, program in (("CODEX_HOME", "codex"), ("COPILOT_HOME", "copilot"), ("HERMES_HOME", "hermes"), ("XDG_CONFIG_HOME", "opencode"), ("CLAUDE_CONFIG_DIR", "claude")):
+        for name, program in (("CODEX_HOME", "codex"), ("COPILOT_HOME", "copilot"), ("HERMES_HOME", "hermes"), ("QWEN_HOME", "qwen"), ("KIMI_CODE_HOME", "kimi"), ("VIBE_HOME", "vibe"), ("XDG_CONFIG_HOME", "opencode"), ("CLAUDE_CONFIG_DIR", "claude")):
             work = base / f"work-{program}"
             work.mkdir()
             out = run("setup", program, "--yes", cwd=work, code=None, **alone | {name: "cfg"})

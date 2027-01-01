@@ -41,7 +41,8 @@ installer and the formula link.
      new version everywhere, so `install.sh` and the formula name it already, and
      `install.sh` still has the checksums of the version before: it would refuse
      the download, which is why this isn't merged yet. When both checks are green,
-     tag that commit `v$V`. Don't merge yet.
+     tag that commit `v$V`. Don't merge yet. The check "Ready to merge" stays red
+     until the last of these steps; merged before, the public install line refuses.
    - Create a release for the tag as a **pre-release**, with the two `.tar.gz` files,
      `moult-$V.mcpb` and `SHA256SUMS`. The version before stays the latest one.
      Confirm that the public assets download and match the sums.

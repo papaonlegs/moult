@@ -22,7 +22,8 @@ notes that came back.
 `moult backup FOLDER` writes a copy of one moment, reads it back and prints what
 is in it. Others wait while it reads the archive, and go on while it writes. The
 mark at the end of the line is of every note and every text, the archive's too.
-Keep every file of that folder.
+Keep every file of that folder. A backup that was stopped before it was done is refused
+by `moult restore`; make a new one in another folder.
 
 `moult restore FOLDER`, at a terminal, puts a backup or an export in the store's
 place and keeps what was there in a folder `replaced-...`, whose name it says. Ids that were given since the backup are

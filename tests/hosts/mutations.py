@@ -2,6 +2,11 @@
 
     tests/hosts/mutations.py [NUMBER...]     those faults, or all
     tests/hosts/mutations.py --part 2/6      every sixth one, from the second on
+    tests/hosts/mutations.py --part 2/6 --added FILE    the same of those alone that FILE,
+                                             an older mutations.py, doesn't have as they are
+    tests/hosts/mutations.py --part 2/6 --others FILE   and of all the others
+                                             (a fault is its five fields here; if only its
+                                             suite changed, it is one of the others)
     tests/hosts/mutations.py --look          only whether each still fits the source
 
 It changes files of the source and puts them back, so use a copy of your own. A suite
@@ -9,6 +14,7 @@ has to pass first without any fault: one that always fails would catch everythin
 Where a proof is named instead of a suite, the build has to fail at that proof.
 BUILD is the command that builds //cli:moult, if it isn't `bazel build`.
 """
+import importlib.util
 import os
 from pathlib import Path
 import shlex
@@ -34,6 +40,7 @@ RESTORES = ["python3", "tests/hosts/restores.py"]
 SUGGESTIONS = ["python3", "tests/hosts/suggestions.py"]
 BRIEFING = ["python3", "tests/hosts/briefing.py"]
 START = ["python3", "tests/hosts/start.py"]
+COPIES = ["python3", "tests/hosts/copies.py"]
 EDGES = ["python3", "tests/hosts/edges.py"]
 HOLDS = ["python3", "tests/hosts/holds.py"]
 SETUP = ["bash", "tests/setup/run.sh"]
@@ -263,9 +270,9 @@ MUTATIONS = [
     ("a variable inside of a name is passed over", "core/src/guard.rt", "    if says { Some(out) } else { None }\n", "    if says && out.is_empty() { Some(out) } else { None }\n", EDGES),
     ("a shell's text counts as a script", "core/src/guard.rt", '["python", "node",', '["bash", "python", "node",', EDGES),
     ("a guard's number is enough to know its rule", "store/src/guards.rt", "(self.made == 0 || self.made == recorded)", "(self.made <= recorded || recorded < self.made)", RESTORES),
-    ("what a stopped restore left stays", "store/src/carry.rt", "                if file.try_lock().is_ok() {\n                    take_away(ready);", "                if file.try_lock().is_ok() && now == 0 {\n                    take_away(ready);", RESTORES),
+    ("what a stopped restore left stays", "store/src/carry.rt", "                if file.try_lock().is_ok() && is_still(&file, name.as_str()) {\n                    take_away(ready);", "                if file.try_lock().is_ok() && now == 0 {\n                    take_away(ready);", RESTORES),
     ("a purge leaves the copy of a stopped restore", "cli/src/main.rt", "    clear_ready(folder(&args)?.as_str(), now());\n    let note = shown(&notes, id)?;", "    let note = shown(&notes, id)?;", RESTORES),
-    ("a restore that still asks loses its copy", "store/src/carry.rt", "                if file.try_lock().is_ok() {\n                    take_away(ready);", "                if file.try_lock().is_ok() || now > 0 {\n                    take_away(ready);", RESTORES),
+    ("a restore that still asks loses its copy", "store/src/carry.rt", "                if file.try_lock().is_ok() && is_still(&file, name.as_str()) {\n                    take_away(ready);", "                if file.try_lock().is_ok() || now > 0 {\n                    take_away(ready);", RESTORES),
     ("a guard ends with its rule without a word", "cli/src/main.rt", "        if body.guard.is_some() {\n            out.push_str(\"Its guard", "        if body.guard.is_none() {\n            out.push_str(\"Its guard", HOLDS),
     ("a backup goes in among other files", "store/src/lib.rt", "        if !carry::is_free(dir)? {\n            let has_store", "        if !carry::is_free(dir)? && dir.is_empty() {\n            let has_store", HOLDS),
     ("a wrong end of a note is none", "mcp/src/lib.rt", "Some(n) if n >= 0 && n < FAR => n as u64,\n                _ => return Err(String::from(UNTIL)),", "Some(n) if n >= 0 && n < FAR => n as u64,\n                _ => 0,", HOLDS),
@@ -406,6 +413,71 @@ MUTATIONS = [
      "if history.allows(scope, head) {\n                if let Some(mut note) = self.get(head.id)? {\n                    if history.show(&mut note) && !is_expired", START),
     ("`moult status` leaves the project's line out", 'store/src/hooks.rt',
      "        start = start.saturating_add(near.len());\n", "", START),
+    ("a search offers words of other projects", 'store/src/lib.rt',
+     "if !self.found(finder, &one)?.is_empty() {", "if true {", COPIES),
+    ("a settings folder gets the system's rights", 'cli/src/setup.rt',
+     "fs::DirBuilder::new().recursive(true).mode(0o700).create(", "fs::DirBuilder::new().recursive(true).create(", COPIES),
+    ("a backup's store is written before the rest of it", 'store/src/lib.rt',
+     "        let mut by_month: BTreeMap<u64, Vec<(u64, Vec<u8>)>> = BTreeMap::new();\n"
+     "        for (id, (month, bytes)) in texts.into_iter() {\n"
+     "            by_month.entry(month).or_insert(Vec::new()).push((id, bytes));\n"
+     "        }\n"
+     "        for (&month, texts) in by_month.iter() {\n"
+     "            archive::add(dir, month, texts)?;\n"
+     "        }\n"
+     "        projects::copy_list(self.dir.as_str(), dir)?;\n"
+     "        suggested::copy(self.dir.as_str(), dir)?;\n"
+     "        rules::pass_cut(self.dir.as_str(), dir)?;\n"
+     "        // Last, so that a copy that was cut short holds no store and passes for none.\n"
+     "        self.store.copy_to(dir, patience()).map_err(refusal)?;\n",
+     "        self.store.copy_to(dir, patience()).map_err(refusal)?;\n"
+     "        let mut by_month: BTreeMap<u64, Vec<(u64, Vec<u8>)>> = BTreeMap::new();\n"
+     "        for (id, (month, bytes)) in texts.into_iter() {\n"
+     "            by_month.entry(month).or_insert(Vec::new()).push((id, bytes));\n"
+     "        }\n"
+     "        for (&month, texts) in by_month.iter() {\n"
+     "            archive::add(dir, month, texts)?;\n"
+     "        }\n"
+     "        projects::copy_list(self.dir.as_str(), dir)?;\n"
+     "        suggested::copy(self.dir.as_str(), dir)?;\n"
+     "        rules::pass_cut(self.dir.as_str(), dir)?;\n"
+     "        // Last, so that a copy that was cut short holds no store and passes for none.\n", COPIES),
+    ("Qwen Code's switch for all hooks goes unseen", "setup/src/programs.rt",
+     '"qwen" if is(&["disableAllHooks"], "true")', '"qwen" if is(&["disableAllHooks"], "never")', EDGES),
+    ("Qwen Code gets no hook before a tool call", "setup/src/programs.rt",
+     """                    servers(""),
+                    call.nested("SessionStart", "start", name),
+                    call.nested("UserPromptSubmit", "prompt", name),
+                    call.nested("PreCompact", "compact", name),
+                    call.nested("PreToolUse", "tool", name),
+""",
+     """                    servers(""),
+                    call.nested("SessionStart", "start", name),
+                    call.nested("UserPromptSubmit", "prompt", name),
+                    call.nested("PreCompact", "compact", name),
+""", SETUP),
+    ("setup takes away what the user wants when Goose's hook fails", "setup/src/programs.rt",
+     'is_moults_json(own.as_str(), item.as_str()) && is_strict(own.as_str())', 'is_moults_json(own.as_str(), item.as_str()) && is_strict(own.as_str()) && own.is_empty()', EDGES),
+    ("Goose is set up for another machine, where it wouldn't obey a guard", "setup/src/programs.rt",
+     '"goose" if call.remote.is_none() && call.far.is_none() => {', '"goose" if call.remote.is_none() || call.far.is_none() => {', EDGES),
+    ("a hook for Moult that the user wrote is doubled in Kimi Code", "setup/src/programs.rt",
+     "if toml::has_item(rest.as_str(), list) {", "if toml::has_item(rest.as_str(), list) && rest.is_empty() {", EDGES),
+    ("taking Moult out of Kimi Code takes the user's hook along", "setup/src/toml.rt",
+     "    out.push_str(items_in(block(text).unwrap_or(String::new()).as_str(), list).1.as_str());\n", "", EDGES),
+    ("a restore's copy is there before its lock", "store/src/carry.rt",
+     "        let (folder, held) = ready_folder(dir, \"restoring-\", now)?;\n",
+     "        let folder = new_folder(dir, \"restoring-\", own_end().as_str(), now)?;\n"
+     "        let held = fs::OpenOptions::new().write(true).create(true).open(held_name(folder.as_str()).as_str()).ok();\n"
+     "        if let Some(file) = &held { let _ = file.try_lock(); }\n", COPIES),
+    ("a restore goes on with a lock file that was taken away", "store/src/carry.rt",
+     "Ok(()) if is_still(&file, name.as_str()) => Some(Some(file)),\n                    Ok(()) | Err(",
+     "Ok(()) => Some(Some(file)),\n                    Err(", COPIES),
+    ("one that looks for leftovers takes a newer restore's copy", "store/src/carry.rt",
+     "if file.try_lock().is_ok() && is_still(&file, name.as_str()) {", "if file.try_lock().is_ok() {", COPIES),
+    ("Vibe is set up for another machine, and wouldn't obey a guard", "setup/src/programs.rt",
+     '"vibe" if call.remote.is_none() && call.far.is_none() => {', '"vibe" if call.remote.is_none() || call.far.is_none() => {', EDGES),
+    ("setup takes away what the user wants when Vibe's hook fails", "setup/src/programs.rt",
+     "if toml::has_strict(out.as_str(), list) {", "if toml::has_strict(out.as_str(), list) && out.is_empty() {", EDGES),
 ]
 
 
@@ -434,11 +506,25 @@ def misfits():
             if Path(filename).read_text().count(old) != 1 or old == new]
 
 
-def chosen(words):
+def older(filename):
+    """The faults of another mutations.py."""
+    spec = importlib.util.spec_from_file_location("older", filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.MUTATIONS, f"no faults in {filename}"
+    return module.MUTATIONS
+
+
+def chosen(words, before=None):
     everything = list(range(1, len(MUTATIONS) + 1))
     if words[:1] == ["--part"]:
         which, parts = map(int, words[1].split("/"))
         assert 1 <= which <= parts
+        if words[2:]:
+            how, filename = words[2:]
+            assert how in ("--added", "--others")
+            before = older(filename) if before is None else before
+            everything = [n for n in everything if (MUTATIONS[n - 1] not in before) == (how == "--added")]
         return everything[which - 1::parts]
     return [int(word) for word in words] or everything
 
@@ -448,9 +534,16 @@ def main():
     if wrong:
         raise SystemExit("Faults that no longer fit the source:\n" + "\n".join(wrong))
     if sys.argv[1:] == ["--look"]:
+        # The added ones and the others are all there are, each once, whatever was there before.
+        for before in ([], MUTATIONS, MUTATIONS[:-5], MUTATIONS[3:]):
+            parts = [chosen(["--part", f"{n}/6", how, ""], before) for n in range(1, 7) for how in ("--added", "--others")]
+            assert sorted(sum(parts, [])) == chosen([]), "a fault is in no part, or in two"
         print(f"{len(MUTATIONS)} faults fit the source")
         return
     numbers = chosen(sys.argv[1:])
+    if not numbers and "--added" in sys.argv:
+        print("no fault of this part is new")
+        return
     assert numbers, "nothing to do"
     built = build()
     if built.returncode:
@@ -493,7 +586,8 @@ def main():
             path.write_bytes(intact)
     print(f"{len(numbers) - len(failed)} of {len(numbers)} faults caught")
     if failed:
-        raise SystemExit(f"Not caught: {failed}")
+        raise SystemExit(f"Not caught: {failed}\nEither the suite has a gap, or another check in the source "
+                         "does the same, and then this fault can't be caught by itself.")
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 //! the rest stays byte for byte.
 
 use mcp_core::{Json, read};
-use moult_setup::programs::{Call, Homes, PROGRAMS, Server, any, applied, claude_server, count, difference, is_bare, left, plan, remains, started, strays, switched_off, taken_out, undo_by_hand};
+use moult_setup::programs::{Call, Entry, Homes, PROGRAMS, Server, any, applied, claude_server, count, difference, is_bare, left, plan, remains, started, strays, switched_off, taken_out, undo_by_hand};
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, lasting, project_name, session_name, usual_store};
 use moult_setup::jsonc::{is_object, items_at, push, remove, remove_item, set, value_at};
@@ -46,7 +46,7 @@ fn dense(text: &str) -> String {
 /// of somebody else's, some of it at the very places where Moult's goes.
 fn before(file: &str) -> Vec<&'static str> {
     if file.ends_with(".toml") {
-        vec!["", "model = \"m\"\n\n[mcp_servers.other]\ncommand = \"x\" # mine\n", "# only a word\n"]
+        vec!["", "model = \"m\"\n\n[mcp_servers.other]\ncommand = \"x\" # mine\n", "# only a word\n", "model = \"m\"\n\n[[hooks]]\nevent = \"Stop\"\ncommand = \"bell\" # mine\n\n[last]\na = 1"]
     } else if file.ends_with(".yaml") {
         vec![
             "",
@@ -66,7 +66,7 @@ fn before(file: &str) -> Vec<&'static str> {
 #[unconfined]
 fn programs(t: &mut Tally) {
     println!("\nsetting up other programs");
-    let homes = Homes { home: String::from("/home/sam"), claude: None, codex: None, copilot: None, hermes: None, config: None };
+    let homes = Homes { home: String::from("/home/sam"), claude: None, codex: None, copilot: None, hermes: None, qwen: None, goose: None, kimi: None, vibe: None, config: None };
     let calls = [
         Call { program: String::from("/usr/local/bin/moult"), store: None, project: None },
         Call { program: String::from("/home/sam/my \"tools\"/it's/moult"), store: Some(String::from("/home/sam/the notes")), project: None },
@@ -118,6 +118,36 @@ fn programs(t: &mut Tally) {
     t.check(!["{\"model\": \"m\"}", "# mine\n", "{\"version\": 1, \"hooks\": {}}"].iter().any(|text| is_bare(text)), "and one with anything of the user's isn't taken for one");
     t.check(undo_by_hand("claude").is_some() && undo_by_hand("gemini").is_none(), "only what was done by hand has to be undone by hand");
     t.check(read(any(&plain).as_str().as_bytes()).is_some(), "the entry for any other program is JSON");
+    if let Some(named) = plan("goose", &homes, &plain).as_ref().and_then(|goose| goose.files.first()) {
+        t.check(applied("{\"name\": \"kettle\"}", named).is_err(), "goose: a plugin of somebody else's by that folder is refused");
+        t.check(dense(taken_out("{\"name\": \"kettle\", \"description\": \"Notes shared by AI agents\"}", named).as_str()).contains("kettle"), "goose: and its name isn't taken out");
+    }
+    if let Some(hooks) = plan("kimi", &homes, &plain).as_ref().and_then(|kimi| kimi.files.get(1)) {
+        for (odd, why) in [
+            ("hooks = [{event = \"Stop\", command = \"bell\"}]\n", "hooks in one value"),
+            ("[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"moult hook tool --as claude\"\n", "a hook for Moult written by hand"),
+        ] {
+            t.check(applied(odd, hooks).is_err() && taken_out(odd, hooks).as_str() == odd, format!("kimi: {} is left alone", why).as_str());
+        }
+        let set = applied("model = \"m\"\n", hooks).unwrap_or(String::new());
+        // Kimi Code may put a hook of the user's between the two comments.
+        let more = set.replace("# moult setup: to here", "[[hooks]]\nevent = \"Stop\"\ncommand = \"bell\"\n# moult setup: to here");
+        t.check(more != set && count(more.as_str(), hooks) == (1, 1), "kimi: a hook of the user's between the marks does no harm");
+        t.check(has(taken_out(more.as_str(), hooks).as_str(), "bell") && !has(taken_out(more.as_str(), hooks).as_str(), "moult"), "kimi: and stays when Moult's are taken out");
+        let cut = set.replace("PreToolUse", "PostToolUse");
+        t.check(cut != set && count(cut.as_str(), hooks) == (0, 1), "kimi: a changed hook isn't taken for set up");
+    }
+    if let Some(server) = plan("vibe", &homes, &plain).as_ref().and_then(|vibe| vibe.files.first()) {
+        for (odd, why) in [
+            ("mcp_servers = []\n", "servers in one value"),
+            ("[[mcp_servers]]\ntransport = \"stdio\"\nname = 'moult' # mine\n", "a server of that name written by hand"),
+        ] {
+            t.check(applied(odd, server).is_err() && taken_out(odd, server).as_str() == odd, format!("vibe: {} is left alone", why).as_str());
+        }
+        let other = "[[mcp_servers]]\nname = \"moult-old\"\ncommand = \"x\"\n";
+        let set = applied(other, server).unwrap_or(String::new());
+        t.check(count(set.as_str(), server) == (1, 1) && taken_out(set.as_str(), server).as_str().trim() == other.trim(), "vibe: a server with a longer name isn't taken for it");
+    }
     let Some(codex) = plan("codex", &homes, &plain) else {
         return;
     };
@@ -154,6 +184,8 @@ fn words_of_hooks(t: &mut Tally) {
         ("copilot", "start", vec!["additionalContext"]),
         ("cursor", "start", vec!["additional_context"]),
         ("hermes", "prompt", vec!["context"]),
+        ("vibe", "start", vec!["hook_specific_output", "additional_context"]),
+        ("vibe", "prompt", vec!["hook_specific_output", "additional_context"]),
         ("gemini", "start", vec!["hookSpecificOutput", "additionalContext"]),
         ("gemini", "prompt", vec!["hookSpecificOutput", "additionalContext"]),
     ] {
@@ -366,6 +398,11 @@ fn others_stay(t: &mut Tally, homes: &Homes, call: &Call) {
                     (Some(before), Some(after)) => {
                         for (before, after) in before.files.iter().zip(after.files.iter()) {
                             let text = applied("", before).unwrap_or(String::new());
+                            // A file with plain values alone, such as a plugin's name, starts nothing.
+                            if after.entries.iter().all(|entry| matches!(entry, Entry::Word { .. })) {
+                                t.check(started(text.as_str(), after).is_empty(), format!("{}: {} starts no program", name, after.file).as_str());
+                                continue;
+                            }
                             t.check(started(text.as_str(), after) == vec![brewed.program.clone()], format!("{}: it is seen which program the settings start", name).as_str());
                             let new = applied(text.as_str(), after).unwrap_or(String::new());
                             t.check(!new.contains("Cellar") && started(new.as_str(), after) == vec![call.program.clone()], format!("{}: an entry with the folder of an old version is mended", name).as_str());

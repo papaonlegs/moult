@@ -25,3 +25,17 @@ jobs:
           fetch-depth: 0
       - name: Public files against the tag and install.sh
         run: python3 -B tools/ci/published.py mine ${{ github.event_name == 'push' && '--public' || '' }}
+
+  # Red on purpose from a version's first commit until its files are public and install.sh has
+  # their checksums. Merged before that, the public install line refuses for everybody.
+  merge:
+    name: Ready to merge, install.sh has the public checksums
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 -B tools/ci/published.py mine --public
