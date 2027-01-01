@@ -61,7 +61,7 @@ def main(moult):
             assert "project:mill" in text and f"moult close {question}" in text and f"moult confirm {rule}" in text, text
             # The same for a program, whole, in a shape that stays.
             whole = json.loads(run(moult, "waiting", "--json"))
-            assert list(whole) == ["version", "at", "count", "waiting"] and whole["version"] == 1 and whole["count"] == 5, whole
+            assert list(whole) == ["version", "at", "count", "waiting", "checks"] and whole["checks"] is None and whole["version"] == 1 and whole["count"] == 5, whole
             assert [(one["kind"], str(one["number"])) for one in whole["waiting"]] == [("question", question), ("promise", over), ("promise", bare), ("disputed", wrong), ("reported", rule)], whole
             first = whole["waiting"][0]
             assert list(first) == ["kind", "number", "age", "project", "who", "line", "settle"] and 0 <= first.pop("age") < 600, first
@@ -77,7 +77,8 @@ def main(moult):
             assert start("mill").count(line) == 1, start("mill")
             assert "Waiting for the user" not in start("brewery"), start("brewery")
             mine = peers["heron"].tool("moult_get", waiting=True)
-            assert mine == view()[1], (mine, view()[1])
+            ageless = lambda text: re.sub(r" \d+(?:s|min)\b", "", text)
+            assert ageless(mine) == ageless(view()[1]), (mine, view()[1])
             # A short view says how many more there are.
             parts, text, said = view("--limit", "1")
             assert parts["Promises"] == [2, over] and "and 1 more" in text and "--limit" in said, (text, said)
