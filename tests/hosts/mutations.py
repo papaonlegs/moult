@@ -626,6 +626,12 @@ MUTATIONS = [
     ("a session is warned of what its own call replaced", "mcp/src/lib.rt",
      "        notes.gave(self.marks().as_str(), given.as_slice());",
      "        notes.gave(self.marks().as_str(), ids.as_slice());", TOGETHER),
+    ("a spoiled month of the archive stops every session", "store/src/retry.rt",
+     "                    Err(_) if head.place == Place::Archived => None,\n",
+     "", [CASES, "a spoiled month of the archive keeps nobody from storing"]),
+    ("a note that was stored before is judged without what its call changed", "store/src/lib.rt",
+     "                    Some(earlier) if several =>",
+     "                    Some(earlier) if several && earlier.id() == 0 =>", TOGETHER),
 ]
 
 

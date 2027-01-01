@@ -114,6 +114,20 @@ def main(moult):
             top += 2
             assert count(moult, root / "many") == count(moult, root / "one") == top
 
+            # A note that was stored before stands in a call behind one that disputes it, or
+            # behind one that replaces the one that did. What its writer is told depends on that.
+            for number in (0, 1):
+                oak = dict(kind="fact", text=f"The mill wheel {number} is made of oak.")
+                elm = dict(kind="fact", text=f"Somebody painted wheel {number} like elm.", disputes=[top + 1])
+                back = dict(kind="fact", text=f"Nobody has looked at wheel {number} yet.", replaces=[top + 2])
+                for call in ([oak], [elm, oak]) if number == 0 else ([oak], [elm], [back, oak]):
+                    alone = [firsts(ask(one, each))[0] for each in call]
+                    said = ask(many, dict(call[0], more=call[1:]) if call[1:] else call[0])
+                    assert firsts(said) == alone, (said, alone)
+                assert "was disputed" in said and "still holds" not in said, said
+                top = count(moult, root / "one")
+                assert count(moult, root / "many") == top
+
             # A cut anywhere inside the step: all of its notes are there, or none.
             log = root / "many" / "store.log"
             before = log.stat().st_size

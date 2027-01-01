@@ -7,6 +7,7 @@ use moult_store::{Act, Error, Notes, retry::Previous};
 
 use rattle_store::StoreError;
 
+use crate::review_cases::files;
 use crate::store_cases::Dice;
 use crate::{TIME, Tally, fresh, note};
 
@@ -44,6 +45,30 @@ fn store(notes: &mut Notes, text: &str, at: u64) -> Result<u64, Error> {
     let mut draft = note(Kind::Fact, text);
     draft.recorded = at;
     Ok(notes.remember_retry(draft, at)?.id)
+}
+
+/// A fresh note is archived and its month's file is spoiled: that is no reason to refuse
+/// what others store.
+#[unconfined]
+fn spoiled_month(t: &mut Tally, base: &str) -> Result<(), Error> {
+    for (name, gone) in [("retry-spoiled", false), ("retry-gone", true)] {
+        let dir = fresh(base, name);
+        let mut notes = Notes::create(dir.as_str())?;
+        let first = store(&mut notes, "The loom is ash.", TIME)?;
+        notes.archive(Trust::User, "user", first, TIME + 1)?;
+        let folder = format!("{}/archive", dir);
+        let months = files(folder.as_str(), ".log");
+        for month in months.iter() {
+            let _ = if gone { fs::remove_file(month.as_str()) } else { fs::write(month.as_str(), "spoiled") };
+        }
+        let mut other = Notes::open(dir.as_str())?;
+        t.check(months.len() == 1 && other.get(first).is_err(), "control: the archived note can't be read");
+        let mut draft = note(Kind::Fact, "The reed is steel.");
+        draft.author = String::from("another-session");
+        draft.recorded = TIME + 2;
+        t.check(other.remember_retry(draft, TIME + 2).is_ok_and(|saved| saved.id > first), "a spoiled month of the archive keeps nobody from storing");
+    }
+    Ok(())
 }
 
 /// The index of recent marks, where it forgets, and where it has to begin anew.
@@ -221,6 +246,8 @@ fn as_by_reading_all(t: &mut Tally, base: &str, seed: u64) -> Result<(), Error> 
 pub fn all(t: &mut Tally, base: &str) {
     let result = timing(t, base);
     t.check(result.is_ok(), "the retry window fixture ran");
+    let result = spoiled_month(t, base);
+    t.check(result.is_ok(), "the cases of a spoiled month ran to their end");
     let result = marks(t, base);
     t.check(result.is_ok(), "the cases of the recent marks ran to their end");
     for seed in [3, 17, 2027] {

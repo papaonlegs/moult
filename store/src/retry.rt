@@ -21,6 +21,12 @@ pub enum Previous {
 }
 
 impl Previous {
+    pub(crate) fn id(self) -> u64 {
+        match self {
+            Previous::Holds(id) | Previous::Replaced(id, _) | Previous::Withdrawn(id) | Previous::Disputed(id) | Previous::Closed(id) | Previous::Archived(id) | Previous::Expired(id) => id,
+        }
+    }
+
     pub fn say(self) -> String {
         match self {
             Previous::Holds(id) => format!("#{} still holds. The retry kept that number.", id),
@@ -119,7 +125,13 @@ impl Marks {
         }
         for head in new.into_iter().rev() {
             if head.place != Place::Purged && self.latest.saturating_sub(head.recorded) < KEPT {
-                if let Some(mark) = mark_of(dir, state, head)? {
+                let mark = match mark_of(dir, state, head) {
+                    // It only says where to look. A text that can't be read is no reason to
+                    // keep every session from storing; who asks for the note itself is told.
+                    Err(_) if head.place == Place::Archived => None,
+                    other => other?,
+                };
+                if let Some(mark) = mark {
                     self.ids.entry(beginning(mark.as_slice())).or_insert(Vec::new()).push((head.recorded, head.id));
                 }
             }

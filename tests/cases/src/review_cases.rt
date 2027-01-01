@@ -17,7 +17,7 @@ const SECRET: &str = "ghp_0a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R";
 
 /// The files in a folder whose name ends like this.
 #[unconfined]
-fn files(dir: &str, end: &str) -> Vec<String> {
+pub(crate) fn files(dir: &str, end: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
         return out;
