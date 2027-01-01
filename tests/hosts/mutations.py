@@ -590,6 +590,9 @@ MUTATIONS = [
     ("a note that quotes the user falls behind the one that disputes it", "core/src/seek.rt",
      " && !quotes_user(&old.head)",
      " && (quotes_user(&old.head) || !quotes_user(&old.head))", DISPUTED),
+    ("a repeated try is known only for the notes that were there at the first look", "store/src/retry.rt",
+     "            self.upto = head.id;",
+     "            self.upto = u64::MAX;", RETRY),
 ]
 
 

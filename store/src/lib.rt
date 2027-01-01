@@ -699,11 +699,13 @@ struct View {
     checked: BTreeMap<u64, u64>,
     /// `None` until the first search.
     finder: Option<Finder>,
+    /// To know an earlier try of the same note.
+    marks: retry::Marks,
 }
 
 impl View {
     fn read(state: &State) -> Result<View, Error> {
-        let mut view = View { heads: Vec::new(), names: Names::new(), gone: BTreeMap::new(), checked: BTreeMap::new(), finder: None };
+        let mut view = View { heads: Vec::new(), names: Names::new(), gone: BTreeMap::new(), checked: BTreeMap::new(), finder: None, marks: retry::Marks::new() };
         for &table in [NAMES, HEADS, ABOUT].iter() {
             let mut rows = Rows::of(table);
             for _ in 0..state.count(table).map_err(refusal)? {
@@ -2006,7 +2008,7 @@ impl Notes {
             let previous = if retries && !blanked {
                 let mark = retry::mark(writer.state(), &draft)?;
                 let author = names.number(draft.author.as_str());
-                let previous = retry::previous(self.dir.as_str(), writer.state(), heads.as_slice(), author, mark.as_slice(), now)?;
+                let previous = retry::previous(self.dir.as_str(), writer.state(), heads.as_slice(), &mut self.view.marks, author, mark.as_slice(), now)?;
                 draft.body.retry = mark;
                 previous
             } else {

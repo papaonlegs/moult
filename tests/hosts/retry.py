@@ -19,6 +19,7 @@ def main(moult):
         a = Session(moult, "a", root)
         os.environ["MOULT_SESSION"] = "b"
         b = Session(moult, "b", root)
+        others = []
         try:
             def write(session, **note):
                 return session.tool("moult_remember", **note)
@@ -56,9 +57,40 @@ def main(moult):
             write(a, **batch)
             retry = write(a, **batch)
             assert retry.count("still holds") == 3, retry
+
+            # A try is repeated by the process that made it. To another one of the same
+            # session, at the same time or later, the note is a new one, and what it stores
+            # in between doesn't hide the first one's.
+            os.environ["MOULT_SESSION"] = "a"
+            second = Session(moult, "a", root)
+            others.append(second)
+            for text in ("The winch is oak.", "The anvil is brass."):
+                old = stored(write(a, kind="fact", text=text))
+                new = stored(write(second, kind="fact", text=text))
+                assert new != old, new
+                for session, number in ((a, old), (second, new)):
+                    held = write(session, kind="fact", text=text)
+                    assert f"#{number} still holds" in held, held
+            later = Session(moult, "a", root)
+            others.append(later)
+            new = write(later, kind="fact", text="The anvil is brass.")
+            assert "earlier" not in new and "still holds" not in new, new
+
+            # A power cut takes the last note out of the log: it is none any more, and the
+            # note that gets its number is known again.
+            log = root / "store" / "store.log"
+            size = log.stat().st_size
+            lost = stored(write(a, kind="fact", text="The ladle is pewter."))
+            os.truncate(log, size)
+            new = write(a, kind="fact", text="The trowel is bronze.")
+            assert stored(new) == lost, new
+            held = write(a, kind="fact", text="The trowel is bronze.")
+            assert f"#{lost} still holds" in held, held
+            new = write(a, kind="fact", text="The ladle is pewter.")
+            assert "earlier" not in new and "still holds" not in new, new
         finally:
-            a.close()
-            b.close()
+            for session in [a, b, *others]:
+                session.close()
 
 
 if __name__ == "__main__":
