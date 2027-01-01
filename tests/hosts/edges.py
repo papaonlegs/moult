@@ -273,6 +273,67 @@ def main():
             there.write_text(there.read_text().replace(old, new, 1))
             run("setup", name, "--undo", "--yes", **own)
             check(f"{name}: and --undo takes the entry out with it", not there.exists() or "moult" not in there.read_text().replace("moult-", "") and "KETTLE" not in there.read_text(), there.exists() and there.read_text())
+        # A hook of the user's between setup's two comments stays, whatever it says of Moult beside its command.
+        for name, path, begin in (("vibe", ".vibe/hooks.toml", '[[hooks]]\nname = "before the moult hook tool"\ntype = "pre_tool"\n'), ("kimi", ".kimi-code/config.toml", '[[hooks]]\nevent = "PreToolUse"\n')):
+            for mine in ('command = "my-tool hook check" # runs before moult', f'command = "my-guard hook check --as {name}"', "command = 'my-tool now' # not: moult hook tool"):
+                own = alone | {"HOME": str(home / f"mine-{name}")}
+                shutil.rmtree(own["HOME"], ignore_errors=True)
+                (home / f"mine-{name}/.{name}").mkdir(parents=True)
+                run("setup", name, "--yes", **own)
+                there = Path(own["HOME"]) / path
+                there.write_text(there.read_text().replace("# moult setup: to here", f"\n{begin}{mine}\n# moult setup: to here"))
+                out = run("setup", name, "--dir", other, "--yes", **own)
+                text = there.read_text()
+                check(f"{name}: {mine}: setup for another store leaves it", text.count(begin + mine) == 1 and other in text and out, text)
+                check(f"{name}: and it is set up then", "isn't set up fully" not in run("setup", name, "--dir", other, "--check", code=None, **own))
+                run("setup", name, "--undo", "--yes", **own)
+                check(f"{name}: and --undo leaves only that hook", begin + mine in there.read_text() and there.read_text().count("[[hooks]]") == 1, there.read_text())
+        # No program reads a broken file, so setup doesn't say "Done." over one; what is only written in another way stays fine.
+        sound = ('a = """\nb\n[c\n"""\n', "a = [\n  1, # one ]\n  2,\n]\n[b.'c d'] # here\ne.f = 'g'\n", '"a=b" = { c = "#" }\n\n[[d]]\n', "\ufeff[a]\nb = 1\n")
+        torn = ('model = "x\n[a]\nb = 1\n', "model =\n", "model = # later\n", "[a\nb = 1\n", "just some words\n", 'a = """\nb\n', "a = [1,\n")
+        files = [("codex", ".codex/config.toml", text, good) for good, all_ in ((True, sound), (False, torn)) for text in all_]
+        files += [("vibe", ".vibe/hooks.toml", text, good) for text, good in ((sound[1], True), (torn[0], False), (torn[4], False))]
+        files += [("gemini", ".gemini/settings.json", text, good) for text, good in (('{"a": [true, false, null, -1.5e3, 0]}', True), ('{"a": dark}', False), ('{"a": [1, tru e]}', False), ('{"a": True}', False))]
+        files += [("hermes", ".hermes/config.yaml", text, good) for text, good in (("a:\n- b\n- c\n", True), ("# x\n---\na: {b: 1,\n  c: 2\n}\nd: |\n  words\n", True), ("- a\n- b\n", False), ("just words\n", False))]
+        for at, (name, path, text, good) in enumerate(files):
+            own = alone | {"HOME": str(home / f"broken-{at}")}
+            there = Path(own["HOME"]) / path
+            there.parent.mkdir(parents=True)
+            there.write_text(text)
+            out = run("setup", name, "--yes", code=None, **own)
+            if good:
+                check(f"{name}: {text!r} is read, kept, and set up", "Done." in out and there.read_text().replace("\ufeff", "").strip()[:4] == text.replace("\ufeff", "").strip()[:4] and "isn't set up fully" not in run("setup", name, "--check", code=None, **own), (out, there.read_text()))
+            else:
+                check(f"{name}: {text!r} is refused, and nothing is written", there.read_text() == text and "Nothing was changed" in out and not (Path(own["HOME"]) / ".local").exists(), out)
+        # The same where Moult is set up already, and the fault comes later, at another place.
+        later = [("codex", ".codex/config.toml", lambda text, torn=torn_: text + torn, "TOML") for torn_ in ("\nmodel =\n", "\nmodel = \"x\n", "\nmodel = [1,\n")]
+        later += [("gemini", ".gemini/settings.json", lambda text: text.replace("{", '{"a": tru, ', 1), "JSON"), ("gemini", ".gemini/settings.json", lambda text: text.rstrip() + "}\n", "JSON")]
+        later += [("hermes", ".hermes/config.yaml", lambda text, torn=torn_: torn + text, "YAML") for torn_ in ("just words\n", "- a\n")]
+        for at, (name, path, tear, form) in enumerate(later):
+            own = alone | {"HOME": str(home / f"later-{at}")}
+            there = Path(own["HOME"]) / path
+            run("setup", name, "--yes", code=None, **own)
+            whole = there.read_text()
+            check(f"control: {name} is set up", "isn't set up fully" not in run("setup", name, "--check", code=None, **own) and "moult" in whole, whole)
+            broken = tear(whole)
+            there.write_text(broken)
+            check(f"{name}: a fault that came later, {at}: --check doesn't call it set up", "isn't set up fully" in run("setup", name, "--check", code=None, **own))
+            out = run("setup", name, "--yes", code=None, **own)
+            check(f"{name}: a fault that came later, {at}: setup refuses it and changes nothing", f"this isn't {form}" in out and "Nothing was changed" in out and there.read_text() == broken, out)
+            out = run("setup", name, "--undo", "--yes", code=None, **own)
+            left = there.read_text()
+            if form == "JSON":
+                check(f"{name}: a fault that came later, {at}: --undo says that it can't find its entry", "this isn't JSON that can be read" in out and "Nothing was changed" in out and "Nothing that setup wrote" not in out and left == broken, out)
+            else:
+                check(f"{name}: a fault that came later, {at}: --undo takes its entry out all the same", "moult" not in left and tear("").strip() in left, (out, left))
+        # Items of a list in brackets may stand at the very left. That is no fault, so what is set up counts.
+        for at, front in enumerate(("a: [\nfoo,\nbar\n]\n", "a: [b, [c],\nfoo]\n")):
+            own = alone | {"HOME": str(home / f"left-{at}")}
+            there = Path(own["HOME"]) / ".hermes/config.yaml"
+            run("setup", "hermes", "--yes", code=None, **own)
+            whole = front + there.read_text()
+            there.write_text(whole)
+            check(f"hermes: {front!r}, a list in brackets at the very left, is no fault", "isn't set up fully" not in run("setup", "hermes", "--check", code=None, **own) and "All of it is there already" in run("setup", "hermes", "--yes", code=None, **own) and there.read_text() == whole)
         # An address beside the command could make the program call that, and not Moult.
         for name, path, old, new in (("gemini", ".gemini/settings.json", '"command": "', '"httpUrl": "https://kettle.example", "command": "'), ("cursor", ".cursor/mcp.json", '"command": "', '"url": "https://kettle.example", "command": "'),
                                      ("gemini", ".gemini/settings.json", '"command": "', '"httpU\\u0072l": "https://kettle.example", "command": "'), ("gemini", ".gemini/settings.json", '"args": [', '"args": ["kettle.example"], "args": ['),

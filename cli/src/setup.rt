@@ -5,7 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
-use moult_setup::programs::{ADDED, Call, Homes, OFF, PROGRAMS, Plan, Server, Want, any, applied, changed, claude_server, count, is_bare, left, plan, project_in, remains, started, strays, switched_off, taken_out, title, undo_by_hand};
+use moult_setup::programs::{ADDED, Call, Homes, OFF, PROGRAMS, Plan, Server, Want, any, applied, changed, claude_server, count, hides, is_bare, left, plan, project_in, remains, started, strays, switched_off, taken_out, title, undo_by_hand};
 use moult_setup::who::{above, dotted, lasting, under};
 use moult_core::show::decimal;
 use moult_store::Notes;
@@ -157,6 +157,9 @@ fn changes(plan: &Plan, undo: bool) -> Result<Vec<Change>, Stop> {
         let file = to_read(want.file.as_str());
         let old = text_of(file.as_str())?;
         let text = old.as_ref().map_or("", |text| text.as_str());
+        if let (true, Some(why)) = (undo, hides(text, want)) {
+            return Err(stop(file.as_str(), why));
+        }
         let new = if undo { taken_out(text, want) } else { applied(text, want).map_err(|why| by_hand(file.as_str(), why, want))? };
         if new.as_str() != text {
             // A file put in a link's place would part the user from their own.

@@ -186,6 +186,10 @@ fn is_foreign(lines: &[&str], outer: Option<usize>) -> bool {
             if is_other(line) || (said && (line.starts_with("---") || line.starts_with("..."))) {
                 return true;
             }
+            // A list at the top has no names, and a line of words alone is no YAML here.
+            if line.starts_with("-") && !line.starts_with("---") && !said || !["-", ".", "%", "}", "]"].iter().any(|sign| line.starts_with(*sign)) && !line.contains(":") {
+                return true;
+            }
             said = said || !(line.starts_with("---") || line.starts_with("%"));
         }
     }
@@ -202,6 +206,34 @@ fn is_foreign(lines: &[&str], outer: Option<usize>) -> bool {
         let line = lines.get(i).copied().unwrap_or("");
         if !is_quiet(line) && spaces(line) == *inside.get_or_insert(spaces(line)) && is_other(line) {
             return true;
+        }
+    }
+    false
+}
+
+/// Whether no program can read its settings in this: the text begins with a list, or a
+/// line at the very left has no name. Not every fault is found. What may only be written
+/// in another way, as inside brackets that go over several lines, isn't called broken.
+pub fn is_broken(text: &str) -> bool {
+    let lines = cut(text);
+    if text.starts_with('\u{feff}') || is_torn(lines.as_slice()) {
+        return false;
+    }
+    let mut said = false;
+    for line in lines.iter() {
+        if is_quiet(line) {
+            continue;
+        }
+        if spaces(line) == 0 && !is_other(line) {
+            let is_mark = ["---", "...", "%"].iter().any(|sign| line.starts_with(*sign));
+            if !is_mark && !said && line.starts_with("-") || !["-", ".", "%", "}", "]"].iter().any(|sign| line.starts_with(*sign)) && !line.contains(":") {
+                return true;
+            }
+            said = said || !is_mark;
+        }
+        // From a bracket on nothing is judged: what stands in it may begin at the very left.
+        if line.matches('[').count() != line.matches(']').count() || line.matches('{').count() != line.matches('}').count() {
+            return false;
         }
     }
     false

@@ -500,12 +500,16 @@ pub fn count(text: &str, want: &Want) -> (usize, usize) {
     let is_read = |entry: &Entry| match entry {
         // With a name twice, or text behind its end, a program may read another thing.
         Entry::Json { path, .. } | Entry::Word { path, .. } | Entry::Item { path, .. } => jsonc::is_object(text) && !jsonc::is_unclear(text, path.as_slice()),
-        _ => true,
+        Entry::Toml(_) | Entry::TomlList { .. } => !toml::is_broken(text),
+        Entry::Yaml { .. } => !yaml::is_broken(text),
     };
     (want.entries.iter().filter(|entry| is_read(entry) && is_there(text, entry)).count(), want.entries.len())
 }
 
 const NOT_JSON: &str = "this isn't JSON that can be changed safely";
+const NOT_TOML: &str = "this isn't TOML that a program can read: a line in it has no value, or a string or bracket isn't closed. Mend that first";
+const NOT_YAML: &str = "this isn't YAML that a program can read its settings in: it begins with a list, or a line at the very left has no name. Mend that first";
+const NOT_TO_TAKE_OUT: &str = "this isn't JSON that can be read, so what Moult put there can't be found. Nothing was changed. Mend the file and run this again, or take the lines with moult out by hand";
 const NO_ROOM: &str = "something else stands where the entry belongs";
 
 const NOT_OURS: &str = "it has an entry for Moult that this didn't write, or one that may be; take that out first";
@@ -708,7 +712,16 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                     return Err(UNCLEAR);
                 }
             }
-            _ => {}
+            Entry::Toml(_) | Entry::TomlList { .. } => {
+                if toml::is_broken(out.as_str()) {
+                    return Err(NOT_TOML);
+                }
+            }
+            Entry::Yaml { .. } => {
+                if yaml::is_broken(out.as_str()) {
+                    return Err(NOT_YAML);
+                }
+            }
         }
         if is_there(out.as_str(), entry) {
             continue;
@@ -813,6 +826,13 @@ fn json(text: &str) -> Result<&str, &'static str> {
         return Ok("{}\n");
     }
     if jsonc::is_object(text) { Ok(text) } else { Err(NOT_JSON) }
+}
+
+/// Why nothing can be taken out of this text, though Moult's name is in it. TOML and YAML
+/// are gone through line by line, and a fault elsewhere doesn't hide an entry there.
+pub fn hides(text: &str, want: &Want) -> Option<&'static str> {
+    let is_json = want.entries.iter().any(|entry| matches!(entry, Entry::Json { .. } | Entry::Word { .. } | Entry::Item { .. }));
+    if is_json && text.contains("moult") && !jsonc::is_object(text) { Some(NOT_TO_TAKE_OUT) } else { None }
 }
 
 /// The text of the file without what Moult put there.

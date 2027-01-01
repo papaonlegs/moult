@@ -111,13 +111,24 @@ fn after_value(text: &[u8], at: usize) -> Option<usize> {
                 }
                 at = at.saturating_add(1);
             }
-            _ => at = after_word(text, at),
+            _ => {
+                let end = after_word(text, at);
+                if !is_word(text.get(at..end)?) {
+                    return None;
+                }
+                at = end;
+            }
         }
         if depth == 0 {
             return Some(at);
         }
     }
     None
+}
+
+/// Whether this is a number or one of the three words that JSON has.
+fn is_word(word: &[u8]) -> bool {
+    word == b"true" || word == b"false" || word == b"null" || word.first().is_some_and(|byte| *byte == b'-' || byte.is_ascii_digit())
 }
 
 /// Behind a number or one of the three words.
