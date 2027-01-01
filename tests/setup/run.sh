@@ -9,11 +9,11 @@ set -u
 moult=$(realpath "${1:?which program?}"); dir=$(mktemp -d) || exit 2
 trap 'rm -rf "$dir"' EXIT
 export HOME=$dir/home; mkdir -p "$HOME/mill/.git" "$HOME/mill/deep"
-unset MOULT_DIR MOULT_SESSION MOULT_PROJECT XDG_DATA_HOME XDG_CONFIG_HOME CODEX_HOME COPILOT_HOME HERMES_HOME QWEN_HOME GOOSE_PATH_ROOT KIMI_CODE_HOME CLAUDE_PROJECT_DIR CLAUDE_CONFIG_DIR
+unset MOULT_DIR MOULT_SESSION MOULT_PROJECT XDG_DATA_HOME XDG_CONFIG_HOME CODEX_HOME COPILOT_HOME HERMES_HOME QWEN_HOME GOOSE_PATH_ROOT KIMI_CODE_HOME VIBE_HOME CLAUDE_PROJECT_DIR CLAUDE_CONFIG_DIR
 passed=0; failed=0
 check() { local label=$1; shift; if "$@" >"$dir/out" 2>&1; then passed=$((passed + 1)); echo "ok   $label"; else failed=$((failed + 1)); echo "FAIL $label"; head -5 "$dir/out"; fi; }
 not() { ! "$@"; }
-all="claude codex copilot gemini antigravity cursor hermes opencode qwen goose kimi"
+all="claude codex copilot gemini antigravity cursor hermes opencode qwen goose kimi vibe"
 
 mkdir -p "$HOME/.claude" "$HOME/dots" "$HOME/.codex" "$HOME/.hermes" "$HOME/.gemini"
 printf '{\n  // kept\n  "model": "m",\n  "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "bell"}]}]}\n}\n' >"$HOME/dots/claude.json"
@@ -84,6 +84,10 @@ try:
     k = tomllib.load(open(home + "/.kimi-code/config.toml", "rb"))["hooks"]
     hook("kimi", next(one["command"] for one in k if one["event"] == "SessionStart"), lambda t: json.loads(t)["hookSpecificOutput"]["additionalContext"])
     print("kimi", "events", "good" if [one["event"] for one in k] == ["SessionStart", "UserPromptSubmit", "PreToolUse"] else "BAD")
+    v = tomllib.load(open(home + "/.vibe/config.d/moult.toml", "rb"))["mcp_servers"][0]; tools("vibe", v["command"], v["args"])
+    k = tomllib.load(open(home + "/.vibe/hooks.toml", "rb"))["hooks"]
+    hook("vibe", next(one["command"] for one in k if one["type"] == "session_start"), lambda t: json.loads(t)["hook_specific_output"]["additional_context"])
+    print("vibe", "events", "good" if [(one["name"], one["type"]) for one in k] == [("moult-start", "session_start"), ("moult-prompt", "pre_agent"), ("moult-tool", "pre_tool")] else "BAD")
 except NameError: pass
 g = load(".agents/plugins/moult/hooks/hooks.json")["hooks"]
 print("goose", "plugin", "good" if list(g) == ["PreToolUse"] and load(".agents/plugins/moult/plugin.json")["name"] == "moult" else "BAD")
@@ -92,7 +96,7 @@ hook("hermes", json.loads(re.search(r'- command: (".*")', y).group(1)), lambda t
 tools("hermes", json.loads(re.search(r'command: (".*")', y).group(1)), json.loads(re.search(r'args: (\[.*\])', y).group(1)))
 PY
 while read -r line; do check "$line" bash -c "[[ '${line//\'/}' != *BAD* && '${line//\'/}' != *Error* ]]"; done <"$dir/ran"
-check "every program was tried" test "$(grep -c 'good$' "$dir/ran")" -ge "$(grep -q "no tomllib" "$dir/ran" && echo 19 || echo 23)"
+check "every program was tried" test "$(grep -c 'good$' "$dir/ran")" -ge "$(grep -q "no tomllib" "$dir/ran" && echo 19 || echo 26)"
 check "each writes under its own name, from the project above" bash -c "'$moult' search 'came by' --limit 20 --scope project:mill 2>/dev/null; '$moult' list --author gemini-mill | grep -q 'gemini-mill: Came by'"
 cd "$dir" || exit 2
 # The one step that is the user's, as Claude Code itself writes it.
@@ -114,7 +118,7 @@ check "claude: without the server, --undo asks for no command" bash -c "! '$moul
 rm "$HOME/.claude.json"
 for p in $all; do check "$p: taken out" "$moult" setup "$p" --undo --yes </dev/null; done
 check "the user's own settings are as they were" bash -c "cmp '$dir/was/.claude/settings.json' '$HOME/.claude/settings.json' && cmp '$dir/was/.codex/config.toml' '$HOME/.codex/config.toml' && cmp '$dir/was/.hermes/config.yaml' '$HOME/.hermes/config.yaml'"
-check "nothing of Moult is left in any" not grep -rq moult "$HOME/.claude" "$HOME/dots" "$HOME/.codex" "$HOME/.copilot/mcp-config.json" "$HOME/.gemini" "$HOME/.cursor" "$HOME/.hermes" "$HOME/.config" "$HOME/.kimi-code" "$HOME/.qwen" "$HOME/.agents/plugins/moult/.mcp.json" "$HOME/.agents/plugins/moult/plugin.json" "$HOME/.agents/plugins/moult/hooks"
+check "nothing of Moult is left in any" not grep -rq moult "$HOME/.claude" "$HOME/dots" "$HOME/.codex" "$HOME/.copilot/mcp-config.json" "$HOME/.gemini" "$HOME/.cursor" "$HOME/.hermes" "$HOME/.config" "$HOME/.kimi-code" "$HOME/.vibe" "$HOME/.qwen" "$HOME/.agents/plugins/moult/.mcp.json" "$HOME/.agents/plugins/moult/plugin.json" "$HOME/.agents/plugins/moult/hooks"
 check "and the notes stay" "$moult" status
 echo mine >"$HOME/.cursor/mcp.json.moult-new"; "$moult" setup cursor --yes </dev/null >/dev/null 2>&1
 check "a file of the user's beside the settings is left alone" grep -qx mine "$HOME/.cursor/mcp.json.moult-new"

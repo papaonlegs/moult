@@ -196,6 +196,7 @@ fn homes() -> Result<Homes, Stop> {
         qwen: variable("QWEN_HOME"),
         goose: variable("GOOSE_PATH_ROOT"),
         kimi: variable("KIMI_CODE_HOME"),
+        vibe: variable("VIBE_HOME"),
         config: variable("XDG_CONFIG_HOME"),
     })
 }

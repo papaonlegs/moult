@@ -276,51 +276,59 @@ fn tables(text: &str) -> Vec<String> {
     out
 }
 
-/// Whether this table is a hook that calls Moult.
-fn is_hook(table: &str) -> bool {
-    table.lines().any(|line| bare(line).starts_with("[[hooks]]")) && table.lines().any(|line| !line.trim_start().starts_with("#") && line.contains(" hook ") && (line.contains("moult") || line.contains(" --as kimi")))
+/// Whether this table is Moult's, in the list of this name: of the hooks one that calls
+/// it, of any other list the one with its name.
+fn is_own(table: &str, list: &str) -> bool {
+    let head = format!("[[{}]]", list);
+    let says = |line: &str| !line.trim_start().starts_with("#") && if list == "hooks" {
+        line.contains(" hook ") && ["moult", " --as kimi", " --as vibe"].iter().any(|word| line.contains(*word))
+    } else {
+        bare(line).split('#').next() == Some("name=moult")
+    };
+    table.lines().any(|line| bare(line).starts_with(head.as_str())) && table.lines().any(says)
 }
 
-/// Whether a hook of Moult's stands in the text, in a table of the list `hooks`.
-pub fn has_hook(text: &str) -> bool {
-    tables(text).iter().any(|table| is_hook(table.as_str()))
+/// Whether one of Moult's stands in the text, in a table of this list.
+pub fn has_item(text: &str, list: &str) -> bool {
+    tables(text).iter().any(|table| is_own(table.as_str(), list))
 }
 
-/// Whether the hooks stand in one value, `hooks = [ ... ]`, which no table may add to.
-pub fn is_one_list(text: &str) -> bool {
+/// Whether the list stands in one value, `hooks = [ ... ]`, which no table may add to.
+pub fn is_one_list(text: &str, list: &str) -> bool {
     let first = tables(text).first().cloned().unwrap_or(String::new());
-    first.lines().any(|line| bare(line).starts_with("hooks="))
+    let name = format!("{}=", list);
+    first.lines().any(|line| bare(line).starts_with(name.as_str()))
 }
 
-/// The hooks of Moult's in the block, as they stand there, and what else is in it.
-fn hooks_in(block: &str) -> (String, String) {
+/// Moult's tables in the block, as they stand there, and what else is in it.
+fn items_in(block: &str, list: &str) -> (String, String) {
     let (mut own, mut others) = (String::new(), String::new());
     for table in tables(block).iter() {
-        if is_hook(table.as_str()) { own.push_str(table.as_str()) } else { others.push_str(table.as_str()) }
+        if is_own(table.as_str(), list) { own.push_str(table.as_str()) } else { others.push_str(table.as_str()) }
     }
     (own, others)
 }
 
-/// Whether the hooks between the two comments are these, whatever else stands there.
-pub fn has_hooks(text: &str, wanted: &str) -> bool {
-    block(text).is_some_and(|found| hooks_in(found.as_str()).0.as_str().trim() == wanted.trim())
+/// Whether Moult's tables between the two comments are these, whatever else stands there.
+pub fn has_items(text: &str, list: &str, wanted: &str) -> bool {
+    block(text).is_some_and(|found| items_in(found.as_str(), list).0.as_str().trim() == wanted.trim())
 }
 
 /// The text without the block, but with what others put into it.
-pub fn remove_hooks(text: &str) -> String {
+pub fn remove_items(text: &str, list: &str) -> String {
     let Some((from, to)) = place(text) else { return String::from(text); };
     let mut out = String::from(text.get(..from).unwrap_or("").trim_end_matches('\n'));
     if !out.is_empty() {
         out.push_str("\n");
     }
-    out.push_str(hooks_in(block(text).unwrap_or(String::new()).as_str()).1.as_str());
+    out.push_str(items_in(block(text).unwrap_or(String::new()).as_str(), list).1.as_str());
     out.push_str(text.get(to..).unwrap_or(""));
     out
 }
 
-/// The text with these hooks in a block at its end.
-pub fn add_hooks(text: &str, wanted: &str) -> String {
-    let mut out = remove_hooks(text);
+/// The text with these tables in a block at its end.
+pub fn add_items(text: &str, list: &str, wanted: &str) -> String {
+    let mut out = remove_items(text, list);
     if !out.is_empty() {
         if !out.ends_with("\n") {
             out.push_str("\n");
@@ -333,10 +341,10 @@ pub fn add_hooks(text: &str, wanted: &str) -> String {
     out
 }
 
-/// The commands of Moult's hooks in the block.
-pub fn hook_commands(text: &str) -> Vec<String> {
+/// The commands of Moult's tables in the block.
+pub fn item_commands(text: &str, list: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for line in hooks_in(block(text).unwrap_or(String::new()).as_str()).0.as_str().lines() {
+    for line in items_in(block(text).unwrap_or(String::new()).as_str(), list).0.as_str().lines() {
         let value = line.trim_start().strip_prefix("command").and_then(|rest| rest.trim_start().strip_prefix("="));
         match value.and_then(|value| string(value.trim_start())) {
             Some(command) => out.push(command),

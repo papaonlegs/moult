@@ -109,6 +109,7 @@ to the model:
 | Qwen Code | yes, and after a compaction | yes | yes | yes |
 | Goose | no | no | no | yes |
 | Kimi Code | yes, not after a compaction | yes | no | yes |
+| Mistral Vibe | yes, not after a compaction | yes | no | yes |
 
 **Hermes doesn't say in which project a session works**, neither to a hook nor for
 certain to the tools. So Moult gives it your rules of every project and says which
@@ -243,6 +244,15 @@ strict (`"on_failure": "block"`), setup leaves it alone.
 comments in `config.toml` there, or in the folder that `KIMI_CODE_HOME` names. Before a tool
 call it takes only a stop, so a guard works and a reminder isn't shown. If its hooks stand in
 one value, `hooks = [...]`, setup leaves the file alone and says so.
+
+**Mistral Vibe.** The tools in a file of their own, `~/.vibe/config.d/moult.toml`, because
+Vibe rewrites its `config.toml`, and three hooks between two comments in `~/.vibe/hooks.toml`;
+or both in the folder that `VIBE_HOME` names. A server named `moult` in your `config.toml` or
+in a project's comes before that one, so take yours out if you want setup's. A guard works, a
+reminder before a tool call isn't shown. Setup does this only on the machine with the store:
+from another one Vibe wouldn't obey a guard. If the hook crashes, Vibe runs the step; with
+`strict = true` in the hook `moult-tool` it would stop it, but setup then takes the hook for
+changed and writes it anew.
 
 **Cursor.** `mcpServers.moult` in `~/.cursor/mcp.json`, and one hook in
 `~/.cursor/hooks.json`. Cursor also runs Claude Code's hooks by default. If you set

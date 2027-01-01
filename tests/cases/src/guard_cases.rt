@@ -301,6 +301,7 @@ fn answers(t: &mut Tally) {
     let whole = answer(Some((true, "Ask first.")), "Oil the wheel.");
     t.check(["", "claude", "codex", "gemini", "copilot", "Goose"].iter().all(|name| told_as(name, whole.clone()) == whole), "the answer to Claude Code, Codex and the others stays as it is, byte for byte");
     t.check(told_as("plugin", whole.clone()).trim() == "{\"decision\":\"deny\",\"reason\":\"Ask first.\"}", "the format's own word for a stop");
+    t.check(told_as("vibe", whole.clone()) == told_as("plugin", whole.clone()), "which is Vibe's too");
     t.check(told_as("goose", whole.clone()).trim() == "{\"decision\":\"block\",\"reason\":\"Ask first.\"}", "and Goose's, which runs the step at any other");
     t.check(told_as("goose", answer(None, "Oil the wheel.")).is_empty() && told_as("goose", String::new()).is_empty(), "a reminder alone is no answer there");
     let flash = guard("", "", "infra/prod");

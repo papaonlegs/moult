@@ -43,7 +43,7 @@ HERE = Path(__file__).resolve().parent
 COMMON = HERE.parents[1] / "packaging/plugins/common"
 moult, name = os.path.abspath(sys.argv[1]), sys.argv[2]
 VERSION = subprocess.run([moult, "--version"], capture_output=True, text=True).stdout.split()[-1]
-SETS_UP = VERSION not in ("0.6.0", "0.6.5", "0.6.7")  # moult setup knows Qwen Code, Goose and Kimi Code
+SETS_UP = VERSION not in ("0.6.0", "0.6.5", "0.6.7")  # moult setup knows Qwen Code, Goose, Kimi Code and Mistral Vibe
 if VERSION == "0.6.0":
     LACKS["goose"] = {WORDS, *NO_HOOKS}  # it can't tell Goose to stop; the next version can
 # "qwen", or a second way to set the same program up, such as "qwen-package".
@@ -215,12 +215,15 @@ backend = "generic"
 name = "stand-in"
 provider = "local"
 alias = "stand-in"
-[[mcp_servers]]
+""" + ("" if SETS_UP else """[[mcp_servers]]
 name = "moult"
 transport = "stdio"
 command = "moult"
 args = ["mcp", "--as", "vibe"]
-""")
+"""))
+    if SETS_UP:
+        subprocess.run(["moult", "setup", "vibe", "--yes"], env=ENV, cwd=project, stdin=subprocess.DEVNULL, check=True)
+        return ["vibe", "--version"], lambda prompt: ["vibe", "--trust", "--auto-approve", "--prompt", prompt]
     # It wants the start hook's text one level deeper than the plugin format has it.
     turned = """ | sed 's/^{"additional_context": \\(.*\\)}$/{"hook_specific_output": {"additional_context": \\1}}/'"""
     put(".vibe/hooks.toml", "".join(f"""[[hooks]]

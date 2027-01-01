@@ -1231,7 +1231,7 @@ pub fn only_stops(answer: &str) -> String {
 /// but another word: it stops at `block` and lets the step run at `deny`.
 pub fn told_as(program: &str, answer: String) -> String {
     match program {
-        "plugin" => only_stops(answer.as_str()),
+        "plugin" | "vibe" => only_stops(answer.as_str()),
         "goose" => stops_with(answer.as_str(), "block"),
         _ => answer,
     }

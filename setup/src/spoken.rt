@@ -30,6 +30,7 @@ pub fn spoken(program: &str, which: &str, text: &str) -> String {
         "copilot" => ("{\"additionalContext\": ", "}"),
         "cursor" | "plugin" => ("{\"additional_context\": ", "}"),
         "hermes" => ("{\"context\": ", "}"),
+        "vibe" => ("{\"hook_specific_output\": {\"additional_context\": ", "}}"),
         "antigravity" => ("{\"injectSteps\": [{\"systemMessage\": {\"systemMessage\": ", "}}]}"),
         "gemini" if which == "prompt" => ("{\"hookSpecificOutput\": {\"hookEventName\": \"BeforeAgent\", \"additionalContext\": ", "}}"),
         // At a prompt Kimi Code takes the text as it is.

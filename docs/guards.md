@@ -42,7 +42,7 @@ enough: give the agent an account for the database that can't delete, and keep a
 |---|---|---|
 | Claude Code | yes; with nobody there, the step is refused | yes |
 | Codex | no: the step is stopped, and the agent told to ask you | yes |
-| Qwen Code, Kimi Code | no, as Codex | yes |
+| Qwen Code, Kimi Code, Mistral Vibe | no, as Codex | yes |
 | Goose, with `moult hook tool --as goose` | no, as Codex | yes |
 | others with a hook of `moult hook tool`, or one without `--as` | no, as Codex | if it takes Claude Code's answer |
 | programs without a hook before a tool call | no | no: the rule comes at the start as before |
@@ -71,7 +71,7 @@ look; `--strict` stops the step then.
 With the same stand-in a guard stopped the step in four more, each with a hook before a
 tool call that was written by hand: Qwen Code 0.34.0 with `moult hook tool --as claude`,
 Crush 1.2.1 and Mistral Vibe 3.2.9 with `--as plugin`, Kimi Code 2.11.1 with `--as kimi`.
-For Qwen Code and Kimi Code `moult setup` writes that hook now. For Qwen Code it says `--as
+For Qwen Code, Kimi Code and Mistral Vibe `moult setup` writes that hook now. For Qwen Code it says `--as
 qwen`, so that a question becomes a stop.
 
 In Codex, after your yes, run the step yourself or end the guard for that time: an

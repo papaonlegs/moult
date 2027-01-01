@@ -220,6 +220,21 @@ def main():
         check("control: with a hook of the user's between the marks it is set up", run("setup", "kimi", "--check", **alone).startswith("ok "))
         run("setup", "kimi", "--undo", "--yes", **alone)
         check("and that one stays when Moult's are taken out", bell in there.read_text() and "moult" not in there.read_text(), there.read_text())
+        vibe = home / ".vibe"
+        vibe.mkdir()
+        (vibe / "config.toml").write_text('active_model = "m"\n')
+        run("setup", "vibe", "--yes", **alone)
+        check("Vibe's own config.toml isn't touched", (vibe / "config.toml").read_text() == 'active_model = "m"\n' and "moult" in (vibe / "config.d/moult.toml").read_text())
+        check("from another machine Vibe isn't set up: it wouldn't obey a guard", "give a supported program" in run("setup", "vibe", "--remote", "mill-host", code=None, **alone))
+        there = vibe / "config.d/moult.toml"
+        plainly = there.read_text()
+        by_hand = '[[mcp_servers]]\nname = "moult"\ntransport = "stdio"\ncommand = "/mine/moult"\nargs = ["mcp"]\n'
+        there.write_text(by_hand)
+        out = run("setup", "vibe", "--yes", code=None, **alone)
+        check("a server that the user wrote there isn't replaced", there.read_text() == by_hand and "take that out first" in out, out)
+        there.write_text(plainly)
+        run("setup", "vibe", "--undo", "--yes", **alone)
+        check("undo leaves nothing of Moult in Vibe's files", "moult" not in there.read_text() + (vibe / "hooks.toml").read_text())
         run("setup", "codex", "--yes", **alone)
         there = home / ".codex" / "config.toml"
         plainly = there.read_text()
@@ -247,7 +262,7 @@ def main():
         run("setup", "codex", "--undo", "--yes", **alone)
         seen = there.read_text()
         check("undo takes the server and what is below it, and leaves the rest", "moult" not in seen and "# The mill.\n[projects.\"/mill\"]" in seen and "# Until spring." in seen, seen)
-        for name, program in (("CODEX_HOME", "codex"), ("COPILOT_HOME", "copilot"), ("HERMES_HOME", "hermes"), ("QWEN_HOME", "qwen"), ("KIMI_CODE_HOME", "kimi"), ("XDG_CONFIG_HOME", "opencode"), ("CLAUDE_CONFIG_DIR", "claude")):
+        for name, program in (("CODEX_HOME", "codex"), ("COPILOT_HOME", "copilot"), ("HERMES_HOME", "hermes"), ("QWEN_HOME", "qwen"), ("KIMI_CODE_HOME", "kimi"), ("VIBE_HOME", "vibe"), ("XDG_CONFIG_HOME", "opencode"), ("CLAUDE_CONFIG_DIR", "claude")):
             work = base / f"work-{program}"
             work.mkdir()
             out = run("setup", program, "--yes", cwd=work, code=None, **alone | {name: "cfg"})

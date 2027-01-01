@@ -461,9 +461,9 @@ MUTATIONS = [
     ("Goose is set up for another machine, where it wouldn't obey a guard", "setup/src/programs.rt",
      '"goose" if call.remote.is_none() && call.far.is_none() => {', '"goose" if call.remote.is_none() || call.far.is_none() => {', EDGES),
     ("a hook for Moult that the user wrote is doubled in Kimi Code", "setup/src/programs.rt",
-     "if toml::has_hook(rest.as_str()) {", "if toml::has_hook(rest.as_str()) && rest.is_empty() {", EDGES),
+     "if toml::has_item(rest.as_str(), list) {", "if toml::has_item(rest.as_str(), list) && rest.is_empty() {", EDGES),
     ("taking Moult out of Kimi Code takes the user's hook along", "setup/src/toml.rt",
-     "    out.push_str(hooks_in(block(text).unwrap_or(String::new()).as_str()).1.as_str());\n", "", EDGES),
+     "    out.push_str(items_in(block(text).unwrap_or(String::new()).as_str(), list).1.as_str());\n", "", EDGES),
     ("a restore's copy is there before its lock", "store/src/carry.rt",
      "        let (folder, held) = ready_folder(dir, \"restoring-\", now)?;\n",
      "        let folder = new_folder(dir, \"restoring-\", own_end().as_str(), now)?;\n"
@@ -474,6 +474,8 @@ MUTATIONS = [
      "Ok(()) => Some(Some(file)),\n                    Err(", COPIES),
     ("one that looks for leftovers takes a newer restore's copy", "store/src/carry.rt",
      "if file.try_lock().is_ok() && is_still(&file, name.as_str()) {", "if file.try_lock().is_ok() {", COPIES),
+    ("Vibe is set up for another machine, and wouldn't obey a guard", "setup/src/programs.rt",
+     '"vibe" if call.remote.is_none() && call.far.is_none() => {', '"vibe" if call.remote.is_none() || call.far.is_none() => {', EDGES),
 ]
 
 
