@@ -13,7 +13,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 
-use moult_core::show::decimal;
+use moult_core::show::{decimal, is_expired};
 use moult_core::{Head, Kind, Note, Origin, Place, closes, decode_body, decode_head, encode_body, encode_head, is_current, is_restriction};
 use rattle_crypto::sha256;
 use rattle_journal::{Stopped, crc32c, frame_all, read_first, read_from, scratch_name, sync_dir, write_atomically};
@@ -24,7 +24,7 @@ use crate::projects::{History, Registry};
 use crate::{Error, Notes, View, body_of, is_state, patience, refusal};
 
 /// So long a hook waits for whoever has the store. The session waits with it.
-fn hook_waits() -> Duration {
+pub(crate) fn hook_waits() -> Duration {
     Duration::from_secs(1)
 }
 
@@ -741,6 +741,28 @@ impl Notes {
                 && (is_restriction(head.kind) || closes(head.kind) || news) {
                 if let Some(mut note) = self.get(head.id)? {
                     if history.show(&mut note) && is_current(&note.head) {
+                        out.push(note);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The plain notes of the session's project, newest first: facts, decisions, states
+    /// and the like, no logs. What has a line of its own at a start isn't among them: rules
+    /// and what is open, and imports that wait for a signature.
+    #[unconfined]
+    pub(crate) fn project_notes(&self, scopes: &[String], history: &History, now: u64) -> Result<Vec<Note>, Error> {
+        let mut out: Vec<Note> = Vec::new();
+        for head in self.view.heads.iter().rev() {
+            let scope = self.view.names.text(head.scope);
+            if !scope.starts_with("project:") || !scopes.iter().any(|one| one.as_str() == scope) || head.kind == Kind::Log || is_told(head) {
+                continue;
+            }
+            if history.allows(scope, head) && is_current(&history.head(scope, head)) {
+                if let Some(mut note) = self.get(head.id)? {
+                    if history.show(&mut note) && is_current(&note.head) && !is_expired(&note.body, now) {
                         out.push(note);
                     }
                 }

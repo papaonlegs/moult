@@ -7,15 +7,16 @@ use std::fs;
 use moult_core::show::{decimal, is_expired, is_spent};
 use moult_core::{
     HOOK_BUDGET, HOOK_CAP, Kind, Label, Line, Note, Part, call_text, encode_body, fires, full, hook, is_ahead, is_name, last_look as latest_look, line, news,
-    open_items, hook_parts, print, safe, shown_at_start, shown_in_news, tool_answer, users_ids,
+    open_items, hook_parts, print, print_around, project_line, safe, shown_at_start, shown_in_news, tool_answer, users_ids,
 };
 use rattle_journal::crc32c;
 
 use crate::guards::{caught, guards_in, warned};
 use crate::rules_now;
-use crate::rules::{OWN, Rules, Seen, keep_latest, mark_seen_for, mark_warned, seen, was_warned};
+use crate::suggested::is_on;
+use crate::rules::{OWN, Rules, Seen, hook_waits, keep_latest, mark_seen_for, mark_warned, seen, was_warned};
 use crate::given::{changes_for, mark_given, notice};
-use crate::Error;
+use crate::{Error, Notes};
 use crate::given::{Reader, questions};
 use crate::projects::{Everywhere, History, is_list_lost, names};
 use crate::runs::{earlier, earlier_shown, mark_name, stray};
@@ -24,6 +25,10 @@ use crate::runs::{earlier, earlier_shown, mark_name, stray};
 const STATUS_ROOM: usize = 2000;
 /// After so long a session is asked for its status again.
 const STATUS_AGES: u64 = 4 * 60 * 60;
+
+/// So much stays free behind the line of the project's notes, for what comes after it:
+/// the session's own status above all.
+const NEAR_LEAVES: usize = 3000;
 
 /// The scopes that a session sees unless it asks for more.
 pub fn scopes_of(session: &str, project: &str) -> Vec<String> {
@@ -289,6 +294,20 @@ fn told_name(session: &str, run: u64, talk: &str) -> String {
     mark_name(session, stray(format!("{}\n{}", run, talk).as_str()))
 }
 
+/// The line with the notes of the session's project. The file that every hook reads
+/// doesn't have them, so a start reads the store for this. If that can't be done at once,
+/// the start goes without the line.
+#[unconfined]
+fn near_line(dir: &str, session: &str, project: &str, scopes: &[String], history: &History, now: u64) -> String {
+    if project.is_empty() || session == UNPLACED {
+        return String::new();
+    }
+    match Notes::open_within(dir, hook_waits()).and_then(|notes| notes.project_notes(scopes, history, now)) {
+        Ok(near) => project_line(near.as_slice(), session, project),
+        Err(_) => String::new(),
+    }
+}
+
 /// `talk` is the conversation, if the run doesn't say which it is.
 #[unconfined]
 pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &str, now: u64) -> String {
@@ -325,7 +344,12 @@ pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &s
     let briefing = print(parts.as_slice());
     let mut given: Vec<u64> = Vec::new();
     if out.len().saturating_add(briefing.len()) <= HOOK_CAP {
-        out.push_str(briefing.as_str());
+        let near = if rules.damaged || rules.cut || rules.behind { String::new() } else { near_line(dir, session, project, scopes.as_slice(), &history, now) };
+        if out.len().saturating_add(briefing.len()).saturating_add(near.len()).saturating_add(NEAR_LEAVES) <= HOOK_CAP {
+            out.push_str(print_around(parts.as_slice(), near.as_str()).as_str());
+        } else {
+            out.push_str(briefing.as_str());
+        }
         for part in parts.iter() {
             match part {
                 Part::Said(words) => given.push(words.id()),
@@ -365,8 +389,15 @@ pub fn session_start(dir: &str, session: &str, project: &str, run: u64, talk: &s
     if is_new {
         keep_latest(dir, session);
     }
+    if !rules.damaged && out.len().saturating_add(MAY_OFFER.len()) <= HOOK_CAP && is_on(dir) {
+        out.push_str(MAY_OFFER);
+    }
     out
 }
+
+/// At a start, and so after a compaction too. Some programs load a tool only when it is
+/// looked for, so its own description wouldn't be read.
+const MAY_OFFER: &str = "MOULT: the user lets you suggest notes. After an important decision or a repaired bug that later sessions should know of, you may offer to keep a note: call moult_suggest first, it says whether to.\n";
 
 /// How many bytes `session_start` gives a session of this project that is new
 /// here and has no notes of its own, by a name as long as `NEWCOMER`. It only
@@ -379,9 +410,14 @@ pub fn start_size(rules: &Rules, dir: &str, project: &str, now: u64) -> usize {
     history.add_scopes(&mut scopes);
     apply_history(&history, &mut notes);
     notes.retain(|note| !is_spent(note, now));
-    let start = warning.len().saturating_add(hook(notes.as_slice(), NEWCOMER, scopes.as_slice(), now, HOOK_BUDGET).len());
+    let mut start = warning.len().saturating_add(hook(notes.as_slice(), NEWCOMER, scopes.as_slice(), now, HOOK_BUDGET).len());
+    let near = if rules.damaged || rules.cut || rules.behind { String::new() } else { near_line(dir, NEWCOMER, project, scopes.as_slice(), &history, now) };
+    if start.saturating_add(near.len()).saturating_add(NEAR_LEAVES) <= HOOK_CAP {
+        start = start.saturating_add(near.len());
+    }
     let whole = start.saturating_add(status_part(rules, NEWCOMER, 0, now).len());
-    if whole <= HOOK_CAP { whole } else { start }
+    let size = if whole <= HOOK_CAP { whole } else { start };
+    if size.saturating_add(MAY_OFFER.len()) <= HOOK_CAP && is_on(dir) { size.saturating_add(MAY_OFFER.len()) } else { size }
 }
 
 /// Stands for a session that is new here.

@@ -7,6 +7,13 @@ What Moult doesn't do, and what is known to be wrong with it.
 - What `moult agents-md` wrote into a file stays there until its next `--write`, and in
   the history of git for good. A purge reaches neither. Its `--read` compares words, so
   it misses most contradictions. [More on AGENTS.md](agents-md.md)
+- With [suggested notes](suggestions.md) turned on, whether an agent offers something, asks
+  Moult first and passes on your skip is up to the model. Marks of an offer's words stay in the store's
+  folder, and whoever has it can test a guess against them. A purge doesn't reach them;
+  `moult suggestions clear` does.
+- A briefing shows only some of what other sessions reported for all in full when there is
+  much of it, and names the rest by number, those that fit the task first. To have a
+  reported rule always shown, confirm it: `moult confirm ID`.
 - A purge reaches texts, not names: a password in a note's key, scope or addressee
   stays in the store. `moult purge` says so.
 - Of a very long query only the first 256 words or so are looked for.
@@ -107,7 +114,9 @@ What Moult doesn't do, and what is known to be wrong with it.
   first search after a start took about 2 seconds, and `moult_context` for a task of 500
   characters about half a second each time. The server needed 53 MB at most.
 - Each command and each session's server reads the whole store at its start;
-  hooks don't, unless their file is behind it. A server makes an index at its first search and keeps it in
+  hooks don't, unless their file is behind it, but for the one at a session's start. With
+  1,400 notes that start took about 0.02 seconds longer on a small server, and with 20,000
+  short ones, three quarters of them the project's own, up to half a second. A server makes an index at its first search and keeps it in
   memory. With 4 MB of text that is 47 MB and about a second on a small server;
   after that a search takes a few milliseconds. `moult serve` keeps it with the store; callers that
   each read the store for themselves need the memory each time. `moult search` makes one for its

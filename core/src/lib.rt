@@ -34,6 +34,7 @@ pub mod secret;
 pub mod seek;
 pub mod show;
 pub mod state;
+pub mod suggest;
 
 pub use bring::{Piece, brought, known_by, pieces};
 pub use brief::{CLASSES, CONTEXT_LEAST, Chosen, Class, IDS_NAMED, Item, choose, class_of, context, counts_line, left_out};
@@ -49,7 +50,7 @@ pub use head::{
     Head, Name, Origin, Place, Trust, Writer, closes, current, is_current, is_here, is_knowledge, is_lore, is_obligation,
     is_restriction, knowledge, obligations,
 };
-pub use hook::{HOOK_BUDGET, HOOK_CAP, IDS_ON_A_LINE, Label, Own, Part, Words, call_text, cwd_of, fires, hook, hook_parts, news, news_parts, open_items, print, shown_at_start, shown_in_news, tool_answer, users_ids};
+pub use hook::{HOOK_BUDGET, HOOK_CAP, IDS_ON_A_LINE, Label, Own, Part, Words, call_text, cwd_of, fires, hook, hook_parts, news, news_parts, open_items, print, print_around, project_line, shown_at_start, shown_in_news, tool_answer, users_ids};
 pub use moves::{accept, archive, close, purge, restore, sign, withdraw};
 pub use names::Names;
 pub use page::{Cover, Entry, page_cover, page_entry, page_heading, read_cover, read_page};

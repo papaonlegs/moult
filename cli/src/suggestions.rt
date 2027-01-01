@@ -1,0 +1,107 @@
+//! `moult suggestions`: whether agents may offer the user a note to keep.
+
+use moult_core::suggest::{MOST_IN_PROJECT, MOST_KEPT, MOST_OFFERS, is_known};
+use moult_store::now;
+use moult_store::suggested::{Suggested, clear, is_on, switch};
+
+use crate::args::Args;
+use crate::terminal::{Consent, ask};
+use crate::{Stop, failed, folder, open, say, usage};
+
+/// What it means, for whoever turns it on.
+fn about() -> String {
+    format!("After an important decision or a repaired bug, an agent may end its answer
+with one line: Keep a note for later sessions? You say keep, change or skip.
+
+It asks at most {} times a session and {} times a project within a day, the
+same not again within 90 days, and never after a skip that the agent passes on,
+until you clear the skips. What it keeps is that session's note, not your own
+word. Moult doesn't store the text of what was offered, only marks of its words.
+Whether an agent offers something, and asks Moult first, is up to the agent.
+", MOST_OFFERS, MOST_IN_PROJECT)
+}
+
+/// Turned on with the code, for `moult setup` too.
+#[unconfined]
+pub fn ask_for(dir: &str) -> Result<Consent, Stop> {
+    let consent = ask("May agents offer you notes to keep? Anything but the code means no.", about().as_str());
+    if consent == Consent::Given {
+        switch(dir, true).map_err(failed)?;
+    }
+    Ok(consent)
+}
+
+#[unconfined]
+fn state(dir: &str) -> Result<String, Stop> {
+    let Some(found) = Suggested::read(dir).map_err(failed)? else {
+        return Ok(String::from("Suggestions are off: agents don't offer you notes. `moult suggestions on` lets them.\n"));
+    };
+    let time = now();
+    let skips = found.offers.iter().filter(|offer| offer.is_skip).count();
+    let others = found.offers.iter().filter(|offer| !offer.is_skip && is_known(offer, time)).count();
+    let mut out = String::from(if found.is_on { "Suggestions are on: agents may offer you notes. `moult suggestions off` ends that.\n" } else { "Suggestions are off: agents don't offer you notes. `moult suggestions on` lets them.\n" });
+    out.push_str(format!("Matters skipped, and never offered again until you clear them: {}\nOther offers, not repeated within 90 days: {}\n", skips, others).as_str());
+    if skips.saturating_add(others) >= MOST_KEPT {
+        out.push_str("The list is full, so nothing more is offered.\n");
+    }
+    if !found.offers.is_empty() {
+        out.push_str("`moult suggestions clear` forgets them all.\n");
+    }
+    Ok(out)
+}
+
+#[unconfined]
+pub fn command(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let dir = folder(&args)?;
+    // Only for a store that is there.
+    let _ = open(&args)?;
+    let dir = dir.as_str();
+    let what = match args.rest.as_slice() {
+        [] => {
+            say(state(dir)?.as_str());
+            return Ok(());
+        }
+        [what] => what.as_str(),
+        _ => return Err(usage("suggestions takes on, off or clear")),
+    };
+    match what {
+        // It only makes Moult quieter, so it takes no code.
+        "off" => {
+            switch(dir, false).map_err(failed)?;
+            say("Suggestions are off.\n");
+            return Ok(());
+        }
+        "on" | "clear" => {}
+        _ => return Err(usage("suggestions takes on, off or clear")),
+    }
+    let consent = if what == "on" {
+        ask_for(dir)?
+    } else {
+        let mut text = state(dir).unwrap_or(String::from("The file can't be read. A new one is made, and suggestions are off then.\n"));
+        text.push_str("\nWhat was skipped may be offered again after this.\n");
+        ask("Moult forgets what was offered and what you skipped:", text.as_str())
+    };
+    match consent {
+        Consent::Given => {}
+        Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
+        Consent::NobodyThere => return Err(Stop::Failed(String::from("only the user at a terminal can do this"))),
+    }
+    if what == "on" {
+        say("Suggestions are on, for sessions that start from now on.\n");
+    } else {
+        clear(dir).map_err(failed)?;
+        say("Forgotten.\n");
+    }
+    Ok(())
+}
+
+/// For the screen of a restore from the backup or export in `from`: what becomes of the switch.
+#[unconfined]
+pub fn after_restore(from: &str, dir: &str) -> &'static str {
+    match (Suggested::read(from), is_on(dir)) {
+        (Ok(Some(there)), false) if there.is_on => "\n\nSuggestions were on in it. They stay off here; `moult suggestions on` turns them on.",
+        (Ok(Some(there)), true) if !there.is_on => "\n\nSuggestions are off in it, so they go off here too.",
+        _ => "",
+    }
+}

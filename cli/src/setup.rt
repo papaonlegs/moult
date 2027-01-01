@@ -11,6 +11,7 @@ use moult_core::show::decimal;
 use moult_store::Notes;
 
 use crate::terminal::{Consent, ask};
+use crate::suggestions;
 use crate::{Stop, complain, given_folder, others_may_read, say, usage, variable};
 
 /// A file as it is and as it should be.
@@ -572,6 +573,15 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
         }
         write_all(changes.as_slice())?;
         say(if undo { "Done. The store and its notes stay.\n" } else { "Done.\n" });
+        // Once, for a store that was made just now.
+        if missing && !yes {
+            match suggestions::ask_for(store.as_str()) {
+                Ok(Consent::Given) => say("Suggestions are on.\n"),
+                Ok(_) => say("Suggestions are off. `moult suggestions on` turns them on.\n"),
+                // The settings are written already; the rest is said all the same.
+                Err(_) => complain("the switch for suggestions couldn't be written, so they are off"),
+            }
+        }
     }
     tell_of_usual(&plan, &homes);
     for want in plan.files.iter() {

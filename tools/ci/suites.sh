@@ -37,6 +37,9 @@ goose python3 tests/hosts/goose.py
 lists python3 tests/hosts/lists.py
 shown python3 tests/hosts/shown.py
 restores python3 tests/hosts/restores.py
+briefing python3 tests/hosts/briefing.py
+start python3 tests/hosts/start.py
+suggestions python3 tests/hosts/suggestions.py
 edges python3 tests/hosts/edges.py
 holds python3 tests/hosts/holds.py
 agents-md python3 tests/hosts/agents_md.py

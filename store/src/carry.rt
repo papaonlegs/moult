@@ -17,6 +17,7 @@ use crate::archive;
 use crate::damage::names_with;
 use crate::projects;
 use crate::rules;
+use crate::suggested;
 use crate::{
     ABOUT, ARCHIVED, Arrival, BODIES, DISPUTES, Error, HEADS, JUMP_ROW, LAST_ROW, NAMES, Notes, Rows, SALT, Texts, asker, clock_in, from_here, head_at, put_check,
     imports, imports_from, int, int_in, is_searched, misfit, month_in, now, patience, put, put_import, private_folder, refusal, schema,
@@ -505,6 +506,7 @@ impl Notes {
         let unfinished = unfinished.as_str();
         let written = fs::set_permissions(unfinished, fs::Permissions::from_mode(0o700)).map_err(io_error)
             .and_then(|()| projects::copy_list(self.dir.as_str(), unfinished))
+            .and_then(|()| suggested::copy(self.dir.as_str(), unfinished))
             .and_then(|()| self.write_pages(unfinished, &texts))
             .and_then(|notes| {
                 publish_export(unfinished, dir)?;
@@ -615,7 +617,7 @@ impl Notes {
             return Err(Error::BadExport(0));
         };
         let filled = match Notes::create(unfinished) {
-            Ok(mut notes) => projects::copy_list(from, unfinished).and_then(|()| notes.fill(from, &cover)),
+            Ok(mut notes) => projects::copy_list(from, unfinished).and_then(|()| suggested::copy(from, unfinished)).and_then(|()| notes.fill(from, &cover)),
             Err(why) => Err(why),
         };
         match filled {
@@ -770,6 +772,8 @@ impl Notes {
         // Nobody writes while this is held, and nobody reads a store of which a part
         // is on its way and takes it for damaged.
         let _held = hold(dir, patience())?;
+        // Nor is anything offered meanwhile. Taken before the first part moves.
+        let _quiet = suggested::hold(dir)?;
         // Another restore may have come first, and its store has given ids since.
         if reserved(dir)? != known {
             return Err(Error::Busy);
@@ -800,6 +804,7 @@ impl Notes {
             } else {
                 projects::copy_list(dir, aside.as_str())?;
             }
+            suggested::copy(dir, aside.as_str())?;
             match fs::remove_file(mark.as_str()) {
                 Ok(()) => {}
                 Err(why) => {
@@ -812,7 +817,8 @@ impl Notes {
         }
         // One that stood there without a store.
         rules::forget_cut(dir);
-        swap(ready, dir, &[rules::CUT, "archive", projects::APART, projects::FILE, "store.snap", "rules", "store.log"])
+        suggested::meet(ready, dir)?;
+        swap(ready, dir, &[suggested::FILE, rules::CUT, "archive", projects::APART, projects::FILE, "store.snap", "rules", "store.log"])
     }
 }
 

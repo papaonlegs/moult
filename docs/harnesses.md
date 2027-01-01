@@ -139,7 +139,8 @@ Before a task and after a compaction, call moult_context with what you are about
 `moult status` says it for the project you are in: how many bytes a new session is
 given at its start, and how many the descriptions of the tools take.
 
-- **Tools:** always the same, less than 4,000 bytes. A test keeps it so.
+- **Tools:** at most 4,000 bytes, and at most 4,400 with [suggested notes](suggestions.md)
+  turned on. Tests keep it so. Then the start has one line more, too.
 - **Start:** a line when the store is empty. Your rules, permissions and open items
   make it longer: at most 6,000 bytes of them, and 10,000 with warnings and the
   session's own status. What doesn't fit is given as numbers to look up.

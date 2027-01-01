@@ -129,6 +129,7 @@ All of them, and the faults that we know of: [docs/limits.md](docs/limits.md).
 
 - [How it works](docs/notes.md): notes, what is true now, age, trust, forgetting
 - [Guards](docs/guards.md): a rule that stops a step, or asks you first
+- [Suggested notes](docs/suggestions.md): an agent offers you a note to keep; off until you turn it on
 - [AGENTS.md](docs/agents-md.md): rules that you mark, for agents without Moult
 - [Your program](docs/harnesses.md): what `moult setup` writes, and by hand
 - [Moult over SSH](docs/remote.md), and [over HTTP](docs/http.md)

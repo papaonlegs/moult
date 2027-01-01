@@ -137,6 +137,10 @@ The briefing gives a session that never looked before, as far as there is room, 
 notes that fit its task, the ten newest that you wrote, the newest summary, the ten
 newest states, all that is open and ten other notes, however old they are. What came
 from outside stands behind what sessions wrote here. It says how many it leaves out.
+Your rules, permissions and corrections and what the session owes come first, then what
+was reported in its project. The rules and permissions that other sessions reported for
+all may take half of what is left, those that fit the task first. Then come news and
+hits: your other notes and those of its project before others.
 Later it gives what is new since then. If open promises or questions don't
 fit, it names the oldest of them. `moult_search` with an empty `query` and
 `"kinds":["promise","question"]` lists all that are open, oldest first. To see what
@@ -146,10 +150,15 @@ Stored text is shown between fences that it can't close, as data. One call of
 refused doesn't keep the others out, and the answer names it. Only if the first
 isn't in the right form, such as a kind that doesn't exist, is none of them stored.
 
+**Suggested notes.** If you turn it on, an agent may offer you a note to keep: seldom,
+the same not again within 90 days, and never after a skip. [How that works](suggestions.md).
+
 **Four hooks.** At its start and after a compaction a session is given your
 rules word for word. In the room that they leave come the rules and refusals that it
 reported itself and then its own open promises and questions, under a heading that
-says that you have not confirmed them. What other sessions wrote is only counted there, never
+says that you have not confirmed them. Then one line names up to twelve notes of its
+project, such as facts and decisions: its own with the key you see in a list, those of
+other sessions by number alone. What other sessions wrote is only counted there, never
 quoted. At a prompt it is told what changed in your rules, a word cut out of one
 too, and usually nothing. A rule that has no room is named by its number, and
 `moult status` says then that the session wasn't given all of them. Before a tool
@@ -157,7 +166,7 @@ call that fits a rule's trigger, it is given that rule, unless its time is over;
 rule with a [guard](guards.md) can have you asked first or stop the step.
 How far that goes differs from program to program, and with Hermes a change is told to one
 conversation only: [what each can do](harnesses.md#what-each-one-can-do), [limits](limits.md).
-The hooks read one small file. If a writer was stopped before it wrote that file
+The hooks read one small file; a start reads the store too, for that line. If a writer was stopped before it wrote that file
 anew, they notice, and read the store.
 
 **Your files** stay as they are. `moult import` makes notes of the paragraphs of
