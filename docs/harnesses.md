@@ -107,6 +107,7 @@ to the model:
 | Hermes Agent | with the first prompt, those of every project | yes, also of every project | no | no |
 | OpenCode | no | no | no | no |
 | Qwen Code | yes, and after a compaction | yes | yes | yes |
+| Goose | no | no | no | yes |
 
 **Hermes doesn't say in which project a session works**, neither to a hook nor for
 certain to the tools. So Moult gives it your rules of every project and says which
@@ -170,7 +171,7 @@ nobody here. If one of those doesn't work for you, please say so in an issue.
 
 **Eight more, with settings written by hand:** Qwen Code, Goose, Pi, OpenClaw, Cline,
 Kilo Code, Mistral Vibe and Kimi Code, each in a session with one model. `moult setup`
-has learned Qwen Code since. What was tried,
+has learned Qwen Code and Goose since. What was tried,
 and why Crush isn't among them: [tests/programs](../tests/programs/README.md).
 
 **Two programs on one store.** Claude Code and Copilot's terminal worked on one made-up
@@ -227,6 +228,13 @@ no servers in a folder that you haven't told it to trust.
 
 **Qwen Code.** `mcpServers.moult` and four hooks in `~/.qwen/settings.json`, or in the
 folder that `QWEN_HOME` names. It asks you before it uses one of Moult's tools.
+
+**Goose.** A plugin of its own in `~/.agents/plugins/moult`: `plugin.json`, `.mcp.json` and
+`hooks/hooks.json`. With `GOOSE_PATH_ROOT` it goes below that folder. Goose's `config.yaml`
+stays as it is; Goose itself notes the plugin there. Its hooks pass nothing on to the
+model, so your rules come by `AGENTS.md` or when the agent asks. Setup does this only on the
+machine with the store: from another one Goose wouldn't obey a guard. If you made the hook
+strict (`"on_failure": "block"`), setup leaves it alone.
 
 **Cursor.** `mcpServers.moult` in `~/.cursor/mcp.json`, and one hook in
 `~/.cursor/hooks.json`. Cursor also runs Claude Code's hooks by default. If you set

@@ -188,6 +188,25 @@ def main():
         check("control: Qwen Code is set up", run("setup", "qwen", "--check", **alone).startswith("ok "))
         there.write_text(there.read_text().replace("{", '{\n  "disableAllHooks": true,', 1))
         check("nor with that of Qwen Code", "isn't set up fully" in run("setup", "qwen", "--check", code=None, **alone))
+        run("setup", "goose", "--yes", **alone)
+        there = home / ".agents/plugins/moult/hooks/hooks.json"
+        plainly = there.read_text()
+        check("control: Goose is set up, and its own settings aren't touched", run("setup", "goose", "--check", **alone).startswith("ok ") and not (home / ".config/goose").exists())
+        strict = plainly.replace('--as goose"', '--as goose", "on_failure": "block"')
+        assert strict != plainly, plainly
+        there.write_text(strict)
+        check("a hook that the user made strict counts as set up", run("setup", "goose", "--check", **alone).startswith("ok "))
+        # From before Moult was moved: the call is setup's own, the word beside it isn't.
+        there.write_text(re.sub(r'"command": "\S*moult hook', '"command": "/old/moult hook', strict))
+        kept = there.read_text()
+        out = run("setup", "goose", "--yes", code=None, **alone)
+        check("and setup doesn't take that from it", there.read_text() == kept and "take that out first" in out, out)
+        there.write_text(plainly)
+        out = run("setup", "goose", "--undo", "--yes", **alone)
+        check("undo leaves nothing of Moult in the plugin", not any("moult" in file.read_text() for file in (home / ".agents/plugins/moult").rglob("*") if file.is_file()) and "delete the folder" in out, out)
+        out = run("setup", "goose", "--yes", **alone | {"GOOSE_PATH_ROOT": str(home / "g")})
+        check("GOOSE_PATH_ROOT moves the plugin", (home / "g/.agents/plugins/moult/hooks/hooks.json").is_file(), out)
+        check("from another machine Goose isn't set up: it wouldn't obey a guard", "give a supported program" in run("setup", "goose", "--remote", "mill-host", code=None, **alone))
         run("setup", "codex", "--yes", **alone)
         there = home / ".codex" / "config.toml"
         plainly = there.read_text()

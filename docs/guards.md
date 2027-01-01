@@ -54,17 +54,19 @@ Not tried: Codex without its sandbox, and Codex's subagents.
 is asked** (seen on 30 December 2026 with Cline 3.0.77, Kilo Code 7.11.3, OpenClaw
 2026.12.23 and Pi 1.12.0). The same holds for Goose with Moult 0.6.0 and older.
 
-In Goose 1.64.0 a guard was tried with a stand-in for the model. The hook goes into
-`hooks/hooks.json` of a folder below `~/.agents/plugins/`, in Claude Code's form:
+In Goose 1.64.0 a guard was tried with a stand-in for the model. `moult setup goose`
+writes the hook into `~/.agents/plugins/moult/hooks/hooks.json`. If Goose is to stop the
+step too when the hook crashes or is too slow, put `"on_failure": "block"` beside the
+command there:
 
 ```json
 { "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command",
   "command": "moult hook tool --as goose", "on_failure": "block" }] }] } }
 ```
 
-With `on_failure` Goose stops the step too if the hook crashes or is too slow. It gives
-the agent no reminders and doesn't say when Moult couldn't look; `--strict` stops the
-step then.
+Then a Moult that is gone or broken stops every step, so take the hook out before you
+remove Moult. Goose gives the agent no reminders and doesn't say when Moult couldn't
+look; `--strict` stops the step then.
 
 With the same stand-in a guard stopped the step in four more, each with a hook before a
 tool call that was written by hand: Qwen Code 0.34.0 with `moult hook tool --as claude`

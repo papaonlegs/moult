@@ -43,6 +43,7 @@ HERE = Path(__file__).resolve().parent
 COMMON = HERE.parents[1] / "packaging/plugins/common"
 moult, name = os.path.abspath(sys.argv[1]), sys.argv[2]
 VERSION = subprocess.run([moult, "--version"], capture_output=True, text=True).stdout.split()[-1]
+KNOWS_GOOSE = VERSION not in ("0.6.0", "0.6.5", "0.6.7", "0.6.8")
 if VERSION == "0.6.0":
     LACKS["goose"] = {WORDS, *NO_HOOKS}  # it can't tell Goose to stop; the next version can
 # "qwen", or a second way to set the same program up, such as "qwen-package".
@@ -121,7 +122,7 @@ def qwen():
 
 def goose():
     put(".config/goose/config.yaml", "GOOSE_TELEMETRY_ENABLED: false\nextensions:\n  developer:\n    type: builtin\n    name: developer\n    enabled: true\n    timeout: 60\n"
-        "  moult:\n    type: stdio\n    name: moult\n    cmd: moult\n    args: [mcp, --as, goose]\n    enabled: true\n    timeout: 60\n    envs: {}\n")
+        + ("" if KNOWS_GOOSE else "  moult:\n    type: stdio\n    name: moult\n    cmd: moult\n    args: [mcp, --as, goose]\n    enabled: true\n    timeout: 60\n    envs: {}\n"))
     plugin = home / ".agents/plugins/moult"
     shutil.copytree(COMMON, plugin)
     (plugin / "mcp.json").unlink()
@@ -129,7 +130,11 @@ def goose():
     # Goose reads hooks/hooks.json, in the shape that Claude Code has.
     hook = lambda event: [{"hooks": [{"type": "command", "command": f"moult hook {event} --as goose", **({"on_failure": "block"} if event == "tool" else {})}]}]
     hooks = {"SessionStart": hook("start"), "UserPromptSubmit": hook("prompt"), "PreToolUse": hook("tool")}
-    put(plugin / "hooks/hooks.json", {"hooks": hooks})
+    if KNOWS_GOOSE:
+        shutil.rmtree(plugin)
+        subprocess.run(["moult", "setup", "goose", "--yes"], env=ENV, cwd=project, stdin=subprocess.DEVNULL, check=True)
+    else:
+        put(plugin / "hooks/hooks.json", {"hooks": hooks})
     ENV.update(GOOSE_PROVIDER="openai", GOOSE_MODEL="stand-in", GOOSE_MODE="auto", OPENAI_HOST=URL[:-3], OPENAI_BASE_PATH="v1/chat/completions",
                OPENAI_API_KEY="none", GOOSE_DISABLE_KEYRING="1", GOOSE_TELEMETRY_ENABLED="false")
     return ["goose", "--version"], lambda prompt: ["goose", "run", "--no-session", "-t", prompt]

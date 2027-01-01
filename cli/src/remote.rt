@@ -319,7 +319,7 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
 
 #[total]
 fn homes() -> Homes {
-    Homes { home: String::from("~"), claude: None, codex: None, copilot: None, hermes: None, qwen: None, config: None }
+    Homes { home: String::from("~"), claude: None, codex: None, copilot: None, hermes: None, qwen: None, goose: None, config: None }
 }
 
 /// Prints what to put into the settings on the agent's host.

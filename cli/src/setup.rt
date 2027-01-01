@@ -194,6 +194,7 @@ fn homes() -> Result<Homes, Stop> {
         copilot: variable("COPILOT_HOME"),
         hermes: variable("HERMES_HOME"),
         qwen: variable("QWEN_HOME"),
+        goose: variable("GOOSE_PATH_ROOT"),
         config: variable("XDG_CONFIG_HOME"),
     })
 }
