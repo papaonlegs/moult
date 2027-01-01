@@ -991,7 +991,7 @@ impl View {
 
     /// Which records a search may return: all that fit, or only those whose
     /// paragraph is gone from its file, or only the others.
-    fn among(&self, ask: &Ask, which: Which) -> Among {
+    fn among(&self, ask: &Ask, which: Which<'_>) -> Among {
         let mut scopes: Vec<u64> = Vec::new();
         for scope in ask.scopes.iter() {
             scopes.push(self.names.number(scope.as_str()));
@@ -999,14 +999,23 @@ impl View {
         let author = self.names.number(ask.author.as_str());
         let mut out = Among::new();
         for head in self.heads.iter() {
+            // The few that are meant by these come first, as the rest takes longer to tell.
+            let meant = match &which {
+                Which::These(ids) => ids.contains(&head.id),
+                Which::LogOfTheUser => head.kind == Kind::Log && head.trust.is_user(),
+                _ => true,
+            };
+            if !meant {
+                continue;
+            }
             let scope = self.names.text(head.scope);
             let projected = ask.history.head(scope, head);
             let fits = ask.history.allows(scope, head) && is_wanted(&projected, ask.archived)
                 && (ask.scopes.is_empty() || scopes.contains(&head.scope))
                 && (ask.kinds.is_empty() || ask.kinds.contains(&head.kind))
                 && (ask.author.is_empty() || head.author == author)
-                && match which {
-                    Which::All => true,
+                && match &which {
+                    Which::All | Which::These(_) | Which::LogOfTheUser => true,
                     Which::Gone => self.gone_since(head) != 0,
                     Which::Holding => self.gone_since(head) == 0,
                     Which::State => is_state(&projected),
@@ -1027,8 +1036,11 @@ fn is_state(head: &Head) -> bool {
 
 /// Of the records that fit a search, those that are asked for.
 #[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
-enum Which {
+enum Which<'a> {
     All,
+    /// Those of these numbers.
+    These(&'a [u64]),
+    LogOfTheUser,
     Holding,
     Gone,
     /// The current states that sessions keep under a key.
@@ -3096,9 +3108,10 @@ impl Notes {
         if out.iter().all(|note| note.disputed_by.is_empty()) {
             return Ok(out);
         }
-        let fits = self.view.among(ask, Which::All);
-        let more = self.behind_the_limit(finder, ask, &fits, out.as_slice())?;
-        let keeping = Keeping { at: ask.at, states: self.has_log_of_the_user(finder, ask, &fits) };
+        let more = self.behind_the_limit(finder, ask, out.as_slice())?;
+        // Only the place of a state depends on the user's logs.
+        let some = out.iter().chain(more.iter()).any(|note| note.head.kind == Kind::Status);
+        let keeping = Keeping { at: ask.at, states: some && self.has_log_of_the_user(finder, ask) };
         let mut out = disputed_last(out, more, keeping);
         out.truncate(ask.limit);
         Ok(out)
@@ -3107,17 +3120,13 @@ impl Notes {
     /// The notes that dispute one of these hits, or one of themselves, and fit the search
     /// as well, but aren't among the hits.
     #[unconfined]
-    fn behind_the_limit(&self, finder: &Finder, ask: &Ask, fits: &Among, hits: &[Note]) -> Result<Vec<Note>, Error> {
+    fn behind_the_limit(&self, finder: &Finder, ask: &Ask, hits: &[Note]) -> Result<Vec<Note>, Error> {
         let mut out: Vec<Note> = Vec::new();
         let mut seen: BTreeSet<u64> = hits.iter().map(|note| note.head.id).collect();
         let mut next: Vec<u64> = hits.iter().flat_map(|note| note.disputed_by.iter().copied()).filter(|id| !seen.contains(id)).collect();
         while !next.is_empty() {
-            let mut asked = Among::new();
-            for id in next.iter() {
-                if seen.insert(*id) && fits.has(*id) {
-                    asked.add(*id);
-                }
-            }
+            let asked = self.view.among(ask, Which::These(next.as_slice()));
+            seen.extend(next.iter().copied());
             let mut after: Vec<u64> = Vec::new();
             for id in finder.search(ask.query.as_str(), next.len(), &asked) {
                 if let Some(mut note) = self.get(id)? {
@@ -3133,16 +3142,9 @@ impl Notes {
     }
 
     /// Whether a log that the user wrote fits the search, among the hits or behind them.
-    fn has_log_of_the_user(&self, finder: &Finder, ask: &Ask, fits: &Among) -> bool {
-        let mut logs = Among::new();
-        let mut some = false;
-        for head in self.view.heads.iter() {
-            if head.kind == Kind::Log && head.trust.is_user() && fits.has(head.id) {
-                logs.add(head.id);
-                some = true;
-            }
-        }
-        some && !finder.search(ask.query.as_str(), 1, &logs).is_empty()
+    fn has_log_of_the_user(&self, finder: &Finder, ask: &Ask) -> bool {
+        let logs = self.view.among(ask, Which::LogOfTheUser);
+        !logs.is_empty() && !finder.search(ask.query.as_str(), 1, &logs).is_empty()
     }
 
     /// Reads the months' files and searches what is there.

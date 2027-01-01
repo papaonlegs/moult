@@ -34,6 +34,10 @@ impl Among {
     pub fn has(&self, id: u64) -> bool {
         self.ids.contains_key(&id)
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
 }
 
 impl Filter for Among {
@@ -311,12 +315,12 @@ impl Finder {
     }
 }
 
-/// Whether `new` disputes `old` and may come before it at the time `at`. What the user said
-/// holds until the user changes it, so that stays where it is. Of two that dispute each
-/// other neither is the newer word. What is gone from its file never comes before what is
-/// still there, and a log never comes forward: states stand before logs.
+/// Whether `new` disputes `old` and may come before it at the time `at`, unless `old` is
+/// firm. Of two that dispute each other neither is the newer word. What is gone from its
+/// file never comes before what is still there, and a log never comes forward: states stand
+/// before logs.
 fn is_against(new: &Note, old: &Note, at: u64) -> bool {
-    old.disputed_by.contains(&new.head.id) && !new.disputed_by.contains(&old.head.id) && !old.head.trust.is_user() && !quotes_user(&old.head) && new.head.trust.rank() >= old.head.trust.rank()
+    old.disputed_by.contains(&new.head.id) && !new.disputed_by.contains(&old.head.id) && new.head.trust.rank() >= old.head.trust.rank()
         && (new.gone == 0 || old.gone != 0) && new.head.kind != crate::Kind::Log && (at == 0 || !is_expired(&new.body, at))
 }
 
@@ -330,7 +334,8 @@ pub struct Keeping {
     pub states: bool,
 }
 
-/// Whether nothing may push this hit back: it is the user's word, or quotes the user.
+/// Whether nothing may push this hit back: it is the user's word, or quotes the user. That
+/// holds until the user changes it.
 fn is_firm(note: &Note, keeping: Keeping) -> bool {
     note.head.trust.is_user() || quotes_user(&note.head) || (keeping.states && note.head.kind == crate::Kind::Status)
 }

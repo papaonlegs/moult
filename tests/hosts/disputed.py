@@ -58,6 +58,17 @@ def main(moult):
                 for most in range(1, limit + 2):
                     assert shown(most) == long[:most], (limit, most, long, shown(most))
                     assert re.findall(r"(?m)^#(\d+) ", run(moult, "search", word, "--limit", str(most))) == long[:most], (limit, most)
+            # A disputed state falls behind, but not if a log of the user's fits the search.
+            old = write("heron", "status", "The pontoon is open.", key="pontoon")
+            new = write("owl", "fact", "Somebody at the quay said of the pontoon that it was shut last week and hasn't been open since.", disputes=[int(old)])
+            log = write("heron", "log", "The pontoon was painted today, and the boats had to wait.")
+            shown = lambda most: re.findall(r"(?m)^#(\d+) ", peers["heron"].tool("moult_search", query="pontoon", limit=most))
+            assert shown(1) == [new] and shown(2) == [new, old] and set(shown(9)) == {new, old, log}, (old, new, log, shown(9))
+            confirm(moult, "confirm", log)
+            # It is the user's under a number of its own.
+            long = shown(9)
+            assert shown(1) == [old] == long[:1] and len(long) == 3 and new in long and log not in long, (old, new, log, long)
+            assert all(shown(most) == long[:most] for most in (1, 2, 3)), long
             # Of a chain both stand behind the limit, and the newest comes first.
             old = write("heron", "fact", "The bollard bollard is iron.")
             new = write("owl", "fact", "Somebody at the quay said of the bollard that it is made of brass and was painted black.", disputes=[int(old)])
