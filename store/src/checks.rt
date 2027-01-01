@@ -273,7 +273,7 @@ pub fn reports(dir: &str, rules: &[u64]) -> Vec<Report> {
     for name in names_in(dir).iter().filter(|name| name.starts_with(SESSION)) {
         let mut here: BTreeMap<u64, Report> = BTreeMap::new();
         for line in read_lines(inside(dir, name.as_str()).as_str()) {
-            if !is_told(line.what.as_str()) || !rules.contains(&line.id) || looked.get(&line.id).is_some_and(|at| line.at <= *at) {
+            if !is_told(line.what.as_str()) || !rules.contains(&line.id) || looked.get(&line.id).is_some_and(|at| line.at < *at) {
                 continue;
             }
             let (guarded, like) = (line.what.starts_with("guarded"), line.what.ends_with("like"));
@@ -299,7 +299,8 @@ pub fn reports(dir: &str, rules: &[u64]) -> Vec<Report> {
     out
 }
 
-/// The user has looked at what was seen against this rule.
+/// The user has looked at what was seen against this rule before this second. What came
+/// within it is shown once more, as nobody can tell whether it was there already.
 #[unconfined]
 pub fn looked_at(dir: &str, id: u64, now: u64) -> Result<(), Error> {
     put(inside(dir, SEEN).as_str(), format!("{} {}\n", id, now).as_str(), true).map_err(|why| Error::Io(why.kind()))

@@ -163,7 +163,8 @@ pub fn seen(given: Vec<String>) -> Result<(), Stop> {
     if found.seen.is_empty() && !cut {
         return Err(Stop::Failed(String::from("there is no report of a check to look at")));
     }
-    let time = now();
+    // The time before the reports were read: what came since stays.
+    let time = wanted.at;
     match ask("You have looked at this, and it goes from the view. The rule still holds and is still checked:", found.seen_text(time).as_str()) {
         Consent::Given => {}
         Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
@@ -173,7 +174,6 @@ pub fn seen(given: Vec<String>) -> Result<(), Stop> {
     let mut ids: Vec<u64> = found.seen.iter().map(|(note, _, _)| note.head.id).collect();
     ids.dedup();
     for id in ids {
-        // Only what was shown: what came while the code was typed stays.
         if !reports(dir.as_str(), &[id]).is_empty() {
             looked_at(dir.as_str(), id, time).map_err(failed)?;
         }
