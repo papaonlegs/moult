@@ -639,6 +639,7 @@ MUTATIONS = [
     ("the list of disputed notes has those whose dispute is over", "store/src/lib.rt",
      "(disputed.contains(&head.id) && !disputes_of(self.store.state(), self.view.heads.as_slice(), head)?.is_empty())",
      "(disputed.contains(&head.id))", GIVEN),
+    ("the list hides that a hook is missing", "cli/src/setup.rt", "} else if some {", "} else if some && !some {", EDGES),
 ]
 
 

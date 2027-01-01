@@ -5,7 +5,9 @@ and writes it. It changes nothing else in them: comments, order and other entrie
 stay, a link stays a link, and settings that it doesn't fully understand are left
 alone, with the entry printed for you to put in. `--check` says what is there and
 what is missing, names an entry whose program is gone, and says `off` if a switch in
-those settings turns the hooks off. For Claude Code it also looks
+those settings turns the hooks off. `moult setup` without a name lists the programs, and
+says `partly` if one of Moult's entries is missing in a program's settings. For Claude
+Code `--check` also looks
 in `~/.claude.json` whether you ran the command that adds the server; with
 `CLAUDE_CONFIG_DIR` set it can't tell. `--undo` takes Moult out again, and names what it
 can't take back: that server, a setting that you changed in Cursor, a line in OpenCode's

@@ -438,27 +438,34 @@ fn kept_project(name: &str, homes: &Homes, call: &Call) -> Result<Option<String>
 #[unconfined]
 fn overview(homes: &Homes, call: &Call) -> Result<(), Stop> {
     let mut out = String::from("moult setup NAME shows what it would change, and asks. With --check it only looks, with --undo it takes it out.\n\n");
+    let mut partly = false;
     for (name, title) in PROGRAMS.iter() {
         let Some(plan) = plan(name, homes, call) else {
             continue;
         };
         let mut set = 0usize;
+        let mut some = false;
         let mut off = false;
         for want in plan.files.iter() {
             let text = text_of(to_read(want.file.as_str()).as_str()).ok().and_then(|text| text);
+            some = some || text.as_ref().is_some_and(|text| count(text.as_str(), want).0 > 0);
             off = off || text.is_some_and(|text| switched_off(text.as_str(), plan.name).is_some());
             // One that can't be read isn't set up, and setup says why.
             if state(want).is_ok_and(|found| found.0) {
                 set = set.saturating_add(1);
             }
         }
-        out.push_str(if set == plan.files.len() && off { "  hooks off  " } else if set == plan.files.len() { "  set up     " } else if here(plan.folder.as_str()) { "  found      " } else { "  not found  " });
+        out.push_str(if set == plan.files.len() && off { "  hooks off  " } else if set == plan.files.len() { "  set up     " } else if some { "  partly     " } else if here(plan.folder.as_str()) { "  found      " } else { "  not found  " });
         out.push_str(name);
         for _ in name.len()..13 {
             out.push(' ');
         }
         out.push_str(title);
         out.push_str("\n");
+        partly = partly || (some && set != plan.files.len());
+    }
+    if partly {
+        out.push_str("\npartly: something of Moult's is missing there or is written in another way, so a session may not get your rules. moult setup NAME --check says what, moult setup NAME mends it or says why not.\n");
     }
     out.push_str("\nAny other program that takes MCP servers: moult setup any\n");
     say(out.as_str());
