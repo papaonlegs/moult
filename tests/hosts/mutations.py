@@ -31,6 +31,7 @@ HISTORY = ["python3", "tests/hosts/history.py"]
 SESSIONS = ["python3", "tests/hosts/sessions.py"]
 RETRY = ["python3", "tests/hosts/retry.py"]
 DISPUTED = ["python3", "tests/hosts/disputed.py"]
+TOGETHER = ["python3", "tests/hosts/together.py"]
 RULES = ["python3", "tests/hosts/rules.py"]
 REMOTE = ["python3", "tests/hosts/remote.py"]
 HTTP = ["python3", "tests/hosts/http.py"]
@@ -231,7 +232,7 @@ MUTATIONS = [
     ("over HTTP a guard that couldn't look is silent", "store/src/hooks.rt",
      "let mut out = warned(dir, Some(&rules), session, project, input, now);", "let mut out = String::new();", HTTP),
     ("similar notes come from every project", "mcp/src/lib.rt",
-     "let near = notes.similar(saved.id, &scopes, &history)", "let near = notes.similar(saved.id, &Vec::new(), &history)", EDGES),
+     "let near = notes.similar(saved.id, later, scopes, history)", "let near = notes.similar(saved.id, later, &Vec::new(), history)", EDGES),
     ("a repository inside of a project has none of its guards", "cli/src/main.rt",
      "project::around(dir, told.as_deref())", "project::around(dir, told.as_deref()).into_iter().take(0).collect()", EDGES),
     ("a doubt puts a reported refusal aside", "core/src/show.rt",
@@ -610,6 +611,21 @@ MUTATIONS = [
      "            if head.id <= self.upto {",
      "            if head.id <= self.upto || (self.upto == 0 && !new.is_empty()) {",
      [CASES, "a store that is opened again knows a repeated try of an older note, too"]),
+    ("one refused note of a call takes the others with it", "mcp/src/lib.rt",
+     "                if why != Error::Busy {\n                    return None;",
+     "                if why == Error::Busy {\n                    return None;", TOGETHER),
+    ("the notes of a call are written in several steps", "store/src/lib.rt",
+     "        Ok(self.keep(drafts, None, None, &[], None, true, now)?.saved)",
+     "        let mut out: Vec<Saved> = Vec::new();\n        for draft in drafts {\n            out.extend(self.keep(vec![draft], None, None, &[], None, true, now)?.saved);\n        }\n        Ok(out)", TOGETHER),
+    ("a note is told of one that comes after it in the same call", "store/src/lib.rt",
+     "note.head.id != id && !later.contains(&note.head.id) && is_current(&note.head) && note.gone == 0 && likeness",
+     "note.head.id != id && is_current(&note.head) && note.gone == 0 && likeness", TOGETHER),
+    ("two notes of a call that are the same are both stored", "mcp/src/lib.rt",
+     "            if drafts.contains(&draft) {",
+     "            if false {", TOGETHER),
+    ("a session is warned of what its own call replaced", "mcp/src/lib.rt",
+     "        notes.gave(self.marks().as_str(), given.as_slice());",
+     "        notes.gave(self.marks().as_str(), ids.as_slice());", TOGETHER),
 ]
 
 

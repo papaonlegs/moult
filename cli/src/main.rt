@@ -340,7 +340,7 @@ fn store_in(mut notes: Notes, draft: Draft, shown: &[Note]) -> Result<(), Stop> 
         out.push_str(decimal(id).as_str());
         complain(out.as_str());
     }
-    let near = notes.on_the_matter(saved.id, &scopes, &history).unwrap_or(Vec::new());
+    let near = notes.on_the_matter(saved.id, &[], &scopes, &history).unwrap_or(Vec::new());
     if !near.is_empty() {
         let ids: Vec<u64> = near.iter().map(|note| note.head.id).collect();
         notes.gave(reader.as_str(), ids.as_slice());

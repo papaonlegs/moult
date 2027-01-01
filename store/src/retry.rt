@@ -85,9 +85,11 @@ impl Marks {
         Marks { upto: 0, ids: BTreeMap::new(), tidied: 0, latest: 0 }
     }
 
-    /// Takes in what was stored since the last time.
+    /// Takes in what was stored since the last time. The records of a step that isn't
+    /// written yet don't belong here: their text can't be read, and they would be passed
+    /// over for good.
     #[unconfined]
-    fn follow(&mut self, dir: &str, state: &State, heads: &[Head], now: u64) -> Result<(), Error> {
+    pub(crate) fn follow(&mut self, dir: &str, state: &State, heads: &[Head], now: u64) -> Result<(), Error> {
         if now.saturating_add(KEPT / 2) < self.latest {
             // The clock was set back so far that some that are recent again were taken out.
             *self = Marks::new();
@@ -147,8 +149,7 @@ fn mark_of(dir: &str, state: &State, head: &Head) -> Result<Option<Vec<u8>>, Err
 }
 
 #[unconfined]
-pub(crate) fn previous(dir: &str, state: &State, heads: &[Head], marks: &mut Marks, author: u64, mark: &[u8], now: u64) -> Result<Option<Previous>, Error> {
-    marks.follow(dir, state, heads, now)?;
+pub(crate) fn previous(dir: &str, state: &State, heads: &[Head], marks: &Marks, author: u64, mark: &[u8], now: u64) -> Result<Option<Previous>, Error> {
     if author == 0 {
         return Ok(None);
     }

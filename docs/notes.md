@@ -166,7 +166,9 @@ for you: `moult list --open --to user`; `moult status` says how many questions t
 Stored text is shown between fences that it can't close, as data. One call of
 `moult_remember` stores up to 20 notes, the further ones in `more`; one that is
 refused doesn't keep the others out, and the answer names it. Only if the first
-isn't in the right form, such as a kind that doesn't exist, is none of them stored.
+isn't in the right form, such as a kind that doesn't exist, is none of them stored. If
+none is refused and no two are the same, they are written in one step: after a power
+cut all of them are there, or none.
 
 **Suggested notes.** If you turn it on, an agent may offer you a note to keep: seldom,
 the same not again within 90 days, and never after a skip. [How that works](suggestions.md).
