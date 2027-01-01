@@ -45,6 +45,14 @@ def main(moult):
             assert other not in tool and {first, second, third, log, status} == set(tool), tool
             at = [tool.index(one) for one in (third, second, first)]
             assert at == sorted(at), (at, tool)
+            # What the user said, as a session reported it, stays before the one that disputes it.
+            # The one that disputes it quotes the user, too, or its trust alone would keep it
+            # behind. The same pair with a fact in the place of the rule changes places.
+            for words, kind in (("barges", "rule"), ("rafts", "fact")):
+                told = write("heron", kind, f"The {words} wait at the lower lock.", quote="They wait at the lower lock.")
+                doubt = write("fox", "fact", f"The {words} wait at the upper lock, and at the lower one only when the water is high.", disputes=[int(told)], quote="At the upper lock.")
+                found = re.findall(r"(?m)^#(\d+) ", peers["owl"].tool("moult_search", query=f"{words} wait lower lock"))
+                assert found[:2] == ([told, doubt] if kind == "rule" else [doubt, told]), (words, told, doubt, found)
             # Once the newest is withdrawn, the second stands before the first.
             peers["owl"].tool("moult_update", id=int(third), action="withdraw")
             tool = re.findall(r"(?m)^#(\d+) ", peers["heron"].tool("moult_search", query=query))

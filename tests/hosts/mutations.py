@@ -587,6 +587,9 @@ MUTATIONS = [
     ("of three versions only the first change is looked at", "core/src/seek.rt",
      "    for _ in 0..notes.len() {\n        let mut moved = false;",
      "    for _ in 0..1 {\n        let mut moved = false;", DISPUTED),
+    ("a note that quotes the user falls behind the one that disputes it", "core/src/seek.rt",
+     " && !quotes_user(&old.head)",
+     " && (quotes_user(&old.head) || !quotes_user(&old.head))", DISPUTED),
 ]
 
 

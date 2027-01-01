@@ -969,6 +969,21 @@ fn disputes(t: &mut Tally) {
     t.check(moved == 100, "control: 100 of these orders had to change");
     let both = [disputed(fact(6, Trust::Agent), 7), disputed(fact(7, Trust::Agent), 6)];
     t.check([[6u64, 7], [7, 6]].iter().all(|ids| disputed_last(ordered(&both, ids)).iter().map(|note| note.head.id).collect::<Vec<u64>>().as_slice() == ids.as_slice()), "two that dispute each other stay as they were found");
+    let quoted = |kind: Kind| {
+        let mut made = disputed(note(10, kind, Trust::Reported, "heron", "The weir stays shut on Sundays."), 11);
+        made.head.spoken = true;
+        // As trusted as the first, or its trust alone would keep it there.
+        [made, fact(11, Trust::Reported)]
+    };
+    let first = |notes: &[Note]| disputed_last(ordered(notes, &[10, 11])).first().map(|note| note.head.id);
+    t.check(first(&quoted(Kind::Rule)) == Some(10) && first(&quoted(Kind::Correction)) == Some(10), "the user's words that an agent reported keep their place before one that disputes them");
+    let mut plain = quoted(Kind::Rule);
+    for note in plain.iter_mut() {
+        note.head.spoken = false;
+    }
+    t.check(first(&plain) == Some(11), "control: the same rule without the user's words doesn't");
+    let own = [disputed(fact(12, Trust::Agent), 13), fact(13, Trust::User)];
+    t.check(disputed_last(ordered(&own, &[12, 13])).first().is_some_and(|note| note.head.id == 13), "the user's own word comes before the one that it disputes");
     let weak = [disputed(fact(8, Trust::Agent), 9), fact(9, Trust::Outside)];
     t.check(disputed_last(ordered(&weak, &[8, 9])).first().is_some_and(|note| note.head.id == 8), "one that is less trusted doesn't take the place of the one it disputes");
 }
