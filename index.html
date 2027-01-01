@@ -30,7 +30,7 @@
   <p class="lead">It was my Codex plan, and Claude Code went on from there. That worked because the decisions, the open problems and the next steps were written down, not stuck in one agent's chat.</p>
   <p>That day I did it with plain notes. I'm building Moult to make it the normal way: one shared memory for all your coding agents. One stops, and the next can read what it had written down: your rules, what was decided and what's still open. It's one program and one folder on your machine, and you need no server and no account.</p>
   <div class="actions">
-    <a class="button main" href="#download">Get Moult 0.6.7</a>
+    <a class="button main" href="#download">Get Moult 0.6.10</a>
     <a class="button" href="https://github.com/papaonlegs/moult">Read the code</a>
   </div>
 
@@ -67,7 +67,7 @@
 
   <section id="download">
     <h2>Download</h2>
-    <p>Version 0.6.7 has ready-made programs for 64-bit Linux (x86-64, processors since about 2013) and, as an <strong>experiment</strong>, for Macs with Apple silicon (macOS 15 or later).</p>
+    <p>Version 0.6.10 has ready-made programs for 64-bit Linux (x86-64, processors since about 2013) and, as an <strong>experiment</strong>, for Macs with Apple silicon (macOS 15 or later).</p>
     <div class="code" data-copy><span>Install it with one line</span><pre tabindex="0"><code>curl -fsSL https://raw.githubusercontent.com/papaonlegs/moult/main/install.sh \
   | sh</code></pre></div>
     <div class="code" data-copy><span>Or with Homebrew, on Linux or an Apple silicon Mac</span><pre tabindex="0"><code>brew install papaonlegs/tap/moult</code></pre></div>
@@ -82,9 +82,9 @@ moult search "cedar kettle"</code></pre></div>
     <p>Rattle itself makes no programs for Macs, so this one comes from <a href="https://github.com/xymoxy/rattle">xymoxy's unofficial fork of Rattle</a>, at commit <code>a841c50c11ee0b7308b79d8dcfe4cc46de33b1bd</code>. Moult's proofs are checked in that build too, but they stop before the machine code. The step to ARM instructions, the runtime and the calls to macOS are tested, not proved. <a href="https://github.com/papaonlegs/moult/blob/main/docs/proofs.md#the-program-for-macs">More about the proofs</a></p>
     <h3>Download by hand</h3>
     <ul class="lines">
-      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.6.7/moult-0.6.7-linux-x86_64.tar.gz">Linux, x86-64</a> (1.7 MB) <span>SHA-256 <code>0454170d063f3d1879bc79b04ee88ffbc7125024e52b6b43773979cb1d40b26a</code></span></li>
-      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.6.7/moult-0.6.7-macos-arm64.tar.gz">Mac with Apple silicon, experimental</a> (2.5 MB) <span>SHA-256 <code>62ed2c6d82a8265b247d9657ae18739857d50d333b3c4d3fae4c1af3d71daba4</code></span></li>
-      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.6.7/moult-0.6.7.mcpb">Bundle for programs that take <code>.mcpb</code></a> (12.2 MB) <span>SHA-256 <code>2d631028492dc4d2153f4fb23476d81d6554bf60b567b9d25252acead3caf54c</code></span></li>
+      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.6.10/moult-0.6.10-linux-x86_64.tar.gz">Linux, x86-64</a> (1.8 MB) <span>SHA-256 <code>cf7ef957970ca485f33ec59d05a8f02b432f136d61e533bad7be71ea7dcd1857</code></span></li>
+      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.6.10/moult-0.6.10-macos-arm64.tar.gz">Mac with Apple silicon, experimental</a> (2.6 MB) <span>SHA-256 <code>01f89c94798d76b3cb7db3801153702b44e937c56e883a9e3a4e8e99a05f78fe</code></span></li>
+      <li><a href="https://github.com/papaonlegs/moult/releases/download/v0.6.10/moult-0.6.10.mcpb">Bundle for programs that take <code>.mcpb</code></a> (12.6 MB) <span>SHA-256 <code>b157f904232a848ab8819aac97f0b3f9fdce818320db391cf93f106b4198eb64</code></span></li>
     </ul>
     <p>You can also <a href="https://github.com/papaonlegs/moult/blob/main/docs/building.md">build it yourself</a>. That needs a Rattle compiler, and building one of those takes hours.</p>
     <h3>Bring the notes you have</h3>
@@ -112,10 +112,14 @@ moult setup claude --undo     # takes it out again</code></pre></div>
         <tr><td>GitHub Copilot CLI 1.0.129</td><td><code>copilot</code></td><td>In a session: the tools with their entry, the start hook with the plugin</td></tr>
         <tr><td>Antigravity CLI 1.6.4</td><td><code>antigravity</code></td><td>Reads the entries. Hook not tried.</td></tr>
         <tr><td>Gemini CLI 0.74.1</td><td><code>gemini</code></td><td>Reads the entries, but the server stayed off in a folder it didn't trust. Hooks not tried.</td></tr>
+        <tr><td>Qwen Code 0.34.0</td><td><code>qwen</code></td><td>With a stand-in for the model: the tools, and a guard that stops a step</td></tr>
+        <tr><td>Goose 1.64.0</td><td><code>goose</code></td><td>With a stand-in for the model: the tools, and a guard that stops a step. Its start hook tells the model nothing, so it needs the line in <code>AGENTS.md</code>.</td></tr>
+        <tr><td>Kimi Code 2.11.1</td><td><code>kimi</code></td><td>With a stand-in for the model: the tools, and a guard that stops a step</td></tr>
+        <tr><td>Mistral Vibe 3.2.9</td><td><code>vibe</code></td><td>With a stand-in for the model: the tools, and a guard that stops a step</td></tr>
       </tbody>
     </table></div>
     <p>Copilot in VS Code, Cursor's editor and Claude Desktop are covered from their documentation only. For any other program that takes MCP servers, <code>moult setup any</code> prints the entry to put in.</p>
-    <p>OpenCode has to be told to ask for the rules. Put this in its <code>AGENTS.md</code>:</p>
+    <p>OpenCode and Goose have to be told to ask for the rules. Put this in <code>AGENTS.md</code>:</p>
     <div class="code" data-copy><pre tabindex="0"><code>Before a task and after a compaction, call moult_context with what you are about to do.</code></pre></div>
   </section>
 
@@ -151,7 +155,7 @@ moult setup claude --undo     # takes it out again</code></pre></div>
       <li>Muse Ember 1.1</li>
       <li>MiMo V2.6 Flash</li>
     </ul>
-    <p class="muted">Tested by us in two short sessions each. DeepSeek V4.1 Flash, Hy4.1 Flash, Muse Ember 1.1 and MiMo V2.6 Flash are the free ones that OpenCode offered under these names on 29 December 2026. The last eight programs were tested on 30 December 2026 with Moult 0.6.0 and one model, Qwen4-35B-A3B (4-bit): Qwen Code 0.34.0, Goose 1.64.0, Pi 1.12.0, OpenClaw 2026.12.23, Cline 3.0.77, Kilo Code 7.11.3, Mistral Vibe 3.2.9 and Kimi Code 2.11.1. <code>moult setup</code> doesn't know them yet; <code>moult setup any</code> prints the entry to paste. Whether a guard stops a step differs: <a href="https://github.com/papaonlegs/moult/blob/main/docs/guards.md">which programs</a>. The names belong to their owners, who haven't endorsed Moult.</p>
+    <p class="muted">Tested by us in two short sessions each. DeepSeek V4.1 Flash, Hy4.1 Flash, Muse Ember 1.1 and MiMo V2.6 Flash are the free ones that OpenCode offered under these names on 29 December 2026. The last eight programs were tested on 30 December 2026 with Moult 0.6.0 and one model, Qwen4-35B-A3B (4-bit): Qwen Code 0.34.0, Goose 1.64.0, Pi 1.12.0, OpenClaw 2026.12.23, Cline 3.0.77, Kilo Code 7.11.3, Mistral Vibe 3.2.9 and Kimi Code 2.11.1. Their settings were written by hand then. <code>moult setup</code> knows Qwen Code, Goose, Kimi Code and Mistral Vibe since 0.6.8; for the others <code>moult setup any</code> prints the entry to paste. Whether a guard stops a step differs: <a href="https://github.com/papaonlegs/moult/blob/main/docs/guards.md">which programs</a>. The names belong to their owners, who haven't endorsed Moult.</p>
   </section>
 
   <section id="together">
@@ -194,7 +198,7 @@ Dates mended, all 5 tests pass. Next: review.</i></code></pre></div>
 common --registry=https://bcr.bazel.build</code></pre></div>
     <p>Then the module to your <code>MODULE.bazel</code>:</p>
     <div class="code" data-copy><pre tabindex="0"><code>bazel_dep(name = "rattle")
-bazel_dep(name = "moult", version = "0.6.7")
+bazel_dep(name = "moult", version = "0.6.10")
 
 local_path_override(module_name = "rattle", path = "/path/to/rattle/rattle")</code></pre></div>
     <p>And depend on the part you need:</p>
