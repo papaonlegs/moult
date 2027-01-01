@@ -5,7 +5,7 @@ import re
 import sys
 import tempfile
 
-from history import run
+from history import confirm, run
 from sessions import Session, stored
 
 
@@ -74,9 +74,21 @@ def main(moult):
             old = write("heron", "fact", "The windlass windlass is oak.")
             new = write("owl", "decision", "Since last week we go by what was said on the towpath, that the windlass is made of elm and not of oak.", disputes=[int(old)])
             assert shown("windlass", 1) == [new] and shown("windlass", 1, kinds=["fact"]) == [old] and shown("windlass", 1, author="heron") == [old]
-            assert shown("oak windlass oak", 9)[:2] == [new, old] and shown("windlass iron", 1) == [new]
+            assert shown("oak windlass oak", 9)[:2] == [new, old] and shown("windlass teak", 1) == [new]
             peers["owl"].tool("moult_update", id=int(new), action="withdraw")
             assert shown("windlass", 1) == [old] and shown("windlass", 9) == [old]
+            # Nor is one that only its own session sees, unless the search asks for those.
+            old = write("heron", "fact", "The hawser hawser is hemp.")
+            new = stored(peers["owl"].tool("moult_remember", kind="fact", scope="session", disputes=[int(old)],
+                                           text="Somebody at the quay said of the hawser that it is made of steel and was greased last week."))
+            assert shown("hawser", 1) == [old] == shown("hawser", 9), shown("hawser", 9)
+            assert shown("hawser", 1, everywhere=True) == [new] and shown("hawser", 9, everywhere=True) == [new, old]
+            # Nor one from the archive.
+            old = write("heron", "fact", "The fender fender is cork.")
+            new = write("owl", "fact", "Somebody at the quay said of the fender that it is made of rubber and was changed last week.", disputes=[int(old)])
+            assert shown("fender", 1) == [new]
+            confirm(moult, "archive", new)
+            assert shown("fender", 1) == [old] == shown("fender", 9) and shown("fender", 1, archived=True) == [new], shown("fender", 9)
             old = write("heron", "fact", "The gangway gangway is oak.")
             write("owl", "fact", "It was said on the towpath that this one is made of elm and not of oak.", disputes=[int(old)])
             assert shown("gangway", 1) == [old] == shown("gangway", 9), shown("gangway", 9)
