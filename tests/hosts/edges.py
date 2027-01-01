@@ -289,6 +289,24 @@ def main():
             check(f"{name}: {new.split(old)[0].strip()}: --check isn't content", "isn't set up fully" in out, out)
             out = run("setup", name, "--yes", code=None, **own)
             check(f"{name}: and setup takes it out, or says why it changes nothing", sorted(there.read_text().splitlines()) == sorted(written.splitlines()) or there.read_text() == changed and "Nothing was changed" in out, (out, there.read_text()))
+        # For another store every one of a program's entries is written anew, and none counts as set up.
+        for name in ("antigravity", "codex", "copilot", "cursor", "gemini", "goose", "hermes", "kimi", "opencode", "qwen", "vibe"):
+            own = alone | {"HOME": str(home / f"moved-{name}")}
+            (home / f"moved-{name}").mkdir()
+            run("setup", name, "--yes", **own)
+            files = lambda: [file for file in Path(own["HOME"]).rglob("*") if file.is_file() and "share/moult" not in str(file) and "--as" in file.read_text()]
+            calls = lambda: [line for file in files() for line in file.read_text().splitlines() if "--as" in line]
+            before = len(calls())
+            out = run("setup", name, "--dir", other, "--check", code=None, **own)
+            check(f"{name}: --check for another store isn't content", before > 0 and "isn't set up fully" in out and not any(line.startswith("ok ") and line.endswith(str(file)) for line in out.splitlines() for file in files()), (before, out))
+            run("setup", name, "--dir", other, "--yes", **own)
+            check(f"{name}: and setup names that store in each of them", len(calls()) == before and all(other in line for line in calls()), calls())
+        there = home / "moved-antigravity/.gemini/config/hooks.json"
+        moved = there.read_text().replace('"SessionStart"', '"Kettle"')
+        there.write_text(moved)
+        own = alone | {"HOME": str(home / "moved-antigravity")}
+        out = run("setup", "antigravity", "--dir", other, "--check", code=None, **own)
+        check("antigravity: its hook below another event isn't content", '"Kettle"' in moved and "isn't set up fully" in out, out)
         # A table below the server, as Codex may write one for a tool, is kept and no reason to stop.
         own = alone | {"HOME": str(home / "below-codex")}
         (home / "below-codex/.codex").mkdir(parents=True)

@@ -596,8 +596,10 @@ fn is_added_json(found: &str, value: &str) -> bool {
 /// value, and beside it only what setup never writes: an address beside the command could
 /// make the program call that instead. A name that is there twice isn't the same.
 fn is_kept_json(found: &str, value: &str) -> bool {
-    let same = |name: &&str| !jsonc::is_unclear(found, &[*name]) && jsonc::value_at(found, &[*name]).map(dense) == jsonc::value_at(value, &[*name]).map(dense);
-    is_moults_json(found, value) && IN_JSON.iter().all(same)
+    // Antigravity's hook stands below the name of its event, which isn't among IN_JSON.
+    let wanted = jsonc::names(value);
+    let same = |name: &str| !jsonc::is_unclear(found, &[name]) && jsonc::value_at(found, &[name]).map(dense) == jsonc::value_at(value, &[name]).map(dense);
+    is_moults_json(found, value) && wanted.iter().all(|name| same(name.as_str())) && IN_JSON.iter().all(|name| same(*name))
 }
 
 /// An entry in YAML without what gives a name a value that setup never writes, and what
