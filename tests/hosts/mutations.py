@@ -464,6 +464,16 @@ MUTATIONS = [
      "if toml::has_hook(rest.as_str()) {", "if toml::has_hook(rest.as_str()) && rest.is_empty() {", EDGES),
     ("taking Moult out of Kimi Code takes the user's hook along", "setup/src/toml.rt",
      "    out.push_str(hooks_in(block(text).unwrap_or(String::new()).as_str()).1.as_str());\n", "", EDGES),
+    ("a restore's copy is there before its lock", "store/src/carry.rt",
+     "        let (folder, held) = ready_folder(dir, \"restoring-\", now)?;\n",
+     "        let folder = new_folder(dir, \"restoring-\", own_end().as_str(), now)?;\n"
+     "        let held = fs::OpenOptions::new().write(true).create(true).open(held_name(folder.as_str()).as_str()).ok();\n"
+     "        if let Some(file) = &held { let _ = file.try_lock(); }\n", COPIES),
+    ("a restore goes on with a lock file that was taken away", "store/src/carry.rt",
+     "Ok(()) if is_still(&file, name.as_str()) => Some(Some(file)),\n                    Ok(()) | Err(",
+     "Ok(()) => Some(Some(file)),\n                    Err(", COPIES),
+    ("one that looks for leftovers takes a newer restore's copy", "store/src/carry.rt",
+     "if file.try_lock().is_ok() && is_still(&file, name.as_str()) {", "if file.try_lock().is_ok() {", COPIES),
 ]
 
 

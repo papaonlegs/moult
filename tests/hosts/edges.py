@@ -197,7 +197,7 @@ def main():
         there.write_text(strict)
         check("a hook that the user made strict counts as set up", run("setup", "goose", "--check", **alone).startswith("ok "))
         # From before Moult was moved: the call is setup's own, the word beside it isn't.
-        there.write_text(re.sub(r'"command": "\S*moult hook', '"command": "/old/moult hook', strict))
+        there.write_text(re.sub(r'"command": "\S+ hook', '"command": "/old/moult hook', strict))
         kept = there.read_text()
         out = run("setup", "goose", "--yes", code=None, **alone)
         check("and setup doesn't take that from it", there.read_text() == kept and "take that out first" in out, out)

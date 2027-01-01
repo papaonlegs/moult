@@ -6,7 +6,7 @@ machines it fails without it, elsewhere it says that it was skipped.
 
 Usage: python3 tests/hosts/copies.py MOULT
 """
-import json, os, pty, re, shutil, signal, stat, subprocess, sys, tempfile
+import fcntl, json, os, pty, re, shutil, signal, stat, subprocess, sys, tempfile, time
 from pathlib import Path
 
 MOULT = os.path.abspath(sys.argv[1])
@@ -91,6 +91,97 @@ def killed(base, env, run):
     print(f"     {none} were refused, {same} were whole")
 
 
+def is_locked(path):
+    """Whether somebody holds this file, which has to be there."""
+    try:
+        with open(path) as file:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def step(base, env, args, each):
+    """Runs Moult and stops it after each call that makes, opens or locks something; `each`
+    is asked at every stop. Gives the exit code, what was said and the number of stops."""
+    said = base / "strace.txt"
+    said.unlink(missing_ok=True)
+    tool = subprocess.Popen(["strace", "-f", "-o", str(said), "-e", "trace=openat,mkdir,mkdirat,flock", "-e", "inject=openat,mkdir,mkdirat,flock:signal=STOP",
+                             MOULT, *args], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    child, stops, end = None, 0, time.monotonic() + 120
+    while tool.poll() is None and time.monotonic() < end:
+        # Each stop is a line of strace's, so that none is passed over.
+        lines = [x for x in said.read_text().splitlines() if "--- stopped by SIGSTOP" in x] if said.exists() else []
+        if len(lines) <= stops:
+            time.sleep(0.001)
+            continue
+        assert len(lines) == stops + 1, lines[stops:]
+        stops += 1
+        child = int(lines[-1].split()[0])
+        each(stops)
+        os.kill(child, signal.SIGCONT)
+    if tool.poll() is None and child:
+        os.kill(child, signal.SIGKILL)
+    return tool.wait(), tool.stdout.read(), stops
+
+
+def stepped(base, env, run):
+    """A restore, stopped step by step. The first time that its lock file is there and
+    nobody holds it, another command comes that takes away what stopped restores left."""
+    if not shutil.which("strace"):
+        print("skipped: a restore step by step, as strace isn't here")
+        return
+    store = Path(env["MOULT_DIR"])
+    looked, seen, bare = [], [], []
+
+    def each(stop):
+        there = [p for p in store.glob("restoring-*") if p.is_dir() and not p.name.endswith(".guards")]
+        seen.extend(there)
+        bare.extend((stop, p.name) for p in there if not is_locked(f"{p}.held"))
+        if not looked and any(not is_locked(p) for p in store.glob("restoring-*.held")):
+            looked.append(stop)
+            run("doctor")
+
+    code, out, stops = step(base, env, ["restore", str(base / "whole"), "--show"], each)
+    check("control: the restore was seen with its copy, and disturbed before that", len(seen) > 5 and looked, (stops, len(seen), looked))
+    check("what a restore makes ready is never there without its lock", not bare, (len(bare), bare[:4]))
+    check("and a restore that was disturbed goes on", code == 0, (code, out[-400:]))
+    check("it leaves nothing", not list(store.glob("restoring-*")), list(store.glob("restoring-*")))
+    print(f"     {stops} stops, {len(seen)} with the copy there, disturbed at stop {looked}")
+
+
+def renewed(base, env, run):
+    """One that looks for leftovers has opened a lock file that nobody held, and before it
+    locks it there is a newer one of that name, which a restore holds."""
+    if not shutil.which("strace"):
+        print("skipped: a clean-up step by step, as strace isn't here")
+        return
+    store = Path(env["MOULT_DIR"])
+    ready = store / "restoring-1700000000-1"
+    name = Path(f"{ready}.held")
+    name.touch()
+    kept = []
+
+    def each(_):
+        opened = [x for x in (base / "strace.txt").read_text().splitlines() if "openat(" in x and name.name in x]
+        if opened and not kept:
+            name.unlink()
+            kept.append(open(name, "w"))
+            fcntl.flock(kept[0], fcntl.LOCK_EX | fcntl.LOCK_NB)
+            ready.mkdir()
+            (ready / "part").write_text("a copy")
+
+    code, out, stops = step(base, env, ["doctor"], each)
+    check("control: the name was given again while the other one looked", kept and code == 0, (stops, code, out[-400:]))
+    check("what the newer one made ready stays", (ready / "part").is_file() and name.exists(), sorted(p.name for p in store.iterdir()))
+    for file in kept:
+        file.close()
+    run("doctor")
+    check("and goes once nobody holds it", not ready.exists() and not name.exists())
+
+
 def folders(base):
     """Settings folders that weren't there are made for the user alone."""
     for mask in (0o002, 0o022):
@@ -146,6 +237,8 @@ def main():
         words(base, run)
         folders(base)
         killed(base, env, run)
+        stepped(base, env, run)
+        renewed(base, env, run)
     print("FAILED" if bad else "PASS")
     sys.exit(bool(bad))
 

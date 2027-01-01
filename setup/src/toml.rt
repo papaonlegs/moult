@@ -278,7 +278,7 @@ fn tables(text: &str) -> Vec<String> {
 
 /// Whether this table is a hook that calls Moult.
 fn is_hook(table: &str) -> bool {
-    table.lines().any(|line| bare(line).starts_with("[[hooks]]")) && table.lines().any(|line| !line.trim_start().starts_with("#") && line.contains("moult") && line.contains(" hook "))
+    table.lines().any(|line| bare(line).starts_with("[[hooks]]")) && table.lines().any(|line| !line.trim_start().starts_with("#") && line.contains(" hook ") && (line.contains("moult") || line.contains(" --as kimi")))
 }
 
 /// Whether a hook of Moult's stands in the text, in a table of the list `hooks`.
