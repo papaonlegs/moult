@@ -2779,17 +2779,21 @@ impl Notes {
         Ok(out)
     }
 
-    /// Known words like those of `ask` that nobody used, at most three for each: only
-    /// those that find something where it asks.
+    /// Other known words like those of `ask`, at most three for each: only those that
+    /// find something where it asks. Each is searched for, so after `TRIED` of them that
+    /// is enough: without it 256 words took over a second in a store of 3,000 notes.
     #[unconfined]
     pub fn nearest(&mut self, ask: &Ask) -> Result<Vec<String>, Error> {
+        const TRIED: usize = 300;
         self.view.with_finder(self.store.state())?;
         let mut out: Vec<String> = Vec::new();
+        let mut tried: usize = 0;
         if let Some(finder) = &self.view.finder {
             for near in finder.nearest(ask.query.as_str()) {
                 let mut offered: usize = 0;
                 for word in near {
-                    if offered < 3 && !out.contains(&word) {
+                    if offered < 3 && tried < TRIED && !out.contains(&word) {
+                        tried += 1;
                         let mut one = ask.clone();
                         one.query = word.clone();
                         one.limit = 1;
