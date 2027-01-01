@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import urllib.error
+import zipfile
 
 from ci import published, quick
 
@@ -126,6 +127,60 @@ class InstallLine(unittest.TestCase):
     def test_the_line_is_never_newer_than_the_sources(self):
         self.assertTrue(any("is newer than" in error for error in self.version_check(OLD, self.filled(NEW))))
         self.assertTrue(any("is newer than" in error for error in self.version_check(OLD, script("9.10.0", "a" * 64, "b" * 64))))
+
+
+class Archives(unittest.TestCase):
+    def packed(self, *changes, wanted=published.PROGRAM):
+        """The list of a made-up archive: the wanted files, then these changes to their entries."""
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w:gz") as archive:
+            entries = {name: tarfile.TarInfo(name) for name in wanted}
+            for name, entry in entries.items():
+                entry.mode = wanted[name] & 0o7777
+            for change in changes:
+                change(entries)
+            for entry in entries.values():
+                archive.addfile(entry, io.BytesIO(b""))
+        return published.packed(data.getvalue())
+
+    def test_an_archive_holds_just_its_files(self):
+        self.assertEqual(self.packed(), published.PROGRAM)
+
+        def more(entries):
+            entries["x"] = tarfile.TarInfo("notes.txt")
+
+        def twice(entries):
+            entries["x"] = tarfile.TarInfo("moult")
+            entries["x"].mode = 0o755
+
+        def link(entries):
+            entries["LICENSE"].type, entries["LICENSE"].linkname = tarfile.SYMTYPE, "/etc/hosts"
+
+        changes = {
+            "one more": more, "one twice": twice, "a link": link,
+            "one missing": lambda entries: entries.pop("README"),
+            "anybody may write": lambda entries: setattr(entries["moult"], "mode", 0o777),
+            "runs as its owner": lambda entries: setattr(entries["moult"], "mode", 0o4755),
+            "can't be run": lambda entries: setattr(entries["moult"], "mode", 0o644),
+            "somebody's own": lambda entries: setattr(entries["moult"], "uid", 1000),
+        }
+        for about, change in changes.items():
+            with self.subTest(about):
+                self.assertNotEqual(self.packed(change), published.PROGRAM)
+
+    def test_a_bundle_holds_just_its_files(self):
+        def bundle(modes):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as archive:
+                for name, mode in modes.items():
+                    entry = zipfile.ZipInfo(name)
+                    entry.external_attr = mode << 16
+                    archive.writestr(entry, b"")
+            return published.packed(data.getvalue())
+
+        self.assertEqual(bundle(published.BUNDLE), published.BUNDLE)
+        self.assertNotEqual(bundle(published.BUNDLE | {"more": 0o100644}), published.BUNDLE)
+        self.assertNotEqual(bundle(published.BUNDLE | {"LICENSE": 0o120644}), published.BUNDLE)
 
 
 if __name__ == "__main__":

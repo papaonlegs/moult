@@ -68,6 +68,24 @@ def site(path):
         check(f"{title.lower()} under Tested with are the README's", shown == wanted, (shown, wanted))
 
 
+PROGRAM = {"moult": 0o100755, "LICENSE": 0o100644, "README": 0o100644}
+BUNDLE = {"manifest.json": 0o100644, "LICENSE": 0o100644, "server/linux-x86_64/moult": 0o100755, "server/macos-arm64/moult": 0o100755}
+
+
+def packed(data):
+    """What is in an archive, each with its kind and rights. Names that come twice, and anything
+    that isn't a plain file of root's, are in it under a name that nobody expects."""
+    found = {}
+    if data[:2] == b"PK":
+        entries = [(one.filename, one.external_attr >> 16) for one in zipfile.ZipFile(io.BytesIO(data)).infolist()]
+    else:
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            entries = [(one.name if one.isfile() and (one.uid, one.gid) == (0, 0) else f"{one.name}, no plain file of root's", 0o100000 | one.mode) for one in archive]
+    for name, mode in entries:
+        found[f"{name}, twice" if name in found else name] = mode
+    return found
+
+
 def git(*args):
     return subprocess.run(["git", "-C", str(ROOT), *args], check=True, capture_output=True).stdout
 
@@ -80,6 +98,9 @@ def release(tag):
     check("SHA256SUMS names these four files", set(sums) == set(names.values()), sums)
     for kind, name in names.items():
         check(f"{name} has its checksum", sha256(files[kind]) == sums.get(name))
+        if kind != "source":
+            there = packed(files[kind])
+            check(f"{name} holds these files with these rights, and no other", there == (BUNDLE if kind == "bundle" else PROGRAM), there)
 
     def from_tar(data):
         with tarfile.open(fileobj=io.BytesIO(data)) as archive:
