@@ -85,6 +85,8 @@ def main():
             own = said.split("\n## ")[0]
             check(f"{turn}: the user's own rules come first and whole", said.startswith("## The user's rules") and all(f"The miller's rule {n}." in own and f"End of rule {n}." in own for n in range(4)) and "the user's 4/4" in said, said)
             check(f"{turn}: and the project's notes are still there", "sticks in frost" in said, said)
+        said = brief("calm-egret", budget=950)
+        check("they have all the room before others' reports, not half of it: in a small briefing all four are still whole", "the user's 4/4" in said and all(f"End of rule {n}." in said for n in range(4)) and len(said) < 3800, said)
         # What the user wrote that is no rule, for a session that never looked, in a project
         # with more open questions than fit.
         env["MOULT_DIR"] = base + "/other"
