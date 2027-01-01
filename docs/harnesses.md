@@ -277,7 +277,8 @@ folder that `QWEN_HOME` names. It asks you before it uses one of Moult's tools.
 stays as it is; Goose itself notes the plugin there. Its hooks pass nothing on to the
 model, so your rules come by `AGENTS.md` or when the agent asks. Setup does this only on the
 machine with the store: from another one Goose wouldn't obey a guard. If you made the hook
-strict (`"on_failure": "block"`), setup leaves it alone.
+strict (`"on_failure": "block"`), setup leaves it alone. Only `--undo` takes it out, as it
+would block steps once Moult is gone.
 
 **Kimi Code.** `mcpServers.moult` in `~/.kimi-code/mcp.json`, and three hooks between two
 comments in `config.toml` there, or in the folder that `KIMI_CODE_HOME` names. Before a tool
@@ -290,7 +291,8 @@ or both in the folder that `VIBE_HOME` names. A server named `moult` in your `co
 in a project's comes before that one, so take yours out if you want setup's. A guard works, a
 reminder before a tool call isn't shown. Setup does this only on the machine with the store:
 from another one Vibe wouldn't obey a guard. If the hook crashes, Vibe runs the step. To have
-it stop then, put `strict = true` into the hook `moult-tool`; setup leaves such a hook alone.
+it stop then, put `strict = true` into the hook `moult-tool`; setup leaves such a hook
+alone. Only `--undo` takes it out, as it would block steps once Moult is gone.
 
 **Cursor.** `mcpServers.moult` in `~/.cursor/mcp.json`, and one hook in
 `~/.cursor/hooks.json`. Cursor also runs Claude Code's hooks by default. If you set
