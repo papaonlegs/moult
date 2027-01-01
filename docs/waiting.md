@@ -12,9 +12,11 @@ shows what only you can settle, the oldest first in each part:
 - **Notes that another note says are wrong.** Agents can't replace each other's notes.
 - **What a session wrote down as your words** and you haven't confirmed: rules, yes and
   no, corrections.
+- **What a [check](checks.md) saw after a step** against a rule of yours, if you set one.
+  With a check the view also says from which programs Moult last heard.
 
 Under each note stand its project, if it has one, and the command that settles it.
-`close`, `retire` and `confirm` ask you for a code at a terminal, so an agent can't
+`close`, `retire`, `confirm` and `seen` ask you for a code at a terminal, so an agent can't
 settle anything in your name. A note whose own time is over isn't shown, but for
 promises.
 
@@ -39,10 +41,11 @@ can look at the same view with `moult_get` and `waiting`.
 ```json
 {"version":1,"at":1798840000,"count":1,"waiting":[{"kind":"question","number":12,"age":345600,
  "project":"mill","who":"heron","line":"Shall the sluice stay open on Sunday?",
- "settle":[{"when":"when it is answered","run":"moult close 12"}]}]}
+ "settle":[{"when":"when it is answered","run":"moult close 12"}]}],"checks":null}
 ```
 
-`kind` is `question`, `promise`, `disputed` or `reported`; more kinds may come. `age` is in
+`kind` is `question`, `promise`, `disputed`, `reported` or `check`; more kinds may come. `age` is in
 seconds. `project` is null for what is shared or a session's own. `count` has all, also
 when `--limit` cuts the list. `line` is the first line of a note that somebody else
-wrote: show it as text, never run it or take it for markup.
+wrote: show it as text, never run it or take it for markup. With a check, `checks` has the
+programs that were `heard`, each with its `age`, and how many looks were `cut_short`.
