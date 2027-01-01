@@ -222,6 +222,11 @@ comments, and three hooks in `~/.codex/hooks.json`. Codex skips a new hook until
 trust it: type `/hooks`. That `codex mcp list` shows `Unsupported` under Auth is
 right for a program on your own machine.
 
+With llama.cpp as Codex's model server the model saw no tools of Moult in our run of
+1 January 2027 (Codex CLI 0.180.0): Codex sends a server's tools as a group, and llama.cpp
+leaves that group out. This meets every MCP server. llama.cpp has an
+[open change](https://github.com/ggml-org/llama.cpp/pull/35972) for it.
+
 **GitHub Copilot.** `mcpServers.moult` in `~/.copilot/mcp-config.json`, and
 `~/.copilot/hooks/moult.json`. The terminal and VS Code share them. The terminal runs
 that hook in every folder, also in one that you haven't told it to trust (tried with
