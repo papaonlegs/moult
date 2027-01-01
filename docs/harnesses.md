@@ -12,7 +12,8 @@ can't take back: that server, a setting that you changed in Cursor, a line in Op
 `AGENTS.md`, and files that have nothing left in them. `--yes` doesn't ask. With `--dir
 FOLDER` the program gets a store of its own. On a Mac, `setup` can't tell where a
 link leads: settings that are a link stay as they are, and you put the printed
-entry in yourself.
+entry in yourself. If you switched Moult's server off in the program's settings
+(`disabled`, or `enabled = false`), setup leaves that so and changes nothing.
 
 With Homebrew, the entry names the link in Homebrew's `bin`, which stays the same
 from version to version. Moult 0.3.0 named the folder of its own version instead,

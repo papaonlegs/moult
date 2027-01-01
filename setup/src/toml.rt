@@ -359,6 +359,21 @@ pub fn has_items(text: &str, list: &str, wanted: &str) -> bool {
     own.as_str().trim() == wanted.trim()
 }
 
+/// Whether this line switches a server off.
+fn is_switch(line: &str) -> bool {
+    ["enabled=false", "disabled=true"].contains(&bare(line).split('#').next().unwrap_or(""))
+}
+
+/// Whether the block's server is switched off.
+pub fn is_off(text: &str) -> bool {
+    block(text).is_some_and(|found| parts(found.as_str()).own.as_str().lines().any(is_switch))
+}
+
+/// Whether one of Moult's tables of a list is.
+pub fn has_off(text: &str, list: &str) -> bool {
+    items_in(block(text).unwrap_or(String::new()).as_str(), list).0.as_str().lines().any(is_switch)
+}
+
 /// Whether the user made one of Moult's tables in the block strict.
 pub fn has_strict(text: &str, list: &str) -> bool {
     items_in(block(text).unwrap_or(String::new()).as_str(), list).0.as_str().lines().any(is_strict)

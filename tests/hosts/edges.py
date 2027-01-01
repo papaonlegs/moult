@@ -207,6 +207,33 @@ def main():
         out = run("setup", "goose", "--yes", **alone | {"GOOSE_PATH_ROOT": str(home / "g")})
         check("GOOSE_PATH_ROOT moves the plugin", (home / "g/.agents/plugins/moult/hooks/hooks.json").is_file(), out)
         check("from another machine Goose isn't set up: it wouldn't obey a guard", "give a supported program" in run("setup", "goose", "--remote", "mill-host", code=None, **alone))
+        # Somebody switched the server off in the program's own settings. Setup doesn't switch it on.
+        for name, path, old, new in (("gemini", ".gemini/settings.json", '"command":', '"disabled": true, "command":'), ("codex", ".codex/config.toml", "command =", "enabled = false # for now\ncommand ="),
+                                     ("vibe", ".vibe/config.d/moult.toml", "command =", "disabled = true\ncommand ="), ("hermes", ".hermes/config.yaml", "    command:", "    enabled: false\n    command:")):
+            own = alone | {"HOME": str(home / f"off-{name}")}
+            (home / f"off-{name}/.{name}").mkdir(parents=True)
+            run("setup", name, "--yes", **own)
+            there = home / f"off-{name}" / path
+            on = there.read_text()
+            at = on.index(old, on.index("moult") if name != "gemini" else on.index('"moult"'))
+            off = on[:at] + new + on[at + len(old):]
+            there.write_text(off)
+            files = lambda: {file: file.read_bytes() for file in (home / f"off-{name}").rglob("*") if file.is_file() and "share/moult" not in str(file)}
+            before = files()
+            run("setup", name, "--yes", code=1, **own)
+            out = run("setup", name, "--yes", code=None, **own)
+            check(f"{name}: a server that is switched off stays so, and setup says why", files() == before and "is switched off there" in out and "Nothing was changed." in out and "by hand" not in out, out)
+            check(f"{name}: --check names it too", "is switched off there" in run("setup", name, "--check", code=1, **own))
+            if name == "hermes":
+                for word in ("enabled: False", "enabled: no", "enabled: 'off'", '"enabled" : OFF # for now', "disabled: True", "disabled: Yes", "disabled: on", "enabled: true", "disabled: no", "is_enabled: false"):
+                    there.write_text(off.replace("enabled: false", word))
+                    is_off = word not in ("enabled: 'off'", "enabled: true", "disabled: no", "is_enabled: false")
+                    check(f"{name}: {word}: {'off' if is_off else 'not off'}", ("is switched off there" in run("setup", name, "--check", code=None, **own)) == is_off)
+            there.write_text(on)
+            check(f"{name}: control: without that word it is set up", "isn't set up fully" not in run("setup", name, "--check", code=None, **own))
+            there.write_text(off)
+            run("setup", name, "--undo", "--yes", **own)
+            check(f"{name}: and --undo takes it out all the same", not there.exists() or "moult" not in there.read_text(), there.exists() and there.read_text())
         there = home / ".kimi-code/config.toml"
         there.parent.mkdir()
         by_hand = 'model = "m"\n\n[[hooks]]\nevent = "PreToolUse"\ncommand = "moult hook tool --as claude"\n'
