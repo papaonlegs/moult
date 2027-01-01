@@ -263,20 +263,18 @@ impl Finder {
         let _ = self.index.remove(id);
     }
 
-    /// For each word of a query that no record here has: the known words that
-    /// are most like it, the most alike first, at most 30.
+    /// For each word of a query: the other known words that are most like it, the most
+    /// alike first, at most 30. A word that is known gets them too: the record that has it
+    /// may be one of another project, which the one who asks doesn't see.
     pub fn nearest(&self, query: &str) -> Vec<Vec<String>> {
         let known = self.index.vocabulary();
         let mut out: Vec<Vec<String>> = Vec::new();
         for want in wants(query) {
-            if known.contains(&want.text.as_str()) {
-                continue;
-            }
             let own = trigrams(want.text.as_str());
             let mut near: Vec<(u32, &str)> = Vec::new();
             for &word in known.iter() {
                 // One character of a longer run, as of Japanese, is no word to offer.
-                if !word.is_ascii() && word.chars().count() == 1 {
+                if word == want.text.as_str() || !word.is_ascii() && word.chars().count() == 1 {
                     continue;
                 }
                 let alike = likeness(&own, &trigrams(word));

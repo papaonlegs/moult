@@ -513,6 +513,8 @@ MUTATIONS = [
      " && IN_JSON.iter().all(|name| same(*name))", "", EDGES),
     ("Antigravity's hook for another store counts as set up", "setup/src/programs.rt",
      " && wanted.iter().all(|name| same(name.as_str()))", "", EDGES),
+    ("no near word is offered if a note of another project has the word itself", "core/src/seek.rt",
+     "            let own = trigrams(want.text.as_str());", "            if known.contains(&want.text.as_str()) { continue; }\n            let own = trigrams(want.text.as_str());", COPIES),
 ]
 
 
