@@ -7,7 +7,7 @@ use rattle_words::{Kind, Options, Trigrams, likeness, stem, terms, trigrams};
 
 use crate::draft::Note;
 use crate::record::Body;
-use crate::show::{decimal, quotes_user};
+use crate::show::{decimal, is_expired, quotes_user};
 
 const GIST: u8 = 0;
 const ALSO: u8 = 1;
