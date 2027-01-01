@@ -2,7 +2,8 @@
 set -euo pipefail
 
 repo=https://github.com/papaonlegs/moult
-raw=https://raw.githubusercontent.com/papaonlegs/moult/main/install.sh
+branch=${BRANCH:-main}
+raw=https://raw.githubusercontent.com/papaonlegs/moult/$branch/install.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -26,7 +27,7 @@ esac
 case "${1:?usage: released.sh installer|homebrew}" in
     installer)
         # Run the public install line with a checksum check before sh sees it.
-        # It has to be the file of main, which this job has checked out.
+        # It has to be the file of the branch that this job has checked out.
         expected=$(git rev-parse HEAD:install.sh)
         curl -fsSL "$raw" -o "$work/install.sh"
         test "$(git hash-object --no-filters "$work/install.sh")" = "$expected"
@@ -39,7 +40,11 @@ case "${1:?usage: released.sh installer|homebrew}" in
             brew_env=$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)
             eval "$brew_env"
         fi
-        HOMEBREW_NO_AUTO_UPDATE=1 brew install papaonlegs/tap/moult
+        export HOMEBREW_NO_AUTO_UPDATE=1
+        brew tap papaonlegs/tap
+        # On main this is what everybody gets. A branch has to be there in the tap too.
+        git -C "$(brew --repository papaonlegs/tap)" checkout -q "$branch"
+        brew install papaonlegs/tap/moult
         program="$(brew --prefix papaonlegs/tap/moult)/bin/moult"
         ;;
     *) echo 'Expected installer or homebrew' >&2; exit 2 ;;

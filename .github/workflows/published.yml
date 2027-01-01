@@ -1,9 +1,8 @@
 name: Published files
 
-# The public files of the version that install.sh names, against its tag and install.sh.
-# On a release's pull request this runs again with the commit that brings the checksums.
-# A change of install.sh between two releases is red here: it belongs with a new version.
-# On main the version has to be public, or the install line works for nobody.
+# install.sh on a branch and on main has to name a public version, with the checksums of its
+# public files, or the install line works for nobody. So the line changes last: a version's own
+# pull request leaves it alone, and a second one brings version and checksums together.
 on:
   pull_request:
     paths: [install.sh, server.json, tools/ci/published.py, .github/workflows/published.yml]
@@ -23,19 +22,5 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Public files against the tag and install.sh
-        run: python3 -B tools/ci/published.py mine ${{ github.event_name == 'push' && '--public' || '' }}
-
-  # Red on purpose from a version's first commit until its files are public and install.sh has
-  # their checksums. Merged before that, the public install line refuses for everybody.
-  merge:
-    name: Ready to merge, install.sh has the public checksums
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - run: python3 -B tools/ci/published.py mine --public
+      - name: install.sh against the public files, and those against their tag
+        run: python3 -B tools/ci/published.py mine

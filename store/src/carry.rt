@@ -1121,6 +1121,34 @@ fn take_away(ready: &str) {
     let _ = fs::remove_file(held_name(ready).as_str());
 }
 
+/// A file of a backup or an export that isn't one: a pipe would hold whoever reads it, and
+/// a device may never end. A link counts as what it leads to. Of any other folder nothing
+/// is looked at.
+#[unconfined]
+pub fn odd_file(from: &str) -> Option<String> {
+    if !["store.log", "about.md"].iter().any(|name| fs::symlink_metadata(joined(from, name).as_str()).is_ok()) {
+        return None;
+    }
+    let mut folders = vec![String::from(from)];
+    for depth in 0..2 {
+        let mut below: Vec<String> = Vec::new();
+        for folder in folders.iter() {
+            let Ok(entries) = fs::read_dir(folder.as_str()) else { continue };
+            for entry in entries {
+                let Some(name) = entry.ok().and_then(|entry| entry.file_name().into_string().ok()) else { continue };
+                let path = joined(folder.as_str(), name.as_str());
+                match fs::metadata(path.as_str()) {
+                    Ok(about) if about.is_dir() => if depth == 0 { below.push(path); },
+                    Ok(about) if !about.is_file() => return Some(path),
+                    _ => {}
+                }
+            }
+        }
+        folders = below;
+    }
+    None
+}
+
 impl Ready {
     #[unconfined]
     pub fn of(from: &str, dir: &str, now: u64) -> Result<Ready, Error> {

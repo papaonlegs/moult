@@ -178,6 +178,12 @@ has learned Qwen Code, Goose, Kimi Code and Mistral Vibe since: what it writes w
 and a stand-in for the model. It reached the tools and was stopped by a guard. What was tried,
 and why Crush isn't among them: [tests/programs](../tests/programs/README.md).
 
+**Pi with a single prompt.** Pi connects its servers in the background, and by default
+the model reaches their tools by a script of Pi's. In one of our runs a model said at the
+first prompt that Moult's tools weren't there, and stored nothing. With
+`"exposure": "direct"` in Moult's entry in `mcp.json` Pi waits for them, up to ten seconds
+by its own [documentation](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md).
+
 **Two programs on one store.** Claude Code and Copilot's terminal worked on one made-up
 store, once, in turns and with three prompts to one and two to the other. Copilot went
 on from what Claude Code had left it. It gave the new port after Claude Code had
@@ -215,6 +221,11 @@ add, because Claude Code writes that file itself all the time: `claude mcp add
 comments, and three hooks in `~/.codex/hooks.json`. Codex skips a new hook until you
 trust it: type `/hooks`. That `codex mcp list` shows `Unsupported` under Auth is
 right for a program on your own machine.
+
+With llama.cpp as Codex's model server the model saw no tools of Moult in our run of
+1 January 2027 (Codex CLI 0.180.0): Codex sends a server's tools as a group, and llama.cpp
+leaves that group out. This meets every MCP server. llama.cpp has an
+[open change](https://github.com/ggml-org/llama.cpp/pull/35972) for it.
 
 **GitHub Copilot.** `mcpServers.moult` in `~/.copilot/mcp-config.json`, and
 `~/.copilot/hooks/moult.json`. The terminal and VS Code share them. The terminal runs

@@ -7,37 +7,62 @@ use crate::calls::string;
 const FROM: &str = "# moult setup: from here";
 const TO: &str = "# moult setup: to here";
 
-/// The string of several lines that is open after this line, by its quotes, if this one
-/// was open before it.
-fn open_after(line: &str, before: Option<&'static str>) -> Option<&'static str> {
-    let mut open = before;
-    let mut rest = line;
-    if open.is_none() && rest.trim_start().starts_with("#") {
-        return None;
+/// What is open after a line: a string, by its quotes, and how many brackets.
+#[derive(Clone, Copy)]
+struct Within {
+    quotes: Option<&'static str>,
+    brackets: usize,
+}
+
+impl Within {
+    const NOTHING: Within = Within { quotes: None, brackets: 0 };
+
+    /// Whether a line that starts here starts in a value, and so names no table.
+    fn is_value(self) -> bool {
+        self.quotes.is_some() || self.brackets > 0
     }
-    for _ in 0..line.len() {
-        let next = match open {
-            Some(quotes) => rest.split_once(quotes).map(|(_, after)| (None, after)),
-            None => {
-                let (double, single) = (rest.find("\"\"\""), rest.find("'''"));
-                let quotes = match (double, single) {
-                    (Some(one), Some(two)) if two < one => "'''",
-                    (Some(_), _) => "\"\"\"",
-                    (None, Some(_)) => "'''",
-                    (None, None) => return None,
-                };
-                rest.split_once(quotes).map(|(_, after)| (Some(quotes), after))
+
+    /// The same after one more line.
+    fn after(self, line: &str) -> Within {
+        let mut now = self;
+        let mut rest = line;
+        for _ in 0..line.len() {
+            let Some(c) = rest.chars().next() else {
+                break;
+            };
+            if let Some(quotes) = now.quotes {
+                if let Some(after) = rest.strip_prefix(quotes) {
+                    now.quotes = None;
+                    // A string of several lines may have quotes right before its end.
+                    rest = if quotes.len() == 3 { after.trim_start_matches(c) } else { after };
+                    continue;
+                }
+                rest = rest.strip_prefix(c).unwrap_or("");
+                if c == '\\' && quotes.starts_with("\"") {
+                    rest = rest.chars().next().and_then(|hidden| rest.strip_prefix(hidden)).unwrap_or("");
+                }
+                continue;
             }
-        };
-        match next {
-            Some((now, after)) => {
-                open = now;
-                rest = after;
+            if c == '#' {
+                break;
             }
-            None => return open,
+            let opened = ["\"\"\"", "'''", "\"", "'"].into_iter().find(|quotes| rest.starts_with(*quotes));
+            if let Some(quotes) = opened {
+                now.quotes = Some(quotes);
+                rest = rest.strip_prefix(quotes).unwrap_or("");
+                continue;
+            }
+            match c {
+                '[' | '{' => now.brackets = now.brackets.saturating_add(1),
+                ']' | '}' => now.brackets = now.brackets.saturating_sub(1),
+                _ => {}
+            }
+            rest = rest.strip_prefix(c).unwrap_or("");
         }
+        // Only a string in three quotes goes on in the next line.
+        now.quotes = now.quotes.filter(|quotes| quotes.len() == 3);
+        now
     }
-    open
 }
 
 /// Where the block starts and ends, with its two comments, which stand on lines
@@ -45,11 +70,11 @@ fn open_after(line: &str, before: Option<&'static str>) -> Option<&'static str> 
 fn place(text: &str) -> Option<(usize, usize)> {
     let mut from: Option<usize> = None;
     let mut at = 0usize;
-    let mut open: Option<&'static str> = None;
+    let mut open = Within::NOTHING;
     for line in text.split('\n') {
         let next = at.saturating_add(line.len()).saturating_add(1);
-        let within = open.is_some();
-        open = open_after(line, open);
+        let within = open.quotes.is_some();
+        open = open.after(line);
         if within {
             at = next;
             continue;
@@ -92,7 +117,10 @@ fn is_named(names: &str) -> bool {
 /// is asked to look.
 pub fn has_moult(text: &str) -> bool {
     let mut inside = false;
+    let mut open = Within::NOTHING;
     for line in text.lines() {
+        let in_value = open.is_value();
+        open = open.after(line);
         // A name in quotes can hide any other name behind its escapes.
         if line.trim_start().starts_with("\"") && line.split('=').next().is_some_and(|name| name.contains("\\")) {
             return true;
@@ -106,7 +134,7 @@ pub fn has_moult(text: &str) -> bool {
         if is_named(names) || (names.contains("\\") && (inside || line.starts_with("["))) {
             return true;
         }
-        if line.starts_with("[") {
+        if line.starts_with("[") && !in_value {
             inside = line.starts_with("[mcp_servers]");
         } else if inside && line.contains("=") && (names == "moult" || names.starts_with("moult.")) {
             return true;
@@ -141,14 +169,17 @@ fn parts(block: &str) -> Parts {
     let mut out = Parts { own: String::new(), below: String::new(), others: String::new() };
     let mut which = 0u8;
     let mut held = String::new();
+    let mut open = Within::NOTHING;
     for line in block.lines() {
+        let in_value = open.is_value();
+        open = open.after(line);
         let start = line.trim_start();
         if start.is_empty() || start.starts_with("#") {
             held.push_str(line);
             held.push_str("\n");
             continue;
         }
-        if start.starts_with("[") {
+        if start.starts_with("[") && !in_value {
             let name = bare(line);
             let name = name.as_str();
             which = if name.starts_with("[mcp_servers.moult]") {
@@ -252,10 +283,10 @@ fn tables(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut now = String::new();
     let mut held = String::new();
-    let mut open: Option<&'static str> = None;
+    let mut open = Within::NOTHING;
     for line in text.lines() {
-        let inside = open.is_some();
-        open = open_after(line, open);
+        let inside = open.is_value();
+        open = open.after(line);
         let start = line.trim_start();
         if !inside && (start.is_empty() || start.starts_with("#")) {
             held.push_str(line);

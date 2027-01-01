@@ -305,6 +305,7 @@ fn own_status(t: &mut Tally, base: &str) -> Result<(), Error> {
     t.check(has(got.as_str(), "finds no status of yours") && has(got.as_str(), ASKS), "a session that has none is asked for its status");
     t.check(at(got.as_str(), "moult_get with now session/quiet-heron") < at(got.as_str(), "write one"), "and to look first, as an older Moult may have left it out");
     t.check(has(got.as_str(), "scope shared"), "and to keep it where all see it");
+    t.check(has(got.as_str(), "goes into a note of its own, kind fact.\n"), "and to keep what it finds out apart from it");
     let long = "heron".repeat(25);
     for name in ["user", long.as_str(), "two\nlines"].iter() {
         t.check(!has(hook_start(dir, name, "", time).as_str(), "status") && !has(hook_compact(dir, name, "", time).as_str(), "status"), "a name that can't have a status isn't asked for one");
@@ -324,6 +325,7 @@ fn own_status(t: &mut Tally, base: &str) -> Result<(), Error> {
     let id = notes.remember(state("quiet-heron", "session/quiet-heron", "Painting the gate.\nNext: the hinges.", time.saturating_sub(HOUR)), time.saturating_sub(HOUR))?.id;
     let got = hook_start(dir, "quiet-heron", "", time);
     t.check(has(got.as_str(), "Your own status") && has(got.as_str(), "\nNext: the hinges.\n") && has(got.as_str(), "#1 status agent 1h, not checked since") && !has(got.as_str(), ASKS), "a session gets its own status whole, with its age, and isn't asked again");
+    t.check(!has(got.as_str(), "a note of its own"), "nor told again where a value belongs");
     t.check(!has(hook_start(dir, "brisk-otter", "", time).as_str(), "hinges"), "another doesn't");
     let later = time.saturating_add(8 * HOUR);
     let got = hook_start(dir, "quiet-heron", "", later);

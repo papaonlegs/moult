@@ -23,12 +23,14 @@ use moult_store::runs::{Lease, earlier, earlier_shown, mark_name};
 use moult_store::suggested;
 use moult_store::{Act, Ask, Error, Notes, Reader, UNPLACED, busy, changed_notice, has_looked, last_look, mark_answer, labelled, mark_look, now, reach_all, scopes_of};
 
-pub const VERSION: &str = "0.6.8";
+pub const VERSION: &str = "0.6.9";
 
 const REMEMBER: &str = r#"{"type":"object","properties":{"kind":{"type":"string","enum":["rule","permission","promise","question","correction","decision","fact","pointer","status","log","summary"]},"text":{"type":"string"},"gist":{"type":"string"},"quote":{"type":"string"},"outside":{"type":"string"},"source":{"type":"string"},"said":{"type":"string"},"key":{"type":"string"},"replaces":{"type":"array","items":{"type":"integer"}},"disputes":{"type":"array","items":{"type":"integer"}},"covers":{"type":"array","items":{"type":"integer"}},"to":{"type":"string"},"until":{"type":"integer"},"denied":{"type":"boolean"},"open":{"type":"boolean"},"scope":{"type":"string","enum":["shared","project","session"]},"also":{"type":"array","items":{"type":"string"}},"more":{"type":"array","items":{"type":"object"},"maxItems":19}},"required":["kind","text"],"additionalProperties":false}"#;
 
 /// So many notes in one call, as `more` above says without the first.
 const MOST_AT_ONCE: usize = 20;
+/// What a briefing says that was asked for without a task.
+const NO_TASK: &str = "You gave no task, so no notes were looked up for one. Before you guess: this tool with your task, or moult_search.\n";
 
 /// How many states, how many notes of the user's and how many others a session that never
 /// looked before is given as news.
@@ -711,6 +713,11 @@ impl Moult {
         open.sort();
         let text = context(all.as_slice(), hits.as_slice(), session.as_str(), scopes.as_slice(), since, time, budget);
         out.push_str(text.as_str());
+        if ask.query.trim().is_empty() {
+            // Without it, "hits 0/0" reads as if there were nothing: the session's own
+            // notes of before, or of a conversation under the same name, stand nowhere else.
+            out.push_str(NO_TASK);
+        }
         if !open.is_empty() {
             out.push_str(format!("{} open promises and questions didn't fit. The oldest:", open.len()).as_str());
             for id in open.iter().take(IDS_NAMED) {

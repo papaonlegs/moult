@@ -467,7 +467,9 @@ fn status_part(rules: &Rules, session: &str, run: u64, now: u64) -> String {
         out.push_str(safe(session, false).as_str());
         out.push_str(". If one of yours stands there, keep to it. If nothing does, write one: ");
         push_how(&mut out, session);
-        out.push_str(".\n");
+        // Asked for a status alone, a small model put a value to keep in there, where
+        // the next status takes its place.
+        out.push_str(". What later sessions need, like a measured value, goes into a note of its own, kind fact.\n");
         return out;
     };
     let previous = earlier(note, session, run, now);

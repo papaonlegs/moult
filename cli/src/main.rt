@@ -35,7 +35,7 @@ use moult_store::compare::compared;
 use moult_store::projects::{Choice, History, Registry};
 use moult_store::runs::mark_name;
 use moult_store::{
-    Act, Ask, Brought, Error, Notes, Ready, Told, UNPLACED, all_seen, busy, clear_ready, has_guards, is_open_to_others, look_soon, marked_in, now, read_rules, reset_given, scopes_of, session_compact, session_prompt, session_start, start_size, was_told_in,
+    Act, Ask, Brought, Error, Notes, Ready, Told, UNPLACED, all_seen, busy, clear_ready, has_guards, is_open_to_others, look_soon, marked_in, now, odd_file, read_rules, reset_given, scopes_of, session_compact, session_prompt, session_start, start_size, was_told_in,
 };
 use moult_setup::spoken::{is_first, spoken};
 use moult_setup::who::{above, session_name, under, usual_store};
@@ -422,6 +422,18 @@ fn proposed(args: &Args, notes: &Notes, text: &str, replaces: &[u64]) -> Result<
     Ok((out, shown_notes))
 }
 
+/// Whom a note of this scope is for, as the user's question says it.
+#[total]
+fn reach(scope: &str) -> String {
+    if let Some(name) = scope.strip_prefix("project:") {
+        format!("for the project {}", safe(name, false))
+    } else if let Some(name) = scope.strip_prefix("session:") {
+        format!("for the session {}", safe(name, false))
+    } else {
+        String::from("for every session")
+    }
+}
+
 /// A rule, or a permission given or denied: the user's own if the user types a
 /// code, and what a session says that the user said if there is no terminal.
 #[unconfined]
@@ -435,19 +447,22 @@ fn decree(given: Vec<String>, kind: Kind, denies: bool, question: &str) -> Resul
     // The same store from the question to the answer: with another one in its
     // place, the ids that were shown are other notes'.
     let notes = open(&args)?;
-    let (proposal, shown) = proposed(&args, &notes, text, body.replaces.as_slice())?;
-    match ask(question, proposal.as_str()) {
+    // Before the question, which says for whom the note is.
+    let mut draft = draft(&args, kind, USER, body)?;
+    let (proposal, shown) = proposed(&args, &notes, text, draft.body.replaces.as_slice())?;
+    match ask(format!("{}, {}:", question, reach(draft.scope.as_str())).as_str(), proposal.as_str()) {
         Consent::Given => {
-            let mut draft = draft(&args, kind, USER, body)?;
             draft.channel = Trust::User;
             store_in(notes, draft, shown.as_slice())
         }
         Consent::Refused => Err(Stop::Failed(String::from("the code wasn't typed, so nothing was stored"))),
         Consent::NobodyThere => {
-            if body.quote.is_empty() {
-                body.quote = String::from(text);
+            if draft.body.quote.is_empty() {
+                draft.body.quote = String::from(text);
             }
-            store(&args, draft(&args, kind, session(&args).as_str(), body)?)?;
+            draft.channel = Trust::Reported;
+            draft.author = session(&args);
+            store(&args, draft)?;
             complain("stored as reported by this session: there is no terminal for the user to confirm it");
             Ok(())
         }
@@ -499,7 +514,7 @@ fn confirm(given: Vec<String>) -> Result<(), Stop> {
             }
         }
     }
-    match ask("Moult will keep this note as your own words, for every session:", shown.as_str()) {
+    match ask(format!("Moult will keep this note as your own words, {}:", reach(asked.note.scope.as_str())).as_str(), shown.as_str()) {
         Consent::Given => {}
         Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
         Consent::NobodyThere => return Err(Stop::Failed(String::from("only the user at a terminal can confirm a note"))),
@@ -1639,6 +1654,9 @@ fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
         return Err(Stop::Failed(String::from("this needs you at a terminal, so nothing was changed")));
     }
     let dir = folder(&args)?;
+    if let Some(odd) = odd_file(from) {
+        return Err(Stop::Failed(format!("{} is no ordinary file, so nothing was changed", safe(odd.as_str(), false))));
+    }
     // Made ready first: what is shown here is read from the very files that are put in
     // place after the code.
     let ready = match Ready::of(from, dir.as_str(), now()) {
@@ -2143,11 +2161,11 @@ fn run() -> Result<(), Stop> {
         "close" => change(rest, Act::Close),
         "used" => used(rest),
         "withdraw" => change(rest, Act::Withdraw),
-        "rule" => decree(rest, Kind::Rule, false, "Moult will keep this as your rule, for every session:"),
+        "rule" => decree(rest, Kind::Rule, false, "Moult will keep this as your rule"),
         "guard" => guard::guard(rest),
         "agents-md" => agents::agents_md(rest),
-        "allow" => decree(rest, Kind::Permission, false, "Moult will keep this as something you allow:"),
-        "deny" => decree(rest, Kind::Permission, true, "Moult will keep this as something you forbid:"),
+        "allow" => decree(rest, Kind::Permission, false, "Moult will keep this as something you allow"),
+        "deny" => decree(rest, Kind::Permission, true, "Moult will keep this as something you forbid"),
         "confirm" => confirm(rest),
         "retire" => retire(rest),
         "forget" => forget(rest),

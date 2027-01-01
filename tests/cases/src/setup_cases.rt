@@ -125,9 +125,17 @@ fn programs(t: &mut Tally) {
     if let Some(hooks) = plan("kimi", &homes, &plain).as_ref().and_then(|kimi| kimi.files.get(1)) {
         for (odd, why) in [
             ("hooks = [{event = \"Stop\", command = \"bell\"}]\n", "hooks in one value"),
+            ("x = [\n  [\"a\"],\n]\nhooks = []\n", "hooks in one value, below a list of several lines"),
+            ("x = [\n  [\"]\\\"\", ']'], # ]\n  [1]\n]\nhooks = []\n", "the same, with brackets in strings and in a comment"),
+            ("x = \"\"\"\n[\"\"\"\"\ny = [\n [1]]\nhooks = []\n", "the same, below a string of several lines"),
             ("[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"moult hook tool --as claude\"\n", "a hook for Moult written by hand"),
         ] {
             t.check(applied(odd, hooks).is_err() && taken_out(odd, hooks).as_str() == odd, format!("kimi: {} is left alone", why).as_str());
+        }
+        // None of these leaves a bracket or a string open.
+        for closed in ["x = \"[\" # [\n", "x = '[\\' # '''\n", "x = \"\\\"[\"\n", "x = [\n [1],\n]\n", "x = '''[''''\n"] {
+            let text = format!("{}[a]\nhooks = []\n", closed);
+            t.check(applied(text.as_str(), hooks).is_ok(), "kimi: a list of that name in another table isn't the list of hooks");
         }
         let set = applied("model = \"m\"\n", hooks).unwrap_or(String::new());
         // Kimi Code may put a hook of the user's between the two comments.
@@ -155,6 +163,7 @@ fn programs(t: &mut Tally) {
         return;
     };
     t.check(applied("[mcp_servers.moult]\ncommand = \"old\"\n", config).is_err(), "an entry of somebody else's by that name is refused, not doubled");
+    t.check(applied("[mcp_servers]\nx = [\n  [\"a\"],\n]\nmoult = { command = \"old\" }\n", config).is_err(), "nor is one that stands below a list of several lines");
     let Some(hermes) = plan("hermes", &homes, &plain) else {
         return;
     };

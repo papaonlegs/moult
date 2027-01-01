@@ -468,7 +468,9 @@ file=$dir/work/mill/AGENTS.md
 printf '# Mill\r\n\r\nAlways oil the winch before noon.\r\n' >"$file"; cp "$file" "$dir/file-before"; chmod 640 "$file"
 at_terminal right "$moult" rule --scope project:mill "'Never oil the winch before noon.'"
 at_terminal right "$moult" rule --scope project:dam "'The dam opens at six.'"
+check "the question names the project that a rule is for" bash -c "grep -q 'as your rule, for the project dam:' '$dir/out' && ! grep -q 'every session' '$dir/out'"
 at_terminal right "$moult" rule "'Speak softly.'"
+check "and control: every session, if it is for all" grep -q "as your rule, for every session:" "$dir/out"
 at_terminal right "$moult" rule "'This one is not marked.'"
 check "with nothing marked nothing is written" says_in mill "no note is marked" "$moult" agents-md --write
 for id in 1 2 3; do at_terminal right "$moult" agents-md --mark $id; done
@@ -509,7 +511,14 @@ before=$(count)
 for scope in mill session session: Shared "project mill"; do
     check "a scope that nobody reads is refused: $scope" bash -c "! '$moult' remember --kind fact --scope '$scope' 'The hoist is red.' >'$dir/out' 2>&1 && grep -q 'project:NAME' '$dir/out'"
 done
+at_terminal nothing "$moult" rule --scope Shared "'Oil the hoist.'"
+check "at a terminal too, before a code is asked for" bash -c "grep -q 'project:NAME' '$dir/out' && ! grep -q 'to agree' '$dir/out'"
 check "and nothing was stored" test "$(count)" = "$before"
+at_terminal nothing "$moult" deny --scope session:quiet-heron "'Oiling the hoist'"
+check "a refusal for one session is asked for as one" grep -q "something you forbid, for the session quiet-heron:" "$dir/out"
+"$moult" remember --kind rule --scope project:mill "Oil the hoist on Mondays." >/dev/null; last=$("$moult" list --author quiet-heron | grep -o '^#[0-9]*' | tr -d '#' | sort -n | tail -1)
+at_terminal nothing "$moult" confirm "$last"
+check "and a note to confirm says for which project it is" grep -q "as your own words, for the project mill:" "$dir/out"
 check "a project that Moult never met is named, and no code is asked for" bash -c "! '$moult' project join loft dam 2>&1 | grep -q 'Type'"
 check "with what to do" bash -c "'$moult' project join loft dam 2>&1 | grep -q \"doesn't know a project loft\""
 check "also as the one to join" bash -c "'$moult' project join dam loft 2>&1 | grep -q \"doesn't know a project loft\""

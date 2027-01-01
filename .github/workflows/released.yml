@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: A release that main already installs but that isn't the latest yet, like v0.4.5
+        description: A release that isn't the latest yet, like v0.4.5. Start it for the branch whose install.sh names it
         default: ''
 
 permissions:
@@ -40,4 +40,6 @@ jobs:
           METHOD: ${{ matrix.method }}
           TEST: ${{ matrix.test }}
           RELEASE: ${{ inputs.release }}
+          # The branch of install.sh, and of the formula in the tap.
+          BRANCH: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || github.event.repository.default_branch }}
         run: bash "tools/ci/$TEST.sh" "$METHOD"
