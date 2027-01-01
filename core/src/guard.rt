@@ -1119,7 +1119,8 @@ pub fn catches(guard: &Guard, call: &Call) -> bool {
     tool_path_fits(guard, call)
 }
 
-/// Whether the tool and the path of a guard fit this call, if it has them.
+/// Whether the tool and the path of a guard fit this call, if it has them. Of a call that
+/// ran a bare word counts for a whole path, as what it named may be gone by now.
 pub(crate) fn tool_path_fits(guard: &Guard, call: &Call) -> bool {
     if !guard.tool.is_empty() && !tool_fits(guard.tool.trim(), call.tool.as_str()) {
         return false;
@@ -1130,7 +1131,7 @@ pub(crate) fn tool_path_fits(guard: &Guard, call: &Call) -> bool {
         }
         let wanted = compared(guard.path.trim());
         let from_root = guard.path.trim().starts_with("/");
-        return wanted.as_str() != "/" && call.paths.iter().any(|named| named.sure && path_fits(wanted.as_str(), from_root, named.low.as_str()));
+        return wanted.as_str() != "/" && call.paths.iter().any(|named| (named.sure || call.ran && from_root) && path_fits(wanted.as_str(), from_root, named.low.as_str()));
     }
     true
 }

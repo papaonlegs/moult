@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use moult_core::{Check, Kind, Likeness, Note, Turn, Watched, guarded_step, step_of, turns, watched};
 use rattle_crypto::sha256;
 
-use crate::guards::{folder as guards_folder, reach_in, was_asked, within};
+use crate::guards::{folder as guards_folder, looked_up_soon, reach_in, was_asked, within};
 use crate::{Error, rules_now};
 
 const HEARD: &str = "heard-";
@@ -191,9 +191,10 @@ fn looked(dir: &str, program: &str, session: &str, project: &str, around: &[Stri
     if checks.is_empty() {
         return true;
     }
-    let Some(step) = step_of(input, home) else {
+    let Some(mut step) = step_of(input, home) else {
         return false;
     };
+    step.call = looked_up_soon(step.call).call;
     // A subagent of Claude Code has its session's number, so what it ran counts there.
     let own = if step.session.is_empty() { session } else { step.session.as_str() };
     let path = inside(dir, format!("{}{}", SESSION, hex(format!("{} {}", program, own).as_str())).as_str());

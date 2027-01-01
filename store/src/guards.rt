@@ -390,8 +390,8 @@ fn real(path: &str) -> Option<String> {
 
 /// A call as it was looked at.
 #[derive(Drop)]
-struct Seen {
-    call: Call,
+pub(crate) struct Seen {
+    pub(crate) call: Call,
     /// All its paths were looked up.
     paths: bool,
 }
@@ -440,7 +440,7 @@ fn looked_up(named: &[Named]) -> (Vec<Named>, bool) {
 /// The call with its paths looked up within `PATHS_MILLIS`. A disk far away may not answer for minutes, and then
 /// only the paths as they were given are compared.
 #[unconfined]
-fn looked_up_soon(mut call: Call) -> Seen {
+pub(crate) fn looked_up_soon(mut call: Call) -> Seen {
     if call.paths.is_empty() {
         return Seen { call, paths: true };
     }

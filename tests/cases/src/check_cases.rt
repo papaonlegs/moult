@@ -1,0 +1,133 @@
+//! Checks after a step: who can set one, how it is stored, and which commands count.
+
+use moult_core::{Body, Check, End, Guard, Kind, Likeness, Refusal, Trust, Turn, check, clean, decode_body, encode_body, guarded_step, likeness, step_of, turns, without};
+use moult_store::Notes;
+
+use crate::hook_cases::{by, users};
+use crate::{TIME, Tally, fresh};
+
+fn pair(before: &str, needs: &str) -> Check {
+    Check { guarded: false, before: String::from(before), needs: String::from(needs) }
+}
+
+fn body_with(check: Check) -> Body {
+    let mut out = Body::new("Run the tests before you push.");
+    out.check = Some(check);
+    out
+}
+
+fn words(command: &str) -> Vec<String> {
+    command.split(' ').map(|word| String::from(word)).collect()
+}
+
+fn told(command: &str, more: &str) -> String {
+    format!("{{\"tool_name\":\"Bash\",\"session_id\":\"s\",\"cwd\":\"/home/ann/mill\",\"tool_input\":{{\"command\":{}}}{}}}", moult_setup::spoken::json_string(command), more)
+}
+
+#[unconfined]
+fn who_may(t: &mut Tally) {
+    let mine = pair("git push", "bazel test");
+    let mut rule = users(Kind::Rule, "Run the tests before you push.");
+    rule.body.check = Some(mine.clone());
+    t.check(check(&rule).is_ok(), "the user's rule may have a check");
+    for (kind, trust) in [(Kind::Rule, Trust::Agent), (Kind::Rule, Trust::Reported), (Kind::Rule, Trust::Outside), (Kind::Fact, Trust::Agent), (Kind::Log, Trust::Agent)] {
+        let mut draft = by("amber-otter", kind, "Run the tests.");
+        draft.channel = trust;
+        draft.body.check = Some(mine.clone());
+        t.check(check(&draft) == Err(Refusal::NoCheckHere), format!("no session's {} may have a check, with the trust {:?}", kind.name(), trust).as_str());
+    }
+    let mut other = users(Kind::Permission, "Push when the tests are green.");
+    other.body.check = Some(mine.clone());
+    t.check(check(&other) == Err(Refusal::NoCheckHere), "nor another kind of the user's");
+    for wrong in [pair("", ""), pair("git push", ""), pair("", "bazel test"), pair(" ", " "), pair("a\nb", "c")] {
+        let mut draft = users(Kind::Rule, "Run the tests.");
+        draft.body.check = Some(wrong);
+        t.check(check(&draft) == Err(Refusal::BadCheck), "a check names both commands, each on one line");
+    }
+    let mut bare = users(Kind::Rule, "Ask before a flash.");
+    bare.body.check = Some(Check { guarded: true, before: String::new(), needs: String::new() });
+    t.check(check(&bare) == Err(Refusal::BadCheck), "one that looks after the guard needs a guard");
+}
+
+#[unconfined]
+fn kept(t: &mut Tally, base: &str) {
+    for guarded in [false, true] {
+        let mut one = pair("git push", "bazel test");
+        one.guarded = guarded;
+        let body = body_with(one);
+        t.check(decode_body(encode_body(&body).as_slice()) == Some(body), "a check is read as it was written");
+    }
+    let bytes = encode_body(&body_with(pair("git push", "bazel test")));
+    let cut = (1..bytes.len()).all(|end| bytes.get(..end).and_then(|part| decode_body(part)).is_none_or(|body| body.check.is_none()));
+    t.check(cut, "one that is cut anywhere isn't read as a check");
+    t.check(without(&body_with(pair("git push", "bazel test")), "bazel").is_some_and(|body| body.check.is_none()), "a purge of one of its words takes the check away");
+    let secret = body_with(pair("curl -u sam:password=hunter2-Xk93jfQ0aLm x", "bazel test"));
+    t.check(clean(&secret).is_some_and(|body| body.check.is_none()), "a check with a password in it is none");
+    // Through an export and back.
+    let dir = fresh(base, "checked");
+    let there = format!("{}-pages", dir);
+    let back = format!("{}-back", dir);
+    let mut rule = users(Kind::Rule, "Run the tests before you push.");
+    rule.body.check = Some(pair("git push", "bazel test"));
+    let done = Notes::create(dir.as_str()).and_then(|mut notes| {
+        notes.remember(rule, TIME)?;
+        notes.write_export(there.as_str())?;
+        Ok(Notes::read_export(there.as_str(), back.as_str())?.get(1)?.and_then(|note| note.body).and_then(|body| body.check))
+    });
+    t.check(done == Ok(Some(pair("git push", "bazel test"))), "an export has the check, and an import gives it back");
+}
+
+#[unconfined]
+fn compared(t: &mut Tally) {
+    let same = |wanted: &str, command: &str| likeness(wanted, words(command).as_slice());
+    for command in ["git push", "/usr/bin/git push", "git push origin main", "git -C /srv push", "git --no-pager push -f", "git -c a=b push"] {
+        t.check(same("git push", command) == Some(Likeness::Ran), format!("is a git push: {}", command).as_str());
+    }
+    for command in ["git", "git stash push", "git log --grep push", "git checkout -b push", "push git", "mygit push", "git pushes", "git push --dry-run", "git push --help", "echo git push"] {
+        t.check(same("git push", command).is_none(), format!("is none: {}", command).as_str());
+    }
+    t.check(same("git push --dry-run", "git push --dry-run") == Some(Likeness::Ran), "unless the check names that word itself");
+    t.check(same("git push --force", "git push origin main --force") == Some(Likeness::Ran) && same("git push --force", "git push").is_none(), "an option may stand anywhere, and has to be there");
+    for (wanted, command) in [("git push", "GIT push"), ("rm -rf", "rm -r -f x"), ("rm -rf", "rm -fr x"), ("git push main", "git push origin main")] {
+        t.check(same(wanted, command) == Some(Likeness::LooksLike), format!("only looks like {}: {}", wanted, command).as_str());
+    }
+    t.check(same("", "git push").is_none() && likeness("git", &[]).is_none(), "nothing is like nothing");
+}
+
+#[unconfined]
+fn steps(t: &mut Tally) {
+    let mine = pair("git push", "bazel test");
+    let seen = |command: &str, more: &str| step_of(told(command, more).as_str(), "/home/ann").map(|step| turns(&mine, &step));
+    let ran = Turn::Before(Likeness::Ran);
+    t.check(seen("bazel test //... && git push", "") == Some(vec![Turn::Needed, ran]), "the commands of one step count in their order");
+    t.check(seen("bash -c 'bazel test' ; git push", "") == Some(vec![Turn::Needed, ran]), "one in quotes stays in its place");
+    t.check(seen("git commit -m 'bazel test'; git push", "") == Some(vec![ran]) && seen("cat <<X\nbazel test\nX\ngit push", "") == Some(vec![ran]), "what stands in a text only doesn't count");
+    t.check(seen("bash <<X\nbazel test\nX", "") == Some(vec![Turn::Needed]), "but what a shell reads does");
+    t.check(seen("bazel test", ",\"hook_event_name\":\"PostToolUseFailure\",\"error\":\"Exit code 3\"") == Some(Vec::new()), "a test that failed doesn't count");
+    t.check(seen("git push", ",\"hook_event_name\":\"PostToolUseFailure\",\"error\":\"Exit code 1\"") == Some(vec![ran]), "a push that failed was tried");
+    let ends = |more: &str| step_of(told("ls", more).as_str(), "").map(|step| step.end);
+    t.check(ends("") == Some(End::Ran) && ends(",\"tool_status\":\"error\"") == Some(End::Unknown) && ends(",\"tool_response\":{\"interrupted\":true}") == Some(End::Unknown), "how it ended is taken from what the program says");
+    t.check(ends(",\"event\":\"PostToolUseFailure\",\"error\":\"denied\"") == Some(End::Unknown), "a step that was never let run is none");
+    for wrong in ["", "{", "[]", "{\"tool_name\":7}", "{\"tool_input\":{}}"] {
+        t.check(step_of(wrong, "").is_none(), "what isn't a step is none");
+    }
+    let guard = |command: &str, path: &str| Guard { stops: false, strict: false, tool: String::new(), command: String::from(command), path: String::from(path) };
+    let ran = |guard: &Guard, command: &str| step_of(told(command, "").as_str(), "/home/ann").and_then(|step| guarded_step(guard, &step));
+    let prod = guard("", "/home/ann/mill/prod");
+    for command in ["rm -rf prod", "cd prod && ls", "echo x > prod/a", "bash -c 'cat prod/a/b'"] {
+        t.check(ran(&prod, command) == Some(Likeness::Ran), format!("a guarded path that is named: {}", command).as_str());
+    }
+    for command in ["echo prod/a", "git commit -m 'about /home/ann/mill/prod here'", "cat <<X\n/home/ann/mill/prod\nX", "ls /home/ann"] {
+        t.check(ran(&prod, command).is_none(), format!("and one in a text only: {}", command.replace("\n", " / ")).as_str());
+    }
+    t.check(ran(&prod, "rm -rf /home/ann/mill") == Some(Likeness::LooksLike) && ran(&prod, "ls /home/ann/mill").is_none(), "a folder above that is removed looks like it");
+    t.check(ran(&guard("sluice flash", ""), "sudo sluice flash") == Some(Likeness::Ran) && ran(&guard("sluice flash", ""), "echo sluice flash").is_none(), "a guarded command is compared in the same way");
+}
+
+#[unconfined]
+pub fn all(t: &mut Tally, base: &str) {
+    who_may(t);
+    kept(t, base);
+    compared(t);
+    steps(t);
+}
