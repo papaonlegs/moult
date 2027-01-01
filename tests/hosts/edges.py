@@ -233,6 +233,16 @@ def main():
         out = run("setup", "vibe", "--yes", code=None, **alone)
         check("a server that the user wrote there isn't replaced", there.read_text() == by_hand and "take that out first" in out, out)
         there.write_text(plainly)
+        there = vibe / "hooks.toml"
+        plainly = there.read_text()
+        strict = plainly.replace('type = "pre_tool"\n', 'type = "pre_tool"\nstrict = true # mine\n')
+        there.write_text(strict)
+        check("a hook that the user made strict in Vibe counts as set up", strict != plainly and run("setup", "vibe", "--check", **alone).startswith("ok "))
+        there.write_text(strict.replace("hook prompt", "hook prompt --old"))
+        out = run("setup", "vibe", "--yes", code=None, **alone)
+        check("and if another one isn't setup's any more, it says so and loses nothing", "strict = true # mine" in there.read_text() and "take that out first" in out, out)
+        there.write_text(plainly)
+        there = vibe / "config.d/moult.toml"
         run("setup", "vibe", "--undo", "--yes", **alone)
         check("undo leaves nothing of Moult in Vibe's files", "moult" not in there.read_text() + (vibe / "hooks.toml").read_text())
         run("setup", "codex", "--yes", **alone)

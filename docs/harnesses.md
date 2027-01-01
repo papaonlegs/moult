@@ -250,9 +250,8 @@ Vibe rewrites its `config.toml`, and three hooks between two comments in `~/.vib
 or both in the folder that `VIBE_HOME` names. A server named `moult` in your `config.toml` or
 in a project's comes before that one, so take yours out if you want setup's. A guard works, a
 reminder before a tool call isn't shown. Setup does this only on the machine with the store:
-from another one Vibe wouldn't obey a guard. If the hook crashes, Vibe runs the step; with
-`strict = true` in the hook `moult-tool` it would stop it, but setup then takes the hook for
-changed and writes it anew.
+from another one Vibe wouldn't obey a guard. If the hook crashes, Vibe runs the step. To have
+it stop then, put `strict = true` into the hook `moult-tool`; setup leaves such a hook alone.
 
 **Cursor.** `mcpServers.moult` in `~/.cursor/mcp.json`, and one hook in
 `~/.cursor/hooks.json`. Cursor also runs Claude Code's hooks by default. If you set

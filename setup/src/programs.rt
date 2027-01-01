@@ -649,6 +649,10 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 if toml::has_item(rest.as_str(), list) {
                     return Err(NOT_OURS);
                 }
+                // What the user wants when the hook fails isn't thrown away.
+                if toml::has_strict(out.as_str(), list) {
+                    return Err(SHARED);
+                }
                 if toml::is_one_list(rest.as_str(), list) {
                     return Err("its hooks or servers stand in one value, like `hooks = [...]`, and nothing can be added below that");
                 }

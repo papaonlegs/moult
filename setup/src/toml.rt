@@ -309,9 +309,28 @@ fn items_in(block: &str, list: &str) -> (String, String) {
     (own, others)
 }
 
+/// Whether this line has the program stop a step if the hook itself fails.
+fn is_strict(line: &str) -> bool {
+    bare(line).split('#').next() == Some("strict=true")
+}
+
 /// Whether Moult's tables between the two comments are these, whatever else stands there.
+/// A hook that the user made strict is still the same.
 pub fn has_items(text: &str, list: &str, wanted: &str) -> bool {
-    block(text).is_some_and(|found| items_in(found.as_str(), list).0.as_str().trim() == wanted.trim())
+    let Some(found) = block(text) else { return false; };
+    let mut own = String::new();
+    for line in items_in(found.as_str(), list).0.as_str().lines() {
+        if !is_strict(line) {
+            own.push_str(line);
+            own.push_str("\n");
+        }
+    }
+    own.as_str().trim() == wanted.trim()
+}
+
+/// Whether the user made one of Moult's tables in the block strict.
+pub fn has_strict(text: &str, list: &str) -> bool {
+    items_in(block(text).unwrap_or(String::new()).as_str(), list).0.as_str().lines().any(is_strict)
 }
 
 /// The text without the block, but with what others put into it.

@@ -476,6 +476,8 @@ MUTATIONS = [
      "if file.try_lock().is_ok() && is_still(&file, name.as_str()) {", "if file.try_lock().is_ok() {", COPIES),
     ("Vibe is set up for another machine, and wouldn't obey a guard", "setup/src/programs.rt",
      '"vibe" if call.remote.is_none() && call.far.is_none() => {', '"vibe" if call.remote.is_none() || call.far.is_none() => {', EDGES),
+    ("setup takes away what the user wants when Vibe's hook fails", "setup/src/programs.rt",
+     "if toml::has_strict(out.as_str(), list) {", "if toml::has_strict(out.as_str(), list) && out.is_empty() {", EDGES),
 ]
 
 
