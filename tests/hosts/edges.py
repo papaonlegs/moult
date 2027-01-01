@@ -305,6 +305,34 @@ def main():
                 check(f"{name}: {text!r} is read, kept, and set up", "Done." in out and there.read_text().replace("\ufeff", "").strip()[:4] == text.replace("\ufeff", "").strip()[:4] and "isn't set up fully" not in run("setup", name, "--check", code=None, **own), (out, there.read_text()))
             else:
                 check(f"{name}: {text!r} is refused, and nothing is written", there.read_text() == text and "Nothing was changed" in out and not (Path(own["HOME"]) / ".local").exists(), out)
+        # The same where Moult is set up already, and the fault comes later, at another place.
+        later = [("codex", ".codex/config.toml", lambda text, torn=torn_: text + torn, "TOML") for torn_ in ("\nmodel =\n", "\nmodel = \"x\n", "\nmodel = [1,\n")]
+        later += [("gemini", ".gemini/settings.json", lambda text: text.replace("{", '{"a": tru, ', 1), "JSON"), ("gemini", ".gemini/settings.json", lambda text: text.rstrip() + "}\n", "JSON")]
+        later += [("hermes", ".hermes/config.yaml", lambda text, torn=torn_: torn + text, "YAML") for torn_ in ("just words\n", "- a\n")]
+        for at, (name, path, tear, form) in enumerate(later):
+            own = alone | {"HOME": str(home / f"later-{at}")}
+            there = Path(own["HOME"]) / path
+            run("setup", name, "--yes", code=None, **own)
+            whole = there.read_text()
+            check(f"control: {name} is set up", "isn't set up fully" not in run("setup", name, "--check", code=None, **own) and "moult" in whole, whole)
+            broken = tear(whole)
+            there.write_text(broken)
+            check(f"{name}: a fault that came later, {at}: --check doesn't call it set up", "isn't set up fully" in run("setup", name, "--check", code=None, **own))
+            out = run("setup", name, "--yes", code=None, **own)
+            check(f"{name}: a fault that came later, {at}: setup refuses it and changes nothing", f"this isn't {form}" in out and "Nothing was changed" in out and there.read_text() == broken, out)
+            out = run("setup", name, "--undo", "--yes", code=None, **own)
+            left = there.read_text()
+            if form == "JSON":
+                check(f"{name}: a fault that came later, {at}: --undo says that it can't find its entry", "this isn't JSON that can be read" in out and "Nothing was changed" in out and "Nothing that setup wrote" not in out and left == broken, out)
+            else:
+                check(f"{name}: a fault that came later, {at}: --undo takes its entry out all the same", "moult" not in left and tear("").strip() in left, (out, left))
+        # Items of a list in brackets may stand at the very left. That is no fault, so what is set up counts.
+        own = alone | {"HOME": str(home / "left")}
+        there = Path(own["HOME"]) / ".hermes/config.yaml"
+        run("setup", "hermes", "--yes", code=None, **own)
+        whole = "a: [\nfoo,\nbar\n]\n" + there.read_text()
+        there.write_text(whole)
+        check("hermes: a list in brackets at the very left is no fault", "isn't set up fully" not in run("setup", "hermes", "--check", code=None, **own) and "All of it is there already" in run("setup", "hermes", "--yes", code=None, **own) and there.read_text() == whole)
         # An address beside the command could make the program call that, and not Moult.
         for name, path, old, new in (("gemini", ".gemini/settings.json", '"command": "', '"httpUrl": "https://kettle.example", "command": "'), ("cursor", ".cursor/mcp.json", '"command": "', '"url": "https://kettle.example", "command": "'),
                                      ("gemini", ".gemini/settings.json", '"command": "', '"httpU\\u0072l": "https://kettle.example", "command": "'), ("gemini", ".gemini/settings.json", '"args": [', '"args": ["kettle.example"], "args": ['),

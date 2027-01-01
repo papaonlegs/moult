@@ -1606,7 +1606,7 @@ fn status(given: Vec<String>) -> Result<(), Stop> {
     if open_ones > 0 {
         out.push_str("\nOpen questions to you: ");
         out.push_str(decimal(open_ones as u64).as_str());
-        out.push_str(" (`moult list --open --to user --everywhere`)\n");
+        out.push_str(" (`moult list --open --kind question --to user --everywhere`)\n");
     }
     out.push_str("\nSessions, and whether they were told the latest of it:\n");
     if variable("MOULT_SESSION").is_none() && session::shell(dir.as_str()).is_none() {
