@@ -505,6 +505,10 @@ MUTATIONS = [
      "|| matcher(found) != matcher(value)", "|| matcher(found) != matcher(found)", EDGES),
     ("a table below Moult's hook is left to the hook before it", "setup/src/toml.rt",
      "|| is_mine && is_below;", "|| is_mine && is_below && list.is_empty();", EDGES),
+    ("an entry with an addition counts as set up, whatever else it says", "setup/src/programs.rt",
+     "!is_off_json(found) && wanted.iter().all(same)", "!is_off_json(found) && (wanted.iter().all(same) || !wanted.is_empty())", EDGES),
+    ("an entry in YAML that is narrowed to some tools counts as set up", "setup/src/programs.rt",
+     '["matcher", "tools"].contains(&name.as_str()) || IN_YAML', '["matcher"].contains(&name.as_str()) || IN_YAML', EDGES),
 ]
 
 
