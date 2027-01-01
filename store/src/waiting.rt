@@ -91,6 +91,7 @@ pub fn start_line(notes: &Notes, ask: &Ask) -> Result<String, Error> {
 
 /// What a part is called in the view and in JSON, and what settles a note of it: when, and
 /// with which command before the note's number.
+#[derive(Drop, Clone, Copy)]
 struct Part<'a> {
     title: &'a str,
     kind: &'a str,

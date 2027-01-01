@@ -1180,7 +1180,7 @@ fn add(server: &mut Server, made: Result<Tool, RegisterError>, reads: bool, dest
 
 /// How many bytes the descriptions of the tools and the word about the server
 /// add to a session. A test holds it against what the server sends.
-pub const TOOLS_SIZE: usize = 4000;
+pub const TOOLS_SIZE: usize = 3998;
 
 /// And so many more where the user lets agents suggest notes.
 pub const SUGGEST_SIZE: usize = 396;
@@ -1201,7 +1201,7 @@ fn server_with(may_suggest: bool) -> Option<Server> {
     let search = Tool::from_schema_text("moult_search", "Find notes by words, best first. limit: 1-50, default 10. everywhere: also other projects and sessions' own. archived: forgotten ones instead.", SEARCH);
     let context = Tool::from_schema_text("moult_context", "Call before a task and after a compaction: rules, your open items, news, best notes. budget: tokens, default 1500.", CONTEXT);
     let get = Tool::from_schema_text("moult_get", "Whole notes by id, or what is true now by key or its beginning, like pr/mill/7 or pr; empty for all. waiting: what waits for the user.", GET);
-    let update = Tool::from_schema_text("moult_update", "check: you looked, it still holds. close: promise kept or question answered. used: a permission for one action is spent. withdraw: your own note was wrong; can't be undone. restore: back from the archive.", UPDATE);
+    let update = Tool::from_schema_text("moult_update", "check: you looked now, it holds. close: promise kept or question answered. used: a permission for one action is spent. withdraw: your own note was wrong; can't be undone. restore: back from the archive.", UPDATE);
     let forget = Tool::from_schema_text("moult_forget", "Archive your notes safe to forget; without apply, only show them. sign: your imported file whose rules, facts and open promises you recorded; its notes may then go. Signing is at once, for good, even without apply.", FORGET);
     let ok = add(&mut server, remember, false, false)
         && add(&mut server, search, true, false)
