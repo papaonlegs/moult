@@ -80,6 +80,13 @@ is removed, moved or given other rights in which a guarded path lies.
 An older Moult that writes to the same store leaves the checks out of the file that the hooks
 read. They are back with the next note that 0.7.0 stores.
 
+## Going back to an older Moult
+
+Before you do, run `moult setup PROGRAM --undo`, and with the older one `moult setup PROGRAM`
+again. An older Moult doesn't know the hook after a step: it leaves its line where it is, and
+answers each call with the sentence that this hook is set up wrongly. No step is stopped by
+that. The check itself stays on its rule.
+
 ## What is kept
 
 Beside the store, in a folder with its name and `.checks`, readable by you only: the rule's
