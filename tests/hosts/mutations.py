@@ -12,6 +12,8 @@
 It changes files of the source and puts them back, so use a copy of your own. A suite
 has to pass first without any fault: one that always fails would catch everything.
 Where a proof is named instead of a suite, the build has to fail at that proof.
+Where one of the inner cases is named, //tests/cases is built, too, and that case has to
+fail. Nothing else counts there: no failed build, no crash, no other case.
 BUILD is the command that builds //cli:moult, if it isn't `bazel build`.
 """
 import importlib.util
@@ -51,8 +53,12 @@ SETUP = ["bash", "tests/setup/run.sh"]
 TERMINAL = ["bash", "tests/terminal/run.sh"]
 # A fault that the build itself has to refuse, at the proof that is named beside this.
 PROOF = "proof"
+# A fault that only the inner cases can see, as they set the clock. The case that has to
+# fail is named beside this, by the whole text that it prints.
+CASES = "cases"
 LEAST_FREE_GB = 5
 BINARY = "bazel-bin/cli/moult"
+INNER = "bazel-bin/tests/cases/cases"
 
 MUTATIONS = [
     ("a dispute is told as if it ended the user's rule", "store/src/given.rt",
@@ -593,12 +599,39 @@ MUTATIONS = [
     ("a repeated try is known only for the notes that were there at the first look", "store/src/retry.rt",
      "            self.upto = head.id;",
      "            self.upto = u64::MAX;", RETRY),
+    ("a clock that is set back leaves the marks as they were", "store/src/retry.rt",
+     "            *self = Marks::new();\n",
+     "", [CASES, "a clock that is set back by 24 minutes: a repeated try is known again"]),
+    ("with the old marks recent ones are taken out", "store/src/retry.rt",
+     "if self.latest.saturating_sub(recorded) < KEPT {",
+     "if self.latest.saturating_sub(recorded) < KEPT / 4 {",
+     [CASES, "when the old marks are taken out, a repeated try of a recent note is still known"]),
+    ("who opens the store reads only the newest mark", "store/src/retry.rt",
+     "            if head.id <= self.upto {",
+     "            if head.id <= self.upto || (self.upto == 0 && !new.is_empty()) {",
+     [CASES, "a store that is opened again knows a repeated try of an older note, too"]),
 ]
 
 
-def build():
+def build(test=()):
     command = shlex.split(os.environ.get("BUILD", "bazel build --jobs=2"))
-    return subprocess.run([*command, "//cli:moult"], capture_output=True, text=True)
+    target = "//tests/cases:cases" if test[:1] == (CASES,) else "//cli:moult"
+    return subprocess.run([*command, target], capture_output=True, text=True)
+
+
+def cases():
+    """Which of the inner cases fail, or None if they didn't come to their end."""
+    try:
+        result = subprocess.run([INNER], capture_output=True, text=True, errors="replace", timeout=600, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return None
+    lines = result.stdout.splitlines()
+    red = [line[5:] for line in lines if line.startswith("FAIL ")]
+    if result.returncode == 0 and not red and any(line.startswith("PASS: ") for line in lines):
+        return []
+    if result.returncode == 1 and red and any(line.startswith(f"FAILED: {len(red)} cases") for line in lines):
+        return red
+    return None
 
 
 def fails(test):
@@ -618,7 +651,23 @@ def misfits():
     code would switch them off without a word."""
     return [f"{number}: {label}: {Path(filename).read_text().count(old)} times in {filename}"
             for number, (label, filename, old, new, _) in enumerate(MUTATIONS, 1)
-            if Path(filename).read_text().count(old) != 1 or old == new]
+            if Path(filename).read_text().count(old) != 1 or old == new] + unknown(MUTATIONS)
+
+
+def unknown(mutations):
+    """Faults whose suite, or whose inner case, isn't there."""
+    source = "".join(path.read_text() for path in sorted(Path("tests/cases/src").glob("*.rt")))
+    out = []
+    for number, (label, _, _, _, test) in enumerate(mutations, 1):
+        if test[0] == CASES:
+            fine = len(test) == 2 and source.count(f'"{test[1]}"') == 1
+        elif test[0] == PROOF:
+            fine = len(test) == 2
+        else:
+            fine = len(test) == 2 and test[0] in ("python3", "bash") and Path(test[1]).is_file()
+        if not fine:
+            out.append(f"{number}: {label}: no such suite or case: {test}")
+    return out
 
 
 def older(filename):
@@ -671,8 +720,18 @@ def main():
     built = build()
     if built.returncode:
         raise SystemExit(f"The program doesn't build without a fault either:\n{built.stdout}{built.stderr}")
-    for test in {tuple(MUTATIONS[number - 1][4]) for number in numbers}:
-        if test[0] == PROOF:
+    suites = {tuple(MUTATIONS[number - 1][4]) for number in numbers}
+    if any(test[0] == CASES for test in suites):
+        built = build((CASES,))
+        if built.returncode:
+            raise SystemExit(f"The inner cases don't build without a fault either:\n{built.stdout}{built.stderr}")
+        room()
+        red = cases()
+        if red is None or red:
+            raise SystemExit(f"The inner cases fail without any fault: {red}")
+        print("the inner cases pass without a fault", flush=True)
+    for test in suites:
+        if test[0] in (PROOF, CASES):
             continue
         said = fails(test)
         if said:
@@ -685,7 +744,7 @@ def main():
         intact = path.read_bytes()
         try:
             path.write_text(intact.decode().replace(old, new))
-            built = build()
+            built = build(tuple(test))
             if test[0] == PROOF:
                 # No other fault of the build counts, and neither does a program.
                 refusal = f"error: `{test[1]}` has goals that its tactic doesn't prove"
@@ -697,6 +756,15 @@ def main():
                 failed.append(number)
                 continue
             room()
+            if test[0] == CASES:
+                red = cases()
+                if red is not None and test[1] in red:
+                    print(f"{number}: CAUGHT by the inner case \"{test[1]}\" ({label}); {len(red)} failed in all", flush=True)
+                else:
+                    how = "they didn't come to their end" if red is None else f"others failed: {red[:3]}" if red else "all passed"
+                    print(f"{number}: SURVIVED ({label}): the inner case \"{test[1]}\" didn't fail, {how}", flush=True)
+                    failed.append(number)
+                continue
             said = "" if test[0] == PROOF else fails(test)
             if said:
                 lines = said.strip().splitlines()
