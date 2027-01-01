@@ -54,6 +54,9 @@ installer and the formula link.
    - On a branch `install-$V` from `main`, copy the generated `install.sh` to the
      root, keep it executable, and open a pull request with nothing else. The check
      Published files wants the version and both checksums to be the public ones.
+     Another one compares the rest of the file, and its rights, with `main`'s. It is
+     red if anything else changed: then the reviewer reads the change by hand and
+     says so in the pull request.
    - In `papaonlegs/homebrew-tap`, copy `$out/moult.rb` to `Formula/moult.rb` on a
      branch of the same name and push it. With the tap added and that branch checked
      out, run `brew trust --formula papaonlegs/tap/moult`,

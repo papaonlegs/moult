@@ -129,6 +129,101 @@ class InstallLine(unittest.TestCase):
         self.assertTrue(any("is newer than" in error for error in self.version_check(OLD, script("9.10.0", "a" * 64, "b" * 64))))
 
 
+class BesideTheLine(unittest.TestCase):
+    """What of install.sh may change without being read by hand: a version and two checksums."""
+    BEFORE = script(OLD, "a" * 64, "b" * 64)
+    AFTER = script(NEW, "c" * 64, "d" * 64)
+    CHECKSUM = """    [ "${actual%% *}" = "$checksum" ] || fail"""
+
+    def is_green(self, now, before=BEFORE, rights=("100755", "100755")):
+        said = io.StringIO()
+        with patch.object(published, "bad", 0), contextlib.redirect_stdout(said):
+            published.same_but_its_lines((rights[0], before.encode()), (rights[1], now.encode()))
+            red = published.bad
+        self.assertEqual(bool(red), "changed outside its three lines: the reviewer reads this by hand" in said.getvalue())
+        return not red
+
+    def changed(self, old, new):
+        self.assertEqual(self.AFTER.count(old), 1, old)
+        return self.AFTER.replace(old, new)
+
+    def test_the_three_lines_may_change(self):
+        self.assertTrue(self.is_green(self.AFTER))
+        self.assertTrue(self.is_green(self.BEFORE))
+
+    def test_anything_else_is_red(self):
+        version, linux = f"    version='{NEW}'\n", f"    linux_sha256='{'c' * 64}'\n"
+        whole = next(one for one in self.AFTER.splitlines(True) if one.startswith(self.CHECKSUM))
+        for what, now in {
+            "no comparison of the checksum": self.changed(whole, ""),
+            "a comparison that always fits": self.changed('= "$checksum" ]', '= "${actual%% *}" ]'),
+            "a fourth line": self.changed(version, version + "    mirror='https://example.org'\n"),
+            "something behind the version": self.changed(version, f"    version='{NEW}'; checksum=\n"),
+            "a comment behind the version": self.changed(version, f"    version='{NEW}' # new\n"),
+            "a blank behind the version": self.changed(version, f"    version='{NEW}' \n"),
+            "something behind a checksum": self.changed(linux, linux[:-1] + " mac_sha256=\n"),
+            "a second version": self.changed(version, version * 2),
+            "a second version further down": self.AFTER + version,
+            "a second version in another form": self.changed(version, version + f"    version={OLD}\n"),
+            "no version": self.changed(version, ""),
+            "a version without quotes": self.changed(version, f"    version={NEW}\n"),
+            "a version in double quotes": self.changed(version, f'    version="{NEW}"\n'),
+            "a version that is a command": self.changed(version, "    version='$(id)'\n"),
+            "a short checksum": self.changed("c" * 64, "c" * 63),
+            "lines in another order": self.changed(version + linux, linux + version),
+            "another end of line": self.changed(version, version[:-1] + "\r\n"),
+            "other ends of all lines": self.AFTER.replace("\n", "\r\n"),
+            "no end of the last line": self.AFTER[:-1],
+        }.items():
+            with self.subTest(what):
+                self.assertFalse(self.is_green(now))
+
+    def test_two_versions_are_red_if_the_base_has_them_too(self):
+        twice = lambda text, version: text + f"    version='{version}'\n"
+        self.assertFalse(self.is_green(twice(self.AFTER, NEW), before=twice(self.BEFORE, OLD)))
+
+    def test_rights_and_kind_count(self):
+        for rights in (("100755", "100644"), ("100644", "100755"), ("100644", "100644"), ("100755", "120000")):
+            with self.subTest(rights=rights):
+                self.assertFalse(self.is_green(self.AFTER, rights=rights))
+
+    def test_against_a_branch(self):
+        with tempfile.TemporaryDirectory() as room:
+            room = Path(room)
+            git = lambda *args: subprocess.run(["git", "-C", room, "-c", "user.name=t", "-c", "user.email=t@example.org", *args], check=True, capture_output=True)
+
+            def commit(text, rights=0o755):
+                (room / "install.sh").write_text(text)
+                (room / "install.sh").chmod(rights)
+                git("add", "install.sh")
+                git("commit", "-qm", "made up")
+
+            def says(branch="main"):
+                with patch.object(published, "ROOT", room), patch.object(published, "bad", 0), contextlib.redirect_stdout(io.StringIO()):
+                    published.line(branch)
+                    return "red" if published.bad else "green"
+
+            git("init", "-q", "-b", "main")
+            git("config", "core.fileMode", "true")
+            commit(self.BEFORE)
+            git("checkout", "-q", "-b", "next")
+            self.assertEqual(says(), "green")
+            commit(self.AFTER)
+            self.assertEqual(says(), "green")
+            commit(self.AFTER, 0o644)
+            self.assertEqual(says(), "red")
+            commit(self.changed('= "$checksum" ]', '= "${actual%% *}" ]'))
+            self.assertEqual(says(), "red")
+            # A base that can't be read, or has no such file, is an error and never a pass.
+            git("checkout", "-q", "--orphan", "empty")
+            git("rm", "-qf", "install.sh")
+            git("commit", "-q", "--allow-empty", "-m", "made up")
+            git("checkout", "-q", "next")
+            for branch in ("gone", "origin/", "empty"):
+                with self.subTest(branch=branch), self.assertRaises(subprocess.CalledProcessError):
+                    says(branch)
+
+
 class Archives(unittest.TestCase):
     def packed(self, *changes, wanted=published.PROGRAM):
         """The list of a made-up archive: the wanted files, then these changes to their entries."""

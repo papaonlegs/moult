@@ -5,6 +5,8 @@ python3 tools/ci/published.py site INDEX_HTML    the site against its release an
 python3 tools/ci/published.py release vX.Y.Z     a release's files against its tag; needs git's tags
 python3 tools/ci/published.py mine               install.sh of this checkout against the public files
                                                  of the version that it names, and those as above
+python3 tools/ci/published.py line BRANCH        the last commit's install.sh against BRANCH's: the
+                                                 same but for the version and its two checksums
 """
 import hashlib, io, json, re, subprocess, sys, tarfile, urllib.error, urllib.request, zipfile
 from pathlib import Path
@@ -144,6 +146,32 @@ def installer(text):
     return version
 
 
+LINES = {b"version": rb"[0-9]+\.[0-9]+\.[0-9]+", b"linux_sha256": rb"[0-9a-f]{64}", b"mac_sha256": rb"[0-9a-f]{64}"}
+
+
+def beside_its_lines(script):
+    """install.sh without the three values. None if one of these lines isn't there just once in
+    its plain form, as with a second version or something behind the value."""
+    for name, value in LINES.items():
+        script, count = re.subn(rb"(?m)^    %s='%s'$" % (name, value), b"    %s=" % name, script)
+        if count != 1:
+            return None
+    return script
+
+
+def same_but_its_lines(before, now):
+    """Each is the file's kind and rights, as git has them, and its bytes."""
+    rest = [beside_its_lines(script) for _, script in (before, now)]
+    check("install.sh changed in its three lines at most", None not in rest and rest[0] == rest[1] and before[0] == now[0] == "100755",
+          "install.sh changed outside its three lines: the reviewer reads this by hand and says so")
+
+
+def line(branch):
+    # A branch or a file that can't be read ends this with an error.
+    there = [(git("ls-tree", at, "--", "install.sh").decode().partition(" ")[0], git("show", f"{at}:install.sh")) for at in (branch, "HEAD")]
+    same_but_its_lines(*there)
+
+
 def mine():
     version = installer((ROOT / "install.sh").read_text())
     if version:
@@ -153,8 +181,8 @@ def mine():
 if __name__ == "__main__":
     if sys.argv[1:] == ["mine"]:
         mine()
-    elif len(sys.argv) == 3 and sys.argv[1] in ("site", "release"):
-        (site if sys.argv[1] == "site" else release)(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] in ("site", "release", "line"):
+        {"site": site, "release": release, "line": line}[sys.argv[1]](sys.argv[2])
     else:
         sys.exit(__doc__)
     print("FAILED" if bad else "PASS")
