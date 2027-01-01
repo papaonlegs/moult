@@ -552,6 +552,10 @@ MUTATIONS = [
      "if !is_word(text.get(at..end)?) {", "if text.get(at..end)?.is_empty() {", EDGES),
     ("a list at the top of a YAML file passes for names", "setup/src/yaml.rt",
      'if line.starts_with("-") && !line.starts_with("---") && !said ||', 'if line.starts_with("-") && line.starts_with("---") && !said ||', EDGES),
+    ("the list of what is open for one name shows the others' too", "store/src/lib.rt",
+     "&& (ask.to.is_empty() || self", "&& (!ask.to.is_empty() || self", GIVEN),
+    ("status counts the questions to sessions as the user's", "cli/src/main.rt",
+     "    for_user.to = String::from(USER);\n", "", GIVEN),
 ]
 
 

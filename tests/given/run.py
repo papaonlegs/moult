@@ -167,6 +167,23 @@ class Cases(unittest.TestCase):
         for wrong in (("--kind", "fact"), ("--archived", "yes"), ("--from", "x")):
             self.assertEqual(self.run_moult("c", "list", "--open", *wrong, check=False), "")
 
+    def test_open_ones_for_the_user(self):
+        self.assertNotIn("Open questions", self.run_moult("c", "status"))
+        for to, text in (("user", "May I paint the oak gate?"), ("b", "Is the fir gate yours?"), ("user", "Is the elm gate red?")):
+            self.run_moult("a", "remember", "--kind", "question", "--to", to, text)
+        self.run_moult("a", "remember", "--kind", "question", "Does the user want the ash gate?")
+        self.run_moult("b", "remember", "--kind", "promise", "--to", "user", "I will oil the yew gate.")
+        self.run_moult("a", "close", "3")
+        mine = self.run_moult("c", "list", "--open", "--to", "user")
+        self.assertLess(mine.index("oak"), mine.index("yew"))
+        for other in ("fir", "elm", "ash"):
+            self.assertNotIn(other, mine)
+        self.assertNotIn("yew", self.run_moult("c", "list", "--open", "--to", "user", "--kind", "question"))
+        self.assertIn("fir", self.run_moult("c", "list", "--open", "--to", "b"))
+        self.assertEqual(self.run_moult("c", "list", "--open", "--to", "nobody"), "")
+        self.assertEqual(self.run_moult("c", "list", "--to", "user", check=False), "")
+        self.assertIn("Open questions to you: 1 (", self.run_moult("c", "status"))
+
     def test_handoff(self):
         self.put("a", "The gate is cobalt.")
         self.assertIn("cobalt", self.mcp("b", "search", query="cobalt"))

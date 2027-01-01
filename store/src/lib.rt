@@ -1022,6 +1022,8 @@ pub struct Ask {
     pub history: projects::History,
     pub kinds: Vec<Kind>,
     pub author: String,
+    /// Only promises and questions for this session, or for "user". Just `listed` asks for it.
+    pub to: String,
     /// Look among the archived records instead.
     pub archived: bool,
     /// When it is asked. A state whose time is over isn't put before the logs
@@ -1032,7 +1034,7 @@ pub struct Ask {
 
 impl Ask {
     pub fn new(query: &str, limit: usize) -> Ask {
-        Ask { query: String::from(query), limit, scopes: Vec::new(), history: projects::History::empty(), kinds: Vec::new(), author: String::new(), archived: false, at: 0 }
+        Ask { query: String::from(query), limit, scopes: Vec::new(), history: projects::History::empty(), kinds: Vec::new(), author: String::new(), to: String::new(), archived: false, at: 0 }
     }
 }
 
@@ -2932,7 +2934,8 @@ impl Notes {
             if head.id > after && ask.history.allows(scope, head) && is_current(&ask.history.head(scope, head))
                 && (ask.scopes.is_empty() || ask.scopes.iter().any(|one| one.as_str() == scope))
                 && (ask.kinds.is_empty() || ask.kinds.contains(&head.kind))
-                && (ask.author.is_empty() || self.view.names.text(head.author) == ask.author.as_str()) {
+                && (ask.author.is_empty() || self.view.names.text(head.author) == ask.author.as_str())
+                && (ask.to.is_empty() || self.view.names.text(head.to) == ask.to.as_str()) {
                 ids.push(head.id);
             }
         }

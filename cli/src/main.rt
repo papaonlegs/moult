@@ -1598,7 +1598,17 @@ fn status(given: Vec<String>) -> Result<(), Stop> {
         }
     }
     out.push_str(decimal(all as u64).as_str());
-    out.push_str(" in all\n\nSessions, and whether they were told the latest of it:\n");
+    out.push_str(" in all\n");
+    let mut for_user = Ask::new("", usize::MAX);
+    for_user.kinds.push(Kind::Question);
+    for_user.to = String::from(USER);
+    let open_ones = notes.listed(&for_user, 0).map_err(failed)?.len();
+    if open_ones > 0 {
+        out.push_str("\nOpen questions to you: ");
+        out.push_str(decimal(open_ones as u64).as_str());
+        out.push_str(" (`moult list --open --to user --everywhere`)\n");
+    }
+    out.push_str("\nSessions, and whether they were told the latest of it:\n");
     if variable("MOULT_SESSION").is_none() && session::shell(dir.as_str()).is_none() {
         out.push_str("(This shell isn't known as any session's. Sessions of a program that can't be told apart share one name.)\n");
     }
@@ -1956,7 +1966,7 @@ fn search(given: Vec<String>) -> Result<(), Stop> {
 
 #[unconfined]
 fn list(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir", "--limit", "--archived", "--author", "--kind", "--from", "--open", "--everywhere"]).map_err(Stop::Usage)?;
+    let args = Args::read(given, &["--dir", "--limit", "--archived", "--author", "--kind", "--from", "--open", "--to", "--everywhere"]).map_err(Stop::Usage)?;
     if !args.rest.is_empty() {
         return Err(usage("list takes no words; `moult search` does"));
     }
@@ -1970,6 +1980,7 @@ fn list(given: Vec<String>) -> Result<(), Stop> {
             return Err(usage("only promises and questions are open, and --open goes with neither --archived nor --from"));
         }
         let notes = open(&args)?;
+        ask.to = String::from(args.option("--to").unwrap_or(""));
         let shown = ask.limit;
         // One more than are shown, to know whether there are more.
         ask.limit = shown.saturating_add(1);
@@ -1979,11 +1990,14 @@ fn list(given: Vec<String>) -> Result<(), Stop> {
         say_lines(&notes, found.as_slice(), &ask.history);
         say_there_is_more(&ask.scopes);
         if found.is_empty() {
-            complain("no promise or question is open here");
+            complain(if ask.to.is_empty() { "no promise or question is open here" } else { "nothing is open here for that name" });
         } else if more {
             complain("more are open; --limit shows more");
         }
         return Ok(());
+    }
+    if args.option("--to").is_some() {
+        return Err(usage("--to goes with --open: only promises and questions are for somebody"));
     }
     let notes = open(&args)?;
     let found = notes.list(&ask, args.option("--from").unwrap_or("")).map_err(failed)?;
