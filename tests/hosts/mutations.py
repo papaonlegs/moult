@@ -482,6 +482,8 @@ MUTATIONS = [
      "self.quotes.is_some() || self.brackets > 0", "self.quotes.is_some()", EDGES),
     ("a restore reads from a pipe in the archive of the backup", "store/src/carry.rt",
      "if depth == 0 { below.push(path); }", "if depth > 0 { below.push(path); }", RESTORES),
+    ("the question says every session of a rule for one project", "cli/src/main.rt",
+     'format!("for the project {}", safe(name, false))', 'format!("for every session{}", safe("", false))', TERMINAL),
 ]
 
 
