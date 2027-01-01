@@ -19,6 +19,7 @@ use coilson::{Json, read, write};
 use moult_core::show::decimal;
 use moult_core::{Call, Form, Guard, Kind, Named, Note, Standing, answer, call_of, catches, is_current, is_past, is_stop, may_catch, reason, standing};
 use rattle_journal::{scratch_name, write_atomically};
+use rattle_crypto::sha256;
 use rattle_store::State;
 
 use crate::host::real_folder;
@@ -582,6 +583,13 @@ fn unfinished(dir: &str, now: u64) -> u64 {
 /// user to see how often a guard acts, not a proof of anything.
 #[unconfined]
 fn log(dir: &str, ids: &[u64], what: &str, now: u64) {
+    log_call(dir, ids, what, "", now);
+}
+
+/// The same with a mark of the call, by which it is known again after the step. An older
+/// Moult passes over it.
+#[unconfined]
+fn log_call(dir: &str, ids: &[u64], what: &str, call: &str, now: u64) {
     let path = inside(dir, LOG);
     let before = fs::read_to_string(path.as_str()).unwrap_or(String::new());
     let lines: Vec<&str> = before.lines().collect();
@@ -591,7 +599,7 @@ fn log(dir: &str, ids: &[u64], what: &str, now: u64) {
         out.push_str("\n");
     }
     for &id in ids {
-        out.push_str(format!("{} {} {}\n", now, id, what).as_str());
+        out.push_str(format!("{} {} {}{}{}\n", now, id, what, if call.is_empty() { "" } else { " " }, call).as_str());
     }
     let _ = fs::write(path.as_str(), out.as_bytes());
 }
@@ -617,6 +625,46 @@ pub fn acted(dir: &str) -> Vec<Acted> {
         }
     }
     out
+}
+
+/// A program's own name for a call, or nothing if it gives none.
+fn call_id(input: &str) -> String {
+    let Some(json) = read(input.as_bytes()) else {
+        return String::new();
+    };
+    for name in ["tool_use_id", "tool_call_id"] {
+        if let Some(Json::String(id)) = json.get(name) {
+            return id.clone();
+        }
+    }
+    String::new()
+}
+
+/// That name as it stands in the log: short, and nothing of it can be read there.
+fn call_mark(id: &str) -> String {
+    let mut out = String::new();
+    if !id.is_empty() {
+        for &byte in sha256(id.as_bytes()).iter().take(8) {
+            out.push_str(format!("{:02x}", byte).as_str());
+        }
+    }
+    out
+}
+
+/// Whether the user was asked about this step for this rule, so that it ran with their
+/// yes. Where a program doesn't name its calls, whether they were asked within the hour.
+#[unconfined]
+pub(crate) fn was_asked(dir: &str, id: u64, call: &str, now: u64) -> bool {
+    let wanted = call_mark(call);
+    fs::read_to_string(inside(dir, LOG).as_str()).unwrap_or(String::new()).lines().any(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let is_it = words.get(1).and_then(|word| word.parse::<u64>().ok()) == Some(id) && words.get(2) == Some(&"asked");
+        let recent = words.first().and_then(|word| word.parse::<u64>().ok()).is_some_and(|at| at.saturating_add(3_600) >= now);
+        is_it && match words.get(3) {
+            Some(mark) if !wanted.is_empty() => *mark == wanted.as_str(),
+            _ => recent,
+        }
+    })
 }
 
 /// What stands beside a reminder over HTTP, where nothing is stopped: all that `look` says
@@ -860,7 +908,7 @@ pub fn look_around(dir: &str, session: &str, project: &str, around: &[String], i
                 if !found.is_empty() {
                     let stops = is_stop(found.as_slice(), form);
                     let ids: Vec<u64> = found.iter().map(|one| one.id()).collect();
-                    log(dir, ids.as_slice(), if stops || !strict.is_empty() { "stopped" } else { "asked" }, now);
+                    log_call(dir, ids.as_slice(), if stops || !strict.is_empty() { "stopped" } else { "asked" }, call_mark(call_id(input).as_str()).as_str(), now);
                     decision = Some((stops, reason(found.as_slice(), form)));
                 }
                 if !strict.is_empty() {
@@ -922,6 +970,13 @@ fn is_for(one: &Listed, session: &str, scopes: &[String]) -> bool {
 /// The guards that hold for a session.
 #[unconfined]
 pub(crate) fn guards_in(dir: &str, rules: &crate::Rules, session: &str, project: &str, now: u64) -> Vec<Standing> {
+    let (notes, scopes) = reach_in(dir, rules, session, project);
+    standing(notes.as_slice(), scopes.as_slice(), now)
+}
+
+/// The rules and the scopes that a session reaches.
+#[unconfined]
+pub(crate) fn reach_in(dir: &str, rules: &crate::Rules, session: &str, project: &str) -> (Vec<Note>, Vec<String>) {
     let (history, _) = history_of(dir, project);
     let mut notes = rules.notes.clone();
     apply_history(&history, &mut notes);
@@ -933,10 +988,10 @@ pub(crate) fn guards_in(dir: &str, rules: &crate::Rules, session: &str, project:
             Ok(everywhere) => {
                 let _ = reach_all(&mut notes, &mut scopes, rules.notes.clone(), &everywhere);
             }
-            Err(_) => return standing(rules.notes.as_slice(), &[], now),
+            Err(_) => return (rules.notes.clone(), Vec::new()),
         }
     }
-    standing(notes.as_slice(), scopes.as_slice(), now)
+    (notes, scopes)
 }
 
 /// The guards that hold for a session of this project.

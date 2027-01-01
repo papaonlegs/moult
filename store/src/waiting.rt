@@ -1,13 +1,15 @@
 //! What waits for the user: questions to them, promises whose day is over or that never had
 //! one, notes that another note says are wrong, and what sessions wrote down as the user's
-//! words. Each part has the oldest first.
+//! words; and what was seen after a step against a rule that has a check. Each part has the
+//! oldest first.
 
 use std::collections::BTreeSet;
 
 use coilson::{Json, Number, write};
 use moult_core::show::decimal;
-use moult_core::{Kind, Line, Note, Origin, Trust, USER, is_expired, line, safe};
+use moult_core::{Check, Kind, Line, Note, Origin, Trust, USER, age, is_expired, line, safe};
 
+use crate::checks::{Report, check_of, cut_short, heard, reports};
 use crate::{Ask, Error, Notes};
 
 #[derive(Drop)]
@@ -16,6 +18,11 @@ pub struct Waiting {
     pub promises: Vec<Note>,
     pub disputed: Vec<Note>,
     pub reported: Vec<Note>,
+    /// What was seen against rules with a check, each with its rule.
+    pub seen: Vec<(Note, Check, Report)>,
+    /// If a rule here has a check: when each program last told of a step, and how many
+    /// looks didn't come to their end.
+    pub checks: Option<(Vec<(String, u64)>, usize)>,
 }
 
 /// The current notes of these kinds in the scopes of the search.
@@ -66,7 +73,24 @@ pub fn waiting(notes: &Notes, ask: &Ask) -> Result<Waiting, Error> {
             reported.push(note);
         }
     }
-    Ok(Waiting { questions, promises, disputed, reported })
+    let mut rules: Vec<(Note, Check)> = Vec::new();
+    for note in all_of(notes, ask, &[Kind::Rule], "", false)? {
+        if let Some(check) = check_of(&note).filter(|_| !is_expired(&note.body, now)) {
+            rules.push((note, check));
+        }
+    }
+    let mut checked: Vec<(Note, Check, Report)> = Vec::new();
+    let mut checks = None;
+    if !rules.is_empty() {
+        let ids: Vec<u64> = rules.iter().map(|(note, _)| note.head.id).collect();
+        for report in reports(notes.dir(), ids.as_slice()) {
+            if let Some((note, check)) = rules.iter().find(|(note, _)| note.head.id == report.id) {
+                checked.push((note.clone(), check.clone(), report));
+            }
+        }
+        checks = Some((heard(notes.dir()), cut_short(notes.dir(), now)));
+    }
+    Ok(Waiting { questions, promises, disputed, reported, seen: checked, checks })
 }
 
 fn many(out: &mut Vec<String>, n: usize, one: &str) {
@@ -138,6 +162,74 @@ fn push_part(out: &mut String, part: &Part<'_>, most: usize, now: u64) {
     }
 }
 
+/// What was seen, as it was seen: nobody knows whether another session or a script did
+/// what is missing here.
+fn said_of(check: &Check, report: &Report, now: u64) -> String {
+    let mut out = String::new();
+    if report.guarded {
+        out.push_str(if report.like { "something that looks like a step its guard is about ran, and Moult hadn't asked you" } else { "a step its guard is about ran, and Moult hadn't asked you" });
+    } else {
+        out.push_str(if report.like { "something that looks like `" } else { "`" });
+        out.push_str(check.before.as_str());
+        out.push_str("` ran; no `");
+        out.push_str(check.needs.as_str());
+        out.push_str("` seen in this session before it");
+    }
+    out.push_str(" (session ");
+    out.push_str(report.session.as_str());
+    out.push_str(", ");
+    out.push_str(report.tool.as_str());
+    out.push_str(", ");
+    if report.times > 1 {
+        out.push_str(decimal(report.times).as_str());
+        out.push_str(" times, last ");
+    }
+    out.push_str(age(now, report.last).as_str());
+    out.push_str(" ago)");
+    safe(out.as_str(), false)
+}
+
+const SEEN: &str = "Rules of yours that may not have been followed";
+
+fn push_seen(out: &mut String, seen: &[(Note, Check, Report)], most: usize, now: u64) {
+    if seen.is_empty() {
+        return;
+    }
+    if !out.is_empty() {
+        out.push_str("\n");
+    }
+    out.push_str(format!("{}: {}\n", SEEN, seen.len()).as_str());
+    for (note, check, report) in seen.iter().take(most) {
+        out.push_str(line(&Line::of(note, now), now).as_str());
+        out.push_str("  ");
+        out.push_str(said_of(check, report, now).as_str());
+        out.push_str("\n  looked at: ");
+        out.push_str(command("seen", note).as_str());
+        out.push_str("\n");
+    }
+    if seen.len() > most {
+        out.push_str(format!("and {} more\n", seen.len().saturating_sub(most)).as_str());
+    }
+}
+
+/// From whom Moult hears after a step. Without it no report would read as if all were well.
+fn push_heard(out: &mut String, heard: &[(String, u64)], cut: usize, now: u64) {
+    if !out.is_empty() {
+        out.push_str("\n");
+    }
+    if heard.is_empty() {
+        out.push_str("You have checks after a step, but no program has told Moult of a step yet, so nothing was checked. moult setup PROGRAM adds the hook.\n");
+    } else {
+        out.push_str("Checks after a step: last heard from ");
+        let all: Vec<String> = heard.iter().map(|(program, at)| format!("{} {} ago", safe(program.as_str(), false), age(now, *at))).collect();
+        out.push_str(all.join(", ").as_str());
+        out.push_str(". That nothing is reported doesn't mean that every rule was followed.\n");
+    }
+    if cut > 0 {
+        out.push_str(format!("{} of these looks didn't come to an end, so something may be missing here. moult seen: you have read this\n", cut).as_str());
+    }
+}
+
 fn string(text: &str) -> Json {
     Json::String(safe(text, false))
 }
@@ -157,12 +249,29 @@ impl Waiting {
     }
 
     pub fn count(&self) -> usize {
-        self.parts().iter().fold(0usize, |sum, part| sum.saturating_add(part.notes.len()))
+        self.parts().iter().fold(self.seen.len(), |sum, part| sum.saturating_add(part.notes.len()))
     }
 
     /// Whether a part has more than so many, so that the text leaves some out.
     pub fn is_longer(&self, most: usize) -> bool {
-        self.parts().iter().any(|part| part.notes.len() > most)
+        self.seen.len() > most || self.parts().iter().any(|part| part.notes.len() > most)
+    }
+
+    /// What was seen after steps, all of it, and the looks that didn't come to their end.
+    pub fn seen_text(&self, now: u64) -> String {
+        let mut out = String::new();
+        push_seen(&mut out, self.seen.as_slice(), usize::MAX, now);
+        out.push_str(self.heard(now).as_str());
+        out
+    }
+
+    /// From which programs Moult hears after a step, if a rule here has a check.
+    pub fn heard(&self, now: u64) -> String {
+        let mut out = String::new();
+        if let Some((heard, cut)) = &self.checks {
+            push_heard(&mut out, heard.as_slice(), *cut, now);
+        }
+        out
     }
 
     /// The view, with at most so many notes of each part. Empty if nothing waits.
@@ -170,6 +279,10 @@ impl Waiting {
         let mut out = String::new();
         for part in self.parts().iter() {
             push_part(&mut out, part, most, now);
+        }
+        push_seen(&mut out, self.seen.as_slice(), most, now);
+        if let Some((heard, cut)) = &self.checks {
+            push_heard(&mut out, heard.as_slice(), *cut, now);
         }
         out
     }
@@ -195,6 +308,25 @@ impl Waiting {
                 ]));
             }
         }
-        String::from_utf8(write(&Json::Object(vec![(String::from("version"), number(1)), (String::from("at"), number(now)), (String::from("count"), number(self.count() as u64)), (String::from("waiting"), Json::Array(waiting))]))).unwrap_or(String::new())
+        for (note, check, report) in self.seen.iter().take(most) {
+            let settle = Json::Object(vec![(String::from("when"), string("looked at")), (String::from("run"), Json::String(command("seen", note)))]);
+            waiting.push(Json::Object(vec![
+                (String::from("kind"), string("check")),
+                (String::from("number"), number(note.head.id)),
+                (String::from("age"), number(now.saturating_sub(report.last))),
+                (String::from("project"), match note.scope.as_str().strip_prefix("project:") { Some(name) => string(name), None => Json::Null }),
+                (String::from("who"), string(report.session.as_str())),
+                (String::from("line"), string(format!("{}: {}", Line::of(note, now).gist(), said_of(check, report, now)).as_str())),
+                (String::from("settle"), Json::Array(vec![settle])),
+            ]));
+        }
+        let checks = match &self.checks {
+            None => Json::Null,
+            Some((heard, cut)) => {
+                let heard: Vec<Json> = heard.iter().map(|(program, at)| Json::Object(vec![(String::from("program"), string(program.as_str())), (String::from("age"), number(now.saturating_sub(*at)))])).collect();
+                Json::Object(vec![(String::from("heard"), Json::Array(heard)), (String::from("cut_short"), number(*cut as u64))])
+            }
+        };
+        String::from_utf8(write(&Json::Object(vec![(String::from("version"), number(1)), (String::from("at"), number(now)), (String::from("count"), number(self.count() as u64)), (String::from("waiting"), Json::Array(waiting)), (String::from("checks"), checks)]))).unwrap_or(String::new())
     }
 }

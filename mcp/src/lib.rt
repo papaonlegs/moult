@@ -831,10 +831,9 @@ impl Moult {
         ask.history = history;
         ask.at = now();
         let found = waiting(notes, &ask).map_err(|why| why.message())?;
-        if found.count() == 0 {
-            return Ok(String::from("Nothing waits for the user here.\n"));
-        }
-        Ok(found.text(WAITING, ask.at))
+        let mut text = if found.count() == 0 { String::from("Nothing waits for the user here.\n") } else { String::new() };
+        text.push_str(found.text(WAITING, ask.at).as_str());
+        Ok(text)
     }
 
     /// What is true now, by its key and by no search.

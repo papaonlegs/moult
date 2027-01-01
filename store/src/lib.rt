@@ -23,6 +23,7 @@ mod damage;
 pub mod clearing;
 mod hooks;
 mod given;
+pub mod checks;
 mod guards;
 pub mod host;
 pub mod projects;

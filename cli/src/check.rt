@@ -1,0 +1,183 @@
+//! `moult check`: what is looked at after a step, and `moult seen`: the user has looked.
+
+use moult_core::show::decimal;
+use moult_core::{Check, Draft, Kind, Likeness, Trust, Turn, USER, full, guarded_step, safe, step_of, turns};
+use moult_setup::spoken::json_string;
+use moult_store::checks::{check_of, forget_cut_short, looked_at, reports};
+use moult_store::waiting::waiting;
+use moult_store::{Ask, now};
+
+use crate::args::{Args, number};
+use crate::terminal::{Consent, ask};
+use crate::{Stop, failed, folder, is_yes, open, say, store_in, usage};
+
+/// What is said before the code. The user has to know what a silence is worth.
+const ABOUT: &str = "Moult looks when a step is over. It stops nothing and tells the session nothing; you find what it saw in moult waiting. It compares words, so it can't see what a script, an alias, a shell that was open already or another session did, and a step that was started in the background counts as run. Codex and Mistral Vibe don't say whether a command failed: there one that failed counts as run, too. Claude Code, Qwen Code, Goose and Kimi Code say it, and one that failed doesn't count.\nThe hook for it comes with moult setup PROGRAM, once a rule has a check. Without the hook nothing is looked at, and moult waiting says from which programs Moult hears.";
+
+#[unconfined]
+pub fn check(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir", "--before", "--needs", "--guarded", "--off", "--try"]).map_err(Stop::Usage)?;
+    let part = |name: &str| String::from(args.option(name).unwrap_or(""));
+    let named = ["--before", "--needs", "--guarded"].iter().any(|name| args.option(*name).is_some());
+    let off = is_yes(&args, "--off")?;
+    if is_yes(&args, "--try")? {
+        let Some(command) = args.only().filter(|_| !named && !off) else {
+            return Err(usage("moult check --try 'COMMAND'"));
+        };
+        return tried(&args, command);
+    }
+    let Some(id) = args.only().and_then(|text| number(text.strip_prefix("#").unwrap_or(text))) else {
+        if args.rest.is_empty() && !named && !off {
+            let text = listed(&args)?;
+            say(if text.is_empty() { "No rule of yours has a check. moult check ID --before \"WORDS\" --needs \"WORDS\" gives it one.\n" } else { text.as_str() });
+            return Ok(());
+        }
+        return Err(usage("moult check ID with --before WORDS and --needs WORDS, or --guarded; or moult check ID --off"));
+    };
+    if off == named {
+        return Err(usage("give --before and --needs, or --guarded, or --off alone"));
+    }
+    let notes = open(&args)?;
+    let Some(note) = notes.get(id).map_err(failed)? else {
+        return Err(failed(moult_store::Error::NoSuchNote(id)));
+    };
+    let stands = note.head.kind == Kind::Rule && note.head.trust.is_user() && moult_core::is_current(&note.head) && !note.is_forgetting();
+    let Some(mut body) = note.body.clone().filter(|_| stands) else {
+        return Err(Stop::Failed(String::from("only a rule of your own that holds can have a check; moult rule makes one, and moult confirm makes one yours that a session took down")));
+    };
+    let check = Check { guarded: is_yes(&args, "--guarded")?, before: part("--before"), needs: part("--needs") };
+    if !off && !check.is_fit() {
+        return Err(usage("--before and --needs go together, each one line that names a command"));
+    }
+    if !off && check.guarded && body.guard.is_none() {
+        return Err(Stop::Failed(String::from("--guarded looks after the rule's guard, and this rule has none; moult guard sets one")));
+    }
+    if off && body.check.is_none() {
+        return Err(Stop::Failed(String::from("this rule has no check")));
+    }
+    let mut shown = full(&note, now());
+    if !off {
+        shown.push_str("\nThe check looks ");
+        shown.push_str(check.line().as_str());
+        shown.push_str(".\n");
+        shown.push_str(ABOUT);
+    }
+    body.check = if off { None } else { Some(check) };
+    body.replaces = vec![id];
+    body.disputes = Vec::new();
+    body.run = 0;
+    body.retry = Vec::new();
+    if moult_core::clean(&body).is_some_and(|cleaned| cleaned.check != body.check) {
+        return Err(Stop::Failed(String::from("something in the check looks like a password or a key, so nothing was stored")));
+    }
+    let question = if off { "This rule will still hold, but nothing is looked at for it after a step any more:" } else { "Moult will look after steps for this rule of yours, under a new number:" };
+    match ask(question, shown.as_str()) {
+        Consent::Given => {}
+        Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
+        Consent::NobodyThere => return Err(Stop::Failed(String::from("only the user at a terminal can set, change or end a check"))),
+    }
+    let mut draft = Draft::new(Kind::Rule, USER, now(), body);
+    draft.channel = Trust::User;
+    draft.scope = note.scope.clone();
+    store_in(notes, draft, &[note])?;
+    Ok(())
+}
+
+/// The rules with a check, each with its line.
+#[unconfined]
+fn listed(args: &Args) -> Result<String, Stop> {
+    let notes = open(args)?;
+    let mut ask = Ask::new("", usize::MAX);
+    ask.at = now();
+    ask.kinds = vec![Kind::Rule];
+    let mut out = String::new();
+    for note in notes.listed(&ask, 0).map_err(failed)? {
+        if let Some(check) = check_of(&note) {
+            out.push_str(format!("#{} looks {}\n  {}\n", decimal(note.head.id), safe(check.line().as_str(), false), safe(note.body.as_ref().map_or("", |body| body.text.as_str()), false)).as_str());
+        }
+    }
+    if !out.is_empty() {
+        // The end of the view: from which programs Moult hears.
+        let found = waiting(&notes, &ask).map_err(failed)?;
+        let heard = found.heard(now());
+        out.push_str("\n");
+        out.push_str(heard.as_str());
+    }
+    Ok(out)
+}
+
+/// What each check would make of a command that ran. Nothing is run and nothing kept.
+#[unconfined]
+fn tried(args: &Args, command: &str) -> Result<(), Stop> {
+    let notes = open(args)?;
+    let mut ask = Ask::new("", usize::MAX);
+    ask.at = now();
+    ask.kinds = vec![Kind::Rule];
+    let input = format!("{{\"tool_name\": \"Bash\", \"tool_input\": {{\"command\": {}}}}}", json_string(command));
+    let home = std::env::var("HOME").unwrap_or(String::new());
+    let Some(step) = step_of(input.as_str(), home.as_str()) else {
+        return Err(usage("moult check --try 'COMMAND'"));
+    };
+    let mut out = String::new();
+    for note in notes.listed(&ask, 0).map_err(failed)? {
+        let Some(check) = check_of(&note) else {
+            continue;
+        };
+        let id = decimal(note.head.id);
+        let guard = note.body.as_ref().and_then(|body| body.guard.clone()).filter(|_| check.guarded);
+        if let Some(how) = guard.and_then(|guard| guarded_step(&guard, &step)) {
+            out.push_str(format!("#{}: {} the step that its guard is about\n", id, if how == Likeness::Ran { "this is" } else { "this looks like" }).as_str());
+        }
+        for turn in turns(&check, &step) {
+            let (how, words) = match turn {
+                Turn::Needed => ("this counts as", &check.needs),
+                Turn::Before(Likeness::Ran) => ("this is", &check.before),
+                Turn::Before(Likeness::LooksLike) => ("this looks like", &check.before),
+            };
+            out.push_str(format!("#{}: {} `{}`\n", id, how, safe(words.as_str(), false)).as_str());
+        }
+    }
+    say(if out.is_empty() { "No check is about this.\n" } else { out.as_str() });
+    Ok(())
+}
+
+#[unconfined]
+pub fn seen(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir"]).map_err(Stop::Usage)?;
+    let only = match args.only() {
+        Some(text) => match number(text.strip_prefix("#").unwrap_or(text)) {
+            Some(id) => Some(id),
+            None => return Err(usage("moult seen ID, or moult seen for all of them")),
+        },
+        None if args.rest.is_empty() => None,
+        None => return Err(usage("moult seen ID, or moult seen for all of them")),
+    };
+    let notes = open(&args)?;
+    let mut wanted = Ask::new("", usize::MAX);
+    wanted.at = now();
+    let mut found = waiting(&notes, &wanted).map_err(failed)?;
+    if let Some(id) = only {
+        found.seen.retain(|(note, _, _)| note.head.id == id);
+    }
+    let cut = found.checks.as_ref().is_some_and(|(_, cut)| *cut > 0);
+    if found.seen.is_empty() && !cut {
+        return Err(Stop::Failed(String::from("there is no report of a check to look at")));
+    }
+    let time = now();
+    match ask("You have looked at this, and it goes from the view. The rule still holds and is still checked:", found.seen_text(time).as_str()) {
+        Consent::Given => {}
+        Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
+        Consent::NobodyThere => return Err(Stop::Failed(String::from("only the user at a terminal can say that they have looked"))),
+    }
+    let dir = folder(&args)?;
+    let mut ids: Vec<u64> = found.seen.iter().map(|(note, _, _)| note.head.id).collect();
+    ids.dedup();
+    for id in ids {
+        // Only what was shown: what came while the code was typed stays.
+        if !reports(dir.as_str(), &[id]).is_empty() {
+            looked_at(dir.as_str(), id, time).map_err(failed)?;
+        }
+    }
+    forget_cut_short(dir.as_str(), time);
+    Ok(())
+}

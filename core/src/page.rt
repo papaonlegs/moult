@@ -202,6 +202,13 @@ pub fn page_entry(entry: &Entry) -> String {
                 inside.push((String::from("path"), text(guard.path.as_str())));
                 m.put("guard", Json::Object(inside));
             }
+            if let Some(check) = &body.check {
+                let mut inside: Vec<(String, Json)> = Vec::new();
+                inside.push((String::from("guarded"), Json::Bool(check.guarded)));
+                inside.push((String::from("before"), text(check.before.as_str())));
+                inside.push((String::from("needs"), text(check.needs.as_str())));
+                m.put("check", Json::Object(inside));
+            }
             m.flag("published", body.published);
         }
         None => {}

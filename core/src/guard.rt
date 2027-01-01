@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 use coilson::{Json, read, write};
 
+use crate::after::{only_says, reads_commands, without_texts};
 use crate::brief::in_reach;
 use crate::draft::{Draft, Note};
 use crate::head::is_current;
@@ -190,6 +191,8 @@ pub struct Call {
     room: usize,
     /// It only looks at files, by its tool's name or because the program says so.
     pub looks: bool,
+    /// It ran already, so what stands in a text only isn't looked at.
+    ran: bool,
 }
 
 /// One plain command of a text.
@@ -445,6 +448,9 @@ fn add_word(call: &mut Call, known: &mut BTreeSet<String>, word: &str, still: bo
         Some((_, path)) => path,
         None => word,
     };
+    if call.ran && word.contains(' ') {
+        return;
+    }
     let sure = word.contains('/') || word == "~";
     let mut seen = String::from(word);
     if still {
@@ -663,6 +669,7 @@ fn add_commands(call: &mut Call, text: &str, folder: &str, home: &str) {
             // A long text names the same word again and again.
             let mut known: BTreeSet<String> = BTreeSet::new();
             let mut written: BTreeSet<String> = BTreeSet::new();
+            let text = if call.ran { without_texts(text.as_str()) } else { text.clone() };
             for plain in split(text.as_str()).iter() {
                 for _ in 0..plain.closed {
                     let Some(folder) = outside.pop() else {
@@ -677,7 +684,9 @@ fn add_commands(call: &mut Call, text: &str, folder: &str, home: &str) {
                 for _ in 0..plain.opened {
                     outside.push(here.clone());
                 }
-                add_words(call, &mut known, plain, *script, here.as_str(), home);
+                if !(call.ran && only_says(plain.words.as_slice())) {
+                    add_words(call, &mut known, plain, *script, here.as_str(), home);
+                }
                 for file in plain.read.iter() {
                     add_word(call, &mut known, file.as_str(), *script || plain.is_still(file), false, here.as_str(), home);
                 }
@@ -695,7 +704,7 @@ fn add_commands(call: &mut Call, text: &str, folder: &str, home: &str) {
                     }
                 }
                 let language = plain.words.first().is_some_and(|program| is_language(program.as_str()));
-                for text in plain.inside.iter() {
+                for text in plain.inside.iter().filter(|_| !call.ran || reads_commands(plain.words.as_slice())) {
                     inside.push((text.clone(), here.clone(), language));
                 }
                 if let Some(to) = goes_to(plain.words.as_slice(), here.as_str(), back.as_str(), home) {
@@ -898,6 +907,15 @@ fn add_profile(call: &mut Call, json: &Json, cwd: &str, folder: &str, home: &str
 /// The call that a program tells its hook about, or `None` if this isn't one. `home` is
 /// the user's folder on the machine where the program runs, or empty if it isn't known.
 pub fn call_of(input: &str, home: &str) -> Option<Call> {
+    call_as(input, home, false)
+}
+
+/// The same of a call that ran already: without what stands in its texts only.
+pub(crate) fn ran_call(input: &str, home: &str) -> Option<Call> {
+    call_as(input, home, true)
+}
+
+fn call_as(input: &str, home: &str, ran: bool) -> Option<Call> {
     let json = read(input.as_bytes())?;
     let tool = match json.get("tool_name") {
         Some(Json::String(name)) => name.clone(),
@@ -905,7 +923,7 @@ pub fn call_of(input: &str, home: &str) -> Option<Call> {
     };
     let cwd = folder_in(&json).unwrap_or(String::new());
     let looks = only_looks(tool.as_str());
-    let mut call = Call { tool, commands: Vec::new(), paths: Vec::new(), partly: false, unsure: Vec::new(), room: ROOM, looks };
+    let mut call = Call { tool, commands: Vec::new(), paths: Vec::new(), partly: false, unsure: Vec::new(), room: ROOM, looks, ran };
     let mut folder = cwd.clone();
     if let Some(given) = json.get("tool_input") {
         // Codex says in `cwd` already where a command runs. Another program may say it here.
@@ -1092,14 +1110,19 @@ pub fn catches(guard: &Guard, call: &Call) -> bool {
     if !guard.is_fit() {
         return false;
     }
-    if !guard.tool.is_empty() && !tool_fits(guard.tool.trim(), call.tool.as_str()) {
-        return false;
-    }
     if !guard.command.is_empty() {
         let wanted: Vec<&str> = guard.command.split_whitespace().collect();
         if !call.commands.iter().any(|words| command_fits(wanted.as_slice(), words)) {
             return false;
         }
+    }
+    tool_path_fits(guard, call)
+}
+
+/// Whether the tool and the path of a guard fit this call, if it has them.
+pub(crate) fn tool_path_fits(guard: &Guard, call: &Call) -> bool {
+    if !guard.tool.is_empty() && !tool_fits(guard.tool.trim(), call.tool.as_str()) {
+        return false;
     }
     if !guard.path.is_empty() {
         if guard.tool.is_empty() && call.looks {
@@ -1110,6 +1133,17 @@ pub fn catches(guard: &Guard, call: &Call) -> bool {
         return wanted.as_str() != "/" && call.paths.iter().any(|named| named.sure && path_fits(wanted.as_str(), from_root, named.low.as_str()));
     }
     true
+}
+
+/// Whether the call names a folder in which the guarded path lies.
+pub(crate) fn folder_above(guard: &Guard, call: &Call) -> bool {
+    let wanted = compared(guard.path.trim());
+    guard.path.trim().starts_with("/") && call.paths.iter().any(|named| named.sure && named.low.as_str() != "/" && wanted.starts_with(named.low.as_str()))
+}
+
+/// The plain commands of a text, each as its words.
+pub(crate) fn split_words(text: &str) -> Vec<Vec<String>> {
+    split(text).into_iter().map(|plain| plain.words).collect()
 }
 
 /// Whether the guard could catch this call if all of it were known: some of it may not

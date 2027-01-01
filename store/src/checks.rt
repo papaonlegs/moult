@@ -1,0 +1,344 @@
+//! What a hook does after a tool call, for the checks of the user's rules: it looks at what
+//! ran, writes down what was seen, and says nothing.
+//!
+//! Beside the store lies a folder with its name and `.checks`, from the first step on that a
+//! hook was told of. In it is a file for each session with a check's business: times, the
+//! numbers of rules, which case it was, the tool's and the session's name; never a command
+//! or a path. `heard-PROGRAM` has the time when a program last called, `seen` what the user
+//! has looked at, and a mark stays there of each look that didn't come to its end.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use moult_core::{Check, Kind, Likeness, Note, Turn, Watched, guarded_step, step_of, turns, watched};
+use rattle_crypto::sha256;
+
+use crate::guards::{folder as guards_folder, reach_in, was_asked, within};
+use crate::{Error, rules_now};
+
+const HEARD: &str = "heard-";
+const MARK: &str = "look-";
+const SESSION: &str = "s-";
+const SEEN: &str = "seen";
+/// The whole look takes at most so long. The step is over, but its program waits.
+const WHOLE_MILLIS: u64 = 3_000;
+/// A mark that is older is of a look that ended early.
+const LOOK_SECONDS: u64 = 10;
+/// A session's file that says nothing to the user goes after so long.
+const KEPT: u64 = 60 * 24 * 60 * 60;
+/// So much of a session's file is read.
+const MOST: u64 = 1 << 20;
+
+/// The folder beside the store itself, whichever name somebody came by.
+#[unconfined]
+pub fn folder(dir: &str) -> String {
+    let guards = guards_folder(dir);
+    let mut out = String::from(guards.strip_suffix(".guards").unwrap_or(guards.as_str()));
+    out.push_str(".checks");
+    out
+}
+
+#[unconfined]
+fn inside(dir: &str, name: &str) -> String {
+    format!("{}/{}", folder(dir), name)
+}
+
+fn hex(text: &str) -> String {
+    let mut out = String::new();
+    for &byte in sha256(text.as_bytes()).iter().take(12) {
+        out.push_str(format!("{:02x}", byte).as_str());
+    }
+    out
+}
+
+/// A name that may stand in a line of a file here: a tool's, or a session's.
+fn plain(name: &str) -> String {
+    let out: String = name.chars().take(80).map(|c| if c.is_ascii_alphanumeric() || ['-', '_', '.', '/', ':'].contains(&c) { c } else { '_' }).collect();
+    if out.is_empty() { String::from("-") } else { out }
+}
+
+#[unconfined]
+fn put(path: &str, text: &str, more: bool) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new().create(true).append(more).write(true).truncate(!more).mode(0o600).open(path)?;
+    file.write_all(text.as_bytes())
+}
+
+/// Which case a line is about.
+fn word_of(guarded: bool, how: Likeness) -> &'static str {
+    match (guarded, how) {
+        (true, Likeness::Ran) => "guarded",
+        (true, Likeness::LooksLike) => "guarded-like",
+        (false, Likeness::Ran) => "ran",
+        (false, Likeness::LooksLike) => "like",
+    }
+}
+
+fn is_told(what: &str) -> bool {
+    ["guarded", "guarded-like", "ran", "like"].contains(&what)
+}
+
+/// A line of a session's file.
+#[derive(Drop, Clone)]
+struct Seen {
+    at: u64,
+    id: u64,
+    what: String,
+    tool: String,
+    session: String,
+}
+
+fn lines_of(text: &str) -> Vec<Seen> {
+    let mut out: Vec<Seen> = Vec::new();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split(' ').collect();
+        if let [at, id, what, tool, session] = words.as_slice() {
+            if let (Ok(at), Ok(id)) = (at.parse::<u64>(), id.parse::<u64>()) {
+                out.push(Seen { at, id, what: String::from(*what), tool: String::from(*tool), session: String::from(*session) });
+            }
+        }
+    }
+    out
+}
+
+#[unconfined]
+fn read_lines(path: &str) -> Vec<Seen> {
+    use std::io::Read;
+    let mut text = String::new();
+    if let Ok(file) = fs::File::open(path) {
+        let _ = file.take(MOST).read_to_string(&mut text);
+    }
+    lines_of(text.as_str())
+}
+
+/// Whether what should have run before a step has run since that step last did.
+fn is_met(lines: &[Seen], id: u64) -> bool {
+    lines.iter().rev().find(|line| line.id == id && ["needed", "done", "ran", "like"].contains(&line.what.as_str())).is_some_and(|line| line.what.as_str() == "needed")
+}
+
+#[unconfined]
+fn names_in(dir: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Ok(entries) = fs::read_dir(folder(dir).as_str()) {
+        for entry in entries {
+            if let Some(name) = entry.ok().and_then(|entry| entry.file_name().to_str().map(|name| String::from(name))) {
+                out.push(name);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Takes away the files of sessions long over that have nothing for the user.
+#[unconfined]
+fn tidy(dir: &str, now: u64) {
+    for name in names_in(dir).iter().filter(|name| name.starts_with(SESSION)) {
+        let path = inside(dir, name.as_str());
+        let lines = read_lines(path.as_str());
+        let is_old = lines.last().is_none_or(|line| line.at.saturating_add(KEPT) < now);
+        if is_old && !lines.iter().any(|line| is_told(line.what.as_str())) {
+            let _ = fs::remove_file(path.as_str());
+        }
+    }
+}
+
+/// Whether a rule of the user's has a check, or `None` if the rules can't be read.
+#[unconfined]
+pub fn has_checks(dir: &str) -> Option<bool> {
+    let rules = rules_now(dir).ok()?;
+    Some(rules.notes.iter().any(|note| check_of(note).is_some()))
+}
+
+/// After a tool call, whose description is `input`. It is told to nobody here: the user
+/// finds it in `moult waiting`. Nothing it does can stop or change a step.
+#[unconfined]
+pub fn look_after(dir: &str, program: &str, session: &str, project: &str, around: &[String], input: &str, home: &str, now: u64) {
+    // The last check may have ended, and the hook is still there.
+    if has_checks(dir) == Some(false) {
+        return;
+    }
+    if fs::DirBuilder::new().mode(0o700).create(folder(dir).as_str()).is_err() && fs::symlink_metadata(folder(dir).as_str()).is_err() {
+        return;
+    }
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.subsec_nanos()).unwrap_or(0);
+    let mark = inside(dir, format!("{}{}-{}-{}", MARK, now, std::process::id(), nanos).as_str());
+    let _ = put(mark.as_str(), "", false);
+    let _ = put(inside(dir, format!("{}{}", HEARD, plain(program)).as_str()).as_str(), format!("{}\n", now).as_str(), false);
+    let (at, program, who, of, others, input, home) = (String::from(dir), String::from(program), String::from(session), String::from(project), around.to_vec(), String::from(input), String::from(home));
+    let done = within(WHOLE_MILLIS, move || looked(at.as_str(), program.as_str(), who.as_str(), of.as_str(), others.as_slice(), input.as_str(), home.as_str(), now));
+    if done == Some(true) {
+        let _ = fs::remove_file(mark.as_str());
+    }
+}
+
+/// Gives whether the look came to its end.
+#[unconfined]
+fn looked(dir: &str, program: &str, session: &str, project: &str, around: &[String], input: &str, home: &str, now: u64) -> bool {
+    let Ok(rules) = rules_now(dir) else {
+        return false;
+    };
+    let mut checks = checks_in(dir, &rules, session, project, now);
+    for outer in around {
+        for one in checks_in(dir, &rules, "", outer.as_str(), now) {
+            if !checks.iter().any(|(other, _)| other.id() == one.0.id()) {
+                checks.push(one);
+            }
+        }
+    }
+    if checks.is_empty() {
+        return true;
+    }
+    let Some(step) = step_of(input, home) else {
+        return false;
+    };
+    // A subagent of Claude Code has its session's number, so what it ran counts there.
+    let own = if step.session.is_empty() { session } else { step.session.as_str() };
+    let path = inside(dir, format!("{}{}", SESSION, hex(format!("{} {}", program, own).as_str())).as_str());
+    let is_new = fs::symlink_metadata(path.as_str()).is_err();
+    let mut lines = read_lines(path.as_str());
+    let known = lines.len();
+    let (tool, name) = (plain(step.call.tool.as_str()), plain(session));
+    for (one, guard) in checks.iter() {
+        if let (true, Some(guard)) = (one.check().guarded, guard) {
+            if let Some(how) = guarded_step(guard, &step) {
+                if !was_asked(dir, one.id(), step.id.as_str(), now) {
+                    add_line(&mut lines, now, one.id(), word_of(true, how), tool.as_str(), name.as_str());
+                }
+            }
+        }
+        for turn in turns(one.check(), &step).iter() {
+            match turn {
+                Turn::Needed => add_line(&mut lines, now, one.id(), "needed", tool.as_str(), name.as_str()),
+                Turn::Before(how) => {
+                    let what = if is_met(lines.as_slice(), one.id()) { "done" } else { word_of(false, *how) };
+                    add_line(&mut lines, now, one.id(), what, tool.as_str(), name.as_str());
+                }
+            }
+        }
+    }
+    let mut text = String::new();
+    for line in lines.iter().skip(known) {
+        text.push_str(format!("{} {} {} {} {}\n", line.at, line.id, line.what, line.tool, line.session).as_str());
+    }
+    if text.is_empty() {
+        return true;
+    }
+    if is_new {
+        tidy(dir, now);
+    }
+    // One piece at the end of the file, so two hooks at the same moment lose nothing.
+    put(path.as_str(), text.as_str(), true).is_ok()
+}
+
+fn add_line(lines: &mut Vec<Seen>, at: u64, id: u64, what: &str, tool: &str, session: &str) {
+    lines.push(Seen { at, id, what: String::from(what), tool: String::from(tool), session: String::from(session) });
+}
+
+#[unconfined]
+fn checks_in(dir: &str, rules: &crate::Rules, session: &str, project: &str, now: u64) -> Vec<(Watched, Option<moult_core::Guard>)> {
+    let (notes, scopes) = reach_in(dir, rules, session, project);
+    watched(notes.as_slice(), scopes.as_slice(), now)
+}
+
+/// What was seen against one rule in one session since the user last looked.
+#[derive(Drop, Clone, PartialEq, Eq, Debug)]
+pub struct Report {
+    pub id: u64,
+    pub session: String,
+    pub tool: String,
+    /// Whether the rule's guarded step ran, or else one that something should go before.
+    pub guarded: bool,
+    /// Whether it only looked like that.
+    pub like: bool,
+    pub times: u64,
+    pub first: u64,
+    pub last: u64,
+}
+
+/// The open reports on these rules, the oldest first: one for each rule and session.
+#[unconfined]
+pub fn reports(dir: &str, rules: &[u64]) -> Vec<Report> {
+    let mut looked: BTreeMap<u64, u64> = BTreeMap::new();
+    for line in fs::read_to_string(inside(dir, SEEN).as_str()).unwrap_or(String::new()).lines() {
+        if let Some((id, at)) = line.split_once(' ') {
+            if let (Ok(id), Ok(at)) = (id.parse::<u64>(), at.parse::<u64>()) {
+                let _ = looked.insert(id, at);
+            }
+        }
+    }
+    let mut out: Vec<Report> = Vec::new();
+    for name in names_in(dir).iter().filter(|name| name.starts_with(SESSION)) {
+        let mut here: BTreeMap<u64, Report> = BTreeMap::new();
+        for line in read_lines(inside(dir, name.as_str()).as_str()) {
+            if !is_told(line.what.as_str()) || !rules.contains(&line.id) || looked.get(&line.id).is_some_and(|at| line.at <= *at) {
+                continue;
+            }
+            let (guarded, like) = (line.what.starts_with("guarded"), line.what.ends_with("like"));
+            let mut one = match here.get(&line.id) {
+                Some(one) => one.clone(),
+                None => Report { id: line.id, session: line.session.clone(), tool: line.tool.clone(), guarded, like, times: 0, first: line.at, last: line.at },
+            };
+            // What is surer stands for the rest.
+            if !like || one.like {
+                one.guarded = guarded;
+                one.like = like;
+                one.tool = line.tool.clone();
+            }
+            one.times = one.times.saturating_add(1);
+            one.last = line.at;
+            let _ = here.insert(line.id, one);
+        }
+        for (_, one) in here {
+            out.push(one);
+        }
+    }
+    out.sort_by_key(|one| (one.first, one.id));
+    out
+}
+
+/// The user has looked at what was seen against this rule.
+#[unconfined]
+pub fn looked_at(dir: &str, id: u64, now: u64) -> Result<(), Error> {
+    put(inside(dir, SEEN).as_str(), format!("{} {}\n", id, now).as_str(), true).map_err(|why| Error::Io(why.kind()))
+}
+
+/// When each program last called after a step.
+#[unconfined]
+pub fn heard(dir: &str) -> Vec<(String, u64)> {
+    let mut out: Vec<(String, u64)> = Vec::new();
+    for name in names_in(dir) {
+        if let Some(program) = name.strip_prefix(HEARD) {
+            if let Some(at) = fs::read_to_string(inside(dir, name.as_str()).as_str()).ok().and_then(|text| text.trim().parse::<u64>().ok()) {
+                out.push((String::from(program), at));
+            }
+        }
+    }
+    out
+}
+
+/// How many looks didn't come to their end.
+#[unconfined]
+pub fn cut_short(dir: &str, now: u64) -> usize {
+    let begun = |name: &String| name.strip_prefix(MARK).and_then(|rest| rest.split('-').next()).and_then(|at| at.parse::<u64>().ok());
+    names_in(dir).iter().filter(|name| begun(name).is_some_and(|at| at.saturating_add(LOOK_SECONDS) < now)).count()
+}
+
+/// The marks of looks that ended early are taken away: the user has read of them.
+#[unconfined]
+pub fn forget_cut_short(dir: &str, now: u64) {
+    let begun = |name: &String| name.strip_prefix(MARK).and_then(|rest| rest.split('-').next()).and_then(|at| at.parse::<u64>().ok());
+    for name in names_in(dir).iter().filter(|name| begun(name).is_some_and(|at| at.saturating_add(LOOK_SECONDS) < now)) {
+        let _ = fs::remove_file(inside(dir, name.as_str()).as_str());
+    }
+}
+
+/// The check of a note, if it is the user's own rule.
+pub fn check_of(note: &Note) -> Option<Check> {
+    if note.head.kind != Kind::Rule || !note.head.trust.is_user() {
+        return None;
+    }
+    Watched::of(note).map(|one| one.check().clone())
+}

@@ -1,6 +1,7 @@
 //! What a record says, and the limits it has to meet.
 
 use crate::forget::Stays;
+use crate::after::Check;
 use crate::guard::Guard;
 
 /// What a note is for. The names are the ones agents and people type.
@@ -109,6 +110,8 @@ pub struct Body {
     pub forgetting: Option<Stays>,
     /// On a rule of the user's: the steps that are stopped or asked about.
     pub guard: Option<Guard>,
+    /// On a rule of the user's: what is looked at after a step.
+    pub check: Option<Check>,
     /// On a rule or a decision of the user's: it may go into the block that Moult
     /// writes into a project's AGENTS.md.
     pub published: bool,
@@ -134,6 +137,7 @@ impl Body {
             covers: Vec::new(),
             forgetting: None,
             guard: None,
+            check: None,
             published: false,
         }
     }
@@ -172,6 +176,9 @@ pub fn without(body: &Body, secret: &str) -> Option<Body> {
     // A guard that lost a piece would catch something else.
     if body.guard.as_ref().is_some_and(|guard| guard.command.contains(secret) || guard.tool.contains(secret) || guard.path.contains(secret)) {
         out.guard = None;
+    }
+    if body.check.as_ref().is_some_and(|check| check.before.contains(secret) || check.needs.contains(secret)) {
+        out.check = None;
     }
     // The user marked the text as it was, not what is left of it.
     if out.text != body.text {
@@ -215,6 +222,8 @@ pub enum Refusal {
     BadGuard,
     NoGuardHere,
     NoMarkHere,
+    BadCheck,
+    NoCheckHere,
     NoDenialHere,
     NoCoversHere,
     TooManyLinks,
@@ -242,6 +251,8 @@ impl Refusal {
             Refusal::NoTriggerHere => "only a rule of the user's has a trigger",
             Refusal::BadGuard => "a guard names a tool, a command or a path, each one line of at most 512 bytes, and no path with ..",
             Refusal::NoGuardHere => "only a rule of the user's has a guard",
+            Refusal::BadCheck => "a check names two commands, each one line of at most 512 bytes, or looks after the rule's guard",
+            Refusal::NoCheckHere => "only a rule of the user's has a check",
             Refusal::NoMarkHere => "only a rule or a decision that the user wrote or confirmed can be marked for AGENTS.md",
             Refusal::NoDenialHere => "only a permission can be denied",
             Refusal::NoCoversHere => "only a summary covers other records",
@@ -347,6 +358,9 @@ pub(crate) fn check_body(body: &Body, kind: Kind) -> Result<(), Refusal> {
     }
     if body.guard.as_ref().is_some_and(|guard| !guard.is_fit()) {
         return Err(Refusal::BadGuard);
+    }
+    if body.check.as_ref().is_some_and(|check| !check.is_fit() || check.guarded && body.guard.is_none()) {
+        return Err(Refusal::BadCheck);
     }
     if body.denies && kind != Kind::Permission {
         return Err(Refusal::NoDenialHere);

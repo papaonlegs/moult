@@ -5,7 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
-use moult_setup::programs::{ADDED, Call, Homes, OFF, PROGRAMS, Plan, Server, Want, any, applied, changed, claude_server, count, hides, is_bare, left, plan, project_in, remains, started, strays, switched_off, taken_out, title, undo_by_hand};
+use moult_setup::programs::{ADDED, Call, Homes, OFF, PROGRAMS, Plan, Server, Want, any, applied, changed, claude_server, count, hides, is_bare, left, plan, project_in, remains, started, strays, switched_off, taken_out, title, undo_by_hand, with_checks};
 use moult_setup::who::{above, dotted, lasting, under};
 use moult_core::show::decimal;
 use moult_store::Notes;
@@ -434,13 +434,20 @@ fn kept_project(name: &str, homes: &Homes, call: &Call) -> Result<Option<String>
     Ok(None)
 }
 
+/// The plan, with the hook after a step if a rule of this store has a check.
+#[unconfined]
+fn as_checked(plan: Plan, call: &Call) -> Plan {
+    let dir = call.store.clone().unwrap_or(given_folder());
+    if moult_store::checks::has_checks(dir.as_str()) == Some(true) { with_checks(plan, call) } else { plan }
+}
+
 /// The programs that are here, and whether they know of Moult.
 #[unconfined]
 fn overview(homes: &Homes, call: &Call) -> Result<(), Stop> {
     let mut out = String::from("moult setup NAME shows what it would change, and asks. With --check it only looks, with --undo it takes it out.\n\n");
     let mut partly = false;
     for (name, title) in PROGRAMS.iter() {
-        let Some(plan) = plan(name, homes, call) else {
+        let Some(plan) = plan(name, homes, call).map(|plan| as_checked(plan, call)) else {
             continue;
         };
         let mut set = 0usize;
@@ -539,6 +546,7 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
     let Some(plan) = plan(name.as_str(), &homes, &call) else {
         return Err(usage("setup doesn't know that program; `moult setup` lists those it knows, and `moult setup any` is for all others"));
     };
+    let plan = if undo { with_checks(plan, &call) } else { as_checked(plan, &call) };
     // One from here would be another file in every folder that setup is called in.
     if !plan.folder.starts_with("/") {
         return Err(stop(plan.folder.as_str(), "isn't a whole path, and it comes from a variable such as CODEX_HOME; setup needs one that begins with /"));

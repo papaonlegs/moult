@@ -5,6 +5,7 @@
 mod agents;
 mod args;
 mod block;
+mod check;
 mod guard;
 mod far;
 mod feedback;
@@ -34,6 +35,7 @@ use moult_core::{Body, Draft, cwd_of, form_of, only_stops, told_as, EXCHANGE, FO
 use moult_store::compare::compared;
 use moult_store::projects::{Choice, History, Registry};
 use moult_store::runs::mark_name;
+use moult_store::checks::look_after;
 use moult_store::{
     Act, Ask, Brought, Error, Notes, Ready, Told, UNPLACED, all_seen, busy, clear_ready, has_guards, is_open_to_others, look_soon, marked_in, now, odd_file, read_rules, reset_given, scopes_of, session_compact, session_prompt, session_start, start_size, was_told_in,
 };
@@ -444,6 +446,9 @@ fn proposed(args: &Args, notes: &Notes, text: &str, replaces: &[u64]) -> Result<
             if body.guard.is_some() {
                 out.push_str("Its guard ends with it. To keep one, set it for the new rule with `moult guard`.\n");
             }
+            if body.check.is_some() {
+                out.push_str("Its check ends with it. To keep one, set it for the new rule with `moult check`.\n");
+            }
         }
         shown_notes.push(note);
     }
@@ -832,6 +837,9 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
             question.push_str(secret);
             if note.body.as_ref().and_then(|body| body.guard.as_ref()).is_some_and(|guard| [&guard.command, &guard.tool, &guard.path].iter().any(|text| text.contains(secret))) {
                 question.push_str("\nIt stands in the rule's guard too, and that ends.");
+            }
+            if note.body.as_ref().and_then(|body| body.check.as_ref()).is_some_and(|check| check.before.contains(secret) || check.needs.contains(secret)) {
+                question.push_str("\nIt stands in the rule's check too, and that ends.");
             }
             let (channel, author) = who(&args, "A piece of this note is destroyed for good:", question.as_str())?;
             half = not_everywhere(notes.blank_shown(channel, author.as_str(), &note, secret, now()))?;
@@ -1362,7 +1370,7 @@ fn is_first_start(args: &Args, dir: &str) -> bool {
 
 /// Said where the session reads it, because a hook that only fails is silence,
 /// and silence reads as "there are no rules".
-const MISCALLED: &str = "MOULT: THIS HOOK IS SET UP WRONGLY, so you have not been given the user's rules. It takes one of start, compact, prompt and tool. Tell the user.\n";
+const MISCALLED: &str = "MOULT: THIS HOOK IS SET UP WRONGLY, so you have not been given the user's rules. It takes one of start, compact, prompt, tool and after. Tell the user.\n";
 
 const ASK_FOR_PROJECT: &str = "Moult isn't told here which project you work in, so the user's rules of every project are above; one that is only for a project holds there. Call moult_context with your task before you begin: it finds what others left. Keep a status of your work with moult_remember, kind status.\n";
 const UNSURE: &str = "Moult couldn't tell for certain which session or project this is, so rules of this project may be missing below. What the user told you still holds. Tell the user if this comes again.\n";
@@ -1437,7 +1445,7 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     }
     let Ok(dir) = folder(&args) else {
         // What is printed before a tool call isn't text for the session.
-        if args.only() != Some("tool") {
+        if which != "tool" && which != "after" {
             say(spoken(program, which, "MOULT: THIS HOOK ISN'T TOLD WHICH STORE TO READ, so you have not been given the user's rules. Its settings lack MOULT_DIR. Tell the user.\n").as_str());
         }
         return Ok(());
@@ -1486,12 +1494,12 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     // might never close it, and the session would wait here for its rules.
     let says_why = ["", "claude", "codex", "gemini", "copilot", "qwen", "kimi", "vibe"].contains(&program);
     let has_input = program == "claude" || program == "hermes" && which == "prompt" || which == "start" && says_why;
-    if !is_portable && (which == "tool" || has_input && !is_typed()) {
+    if !is_portable && (which == "tool" || which == "after" || has_input && !is_typed()) {
         let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input);
     }
     let claimed = if unsure {
         let held = session::held(dir.as_str(), program, input.as_str());
-        if held.is_none() && which == "tool" {
+        if held.is_none() && (which == "tool" || which == "after") {
             // The guards of every project then, for one of them may be this one's.
             session = String::from(UNPLACED);
             project = String::new();
@@ -1542,6 +1550,17 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
                 say(told_as(program, looked.text.clone()).as_str());
             }
             looked.is_given();
+            return Ok(());
+        }
+        Some("after") => {
+            let home = variable("HOME").unwrap_or(String::new());
+            let around = if is_unplaced || unsure || args.option("--project").is_some() || variable("MOULT_PROJECT").is_some() {
+                Vec::new()
+            } else {
+                let told = if is_told(&args) { cwd_of(input.as_str()) } else { None };
+                project::around(dir, told.as_deref())
+            };
+            look_after(absolute(dir).as_str(), program, session, project, around.as_slice(), input.as_str(), home.as_str(), now());
             return Ok(());
         }
         _ => {
@@ -2260,6 +2279,8 @@ fn run() -> Result<(), Stop> {
         "used" => used(rest),
         "withdraw" => change(rest, Act::Withdraw),
         "rule" => decree(rest, Kind::Rule, false, "Moult will keep this as your rule"),
+        "check" => check::check(rest),
+        "seen" => check::seen(rest),
         "guard" => guard::guard(rest),
         "agents-md" => agents::agents_md(rest),
         "allow" => decree(rest, Kind::Permission, false, "Moult will keep this as something you allow"),

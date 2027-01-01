@@ -73,6 +73,14 @@ pub fn guard(given: Vec<String>) -> Result<(), Stop> {
         shown.push_str("moult guard --try 'COMMAND' shows what it catches.");
     }
     body.guard = if off { None } else { Some(guard) };
+    // A check after the guard ends with it.
+    if off && body.check.as_ref().is_some_and(|check| check.guarded) {
+        shown.push_str("\nWhat is looked at after steps for this guard ends, too.\n");
+        body.check = body.check.take().filter(|check| !check.before.is_empty()).map(|mut check| {
+            check.guarded = false;
+            check
+        });
+    }
     body.replaces = vec![id];
     body.disputes = Vec::new();
     body.run = 0;
