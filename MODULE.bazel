@@ -2,7 +2,7 @@
 
 module(
     name = "moult",
-    version = "0.6.9",
+    version = "0.6.10",
 )
 
 bazel_dep(name = "rattle")
