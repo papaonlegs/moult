@@ -217,6 +217,8 @@ impl Moult {
             None => true,
             Some(Error::Denied(_)) | Some(Error::Refused(_)) | Some(Error::Busy) | Some(Error::RetryDenied(_, _)) => true,
             Some(Error::AnothersStatus(_)) | Some(Error::StatusHeld(_)) => true,
+            // Nothing was written, and each of the call finds the store as it is.
+            Some(Error::OneByOne(_)) => true,
             Some(Error::EarlierRun(_)) | Some(Error::NoSuchNote(_)) | Some(Error::NotToUse(_)) | Some(Error::NotYoursToUse(_)) => true,
             Some(_) => false,
         };
@@ -496,7 +498,7 @@ impl Moult {
     }
 
     /// The notes of one call in one step, which is written to the disk once. `None` if
-    /// they have to be stored one by one: one of them is refused, two are the same, or
+    /// they have to be stored one by one: one of them is refused or was stored before, two are the same, or
     /// the store can't be read. Then nothing of them is stored.
     #[unconfined]
     fn remember_together(&mut self, all: &[&Json]) -> Option<Result<String, String>> {
