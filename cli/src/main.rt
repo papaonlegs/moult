@@ -2031,16 +2031,24 @@ fn list(given: Vec<String>) -> Result<(), Stop> {
 /// What waits for the user, in all projects, or for a session's shell in its own.
 #[unconfined]
 fn waiting(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir", "--limit", "--everywhere"]).map_err(Stop::Usage)?;
+    let args = Args::read(given, &["--dir", "--limit", "--everywhere", "--json"]).map_err(Stop::Usage)?;
     if !args.rest.is_empty() {
         return Err(usage("waiting takes no words"));
     }
+    let is_json = is_yes(&args, "--json")?;
     let mut ask = asked(&args, "")?;
     if args.option("--limit").is_none() {
-        ask.limit = WAITING;
+        ask.limit = if is_json { usize::MAX } else { WAITING };
     }
     let notes = open(&args)?;
     let found = moult_store::waiting::waiting(&notes, &ask).map_err(failed)?;
+    if is_json {
+        let mut text = found.json(ask.limit, ask.at);
+        text.push_str("\n");
+        notes.gave_answer(notes.reader().as_str(), text.as_str());
+        say(text.as_str());
+        return Ok(());
+    }
     let text = found.text(ask.limit, ask.at);
     notes.gave_answer(notes.reader().as_str(), text.as_str());
     say(text.as_str());

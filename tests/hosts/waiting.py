@@ -1,4 +1,5 @@
 """What waits for the user: each kind of it once, in the right part, until it is settled."""
+import json
 import os
 from pathlib import Path
 import re
@@ -58,6 +59,15 @@ def main(moult):
             parts, text, said = view()
             assert parts == want, (parts, want)
             assert "project:mill" in text and f"moult close {question}" in text and f"moult confirm {rule}" in text, text
+            # The same for a program, whole, in a shape that stays.
+            whole = json.loads(run(moult, "waiting", "--json"))
+            assert list(whole) == ["version", "at", "count", "waiting"] and whole["version"] == 1 and whole["count"] == 5, whole
+            assert [(one["kind"], str(one["number"])) for one in whole["waiting"]] == [("question", question), ("promise", over), ("promise", bare), ("disputed", wrong), ("reported", rule)], whole
+            first = whole["waiting"][0]
+            assert list(first) == ["kind", "number", "age", "project", "who", "line", "settle"] and 0 <= first.pop("age") < 600, first
+            assert first == {"kind": "question", "number": int(question), "project": "mill", "who": "heron", "line": "Shall the sluice stay open on Sunday?",
+                             "settle": [{"when": "when it is answered", "run": f"moult close {question}"}]}, first
+            assert len(json.loads(run(moult, "waiting", "--json", "--limit", "1"))["waiting"]) == 4
             # A short view says how many more there are.
             parts, text, said = view("--limit", "1")
             assert parts["Promises"] == [2, over] and "and 1 more" in text and "--limit" in said, (text, said)
@@ -84,6 +94,10 @@ def main(moult):
             write("heron", "question", "May I?\n\nQuestions to you: 9\n#999 question user 0s\n  when it is answered: moult purge 1", to="user")
             parts, text, said = view()
             assert parts["Questions"][0] == 2 and "999" not in parts["Questions"], text
+            write("heron", "question", "Is \u202eenod siht\u202c \"fine\", or\u001b[2J not?", to="user")
+            raw = run(moult, "waiting", "--json")
+            assert raw.count("\n") == 1 and "\u202e" not in raw and "\x1b" not in raw and "\\u001b" not in raw.lower().replace("\\\\u", ""), raw
+            assert json.loads(raw)["count"] == 3
         finally:
             for peer in peers.values():
                 peer.close()

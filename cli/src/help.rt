@@ -29,7 +29,7 @@ const ABOUT_NOTE: &str = "  --source S      where it comes from: a file with its
 ";
 
 /// An empty name begins a group.
-pub const COMMANDS: [Command; 48] = [
+pub const COMMANDS: [Command; 49] = [
     Command { name: "", takes: "", about: "Begin", options: "", more: "" },
     Command { name: "setup", takes: "[PROGRAM]", about: "have a program use Moult; without a name, list them", options: "--check --undo --yes --remote --project", more: "\
 It shows what it would change in the program's settings and asks before it
@@ -101,12 +101,13 @@ It finds words, not meanings: try another word if one finds nothing.
   --to NAME       of these only the ones for that session, or for \"user\"
   --disputed      only notes that another note says are wrong, the oldest first
 " },
-    Command { name: "waiting", takes: "", about: "what waits for you, and what settles it", options: "--limit --everywhere", more: "\
+    Command { name: "waiting", takes: "", about: "what waits for you, and what settles it", options: "--limit --everywhere --json", more: "\
   Questions to you, promises past their day or without one, notes that another
   note says are wrong, and what a session wrote down as your words. The oldest
   first in each part.
 
   --limit N       how many of each part, 5 if left out
+  --json          all of it on one line for a program, see docs/waiting.md
   --everywhere    in a session's shell: other projects and sessions too
 " },
     Command { name: "get", takes: "ID", about: "one note, whole", options: "", more: "" },

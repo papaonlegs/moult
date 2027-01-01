@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use coilson::{Json, Number, write};
 use moult_core::show::decimal;
 use moult_core::{Kind, Line, Note, Origin, Trust, USER, is_expired, line, safe};
 
@@ -68,64 +69,111 @@ pub fn waiting(notes: &Notes, ask: &Ask) -> Result<Waiting, Error> {
     Ok(Waiting { questions, promises, disputed, reported })
 }
 
+/// What a part is called in the view and in JSON, and what settles a note of it: when, and
+/// with which command before the note's number.
+struct Part<'a> {
+    title: &'a str,
+    kind: &'a str,
+    notes: &'a [Note],
+    settles: &'a [(&'a str, &'a str)],
+}
+
+/// A command that settles this note.
+fn command(name: &str, note: &Note) -> String {
+    format!("moult {} {}", name, note.head.id)
+}
+
 /// One part: its first `most` notes, each with its project and what settles it.
-fn push_part(out: &mut String, title: &str, notes: &[Note], most: usize, settles: &[(&str, &str)], now: u64) {
-    if notes.is_empty() {
+fn push_part(out: &mut String, part: &Part<'_>, most: usize, now: u64) {
+    if part.notes.is_empty() {
         return;
     }
     if !out.is_empty() {
         out.push_str("\n");
     }
-    out.push_str(title);
+    out.push_str(part.title);
     out.push_str(": ");
-    out.push_str(decimal(notes.len() as u64).as_str());
+    out.push_str(decimal(part.notes.len() as u64).as_str());
     out.push_str("\n");
-    for note in notes.iter().take(most) {
-        let id = decimal(note.head.id);
+    for note in part.notes.iter().take(most) {
         out.push_str(line(&Line::of(note, now), now).as_str());
         out.push_str("  ");
         if note.scope.as_str() != "shared" {
             out.push_str(safe(note.scope.as_str(), false).as_str());
             out.push_str(". ");
         }
-        for (at, (when, command)) in settles.iter().enumerate() {
+        for (at, (when, name)) in part.settles.iter().enumerate() {
             out.push_str(if at == 0 { "" } else { ", " });
             out.push_str(when);
-            out.push_str(": moult ");
-            out.push_str(command);
-            out.push_str(" ");
-            out.push_str(id.as_str());
+            out.push_str(": ");
+            out.push_str(command(name, note).as_str());
         }
         out.push_str("\n");
     }
-    if notes.len() > most {
+    if part.notes.len() > most {
         out.push_str("and ");
-        out.push_str(decimal(notes.len().saturating_sub(most) as u64).as_str());
+        out.push_str(decimal(part.notes.len().saturating_sub(most) as u64).as_str());
         out.push_str(" more\n");
     }
 }
 
+fn string(text: &str) -> Json {
+    Json::String(safe(text, false))
+}
+
+fn number(n: u64) -> Json {
+    Json::Number(Number::from(n))
+}
+
 impl Waiting {
+    fn parts(&self) -> Vec<Part<'_>> {
+        vec![
+            Part { title: "Questions to you", kind: "question", notes: self.questions.as_slice(), settles: &[("when it is answered", "close")] },
+            Part { title: "Promises past their day, or without one", kind: "promise", notes: self.promises.as_slice(), settles: &[("kept", "close"), ("no longer wanted", "retire")] },
+            Part { title: "Notes that another note says are wrong", kind: "disputed", notes: self.disputed.as_slice(), settles: &[("if it is wrong", "retire"), ("both sides", "get")] },
+            Part { title: "Written down by a session as your words, not confirmed by you", kind: "reported", notes: self.reported.as_slice(), settles: &[("if you said so", "confirm"), ("if not", "retire")] },
+        ]
+    }
+
     pub fn count(&self) -> usize {
-        self.questions.len().saturating_add(self.promises.len()).saturating_add(self.disputed.len()).saturating_add(self.reported.len())
+        self.parts().iter().fold(0usize, |sum, part| sum.saturating_add(part.notes.len()))
     }
 
     /// Whether a part has more than so many, so that the text leaves some out.
     pub fn is_longer(&self, most: usize) -> bool {
-        [&self.questions, &self.promises, &self.disputed, &self.reported].iter().any(|part| part.len() > most)
-    }
-
-    pub fn notes(&self) -> Vec<u64> {
-        [&self.questions, &self.promises, &self.disputed, &self.reported].iter().flat_map(|part| part.iter().map(|note| note.head.id)).collect()
+        self.parts().iter().any(|part| part.notes.len() > most)
     }
 
     /// The view, with at most so many notes of each part. Empty if nothing waits.
     pub fn text(&self, most: usize, now: u64) -> String {
         let mut out = String::new();
-        push_part(&mut out, "Questions to you", self.questions.as_slice(), most, &[("when it is answered", "close")], now);
-        push_part(&mut out, "Promises past their day, or without one", self.promises.as_slice(), most, &[("kept", "close"), ("no longer wanted", "retire")], now);
-        push_part(&mut out, "Notes that another note says are wrong", self.disputed.as_slice(), most, &[("both sides", "get"), ("if it is wrong", "retire")], now);
-        push_part(&mut out, "Written down by a session as your words, not confirmed by you", self.reported.as_slice(), most, &[("if you said so", "confirm"), ("if not", "retire")], now);
+        for part in self.parts().iter() {
+            push_part(&mut out, part, most, now);
+        }
         out
+    }
+
+    /// The same for a program: one line of JSON. `count` has all, `waiting` at most so many
+    /// of each part. Every text is made safe to show, as in the view.
+    pub fn json(&self, most: usize, now: u64) -> String {
+        let mut waiting: Vec<Json> = Vec::new();
+        for part in self.parts().iter() {
+            for note in part.notes.iter().take(most) {
+                let mut settle: Vec<Json> = Vec::new();
+                for (when, name) in part.settles.iter() {
+                    settle.push(Json::Object(vec![(String::from("when"), string(when)), (String::from("run"), Json::String(command(name, note)))]));
+                }
+                waiting.push(Json::Object(vec![
+                    (String::from("kind"), string(part.kind)),
+                    (String::from("number"), number(note.head.id)),
+                    (String::from("age"), number(now.saturating_sub(note.head.recorded))),
+                    (String::from("project"), match note.scope.as_str().strip_prefix("project:") { Some(name) => string(name), None => Json::Null }),
+                    (String::from("who"), string(note.author.as_str())),
+                    (String::from("line"), string(Line::of(note, now).gist())),
+                    (String::from("settle"), Json::Array(settle)),
+                ]));
+            }
+        }
+        String::from_utf8(write(&Json::Object(vec![(String::from("version"), number(1)), (String::from("at"), number(now)), (String::from("count"), number(self.count() as u64)), (String::from("waiting"), Json::Array(waiting))]))).unwrap_or(String::new())
     }
 }
