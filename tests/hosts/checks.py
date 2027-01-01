@@ -175,7 +175,7 @@ def main(moult):
         step("git push", "two")
         assert len(found()) == size + 1
         text = run(moult, "waiting", "--everywhere", "--limit", "1000")
-        assert "`git push` ran; no `bazel test` seen in this session before it (session " in text and "a step its guard is about ran, and Moult hadn't asked you" in text, text[-900:]
+        assert "`git push` was started; before it no `bazel test` in this session, or only a failed one (session " in text and "a step its guard is about was started, and Moult hadn't asked you" in text, text[-900:]
         assert "last heard from claude" in text and "doesn't mean that every rule was followed" in text, text[-500:]
 
         # One line for each rule and session, with a count.

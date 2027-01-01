@@ -167,13 +167,13 @@ fn push_part(out: &mut String, part: &Part<'_>, most: usize, now: u64) {
 fn said_of(check: &Check, report: &Report, now: u64) -> String {
     let mut out = String::new();
     if report.guarded {
-        out.push_str(if report.like { "something that looks like a step its guard is about ran, and Moult hadn't asked you" } else { "a step its guard is about ran, and Moult hadn't asked you" });
+        out.push_str(if report.like { "something that looks like a step its guard is about was started, and Moult hadn't asked you" } else { "a step its guard is about was started, and Moult hadn't asked you" });
     } else {
         out.push_str(if report.like { "something that looks like `" } else { "`" });
         out.push_str(check.before.as_str());
-        out.push_str("` ran; no `");
+        out.push_str("` was started; before it no `");
         out.push_str(check.needs.as_str());
-        out.push_str("` seen in this session before it");
+        out.push_str("` in this session, or only a failed one");
     }
     out.push_str(" (session ");
     out.push_str(report.session.as_str());
