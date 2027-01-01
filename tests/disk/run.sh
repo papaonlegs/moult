@@ -59,15 +59,22 @@ fi
 
 "$kill" init "$dir/held" || exit 2
 "$kill" write "$dir/held" one 100000 >"$dir/log" 2>&1 & pid=$!
-export MOULT_DIR=$dir/held; busy=0
-for _ in $(seq 40); do
-    sleep 0.1; command kill -STOP $pid
-    start=$(date +%s%N); out=$("$moult" remember --kind fact "While another is stopped." 2>&1); rc=$?
-    took=$((($(date +%s%N) - start) / 1000000)); command kill -CONT $pid
-    if [ $rc != 0 ]; then busy=1; break; fi
+export MOULT_DIR=$dir/held
+# A writer takes the lock first and then writes its number into the file, which is empty for a
+# moment in between. Stopped just then it can't be named, so that one is tried again.
+for try in 1 2 3 4 5; do
+    busy=0; named=
+    for _ in $(seq 40); do
+        sleep 0.1; command kill -STOP $pid
+        start=$(date +%s%N); out=$("$moult" remember --kind fact "While another is stopped." 2>&1); rc=$?
+        took=$((($(date +%s%N) - start) / 1000000)); named=$(cat "$dir/held/store.lock"); command kill -CONT $pid
+        if [ $rc != 0 ]; then busy=1; break; fi
+    done
+    echo "     try $try: $out, after $took ms; store.lock has \"$named\", the writer is $pid"
+    if [ $busy = 0 ] || [ "$named" = "$pid" ]; then break; fi
 done
-echo "     $out, after $took ms"
 check "control: a writer was stopped while it had the lock" test $busy = 1
+check "control: its number stands in the lock file" test "$named" = "$pid"
 check "then the next one says that the store is busy" grep -qi "busy" <<<"$out"
 check "and by whom" grep -q "$pid" <<<"$out"
 check "after 4 to 8 seconds" test "$took" -ge 4000 -a "$took" -le 8000
