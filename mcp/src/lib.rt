@@ -23,7 +23,7 @@ use moult_store::runs::{Lease, earlier, earlier_shown, mark_name};
 use moult_store::suggested;
 use moult_store::{Act, Ask, Error, Notes, Reader, UNPLACED, busy, changed_notice, has_looked, last_look, mark_answer, labelled, mark_look, now, reach_all, scopes_of};
 
-pub const VERSION: &str = "0.6.10";
+pub const VERSION: &str = "0.6.11";
 
 const REMEMBER: &str = r#"{"type":"object","properties":{"kind":{"type":"string","enum":["rule","permission","promise","question","correction","decision","fact","pointer","status","log","summary"]},"text":{"type":"string"},"gist":{"type":"string"},"quote":{"type":"string"},"outside":{"type":"string"},"source":{"type":"string"},"said":{"type":"string"},"key":{"type":"string"},"replaces":{"type":"array","items":{"type":"integer"}},"disputes":{"type":"array","items":{"type":"integer"}},"covers":{"type":"array","items":{"type":"integer"}},"to":{"type":"string"},"until":{"type":"integer"},"denied":{"type":"boolean"},"open":{"type":"boolean"},"scope":{"type":"string","enum":["shared","project","session"]},"also":{"type":"array","items":{"type":"string"}},"more":{"type":"array","items":{"type":"object"},"maxItems":19}},"required":["kind","text"],"additionalProperties":false}"#;
 
@@ -216,6 +216,7 @@ impl Moult {
         let sound = match why {
             None => true,
             Some(Error::Denied(_)) | Some(Error::Refused(_)) | Some(Error::Busy) | Some(Error::RetryDenied(_, _)) => true,
+            Some(Error::AnothersStatus(_)) | Some(Error::StatusHeld(_)) => true,
             Some(Error::EarlierRun(_)) | Some(Error::NoSuchNote(_)) | Some(Error::NotToUse(_)) | Some(Error::NotYoursToUse(_)) => true,
             Some(_) => false,
         };
@@ -453,6 +454,7 @@ impl Moult {
         let mut draft = self.draft(arguments, time)?;
         draft.body.run = self.run();
         let keyless = draft.kind == Kind::Decision && draft.key.is_empty();
+        let author = draft.author.clone();
         let mut notes = match self.current() {
             Ok(notes) => notes,
             Err(why) => {
@@ -473,7 +475,7 @@ impl Moult {
             Ok(saved) => saved,
             Err(why) => {
                 self.back(notes, Some(&why));
-                return Err(if why == Error::Busy { busy(self.dir.as_str()) } else { why.message() });
+                return Err(if why == Error::Busy { busy(self.dir.as_str()) } else { why.message_to(author.as_str()) });
             }
         };
         notes.gave(self.marks().as_str(), &[saved.id]);

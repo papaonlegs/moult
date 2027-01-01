@@ -135,6 +135,11 @@ pub enum Error {
     /// The id of a note from before two projects were told apart.
     SharedPast(u64),
     EarlierRun(u64),
+    /// The key is the own status of another session. With what became of the same note if
+    /// it was stored before.
+    AnothersStatus(Option<retry::Previous>),
+    /// At a session's own status stands the user's note, or another's that quotes the user.
+    StatusHeld(u64),
     RetryDenied(Why, retry::Previous),
     /// Another version of Moult made it.
     OtherFormat(u64),
@@ -198,6 +203,8 @@ impl Error {
             Error::Busy => String::from("busy: another process has had the store open for 5 seconds"),
             Error::RetryDenied(why, earlier) => format!("{} {}", denial(*why), earlier.say()),
             Error::EarlierRun(id) => with_number("an earlier session wrote #", *id),
+            Error::AnothersStatus(_) => self.message_to(""),
+            Error::StatusHeld(id) => format!("#{} stands under your own status key. It is the user's or quotes the user, so what you say of yourself can't take its place. Keep to it. The user can free the key, at a terminal with `moult retire {}`", id, id),
             Error::ProjectsUnread(id) => format!("the list of projects can't be read, so it can't be told whether #{} holds in two of them, and nothing took its place. `moult doctor` says more", id),
             Error::SharedPast(id) => format!("#{} is from before two projects of one name were told apart, and holds in both, so nothing outside its own project can take its place. Either replace it there, with the scope it has; the other project then keeps the old one. Or withdraw it, which holds for both, and store a new note for each", id),
             Error::NoSuggested => String::from("the file `suggested` in the store's folder is damaged, so agents offer nothing. `moult suggestions clear` makes a new one"),
@@ -295,6 +302,74 @@ fn denial(why: Why) -> String {
             }
         }
         _ => {}
+    }
+    out
+}
+
+impl Error {
+    /// The same for a session of this name, which is told where its own status goes.
+    pub fn message_to(&self, session: &str) -> String {
+        let Error::AnothersStatus(previous) = self else { return self.message(); };
+        let mut out = String::from("a key that begins with `session/` and a name is the own status of the session with that name. Nobody else writes there but the user, or anyone if the note that stands there is open. ");
+        if !session.is_empty() {
+            out.push_str("Your own status goes under session/");
+            out.push_str(moult_core::show::safe(session, false).as_str());
+            out.push_str(", and anything else under another key. ");
+        }
+        match previous {
+            Some(earlier) => out.push_str(earlier.say().as_str()),
+            None => out.push_str("Nothing was stored."),
+        }
+        out
+    }
+}
+
+/// What a draft's key is to its author, if it is one for the status of a session.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+enum Post {
+    /// No such key, or one below the author's own.
+    Free,
+    /// The author's own status, and the note of another that holds the key now.
+    Own(Option<u64>),
+    /// Another session's, where an open note stands.
+    Open,
+    Anothers,
+}
+
+/// In the scope `shared`, `session/NAME` is the status of the session NAME, and what is
+/// below it is that session's too. So `session/a/b` is the status of `a/b`, and below
+/// that of `a`. Other scopes are free, and so is the user.
+fn post_of(draft: &Draft, heads: &[Head], names: &Names) -> Post {
+    let Some(place) = draft.key.strip_prefix(rules::OWN) else { return Post::Free; };
+    if draft.channel.is_user() || draft.scope.as_str() != "shared" {
+        return Post::Free;
+    }
+    let (key, scope) = (names.number(draft.key.as_str()), names.number(draft.scope.as_str()));
+    let holder = heads.iter().find(|head| key != 0 && head.key == key && head.scope == scope && is_current(*head));
+    let name = draft.author.as_str();
+    if place == name {
+        let author = names.number(name);
+        return Post::Own(holder.filter(|head| head.author != author && !head.trust.is_user()).map(|head| head.id));
+    }
+    if place.strip_prefix(name).is_some_and(|below| below.starts_with("/")) {
+        return Post::Free;
+    }
+    if holder.is_some_and(|head| head.open) { Post::Open } else { Post::Anothers }
+}
+
+/// Whether this note is the user's, or one that another session stored with the user's words.
+fn speaks_for_user(heads: &[Head], id: u64, author: u64) -> bool {
+    heads.iter().any(|head| head.id == id && (head.trust.is_user() || head.spoken && head.author != author))
+}
+
+/// The records as `decide` sees them where a session puts its own status in the place of
+/// another's note: that one note as if it were open. Nothing is stored of this.
+fn with_open(heads: &[Head], id: u64) -> Vec<Head> {
+    let mut out = heads.to_vec();
+    for head in out.iter_mut() {
+        if head.id == id {
+            head.open = true;
+        }
     }
     out
 }
@@ -1706,6 +1781,16 @@ impl Notes {
         self.remember_shown(draft, &[], now)
     }
 
+    /// Whether only the user may store this, as its key is the status of another session,
+    /// and the note that it would take the place of.
+    pub fn anothers_status(&self, draft: &Draft) -> Option<Option<u64>> {
+        if post_of(draft, self.view.heads.as_slice(), &self.view.names) != Post::Anothers {
+            return None;
+        }
+        let (key, scope) = (self.view.names.number(draft.key.as_str()), self.view.names.number(draft.scope.as_str()));
+        Some(self.view.heads.iter().find(|head| key != 0 && head.key == key && head.scope == scope && is_current(*head)).map(|head| head.id))
+    }
+
     /// Stores a note if the records shown with it are still as shown.
     #[unconfined]
     pub fn remember_shown(&mut self, draft: Draft, shown: &[Note], now: u64) -> Result<Saved, Error> {
@@ -1929,6 +2014,13 @@ impl Notes {
                 out.push(Saved { id: old, replaced: Vec::new(), blanked: false, previous });
                 continue;
             }
+            let post = post_of(&draft, heads.as_slice(), &names);
+            match post {
+                Post::Anothers => return Err(Error::AnothersStatus(previous)),
+                // Whoever writes there without being the session leaves it open, too.
+                Post::Open => draft.open = true,
+                Post::Free | Post::Own(_) => {}
+            }
             // A key is held in one scope. What this session wrote under it in a project that
             // the user joined to this one since would stand beside the new note.
             if !draft.channel.is_user() && !draft.key.is_empty() && draft.scope.starts_with("project:") && turn.is_none() && asked.is_none() {
@@ -1955,8 +2047,12 @@ impl Notes {
             let channel = channel_of(&draft, heads.as_slice());
             let head = head_of(&draft, channel, id, &names);
             let by = Writer { channel, author: head.author };
-            let answer = decide(by, &head, draft.body.replaces.as_slice(), draft.body.disputes.as_slice(), heads.as_slice());
+            let answer = match post {
+                Post::Own(Some(held)) => decide(by, &head, draft.body.replaces.as_slice(), draft.body.disputes.as_slice(), with_open(heads.as_slice(), held).as_slice()),
+                _ => decide(by, &head, draft.body.replaces.as_slice(), draft.body.disputes.as_slice(), heads.as_slice()),
+            };
             match answer {
+                Answer::Refused(Why::KeyHeld(held)) if previous.is_none() && matches!(post, Post::Own(_)) && speaks_for_user(heads.as_slice(), held, head.author) => return Err(Error::StatusHeld(held)),
                 Answer::Refused(why) => return Err(previous.map(|old| Error::RetryDenied(why, old)).unwrap_or(Error::Denied(why))),
                 Answer::Accepted { replaces, disputes } => {
                     // The terminal showed which settings this would replace.
@@ -1965,6 +2061,13 @@ impl Notes {
                         && replaces != draft.body.replaces
                     {
                         return Err(Error::Changed(replaces.first().copied().unwrap_or(0)));
+                    }
+                    // The terminal showed what stood at the status of a session, or that nothing did.
+                    if draft.channel.is_user() && asked.is_none() && draft.scope.as_str() == "shared" && draft.key.starts_with(rules::OWN) {
+                        match replaces.iter().find(|&id| !shown.iter().any(|note| note.head.id == *id)) {
+                            Some(&id) => return Err(Error::Changed(id)),
+                            None => {}
+                        }
                     }
                     for &old in replaces.iter() {
                         let Some(before) = heads.iter().find(|head| head.id == old) else { continue; };
@@ -2779,17 +2882,21 @@ impl Notes {
         Ok(out)
     }
 
-    /// Known words like those of `ask` that nobody used, at most three for each: only
-    /// those that find something where it asks.
+    /// Other known words like those of `ask`, at most three for each: only those that
+    /// find something where it asks. Each is searched for, so after `TRIED` of them that
+    /// is enough: without it 256 words took over a second in a store of 3,000 notes.
     #[unconfined]
     pub fn nearest(&mut self, ask: &Ask) -> Result<Vec<String>, Error> {
+        const TRIED: usize = 300;
         self.view.with_finder(self.store.state())?;
         let mut out: Vec<String> = Vec::new();
+        let mut tried: usize = 0;
         if let Some(finder) = &self.view.finder {
             for near in finder.nearest(ask.query.as_str()) {
                 let mut offered: usize = 0;
                 for word in near {
-                    if offered < 3 && !out.contains(&word) {
+                    if offered < 3 && tried < TRIED && !out.contains(&word) {
+                        tried += 1;
                         let mut one = ask.clone();
                         one.query = word.clone();
                         one.limit = 1;

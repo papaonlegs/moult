@@ -59,7 +59,12 @@ stand at the functions in [`core/src`](../core/src), in the terms of
 
 These are statements about values inside the program. That a request which is
 allowed is also carried out, that an open record gives way only to a note of its
-own scope, and that the printed text says what these values say is tested.
+own scope, and that the printed text says what these values say is tested. So is the one
+exception to who may replace a record: a session's own status, `session/` and its name in
+the scope `shared`, takes the place of a note that another session left there. For that
+step the rule is given this one note as open. It never holds for a note with your trust,
+and the rule about trust stays: a note that quotes you gives way only to one that does
+so too.
 
 The proofs say that no session can end or replace what you said. They say nothing of
 the words in which a session hears of another's doubt: that those never tell it to

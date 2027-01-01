@@ -272,7 +272,7 @@ fn the_line(t: &mut Tally) {
     let tabs = note(12, Kind::Rule, Trust::Agent, "amber", "Use tabs in Makefiles\nSpaces break make.");
     let made = Line::of(&tabs, NOW);
     t.check(made.id() == 12 && *made.head() == tabs.head && made.author() == "amber" && made.gist() == "Use tabs in Makefiles", "a line has the record's id, head, author and gist");
-    t.check(line(&made, NOW) == "#12 rule agent 379d [not confirmed, no source]\n```\namber: Use tabs in Makefiles\n```\n", "it prints as a line of facts and a frame with the author and the gist");
+    t.check(line(&made, NOW) == "#12 rule agent 379d [not confirmed, no source] [first 21 of 40 characters]\n```\namber: Use tabs in Makefiles\n```\n", "it prints as a line of facts and a frame with the author and the gist");
     let over = until(note(13, Kind::Permission, Trust::User, "user", "May deploy on Fridays."), THEN);
     let later = until(note(14, Kind::Permission, Trust::User, "user", "May deploy on Fridays."), NOW.saturating_add(1));
     let never = note(15, Kind::Permission, Trust::User, "user", "May deploy on Fridays.");

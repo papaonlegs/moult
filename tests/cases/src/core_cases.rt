@@ -2,7 +2,7 @@
 
 use moult_core::{
     Among, Body, Draft, Finder, Head, KINDS, Kind, Names, Note, Origin, Place, Refusal, Stays, Trust, age, channel_of, check, decode_body,
-    decode_head, encode_body, encode_head, full, Line, gist_of, head_of, line, without,
+    decode_head, encode_body, encode_head, full, Line, gist_of, head_of, line, scoped_line, without,
 };
 
 use crate::{TIME, Tally, has, note};
@@ -404,6 +404,30 @@ pub fn display(t: &mut Tally) {
     t.check(has(text.as_str(), "[expired]"), "so is that its time is over");
     t.check(has(text.as_str(), "gate \\u{1b}[2J\\u{202e}olive\\u{200b}\n```\n"), "characters that move, turn or hide are spelled out");
     t.check(has(full(&one, 9).as_str(), "\na\tb\n\\u{7}c\\u{2066}\n"), "in a whole note too, where line ends and tabs stay");
+    // A rule can turn into its opposite in what a list leaves out.
+    let long = "Keep the sluice shut. ".repeat(11);
+    for (kind, text, says) in [
+        (Kind::Rule, long.as_str(), " [first 120 of 241 characters]\n"),
+        (Kind::Permission, "Open the sluice.\n\nBut only if the miller is there.\n", " [first 16 of 50 characters]\n"),
+        (Kind::Correction, "  Otters,\u{e9}\nnot herons", " [first 8 of 19 characters]\n"),
+        (Kind::Rule, " Keep the sluice shut. \n\n", ""),
+        (Kind::Rule, "k".repeat(120).as_str(), ""),
+        (Kind::Fact, long.as_str(), ""),
+    ] {
+        one.head.kind = kind;
+        one.body = Some(Body::new(text));
+        for shown in [line(&Line::of(&one, 9), 9), scoped_line(&one, 9)].iter() {
+            t.check(if says.is_empty() { !has(shown.as_str(), " characters]") } else { has(shown.as_str(), says) }, "a list says of the user's words if there are more");
+        }
+        t.check(!has(full(&one, 9).as_str(), " characters]"), "the whole note needs no such mark");
+    }
+    one.head.kind = Kind::Rule;
+    one.body = Some(Body { gist: String::from("The sluice"), ..Body::new(long.as_str()) });
+    t.check(has(line(&Line::of(&one, 9), 9).as_str(), " [gist; the text has 241 characters]\n"), "a gist that somebody wrote may leave out the same, and a list says so in other words");
+    one.body = Some(Body { gist: String::from("Keep the sluice shut, all of it"), ..Body::new("Keep the sluice shut.") });
+    t.check(has(line(&Line::of(&one, 9), 9).as_str(), " [gist; the text has 21 characters]\n"), "also if it is longer than the text");
+    one.body = Some(Body { gist: String::from("Keep the sluice shut."), ..Body::new("Keep the sluice shut.\n") });
+    t.check(!has(line(&Line::of(&one, 9), 9).as_str(), " characters]"), "a gist that is the whole text needs none");
     one.body = None;
     one.head.place = Place::Purged;
     t.check(has(full(&one, 9).as_str(), "[purged]"), "a purged note says so");

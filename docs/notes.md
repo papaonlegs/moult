@@ -27,6 +27,11 @@ takes its place, by its id or by the same key, and then the old one leaves the
 search and says what replaced it. Nothing is ever replaced because two texts
 look alike.
 
+Lists and searches show the gist. If a rule, a permission or a correction says more
+than that, they say so: `[first 120 of 260 characters]`, or `[gist; the text has 260
+characters]` if somebody wrote the gist. `moult get ID`, or the tool `moult_get`, has
+the whole text.
+
 **What is true now** is written down as such, and not guessed from logs. Keep one
 status for each piece of work under a key, such as `pr/mill/7` or
 `session/heron`: its state, the next step, and who it waits for. The next one by
@@ -66,6 +71,16 @@ A permission of that kind isn't to be relied on at all until you decide.
 `shared`. The start hook gives it back, also after a compaction, and asks for a
 new one if there is none or nobody looked at it for four hours. The compaction
 hook has the summary say that this comes first.
+Only the session writes there, and below its name, as in `session/heron/plan`.
+Another one can if the note that stands there is open, and what it writes there is
+open too. If a note of another session stands at a session's own status, its own
+takes that place, and the old one is kept as replaced. One that quotes you gives way
+only to one that quotes you too. You can write there at a terminal with a code, and
+what you wrote stays until you `moult retire` it. Under a new name a session can't
+go on with its old status, and none can write one for a session that has ended. In
+the other scopes these keys are like any other. This prevents mix-ups. It is no
+protection against a session that means harm, as a session is free to choose its
+name.
 
 **Age** is part of the answer. A status says when it was last checked, or that
 nobody did since it was written. If you looked and it still holds, `moult checked

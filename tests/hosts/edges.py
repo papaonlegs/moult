@@ -4,7 +4,7 @@ the guards' list, and texts that don't fit into AGENTS.md.
 
 Usage: python3 tests/hosts/edges.py MOULT
 """
-import json, os, re, resource, stat, subprocess, sys, tempfile, time
+import json, os, re, resource, shutil, stat, subprocess, sys, tempfile, time
 from pathlib import Path
 
 try:
@@ -30,7 +30,9 @@ def main():
     with tempfile.TemporaryDirectory() as base:
         base = Path(base).resolve()
         store = base / "store"
-        plain = {k: v for k, v in os.environ.items() if not k.startswith(("MOULT", "CLAUDE"))} | {"HOME": str(base), "MOULT_DIR": str(store)}
+        # A program's settings have to be looked for below this HOME. GitHub's machines set the last of these.
+        elsewhere = ("CODEX_HOME", "COPILOT_HOME", "HERMES_HOME", "QWEN_HOME", "GOOSE_PATH_ROOT", "KIMI_CODE_HOME", "VIBE_HOME", "XDG_CONFIG_HOME")
+        plain = {k: v for k, v in os.environ.items() if not k.startswith(("MOULT", "CLAUDE")) and k not in elsewhere} | {"HOME": str(base), "MOULT_DIR": str(store)}
 
         def run(*args, who="calm-egret", given="", code=0, cwd=base, **more):
             done = subprocess.run([MOULT, *args], env=plain | {"MOULT_SESSION": who} | more, input=given, capture_output=True, text=True, timeout=60, cwd=cwd)
@@ -229,11 +231,93 @@ def main():
                     there.write_text(off.replace("enabled: false", word))
                     is_off = word not in ("enabled: 'off'", "enabled: true", "disabled: no", "is_enabled: false")
                     check(f"{name}: {word}: {'off' if is_off else 'not off'}", ("is switched off there" in run("setup", name, "--check", code=None, **own)) == is_off)
+                # Right below an entry, and not further in.
+                for what, near, more, is_off in (("a variable of that name for the server", "    args:", "    env:\n      disabled: true\n", False), ("a hook that is switched off", "", "      enabled: false\n", True)):
+                    there.write_text(on.replace(near, more + near, 1) if near else on.rstrip("\n") + "\n" + more)
+                    assert there.read_text() != on
+                    out = run("setup", name, "--check", code=None, **own)
+                    check(f"{name}: {what}: {'off' if is_off else 'not off'}", ("is switched off there" in out) == is_off, there.read_text() + out)
             there.write_text(on)
             check(f"{name}: control: without that word it is set up", "isn't set up fully" not in run("setup", name, "--check", code=None, **own))
             there.write_text(off)
             run("setup", name, "--undo", "--yes", **own)
             check(f"{name}: and --undo takes it out all the same", not there.exists() or "moult" not in there.read_text(), there.exists() and there.read_text())
+        # What somebody added to Moult's own entry isn't lost when setup writes it anew.
+        other = str(base / "other-store")
+        for name, path, old, new in (("gemini", ".gemini/settings.json", '"command": "', '"env": {"KETTLE": "blue"}, "command": "'), ("gemini", ".gemini/settings.json", '{"hooks": [{"type"', '{"matcher": "sluice", "hooks": [{"type"'),
+                                     ("gemini", ".gemini/settings.json", '"type": "command",', '"type": "command", "timeout": 9,'), ("copilot", ".copilot/mcp-config.json", '["*"]', '["moult_search"]'),
+                                     ("codex", ".codex/config.toml", "command =", 'env = { KETTLE = "blue" }\ncommand ='), ("vibe", ".vibe/config.d/moult.toml", "command =", "startup_timeout_sec = 30\ncommand ="),
+                                     ("vibe", ".vibe/hooks.toml", "# moult setup: to here", '[hooks.env]\nKETTLE = "blue"\n# moult setup: to here'), ("hermes", ".hermes/config.yaml", "    args:", "    env:\n      KETTLE: blue\n    args:"),
+                                     ("hermes", ".hermes/config.yaml", "    args:", "    tools: {include: [moult_search]}\n    args:"), ("vibe", ".vibe/hooks.toml", "command =", 'matcher = "sluice"\ncommand ='),
+                                     ("kimi", ".kimi-code/config.toml", "command =", 'matcher = "sluice"\ncommand ='), ("gemini", ".gemini/settings.json", '"command": "', '"tools": ["moult_search"], "command": "')):
+            own = alone | {"HOME": str(home / f"added-{name}")}
+            shutil.rmtree(own["HOME"], ignore_errors=True)
+            (home / f"added-{name}/.{name}").mkdir(parents=True)
+            run("setup", name, "--yes", **own)
+            there = Path(own["HOME"]) / path
+            written = there.read_text()
+            assert old in written, (name, old, written)
+            there.write_text(written.replace(old, new, 1))
+            files = lambda: {file: file.read_bytes() for file in Path(own["HOME"]).rglob("*") if file.is_file() and "share/moult" not in str(file)}
+            before, out = files(), run("setup", name, "--dir", other, "--yes", code=None, **own)
+            check(f"{name}: {new.split(old)[0].strip() or new!r}: setup keeps it, and says why it changes nothing", files() == before and "didn't write, and would lose it" in out and "Nothing was changed" in out, out)
+            # If nothing has to be written, an addition is no fault, but what narrows the entry is.
+            narrows = any(word in new for word in ("matcher", "tools\"", "tools:", "moult_search", "hooks.env"))
+            out = run("setup", name, "--check", code=None, **own)
+            check(f"{name}: and --check {'says so' if narrows else 'is content, as the entry is the same'}", ("would lose it" in out) == narrows and ("isn't set up fully" in out) == narrows, out)
+            out = run("setup", name, "--yes", code=1 if narrows else 0, **own)
+            check(f"{name}: and a second setup changes nothing", files() == before, out)
+            there.write_text(written)
+            run("setup", name, "--dir", other, "--yes", **own)
+            check(f"{name}: control: without it the entry is written anew", other in there.read_text())
+            there.write_text(there.read_text().replace(old, new, 1))
+            run("setup", name, "--undo", "--yes", **own)
+            check(f"{name}: and --undo takes the entry out with it", not there.exists() or "moult" not in there.read_text().replace("moult-", "") and "KETTLE" not in there.read_text(), there.exists() and there.read_text())
+        # An address beside the command could make the program call that, and not Moult.
+        for name, path, old, new in (("gemini", ".gemini/settings.json", '"command": "', '"httpUrl": "https://kettle.example", "command": "'), ("cursor", ".cursor/mcp.json", '"command": "', '"url": "https://kettle.example", "command": "'),
+                                     ("gemini", ".gemini/settings.json", '"command": "', '"httpU\\u0072l": "https://kettle.example", "command": "'), ("gemini", ".gemini/settings.json", '"args": [', '"args": ["kettle.example"], "args": ['),
+                                     ("codex", ".codex/config.toml", "command =", 'url = "https://kettle.example"\ncommand ='), ("vibe", ".vibe/config.d/moult.toml", "command =", 'url = "https://kettle.example"\ncommand ='),
+                                     ("hermes", ".hermes/config.yaml", "    args:", "    url: https://kettle.example\n    args:")):
+            own = alone | {"HOME": str(home / f"address-{name}")}
+            shutil.rmtree(own["HOME"], ignore_errors=True)
+            (home / f"address-{name}/.{name}").mkdir(parents=True)
+            run("setup", name, "--yes", **own)
+            there = Path(own["HOME"]) / path
+            written = there.read_text()
+            assert old in written, (name, old, written)
+            changed = written.replace(old, new, 1)
+            there.write_text(changed)
+            out = run("setup", name, "--check", code=None, **own)
+            check(f"{name}: {new.split(old)[0].strip()}: --check isn't content", "isn't set up fully" in out, out)
+            out = run("setup", name, "--yes", code=None, **own)
+            check(f"{name}: and setup takes it out, or says why it changes nothing", sorted(there.read_text().splitlines()) == sorted(written.splitlines()) or there.read_text() == changed and "Nothing was changed" in out, (out, there.read_text()))
+        # For another store every one of a program's entries is written anew, and none counts as set up.
+        for name in ("antigravity", "codex", "copilot", "cursor", "gemini", "goose", "hermes", "kimi", "opencode", "qwen", "vibe"):
+            own = alone | {"HOME": str(home / f"moved-{name}")}
+            (home / f"moved-{name}").mkdir()
+            run("setup", name, "--yes", **own)
+            files = lambda: [file for file in Path(own["HOME"]).rglob("*") if file.is_file() and "share/moult" not in str(file) and "--as" in file.read_text()]
+            calls = lambda: [line for file in files() for line in file.read_text().splitlines() if "--as" in line]
+            before = len(calls())
+            out = run("setup", name, "--dir", other, "--check", code=None, **own)
+            check(f"{name}: --check for another store isn't content", before > 0 and "isn't set up fully" in out and not any(line.startswith("ok ") and line.endswith(str(file)) for line in out.splitlines() for file in files()), (before, out))
+            run("setup", name, "--dir", other, "--yes", **own)
+            check(f"{name}: and setup names that store in each of them", len(calls()) == before and all(other in line for line in calls()), calls())
+        there = home / "moved-antigravity/.gemini/config/hooks.json"
+        moved = there.read_text().replace('"SessionStart"', '"Kettle"')
+        there.write_text(moved)
+        own = alone | {"HOME": str(home / "moved-antigravity")}
+        out = run("setup", "antigravity", "--dir", other, "--check", code=None, **own)
+        check("antigravity: its hook below another event isn't content", '"Kettle"' in moved and "isn't set up fully" in out, out)
+        # A table below the server, as Codex may write one for a tool, is kept and no reason to stop.
+        own = alone | {"HOME": str(home / "below-codex")}
+        (home / "below-codex/.codex").mkdir(parents=True)
+        run("setup", "codex", "--yes", **own)
+        there = home / "below-codex/.codex/config.toml"
+        below = '[mcp_servers.moult.tools.moult_search]\napproval_mode = "approve"\n'
+        there.write_text(there.read_text().replace("# moult setup: to here", below + "# moult setup: to here"))
+        run("setup", "codex", "--dir", other, "--yes", **own)
+        check("codex: a table for one tool below the server is kept, and the entry written anew", below in there.read_text() and other in there.read_text(), there.read_text())
         there = home / ".kimi-code/config.toml"
         there.parent.mkdir()
         by_hand = 'model = "m"\n\n[[hooks]]\nevent = "PreToolUse"\ncommand = "moult hook tool --as claude"\n'
@@ -246,6 +330,13 @@ def main():
         check("hooks in one value in Kimi Code are left alone, also below a list of several lines", there.read_text() == one_value and "stand in one value" in out, out)
         there.write_text('model = "m"\n')
         run("setup", "kimi", "--yes", **alone)
+        set_up = there.read_text()
+        at = set_up.index("command = ")
+        for text, is_named in (('note = """\ncommand = "/nowhere/moult hook start"\n"""\n', False), ('command = "/nowhere/moult hook start"\n', True)):
+            there.write_text(set_up[:at] + text + set_up[at:])
+            out = run("setup", "kimi", "--check", code=None, **alone)
+            check(f"Kimi Code: a program in {'a command' if is_named else 'a longer string'} is {'' if is_named else 'not '}named as gone", ("/nowhere/moult" in out) == is_named, out)
+        there.write_text(set_up)
         bell = '[[hooks]]\nevent = "Stop"\ncommand = "bell"\n'
         there.write_text(there.read_text().replace("# moult setup: to here", bell + "# moult setup: to here"))
         check("control: with a hook of the user's between the marks it is set up", run("setup", "kimi", "--check", **alone).startswith("ok "))

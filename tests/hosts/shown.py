@@ -58,7 +58,16 @@ def main():
             assert done.returncode == 0, done.stderr
             return done.stdout
 
+        # A list that shows only the beginning of a rule says so, and where the rest is can be read.
         run("init")
+        allowed = "You may open the sluice when the water stands above the second mark on the board beside the wheel, and at no other time, but only "
+        run("remember", "--kind", "permission", allowed + "if the miller is there.")
+        run("remember", "--kind", "fact", "The sluice has two marks.\nBoth are red.")
+        for what in (["search", "sluice"], ["list"]):
+            seen = run(*what)
+            check(f"{what[0]} says that a permission goes on", "#1 permission" in seen and f"[first 120 of {len(allowed) + 23} characters]" in seen and seen.count(" characters]") == 1 and "miller" not in seen, seen)
+        check("and the whole note has the rest", "if the miller is there." in run("get", "1"), run("get", "1"))
+
         dull = "\n".join(f"{n}. The miller counts the sacks." for n in range(200))
         for what, text in (("empty lines", f"{CALM}\n{OTHER}" + "\n" * 200 + CALM), ("one line of spaces", f"{CALM} {OTHER}" + " " * 7000 + CALM),
                            ("many dull lines", f"{CALM}\n{OTHER}\n{dull}\n{CALM}"), ("a sentence in the middle", f"{CALM}\n{dull[:3000]}\n{OTHER}\n{dull[:3000]}")):

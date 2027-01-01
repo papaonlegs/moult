@@ -237,6 +237,28 @@ pub fn value_at<'a>(text: &'a str, path: &[&str]) -> Option<&'a str> {
     Some(between(text, from, to))
 }
 
+/// Every name that an object in this text has, at any depth.
+pub fn names(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut out: Vec<String> = Vec::new();
+    let mut at: usize = 0;
+    for _ in 0..bytes.len() {
+        match bytes.get(at).copied() {
+            Some(b'"') => {
+                let Some(end) = after_string(bytes, at) else { return out; };
+                if skip(bytes, end).and_then(|next| bytes.get(next).copied()) == Some(b':') {
+                    out.push(String::from(between(text, at.saturating_add(1), end.saturating_sub(1))));
+                }
+                at = end;
+            }
+            Some(b'/') => at = after_comment(bytes, at).unwrap_or(at.saturating_add(1)),
+            Some(_) => at = at.saturating_add(1),
+            None => return out,
+        }
+    }
+    out
+}
+
 /// The value under these names as programs read it: of a name that is there
 /// twice, the last one counts.
 pub fn last_at<'a>(text: &'a str, path: &[&str]) -> Option<&'a str> {

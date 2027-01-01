@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use rattle_search::{Field, Filter, Index, Term, Want};
-use rattle_words::{Kind, Options, likeness, stem, terms, trigrams};
+use rattle_words::{Kind, Options, Trigrams, likeness, stem, terms, trigrams};
 
 use crate::draft::Note;
 use crate::record::Body;
@@ -263,30 +263,34 @@ impl Finder {
         let _ = self.index.remove(id);
     }
 
-    /// For each word of a query that no record here has: the known words that
-    /// are most like it, the most alike first, at most 30.
+    /// For each word of a query: the other known words that are most like it, the most
+    /// alike first, at most 30. A word that is known gets them too: the record that has it
+    /// may be one of another project, which the one who asks doesn't see.
     pub fn nearest(&self, query: &str) -> Vec<Vec<String>> {
-        let known = self.index.vocabulary();
-        let mut out: Vec<Vec<String>> = Vec::new();
-        for want in wants(query) {
-            if known.contains(&want.text.as_str()) {
+        let wanted = wants(query);
+        let mut near: Vec<(Trigrams, Vec<(u32, &str)>)> = Vec::new();
+        for want in wanted.iter() {
+            near.push((trigrams(want.text.as_str()), Vec::new()));
+        }
+        // Taking a word apart is what costs, so each known one is taken apart once.
+        for word in self.index.vocabulary() {
+            // One character of a longer run, as of Japanese, is no word to offer.
+            if !word.is_ascii() && word.chars().count() == 1 {
                 continue;
             }
-            let own = trigrams(want.text.as_str());
-            let mut near: Vec<(u32, &str)> = Vec::new();
-            for &word in known.iter() {
-                // One character of a longer run, as of Japanese, is no word to offer.
-                if !word.is_ascii() && word.chars().count() == 1 {
-                    continue;
-                }
-                let alike = likeness(&own, &trigrams(word));
-                if alike >= NEAR {
-                    near.push((alike, word));
+            let parts = trigrams(word);
+            for (want, (own, alike)) in wanted.iter().zip(near.iter_mut()) {
+                let much = likeness(own, &parts);
+                if much >= NEAR && word != want.text.as_str() {
+                    alike.push((much, word));
                 }
             }
-            near.sort_by(|a, b| b.0.cmp(&a.0));
+        }
+        let mut out: Vec<Vec<String>> = Vec::new();
+        for (_, mut alike) in near {
+            alike.sort_by(|a, b| b.0.cmp(&a.0));
             let mut words: Vec<String> = Vec::new();
-            for (_, word) in near.into_iter().take(30) {
+            for (_, word) in alike.into_iter().take(30) {
                 words.push(String::from(word));
             }
             out.push(words);

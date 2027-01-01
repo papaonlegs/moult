@@ -219,6 +219,13 @@ def words(base, run):
     check("control: in the project its words are offered", "much like yours" in here and "lantern" in here, here)
     check("elsewhere none of them is", "No note matches" in there and not re.search(r"lantern([abc]\d)?\b", there), there)
     check("but one of a shared note, though fifteen others are more alike", "lanternfish" in there, there)
+    # That another project has the very word that was asked for doesn't matter here.
+    run("remember", "--kind", "fact", "--scope", "project:forge", "The sluicegate is painted vermilion.")
+    alone = search("vermillion", "forge")
+    run("remember", "--kind", "fact", "--scope", "project:barn", "The door is painted vermillion.")
+    both = search("vermillion", "forge")
+    check("control: a word spelled nearly the same is offered", "No note matches" in alone and "vermilion" in alone, alone)
+    check("also if a note of another project has the word itself, which isn't offered", both == alone and "vermillion" not in both, both)
     check("asked for everywhere, they are", re.search(r"lantern([abc]\d)?\b", search("lanternx", "forge", everywhere=True)))
 
 

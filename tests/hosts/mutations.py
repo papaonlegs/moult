@@ -45,6 +45,7 @@ START = ["python3", "tests/hosts/start.py"]
 COPIES = ["python3", "tests/hosts/copies.py"]
 EDGES = ["python3", "tests/hosts/edges.py"]
 HOLDS = ["python3", "tests/hosts/holds.py"]
+STATUS = ["python3", "tests/hosts/status.py"]
 SETUP = ["bash", "tests/setup/run.sh"]
 TERMINAL = ["bash", "tests/terminal/run.sh"]
 # A fault that the build itself has to refuse, at the proof that is named beside this.
@@ -497,6 +498,52 @@ MUTATIONS = [
      '[("disabled", "true"), ("enabled", "false")]', '[("disabled", "never"), ("enabled", "never")]', EDGES),
     ("setup switches a server on that the user switched off in a YAML file", "setup/src/programs.rt",
      '("disabled", ["true", "yes", "on"]), ("enabled", ["false", "no", "off"])', '("disabled", ["never", "yes", "on"]), ("enabled", ["never", "no", "off"])', EDGES),
+    ("setup takes a line in a longer string for the program that is started", "setup/src/toml.rt",
+     "Some(command) if !in_value => out.push(command),", "Some(command) if !in_value || !out.is_empty() || out.is_empty() => out.push(command),", EDGES),
+    ("setup throws away what the user added to Moult's entry", "setup/src/programs.rt",
+     "names.iter().any(|name| !written.contains(&name.as_str()))", "names.iter().any(|name| name.is_empty() && !written.contains(&name.as_str()))", EDGES),
+    ("setup gives a hook back every step that the user had narrowed", "setup/src/programs.rt",
+     "|| matcher(found) != matcher(value)", "|| matcher(found) != matcher(found)", EDGES),
+    ("a table below Moult's hook is left to the hook before it", "setup/src/toml.rt",
+     "|| is_mine && is_below;", "|| is_mine && is_below && list.is_empty();", EDGES),
+    ("an entry with an addition counts as set up, whatever else it says", "setup/src/programs.rt",
+     "is_moults_json(found, value) && wanted.iter().all(|name| same(name.as_str())) && IN_JSON.iter().all(|name| same(*name))", "is_moults_json(found, value)", EDGES),
+    ("an entry in YAML that is narrowed to some tools counts as set up", "setup/src/programs.rt",
+     '["matcher", "tools"].contains(&name.as_str()) || IN_YAML', '["matcher"].contains(&name.as_str()) || IN_YAML', EDGES),
+    ("an address beside the command in JSON counts as set up", "setup/src/programs.rt",
+     " && IN_JSON.iter().all(|name| same(*name))", "", EDGES),
+    ("Antigravity's hook for another store counts as set up", "setup/src/programs.rt",
+     " && wanted.iter().all(|name| same(name.as_str()))", "", EDGES),
+    ("no near word is offered if a note of another project has the word itself", "core/src/seek.rt",
+     "        for want in wanted.iter() {\n            near.push(", "        let known = self.index.vocabulary();\n        let wanted: Vec<Want> = wanted.into_iter().filter(|want| !known.contains(&want.text.as_str())).collect();\n        for want in wanted.iter() {\n            near.push(", COPIES),
+    ("a search cuts a permission short and doesn't say so", "core/src/show.rt",
+     "if line.all > 0 && [Kind::Rule,", "if line.all > 0 && line.expired && [Kind::Rule,", SHOWN),
+    ("a session writes another's status", "store/src/lib.rt",
+     "Post::Anothers => return Err(Error::AnothersStatus(previous)),", "Post::Anothers => {}", STATUS),
+    ("a status that was left open is closed to others", "store/src/lib.rt",
+     "if holder.is_some_and(|head| head.open) {", "if holder.is_some_and(|head| head.open && head.id == 0) {", STATUS),
+    ("a session can't write below its own status", "store/src/lib.rt",
+     "below.starts_with(\"/\")) {", "below.starts_with(\"//\")) {", STATUS),
+    ("the user can't write at a session's status", "store/src/lib.rt",
+     "if draft.channel.is_user() || draft.scope.as_str() != \"shared\" {", "if draft.scope.as_str() != \"shared\" {", STATUS),
+    ("a note that makes way for a session's status stays as an open one", "store/src/lib.rt",
+     "heads = accept(heads.as_slice(), &head, replaces.as_slice(), now);", "heads = accept(with_open(heads.as_slice(), replaces.first().copied().unwrap_or(0)).as_slice(), &head, replaces.as_slice(), now);", STATUS),
+    ("a project's keys belong to sessions, too", "store/src/lib.rt",
+     "if draft.channel.is_user() || draft.scope.as_str() != \"shared\" {", "if draft.channel.is_user() {", STATUS),
+    ("a session writes the status of every longer name", "store/src/lib.rt",
+     "below.starts_with(\"/\")) {", "!below.is_empty()) {", STATUS),
+    ("a session doesn't get its own status back", "store/src/lib.rt",
+     "head.author != author && !head.trust.is_user()).map(", "head.author != author && head.trust.is_user()).map(", STATUS),
+    ("whoever writes in an open status closes it", "store/src/lib.rt",
+     "Post::Open => draft.open = true,", "Post::Open => {}", STATUS),
+    ("a refused status holds up all notes that wait behind it", "store/src/damage.rt",
+     "                        Err(Error::AnothersStatus(_)) => false,\n", "", STATUS),
+    ("the user's yes at a session's status holds for a note that wasn't shown", "store/src/lib.rt",
+     "find(|&id| !shown.iter().any(|note| note.head.id == *id))", "find(|&id| *id == 0)", STATUS),
+    ("a session is told that its own note is the user's", "store/src/lib.rt",
+     "&& speaks_for_user(heads.as_slice(), held, head.author) =>", "&& held != 0 =>", STATUS),
+    ("a status that the user's note refuses holds up all notes that wait behind it", "store/src/damage.rt",
+     "                        Err(Error::StatusHeld(_)) => false,\n", "", STATUS),
 ]
 
 

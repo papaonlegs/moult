@@ -481,14 +481,16 @@ fn dense(text: &str) -> String {
     out
 }
 
-/// Whether the entry stands in the text just so.
+/// Whether the entry stands in the text just so, or with something that somebody added to
+/// it and that changes nothing of it.
 fn is_there(text: &str, entry: &Entry) -> bool {
     match entry {
-        Entry::Json { path, value } | Entry::Word { path, value } => jsonc::value_at(text, path.as_slice()).map(dense) == Some(dense(value.as_str())),
+        Entry::Word { path, value } => jsonc::value_at(text, path.as_slice()).map(dense) == Some(dense(value.as_str())),
+        Entry::Json { path, value } => jsonc::value_at(text, path.as_slice()).is_some_and(|found| dense(found) == dense(value.as_str()) || is_kept_json(found, value.as_str())),
         Entry::Item { path, item, word } => is_among(jsonc::items_at(text, path.as_slice()).as_slice(), item.as_str(), word.as_str()),
-        Entry::Toml(block) => toml::has(text, block.as_str()),
-        Entry::TomlList { list, tables } => toml::has_items(text, list, tables.as_str()) && !toml::has_item(toml::remove_items(text, list).as_str(), list),
-        Entry::Yaml { top, name, block } => yaml::entry(text, top, name).map(|found| dense(found.as_str())) == Some(dense(block.as_str())),
+        Entry::Toml(block) => toml::has(text, block.as_str(), &IN_TOML),
+        Entry::TomlList { list, tables } => toml::has_items(text, list, tables.as_str(), &IN_TOML) && !toml::has_item(toml::remove_items(text, list).as_str(), list),
+        Entry::Yaml { top, name, block } => yaml::entry(text, top, name).is_some_and(|found| dense(without_others(found.as_str()).as_str()) == dense(block.as_str())),
     }
 }
 
@@ -509,6 +511,7 @@ const NO_ROOM: &str = "something else stands where the entry belongs";
 const NOT_OURS: &str = "it has an entry for Moult that this didn't write, or one that may be; take that out first";
 /// Somebody did that, and a setup that is run again for its hooks or a new path isn't a reason to undo it.
 pub const OFF: &str = "Moult's server is switched off there, and setup leaves that so. Take `disabled` or `enabled` out of its entry and run it again";
+pub const ADDED: &str = "Moult's entry there has something that setup didn't write, and would lose it. Take that out, run setup again, and put it back";
 const UNCLEAR: &str = "a name in it stands there twice, or is written with \\u numbers, so it isn't clear what is meant";
 const SHARED: &str = "a hook of Moult's is in it that somebody changed, or that shares its group with another; take that out first";
 const STRANGE: &str = "it is written in a way that this doesn't read";
@@ -545,14 +548,95 @@ fn is_off_json(own: &str) -> bool {
 }
 
 /// The same of a block in YAML, where the older readers take more words for yes and
-/// no, in small letters or large ones.
+/// no, in small letters or large ones. What stands further in, as below `env`, says
+/// nothing of the server. In a list an item's names stand behind its sign.
 fn is_off_block(own: &str) -> bool {
-    own.lines().any(|line| {
-        let Some((name, value)) = line.split('#').next().unwrap_or("").split_once(':') else { return false; };
+    let plain = |line: &str| String::from(line.trim_start_matches(|c: char| c == ' ' || c == '-'));
+    let depth = |line: &str| line.len().saturating_sub(plain(line).as_str().len());
+    let inside: Vec<&str> = own.lines().skip(1).filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#')).collect();
+    let first = inside.first().map_or(0, |line| depth(line));
+    inside.iter().filter(|line| depth(line) == first).any(|line| {
+        let line = plain(line);
+        let Some((name, value)) = line.as_str().split('#').next().unwrap_or("").split_once(':') else { return false; };
         let name = name.trim().trim_matches(|c: char| c == '"' || c == '\'');
         let value = value.trim().to_ascii_lowercase();
         [("disabled", ["true", "yes", "on"]), ("enabled", ["false", "no", "off"])].iter().any(|(word, all)| name == *word && all.contains(&value.as_str()))
     })
+}
+
+/// Every name that setup writes into an entry in JSON, or ever wrote, and the two that
+/// switch one off, which are looked at by themselves. So are `matcher` and `tools`.
+const IN_JSON: [&str; 16] = [
+    "Authorization", "Moult-Project", "args", "bearerTokenEnvVar", "command", "disabled", "enabled", "headers", "hooks", "httpUrl", "matcher", "oauth", "serverUrl", "tools",
+    "type", "url",
+];
+
+/// The same in TOML.
+const IN_TOML: [&str; 11] = ["args", "bearer_token_env_var", "command", "disabled", "enabled", "event", "http_headers", "name", "transport", "type", "url"];
+
+/// The same in YAML.
+const IN_YAML: [&str; 8] = ["Authorization", "Moult-Project", "args", "command", "disabled", "enabled", "headers", "url"];
+
+/// Whether there is a name among these that only somebody else can have put there, like
+/// `env` or `timeout`.
+fn is_more(names: &[String], written: &[&str]) -> bool {
+    names.iter().any(|name| !written.contains(&name.as_str()))
+}
+
+/// Whether setup's own entry in JSON has more in it than setup writes, or was narrowed:
+/// to some of the tools, or as a hook to some of the steps.
+fn is_added_json(found: &str, value: &str) -> bool {
+    let tools = |text: &str| jsonc::value_at(text, &["tools"]).map(dense);
+    let wanted = jsonc::names(value);
+    let others: Vec<String> = jsonc::names(found).into_iter().filter(|name| !wanted.contains(name)).collect();
+    is_more(others.as_slice(), &IN_JSON) || tools(found).is_some() && tools(found) != tools(value) || matcher(found) != matcher(value)
+}
+
+/// Whether setup's own entry in JSON holds all that setup writes, each name with the same
+/// value, and beside it only what setup never writes: an address beside the command could
+/// make the program call that instead. A name that is there twice isn't the same.
+fn is_kept_json(found: &str, value: &str) -> bool {
+    // Antigravity's hook stands below the name of its event, which isn't among IN_JSON.
+    let wanted = jsonc::names(value);
+    let same = |name: &str| !jsonc::is_unclear(found, &[name]) && jsonc::value_at(found, &[name]).map(dense) == jsonc::value_at(value, &[name]).map(dense);
+    is_moults_json(found, value) && wanted.iter().all(|name| same(name.as_str())) && IN_JSON.iter().all(|name| same(*name))
+}
+
+/// An entry in YAML without what gives a name a value that setup never writes, and what
+/// stands below that. `matcher` and `tools` stay, as they make another entry of it.
+fn without_others(block: &str) -> String {
+    let depth = |line: &str| line.len().saturating_sub(line.trim_start_matches(|c: char| c == ' ' || c == '-').len());
+    let mut out = String::new();
+    let mut first: Option<usize> = None;
+    let mut is_kept = true;
+    for (at, line) in block.lines().enumerate() {
+        if at > 0 && !line.trim().is_empty() && depth(line) <= *first.get_or_insert(depth(line)) {
+            let named = format!("-\n{}", line);
+            is_kept = names_in(named.as_str()).iter().all(|name| ["matcher", "tools"].contains(&name.as_str()) || IN_YAML.contains(&name.as_str()));
+        }
+        if is_kept {
+            out.push_str(line);
+            out.push_str("\n");
+        }
+    }
+    out
+}
+
+/// The names in an entry in YAML, without its own.
+fn names_in(block: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in block.lines().skip(1) {
+        let line = line.trim_start_matches(|c: char| c == ' ' || c == '-');
+        if let Some((name, _)) = line.split_once(':').filter(|_| !line.starts_with("#")) {
+            out.push(String::from(name.trim().trim_matches(|c: char| c == '"' || c == '\'')));
+        }
+    }
+    out
+}
+
+/// The steps that a hook was narrowed to, if it was.
+fn matcher(text: &str) -> Option<String> {
+    jsonc::value_at(text, &["matcher"]).map(dense).filter(|value| !["\"\"", "\"*\"", "\".*\""].contains(&value.as_str()))
 }
 
 /// The text without those items of a list that are setup's own.
@@ -571,10 +655,6 @@ fn without_own(text: &str, path: &[&str], item: &str) -> String {
 /// Whether this item of a list has the program make its call at each time, as `item` does:
 /// for every tool, and as a command.
 fn is_run(found: &str, item: &str) -> bool {
-    let matcher = |text: &str| match jsonc::value_at(text, &["matcher"]).map(dense) {
-        Some(value) if value.as_str() != "\"\"" && value.as_str() != "\"*\"" && value.as_str() != "\".*\"" => Some(value),
-        _ => None,
-    };
     let typed = |text: &str| -> Vec<(Vec<String>, Option<String>)> {
         let inside = jsonc::items_at(text, &["hooks"]);
         let all = if inside.is_empty() { vec![String::from(text)] } else { inside };
@@ -639,6 +719,7 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 match jsonc::value_at(whole, path.as_slice()) {
                     Some(found) if !is_moults_json(found, value.as_str()) => return Err(if is_version(path.as_slice()) { OTHER_VERSION } else { NOT_OURS }),
                     Some(found) if is_off_json(found) => return Err(OFF),
+                    Some(found) if is_added_json(found, value.as_str()) => return Err(ADDED),
                     _ => {}
                 }
                 jsonc::set(whole, path.as_slice(), value.as_str())
@@ -656,6 +737,9 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 let is_strict = |own: &str| ["on_failure", "onFailure"].iter().any(|name| !behind(own, name).is_empty());
                 if jsonc::items_at(whole, path.as_slice()).iter().any(|own| is_moults_json(own.as_str(), item.as_str()) && is_strict(own.as_str())) {
                     return Err(SHARED);
+                }
+                if jsonc::items_at(whole, path.as_slice()).iter().any(|own| is_moults_json(own.as_str(), item.as_str()) && is_added_json(own.as_str(), item.as_str())) {
+                    return Err(ADDED);
                 }
                 let without = without_own(whole, path.as_slice(), item.as_str());
                 if jsonc::items_at(without.as_str(), path.as_slice()).iter().any(|other| speaks(jsonc::without_comments(other.as_str()).as_str(), word.as_str())) {
@@ -675,6 +759,9 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 if toml::has_off(out.as_str(), list) {
                     return Err(OFF);
                 }
+                if is_more(toml::item_names(out.as_str(), list).as_slice(), &IN_TOML) {
+                    return Err(ADDED);
+                }
                 if toml::is_one_list(rest.as_str(), list) {
                     return Err("its hooks or servers stand in one value, like `hooks = [...]`, and nothing can be added below that");
                 }
@@ -687,6 +774,9 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 }
                 if toml::is_off(out.as_str()) {
                     return Err(OFF);
+                }
+                if is_more(toml::own_names(out.as_str()).as_slice(), &IN_TOML) {
+                    return Err(ADDED);
                 }
                 if toml::is_closed(rest.as_str()) {
                     return Err("its servers stand in one line, `mcp_servers = {...}`, and nothing can be added below that");
@@ -704,6 +794,9 @@ pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
                 }
                 if own && there.as_ref().is_some_and(|found| is_off_block(found.as_str())) {
                     return Err(OFF);
+                }
+                if own && there.as_ref().is_some_and(|found| is_more(names_in(found.as_str()).as_slice(), &IN_YAML)) {
+                    return Err(ADDED);
                 }
                 let without = if own { yaml::remove(out.as_str(), top, name) } else { out.clone() };
                 yaml::add(without.as_str(), top, name, block.as_str())

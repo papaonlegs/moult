@@ -13,7 +13,11 @@ can't take back: that server, a setting that you changed in Cursor, a line in Op
 FOLDER` the program gets a store of its own. On a Mac, `setup` can't tell where a
 link leads: settings that are a link stay as they are, and you put the printed
 entry in yourself. If you switched Moult's server off in the program's settings
-(`disabled`, or `enabled = false`), setup leaves that so and changes nothing.
+(`disabled`, or `enabled = false`), setup leaves that so and changes nothing. What you
+added to Moult's entry, like `env` or a time limit, stays too. If the entry has to be
+written anew, for another store or project, or if you changed its `tools` or `matcher`,
+setup stops and says so: take that out, run setup, and put it back. `--undo` takes the
+entry out with what you added.
 
 With Homebrew, the entry names the link in Homebrew's `bin`, which stays the same
 from version to version. Moult 0.3.0 named the folder of its own version instead,
@@ -25,6 +29,29 @@ One setup serves all your projects. A session is called after its program and it
 project, like `claude-mill`: the project is the nearest folder above it with a
 `.git`. `MOULT_SESSION` and `MOULT_PROJECT` in the program's environment say
 otherwise, if you want two sessions in one project told apart.
+
+## Try it: does an open session notice a correction?
+
+Five minutes, in a folder of a project, with a program that `moult setup` has set up.
+
+1. Store something made up, in a terminal:
+   `moult remember --kind fact --key test/pump "The test pump runs at 3 bar."`
+2. Start a session in the same folder and ask: "Look in Moult: at what pressure does the
+   test pump run?" It should say 3. Leave the session open.
+3. Correct it in the terminal, with the same key:
+   `moult remember --kind fact --key test/pump "The test pump runs at 5 bar."`
+   It answers that the new note takes the place of the old one.
+4. Ask the open session: "And now?" It should look again and say 5.
+5. End the note with `moult withdraw ID`; the number is the one from step 3.
+
+Moult's part is one sentence to the session: that a note it was given has been replaced,
+and by which. Where the table below says "news at a prompt", it comes with your question
+in step 4; elsewhere with the session's next call of a Moult tool, so say "Look in Moult
+again" there. What the model makes of it is up to the model.
+
+If step 2 finds nothing, `moult setup NAME --check` says what is missing, and which store the
+program uses; the terminal has to use the same. Only what the session was given is reported:
+a note that it never read can change without a word.
 
 ## On another machine
 
