@@ -1441,7 +1441,7 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     }
     // Only the programs that say so give the start a word of input. Another one
     // might never close it, and the session would wait here for its rules.
-    let says_why = ["", "claude", "codex", "gemini", "copilot"].contains(&program);
+    let says_why = ["", "claude", "codex", "gemini", "copilot", "qwen"].contains(&program);
     let has_input = program == "claude" || program == "hermes" && which == "prompt" || which == "start" && says_why;
     if !is_portable && (which == "tool" || has_input && !is_typed()) {
         let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input);

@@ -359,7 +359,7 @@ fn options_of(command: &Command) -> String {
         out.push_str(NOTE);
     }
     match command.name {
-        "setup" => out.push_str(" claude codex copilot gemini antigravity cursor hermes opencode any"),
+        "setup" => out.push_str(" claude codex copilot gemini antigravity cursor hermes opencode qwen any"),
         "suggestions" => out.push_str(" on off clear"),
         "hook" => out.push_str(" start compact prompt tool"),
         "completions" => out.push_str(" bash zsh fish"),

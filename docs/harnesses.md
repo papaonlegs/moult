@@ -106,6 +106,7 @@ to the model:
 | Cursor | yes, new conversations only | no | no | no |
 | Hermes Agent | with the first prompt, those of every project | yes, also of every project | no | no |
 | OpenCode | no | no | no | no |
+| Qwen Code | yes, and after a compaction | yes | yes | yes |
 
 **Hermes doesn't say in which project a session works**, neither to a hook nor for
 certain to the tools. So Moult gives it your rules of every project and says which
@@ -168,7 +169,8 @@ rest follows the program's documentation as of 27 December 2026 and was run by
 nobody here. If one of those doesn't work for you, please say so in an issue.
 
 **Eight more, with settings written by hand:** Qwen Code, Goose, Pi, OpenClaw, Cline,
-Kilo Code, Mistral Vibe and Kimi Code, each in a session with one model. What was tried,
+Kilo Code, Mistral Vibe and Kimi Code, each in a session with one model. `moult setup`
+has learned Qwen Code since. What was tried,
 and why Crush isn't among them: [tests/programs](../tests/programs/README.md).
 
 **Two programs on one store.** Claude Code and Copilot's terminal worked on one made-up
@@ -222,6 +224,9 @@ no servers in a folder that you haven't told it to trust.
 
 **Antigravity.** `mcpServers.moult` in `~/.gemini/config/mcp_config.json`, and
 `moult` in `hooks.json` there.
+
+**Qwen Code.** `mcpServers.moult` and four hooks in `~/.qwen/settings.json`, or in the
+folder that `QWEN_HOME` names. It asks you before it uses one of Moult's tools.
 
 **Cursor.** `mcpServers.moult` in `~/.cursor/mcp.json`, and one hook in
 `~/.cursor/hooks.json`. Cursor also runs Claude Code's hooks by default. If you set

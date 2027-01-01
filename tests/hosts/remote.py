@@ -38,7 +38,7 @@ def hook_formats(moult, root):
     fail.write_text("#!/bin/sh\nexit 255\n")
     fail.chmod(0o700)
     env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}")
-    for program in ("claude", "codex", "copilot", "gemini", "antigravity", "cursor", "hermes", "opencode"):
+    for program in ("claude", "codex", "copilot", "gemini", "antigravity", "cursor", "hermes", "opencode", "qwen"):
         settings = run(moult, "setup", program, "--remote", "moult-test", "--project", "mill")
         assert "moult-test" in settings, settings
         if program == "hermes":
@@ -55,7 +55,7 @@ def hook_formats(moult, root):
         for command in commands:
             shell = json.loads(f'"{command}"')
             result = subprocess.run(["sh", "-c", shell], env=env, input="", text=True, capture_output=True, check=True)
-            if program in ("claude", "codex") and " hook " in shell and " tool " not in shell:
+            if program in ("claude", "codex", "qwen") and " hook " in shell and " tool " not in shell:
                 assert result.stdout.strip() == FAILURE, result.stdout
             else:
                 packet = json.loads(result.stdout)

@@ -14,11 +14,12 @@ use crate::yaml;
 #[derive(Drop, Clone, Debug)]
 pub struct Homes {
     pub home: String,
-    /// `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `HERMES_HOME`, `XDG_CONFIG_HOME`, if set.
+    /// `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `HERMES_HOME`, `QWEN_HOME`, `XDG_CONFIG_HOME`, if set.
     pub claude: Option<String>,
     pub codex: Option<String>,
     pub copilot: Option<String>,
     pub hermes: Option<String>,
+    pub qwen: Option<String>,
     pub config: Option<String>,
 }
 
@@ -54,7 +55,7 @@ pub struct Plan {
 }
 
 /// The names that `moult setup` takes, and what they stand for.
-pub const PROGRAMS: [(&str, &str); 8] = [
+pub const PROGRAMS: [(&str, &str); 9] = [
     ("claude", "Claude Code"),
     ("codex", "OpenAI Codex CLI"),
     ("copilot", "GitHub Copilot, in the terminal and in VS Code"),
@@ -63,6 +64,7 @@ pub const PROGRAMS: [(&str, &str); 8] = [
     ("cursor", "Cursor"),
     ("hermes", "Hermes Agent"),
     ("opencode", "OpenCode"),
+    ("qwen", "Qwen Code"),
 ];
 
 pub fn title(name: &str) -> &'static str {
@@ -182,7 +184,7 @@ impl<'a> Invocation<'a> {
             // Each program has its own word for the address and for a variable.
             let (kind, address, key) = match name {
                 "copilot" => ("\"type\": \"http\",\n  \"tools\": [\"*\"],\n  ", "url", "${MOULT_KEY}"),
-                "gemini" => ("", "httpUrl", "${MOULT_KEY}"),
+                "gemini" | "qwen" => ("", "httpUrl", "${MOULT_KEY}"),
                 "antigravity" => ("", "serverUrl", "${MOULT_KEY}"),
                 "opencode" => ("\"type\": \"remote\",\n  \"oauth\": false,\n  ", "url", "{env:MOULT_KEY}"),
                 _ => ("", "url", "${env:MOULT_KEY}"),
@@ -207,7 +209,7 @@ impl<'a> Invocation<'a> {
         out
     }
 
-    /// A hook as Claude Code, Codex and Gemini CLI take it.
+    /// A hook as Claude Code, Codex, Gemini CLI and Qwen Code take it.
     fn nested(&self, event: &'static str, which: &str, name: &str) -> Entry {
         let mut item = String::from("{\"hooks\": [{\"type\": \"command\", \"command\": ");
         item.push_str(quoted(self.hook(which, name).as_str()).as_str());
@@ -366,6 +368,20 @@ fn plan_for(name: &str, homes: &Homes, call: &Invocation<'_>) -> Option<Plan> {
             by_hand.push(String::from("OpenCode runs no commands as hooks, so say in its AGENTS.md: call moult_context with your task before you start"));
             place
         }
+        "qwen" => {
+            let place = folder(&homes.qwen, home, ".qwen");
+            files.push(Want {
+                file: under(place.as_str(), "settings.json"),
+                entries: vec![
+                    servers(""),
+                    call.nested("SessionStart", "start", name),
+                    call.nested("UserPromptSubmit", "prompt", name),
+                    call.nested("PreCompact", "compact", name),
+                    call.nested("PreToolUse", "tool", name),
+                ],
+            });
+            place
+        }
         _ => return None,
     };
     finish(name, place, files, by_hand)
@@ -494,6 +510,7 @@ pub fn switched_off(text: &str, name: &str) -> Option<&'static str> {
     let is = |path: &[&str], value: &str| jsonc::last_at(text, path).map(dense).as_deref() == Some(value);
     match name {
         "claude" if is(&["disableAllHooks"], "true") => Some("disableAllHooks is true there, so Claude Code runs no hook"),
+        "qwen" if is(&["disableAllHooks"], "true") => Some("disableAllHooks is true there, so Qwen Code runs no hook"),
         "gemini" if is(&["hooksConfig", "enabled"], "false") => Some("hooksConfig.enabled is false there, so Gemini runs no hook"),
         "codex" if toml::is_false(text, "features", "hooks") || toml::is_false(text, "features", "codex_hooks") => Some("the hooks are switched off under [features] there, so Codex runs none"),
         _ => None,

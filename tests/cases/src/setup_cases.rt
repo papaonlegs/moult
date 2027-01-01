@@ -66,7 +66,7 @@ fn before(file: &str) -> Vec<&'static str> {
 #[unconfined]
 fn programs(t: &mut Tally) {
     println!("\nsetting up other programs");
-    let homes = Homes { home: String::from("/home/sam"), claude: None, codex: None, copilot: None, hermes: None, config: None };
+    let homes = Homes { home: String::from("/home/sam"), claude: None, codex: None, copilot: None, hermes: None, qwen: None, config: None };
     let calls = [
         Call { program: String::from("/usr/local/bin/moult"), store: None, project: None },
         Call { program: String::from("/home/sam/my \"tools\"/it's/moult"), store: Some(String::from("/home/sam/the notes")), project: None },

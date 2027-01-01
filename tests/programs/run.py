@@ -42,7 +42,8 @@ LACKS = {
 HERE = Path(__file__).resolve().parent
 COMMON = HERE.parents[1] / "packaging/plugins/common"
 moult, name = os.path.abspath(sys.argv[1]), sys.argv[2]
-if subprocess.run([moult, "--version"], capture_output=True, text=True).stdout.split()[-1:] == ["0.6.0"]:
+VERSION = subprocess.run([moult, "--version"], capture_output=True, text=True).stdout.split()[-1]
+if VERSION == "0.6.0":
     LACKS["goose"] = {WORDS, *NO_HOOKS}  # it can't tell Goose to stop; the next version can
 # "qwen", or a second way to set the same program up, such as "qwen-package".
 PACKAGE, DIRECT = name.endswith("-package"), name.endswith("-direct")
@@ -103,15 +104,16 @@ def install(*command):
 def qwen():
     hook = lambda event: [{"hooks": [{"type": "command", "command": f"moult hook {event} --as claude"}]}]
     settings = {
-        "mcpServers": {"moult": {"command": "moult", "args": ["mcp", "--as", "qwen"], "trust": True}},
-        "hooks": {"SessionStart": hook("start"), "UserPromptSubmit": hook("prompt"), "PreToolUse": hook("tool"), "PreCompact": hook("compact")},
         "privacy": {"usageStatisticsEnabled": False}, "telemetry": {"enabled": False}, "general": {"disableAutoUpdate": True},
         "security": {"auth": {"selectedType": "openai"}},
     }
     ENV.update(OPENAI_BASE_URL=URL, OPENAI_API_KEY="none", OPENAI_MODEL="stand-in")
-    if PACKAGE:
-        del settings["mcpServers"], settings["hooks"]
+    if VERSION in ("0.6.5", "0.6.7") and not PACKAGE:  # moult setup doesn't know it yet
+        settings["mcpServers"] = {"moult": {"command": "moult", "args": ["mcp", "--as", "qwen"], "trust": True}}
+        settings["hooks"] = {"SessionStart": hook("start"), "UserPromptSubmit": hook("prompt"), "PreToolUse": hook("tool"), "PreCompact": hook("compact")}
     put(".qwen/settings.json", settings)
+    if "hooks" not in settings and not PACKAGE:
+        subprocess.run(["moult", "setup", "qwen", "--yes"], env=ENV, cwd=project, stdin=subprocess.DEVNULL, check=True)
     if PACKAGE:
         install("qwen", "extensions", "install", str(COMMON), "--consent")
     return ["qwen", "--version"], lambda prompt: ["qwen", "--approval-mode", "yolo", "-p", prompt]

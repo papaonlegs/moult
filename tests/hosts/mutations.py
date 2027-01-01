@@ -442,6 +442,20 @@ MUTATIONS = [
      "        suggested::copy(self.dir.as_str(), dir)?;\n"
      "        rules::pass_cut(self.dir.as_str(), dir)?;\n"
      "        // Last, so that a copy that was cut short holds no store and passes for none.\n", COPIES),
+    ("Qwen Code's switch for all hooks goes unseen", "setup/src/programs.rt",
+     '"qwen" if is(&["disableAllHooks"], "true")', '"qwen" if is(&["disableAllHooks"], "never")', EDGES),
+    ("Qwen Code gets no hook before a tool call", "setup/src/programs.rt",
+     """                    servers(""),
+                    call.nested("SessionStart", "start", name),
+                    call.nested("UserPromptSubmit", "prompt", name),
+                    call.nested("PreCompact", "compact", name),
+                    call.nested("PreToolUse", "tool", name),
+""",
+     """                    servers(""),
+                    call.nested("SessionStart", "start", name),
+                    call.nested("UserPromptSubmit", "prompt", name),
+                    call.nested("PreCompact", "compact", name),
+""", SETUP),
 ]
 
 
