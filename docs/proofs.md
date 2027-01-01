@@ -71,7 +71,7 @@ for" rests; that the files hold what these functions decided; that a
 crash loses nothing that was acknowledged; several writers; purging; backups;
 the hooks, tools and commands themselves; how often an agent may offer a note; that a session is shown only notes that are
 in its reach; that a check is stored, and who may
-make one; what a guard catches and what a program is told then; that states come before logs; that what else a start hook quotes is
+make one; what a guard catches and what a program is told then; that states come before logs; that what else a start hook quotes, keys of notes too, is
 the session's own; that the list a hook is given is the store's as it stands; that
 a copy is of one moment; and that search ranks by BM25.
 

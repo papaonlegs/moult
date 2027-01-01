@@ -33,6 +33,7 @@ SHOWN = ["python3", "tests/hosts/shown.py"]
 RESTORES = ["python3", "tests/hosts/restores.py"]
 SUGGESTIONS = ["python3", "tests/hosts/suggestions.py"]
 BRIEFING = ["python3", "tests/hosts/briefing.py"]
+START = ["python3", "tests/hosts/start.py"]
 EDGES = ["python3", "tests/hosts/edges.py"]
 HOLDS = ["python3", "tests/hosts/holds.py"]
 SETUP = ["bash", "tests/setup/run.sh"]
@@ -394,6 +395,17 @@ MUTATIONS = [
      "class.rank() == Class::Told.rank() && !asked", "class.rank() > Class::Found.rank() && !asked", BRIEFING),
     ("what is left free isn't given to the reports", 'core/src/brief.rt',
      "    let _ = take(pieces, &mut taken, rest, 1);", "    let _ = take(pieces, &mut taken, rest, 9);", BRIEFING),
+    ("a start gives the names that other sessions chose", 'core/src/hook.rt',
+     "if me.is_empty() || note.author.as_str() != me {\n        return String::new();", "if me.is_empty() && note.author.as_str() != me {\n        return String::new();", START),
+    ("the project's line stands behind what others reported", 'core/src/hook.rt',
+     "            Part::Fixed(Label::OthersReported) => true,\n", "", START),
+    ("a start names notes of other projects", 'store/src/rules.rt',
+     " || !scopes.iter().any(|one| one.as_str() == scope)", "", START),
+    ("a start names what is replaced", 'store/src/rules.rt',
+     "if history.allows(scope, head) && is_current(&history.head(scope, head)) {\n                if let Some(mut note) = self.get(head.id)? {\n                    if history.show(&mut note) && is_current(&note.head) && !is_expired",
+     "if history.allows(scope, head) {\n                if let Some(mut note) = self.get(head.id)? {\n                    if history.show(&mut note) && !is_expired", START),
+    ("`moult status` leaves the project's line out", 'store/src/hooks.rt',
+     "        start = start.saturating_add(near.len());\n", "", START),
 ]
 
 

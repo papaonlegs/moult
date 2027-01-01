@@ -114,7 +114,9 @@ What Moult doesn't do, and what is known to be wrong with it.
   first search after a start took about 2 seconds, and `moult_context` for a task of 500
   characters about half a second each time. The server needed 53 MB at most.
 - Each command and each session's server reads the whole store at its start;
-  hooks don't, unless their file is behind it. A server makes an index at its first search and keeps it in
+  hooks don't, unless their file is behind it, but for the one at a session's start. With
+  1,400 notes that start took about 0.02 seconds longer on a small server, and with 20,000
+  short ones, three quarters of them the project's own, up to half a second. A server makes an index at its first search and keeps it in
   memory. With 4 MB of text that is 47 MB and about a second on a small server;
   after that a search takes a few milliseconds. `moult serve` keeps it with the store; callers that
   each read the store for themselves need the memory each time. `moult search` makes one for its

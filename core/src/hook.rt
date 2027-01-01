@@ -10,7 +10,7 @@ use coilson::{Json, read, write};
 use crate::draft::Note;
 use crate::head::{Origin, closes, is_current, is_restriction};
 use crate::record::{Body, Kind};
-use crate::show::{decimal, is_expired, push_entry, push_safe};
+use crate::show::{decimal, is_expired, push_entry, push_safe, safe};
 
 /// The whole text of a hook is never longer than this, in bytes.
 pub const HOOK_CAP: usize = 10000;
@@ -341,15 +341,19 @@ fn add_rest(out: &mut Vec<Part>, notes: &[Note], me: &str, scopes: &[String], sh
 pub fn print(parts: &[Part]) -> String {
     let mut out = String::new();
     for part in parts {
-        match part {
-            Part::Fixed(label) => out.push_str(label.text()),
-            Part::Number(n) => out.push_str(decimal(*n).as_str()),
-            Part::Said(words) => push_entry(&mut out, words.text.as_str()),
-            // On one line, so that it can't make one that looks like the hook's.
-            Part::Mine(own) => push_safe(&mut out, own.text.as_str(), false),
-        }
+        push_piece(&mut out, part);
     }
     out
+}
+
+fn push_piece(out: &mut String, part: &Part) {
+    match part {
+        Part::Fixed(label) => out.push_str(label.text()),
+        Part::Number(n) => out.push_str(decimal(*n).as_str()),
+        Part::Said(words) => push_entry(out, words.text.as_str()),
+        // On one line, so that it can't make one that looks like the hook's.
+        Part::Mine(own) => push_safe(out, own.text.as_str(), false),
+    }
 }
 
 /// The bytes that one record of the user's takes.
@@ -380,6 +384,79 @@ fn rest_size(notes: &[Note], me: &str, scopes: &[String]) -> usize {
     let mut parts: Vec<Part> = Vec::new();
     add_rest(&mut parts, notes, me, scopes, &[]);
     print(parts.as_slice()).len()
+}
+
+/// The short name of a note, for a line that nobody asked for: only if the session `me`
+/// wrote the note itself. What another session chose as a name isn't said unasked.
+fn own_name(note: &Note, me: &str) -> String {
+    if me.is_empty() || note.author.as_str() != me {
+        return String::new();
+    }
+    safe(note.key.as_str(), false)
+}
+
+fn push_near(out: &mut String, note: &Note, me: &str, is_first: bool) {
+    out.push_str(if is_first { " #" } else { ", #" });
+    out.push_str(decimal(note.head.id).as_str());
+    let name = own_name(note, me);
+    if !name.is_empty() {
+        out.push_str(" ");
+        out.push_str(name.as_str());
+    }
+}
+
+/// The line that names the notes of the session's project: its own first, each with its
+/// short name, and then those of others by number alone, at most `IDS_ON_A_LINE` in all
+/// and each in the order of `near`. Nothing if there is none.
+pub fn project_line(near: &[Note], me: &str, project: &str) -> String {
+    let mut out = String::new();
+    if near.is_empty() {
+        return out;
+    }
+    out.push_str("Notes of your project ");
+    out.push_str(safe(project, false).as_str());
+    out.push_str(":");
+    let mut named: usize = 0;
+    for note in near {
+        if note.author.as_str() == me && named < IDS_ON_A_LINE {
+            push_near(&mut out, note, me, named == 0);
+            named += 1;
+        }
+    }
+    for note in near {
+        if note.author.as_str() != me && named < IDS_ON_A_LINE {
+            push_near(&mut out, note, me, named == 0);
+            named += 1;
+        }
+    }
+    if named < near.len() {
+        out.push_str(Label::AndMore.text());
+        out.push_str(decimal(near.len() as u64).as_str());
+        out.push_str(Label::InAll.text());
+    }
+    out.push_str("\n");
+    out
+}
+
+/// Where that line goes: before the numbers of what others reported, or what stands in
+/// their place. The parts before it and from there on, as text.
+pub fn print_around(parts: &[Part], line: &str) -> String {
+    let mut out = String::new();
+    let mut is_in = false;
+    for part in parts {
+        let is_place = match part {
+            Part::Fixed(Label::OthersReported) => true,
+            Part::Fixed(Label::YourImports) => true,
+            Part::Fixed(Label::Call) => true,
+            _ => false,
+        };
+        if is_place && !is_in {
+            out.push_str(line);
+            is_in = true;
+        }
+        push_piece(&mut out, part);
+    }
+    out
 }
 
 /// Which of the user's records the hook shows. All of them, if they fit
