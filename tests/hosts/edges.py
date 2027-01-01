@@ -253,10 +253,10 @@ def main():
         there = home / ".codex" / "config.toml"
         plainly = there.read_text()
         for front, back in (("", "\n[features]\nhooks = false\n"), ("features = { hooks = false }\n", ""), ('features = { other = true, "hooks" = false }\n', ""),
-                            ("", '\n["features"]\n"hooks" = false # off\n'), ('"features".hooks = false\n', "")):
+                            ("", '\n["features"]\n"hooks" = false # off\n'), ("", '\n[features]\nx = [\n  ["a"],\n]\nhooks = false\n'), ('"features".hooks = false\n', "")):
             there.write_text(front + plainly + back)
             check(f"nor with that of Codex: {(front + back).strip()!r}", "isn't set up fully" in run("setup", "codex", "--check", code=None, **alone))
-        for front, back in (("features = { hooks = true, other = false }\n", ""), ("", "\n[features]\nother = false\n"), ("", "\n[others]\nhooks = false\n")):
+        for front, back in (("features = { hooks = true, other = false }\n", ""), ("", "\n[features]\nother = false\n"), ("", "\n[others]\nhooks = false\n"), ("", '\n[features]\nnote = """\nhooks = false\n"""\n')):
             there.write_text(front + plainly + back)
             check(f"control: it does with {(front + back).strip()!r}", "isn't set up fully" not in run("setup", "codex", "--check", code=None, **alone))
         # The user's own tables between Moult's marks, where Codex or the user put them.

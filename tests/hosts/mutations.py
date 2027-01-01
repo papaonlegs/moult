@@ -489,6 +489,8 @@ MUTATIONS = [
      'format!("for the project {}", safe(name, false))', 'format!("for every session{}", safe("", false))', TERMINAL),
     ("a briefing without a task doesn't say that nothing was looked up", "mcp/src/lib.rt",
      "if ask.query.trim().is_empty() {", "if ask.query.trim().is_empty() && !ask.query.is_empty() {", BRIEFING),
+    ("a list of several lines hides that Codex has its hooks switched off", "setup/src/toml.rt",
+     "        if in_value {\n            continue;\n        }\n        let line = line.split('#')", "        let line = line.split('#')", EDGES),
 ]
 
 

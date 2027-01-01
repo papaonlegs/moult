@@ -312,6 +312,11 @@ fn others_stay(t: &mut Tally, homes: &Homes, call: &Call) {
             let more = new.replace("# moult setup: to here", "[mcp_servers.other]\ncommand = \"x\"\n# moult setup: to here");
             let rest = taken_out(more.as_str(), &toml);
             t.check(has(rest.as_str(), "[mcp_servers.other]\ncommand = \"x\"") && !has(rest.as_str(), "moult"), "a table that the user put between the two comments stays");
+            // By hand: a list over several lines above the command, and a text that looks like one.
+            for above in ["env_vars = [\n  [\"a\"],\n]\n", "note = \"\"\"\n[other]\ncommand = \"/x\"\n\"\"\"\n", "command_note = 1\n"] {
+                let by_hand = new.replace("command = ", format!("{}command = ", above).as_str());
+                t.check(by_hand.as_str() != new.as_str() && started(by_hand.as_str(), &toml) == vec![call.program.clone()], "the program of a server is found below what the user put above it");
+            }
             let quoted = "note = \"# moult setup: from here # moult setup: to here\"\n";
             t.check(taken_out(quoted, &toml).as_str() == quoted, "the comments count only on lines of their own");
             let shared = "hooks:\n  pre_llm_call:\n    - command: bell --as loud\n    - command: \"/bin/moult hook prompt --as hermes\"\n";
