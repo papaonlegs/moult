@@ -12,7 +12,7 @@ use rattle_time::{format_rfc3339, parse_rfc3339};
 use crate::draft::Note;
 use crate::frame::push_framed;
 use crate::head::{Head, Origin, Place, closes, is_current};
-use crate::record::{Body, Kind, SAID_UNKNOWN, USER, is_control, poses};
+use crate::record::{Body, Kind, SAID_UNKNOWN, USER, gist_of, is_control, poses};
 use crate::state::{is_ahead, is_stale};
 
 /// The decimal digits of `n`.
@@ -230,6 +230,10 @@ pub struct Line {
     checked: u64,
     said: u64,
     stale: bool,
+    /// How many characters the text has, if the gist isn't all of it; or 0.
+    all: usize,
+    /// Whether somebody wrote the gist, so that it isn't the text's beginning.
+    is_own: bool,
 }
 
 impl Line {
@@ -253,6 +257,8 @@ impl Line {
             checked: note.checked,
             said: said_in(&note.body),
             stale: is_stale(&note.head, said_in(&note.body), note.checked, now),
+            all: more_in(&note.body),
+            is_own: note.body.as_ref().is_some_and(|body| body.gist != gist_of(body.text.as_str())),
         }
     }
 
@@ -447,11 +453,39 @@ fn push_facts(out: &mut String, line: &Line, now: u64) {
     push_marks(out, line);
 }
 
+/// How many characters a text has that its gist doesn't give in full, or 0.
+fn more_in(body: &Option<Body>) -> usize {
+    match body {
+        Some(body) => {
+            let all = body.text.as_str().trim().chars().count();
+            if body.gist.as_str().trim() == body.text.as_str().trim() { 0 } else { all }
+        }
+        None => 0,
+    }
+}
+
+/// What the user wants, allows or corrected can turn into its opposite in the part that a
+/// list leaves out. So of these it says that there is more.
+fn push_cut(out: &mut String, line: &Line) {
+    if line.all > 0 && [Kind::Rule, Kind::Permission, Kind::Correction].contains(&line.head.kind) {
+        if line.is_own {
+            out.push_str(" [gist; the text has ");
+        } else {
+            out.push_str(" [first ");
+            out.push_str(decimal(line.gist.as_str().chars().count() as u64).as_str());
+            out.push_str(" of ");
+        }
+        out.push_str(decimal(line.all as u64).as_str());
+        out.push_str(" characters]");
+    }
+}
+
 /// A record for a list: a line with its id, kind, trust, age and marks, and
 /// below it, in a frame, its author and its gist.
 pub fn line(line: &Line, now: u64) -> String {
     let mut out = String::new();
     push_facts(&mut out, line, now);
+    push_cut(&mut out, line);
     out.push_str("\n");
     let mut inside = String::new();
     push_safe(&mut inside, line.author.as_str(), false);
@@ -479,6 +513,7 @@ pub(crate) fn keyed_line(note: &Note, now: u64) -> String {
     let line = Line::of(note, now);
     let mut out = String::new();
     push_facts(&mut out, &line, now);
+    push_cut(&mut out, &line);
     out.push_str("\n");
     let mut inside = String::new();
     inside.push_str("key: ");
@@ -499,6 +534,7 @@ pub fn scoped_line(note: &Note, now: u64) -> String {
     let line = Line::of(note, now);
     let mut out = String::new();
     push_facts(&mut out, &line, now);
+    push_cut(&mut out, &line);
     out.push_str("\n");
     let mut inside = String::new();
     if note.scope.as_str() != "shared" {

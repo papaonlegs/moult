@@ -515,6 +515,8 @@ MUTATIONS = [
      " && wanted.iter().all(|name| same(name.as_str()))", "", EDGES),
     ("no near word is offered if a note of another project has the word itself", "core/src/seek.rt",
      "        for want in wanted.iter() {\n            near.push(", "        let known = self.index.vocabulary();\n        let wanted: Vec<Want> = wanted.into_iter().filter(|want| !known.contains(&want.text.as_str())).collect();\n        for want in wanted.iter() {\n            near.push(", COPIES),
+    ("a search cuts a permission short and doesn't say so", "core/src/show.rt",
+     "if line.all > 0 && [Kind::Rule,", "if line.all > 0 && line.expired && [Kind::Rule,", SHOWN),
 ]
 
 

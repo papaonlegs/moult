@@ -27,6 +27,11 @@ takes its place, by its id or by the same key, and then the old one leaves the
 search and says what replaced it. Nothing is ever replaced because two texts
 look alike.
 
+Lists and searches show the gist. If a rule, a permission or a correction says more
+than that, they say so: `[first 120 of 260 characters]`, or `[gist; the text has 260
+characters]` if somebody wrote the gist. `moult get ID`, or the tool `moult_get`, has
+the whole text.
+
 **What is true now** is written down as such, and not guessed from logs. Keep one
 status for each piece of work under a key, such as `pr/mill/7` or
 `session/heron`: its state, the next step, and who it waits for. The next one by
