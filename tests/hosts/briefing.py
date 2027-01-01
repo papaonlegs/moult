@@ -101,6 +101,25 @@ def main():
         said = brief("grey-goose", task="paint the fence")
         check("control: there is more of the project than fits", 5 < said.count("Who has greased wheel") < 60, said)
         check("what the user confirmed and is no rule stands before the project's news", "The mill belongs to three sisters." in said, said)
+        # More of everything than fits: who gets how much of the room.
+        def crowd(folder, news):
+            env["MOULT_DIR"] = base + folder
+            run("init")
+            for n in range(12):
+                run("remember", "--kind", "rule", f"Shed rule number {n}. {LONG}", name="brown-owl", project="barn")
+            for n in range(news):
+                run("remember", "--kind", "question", f"Who painted door {n} of the barn? {LONG}", name="brown-owl", project="barn")
+                run("remember", "--kind", "question", "--scope", "project:mill", f"Who has greased wheel {n} of the mill? {LONG}", name="red-kite")
+            said = brief("grey-goose", task="polish a mirror")
+            check("control: no note fits the task", "hits 0/0" in said, said)
+            return said, said.count("Shed rule number"), said.count("Who has greased wheel"), said.count("Who painted door")
+
+        said, reports, near, far = crowd("/third", 40)
+        check("control: nothing fits whole", reports < 12 and near < 40 and far < 40, (reports, near, far))
+        check("others' reports take half of the room and no more", sum(len(part) for part in said.split("\n## ") if "Shed rule number" in part) < 3200 and near >= 8, (reports, near, far, said))
+        check("the project's own news stands before that of others", near >= 8 and far <= 1, (reports, near, far))
+        said, alone, _, _ = crowd("/fourth", 0)
+        check("without any news the reports get the other half too", alone >= reports + 2, (reports, alone, said))
     print("FAILED" if bad else "PASS")
     return 1 if bad else 0
 

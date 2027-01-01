@@ -189,6 +189,27 @@ def offers(base):
     check("90 days later offers are gone with the next write, and the skip is there", rows.count("skipped\t") == 1 and rows.count("offered\t") == 1, rows)
     check("so the skipped matter stays skipped", one.offer("ledger months", text).startswith("Don't offer it: the user skipped"))
 
+    # Six in a project within a day, by sessions of which none has reached its own three.
+    crowd = World(base, "crowd")
+    crowd.run("init")
+    crowd.on()
+    matters = iter((("oven", "Ovens cool slowly."), ("roof", "Slate covers the stable."), ("gate", "Hinges face east."), ("well", "Buckets hang left."), ("fence", "Pickets need tar."), ("lamp", "Wicks want trimming.")))
+    names = ("brown-owl", "red-kite", "grey-goose")
+    said = []
+    for name in names:
+        at = Server(crowd.env, MOULT_SESSION=name)
+        said += [at.offer(*next(matters)), at.offer(*next(matters))]
+        at.end()
+    check("control: three sessions offer two each", all(s.startswith("You may offer it") for s in said), said)
+    fourth = Server(crowd.env, MOULT_SESSION="calm-egret")
+    check("a fourth session hears that the project has had its six", fourth.offer("cart", "Grease both wheels.").startswith("Don't offer it: enough"), crowd.file.read_text())
+    barn = Server(crowd.env, MOULT_SESSION="calm-egret", MOULT_PROJECT="barn")
+    check("in another project it may offer one", barn.offer("cart", "Grease both wheels.").startswith("You may offer it, number 1"))
+    crowd.aged(86401)
+    check("and a day later in the first one too", fourth.offer("cart", "Grease both wheels.").startswith("You may offer it"))
+    fourth.end()
+    barn.end()
+
     # What was kept, by the day; and what was skipped.
     day = World(base, "days")
     day.run("init")
