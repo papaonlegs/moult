@@ -26,6 +26,11 @@ targets=("${@:2}")
 downloader="$RUNNER_TEMP/moult-downloader.conf"
 printf 'block %s\n' rattle.onle.gs > "$downloader"
 
+# A folder for what this job has built already. With one fault after another the source keeps
+# going back, and then nothing is built twice. It starts empty and ends with the job.
+built=()
+[[ -z "${BUILT:-}" ]] || built=(--disk_cache="$BUILT")
+
 # library.sh builds another folder with the same settings.
 helper="$PWD/tools/ci/registry-agent.sh"
 cd "${BAZEL_WORKSPACE_DIR:-.}"
@@ -36,4 +41,5 @@ exec "$bazel_bin" --nosystem_rc --nohome_rc --noworkspace_rc "$1" \
     --downloader_config="$downloader" \
     --override_module="rattle=$RUNNER_TEMP/rattle/rattle" \
     --incompatible_strict_action_env --define=checked=off --test_output=errors --jobs=2 \
+    ${built[@]+"${built[@]}"} \
     -- "${targets[@]}"

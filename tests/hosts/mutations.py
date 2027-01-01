@@ -1,10 +1,10 @@
 """Plant one fault at a time, build the program with it, and require a suite to fail.
 
     tests/hosts/mutations.py [NUMBER...]     those faults, or all
-    tests/hosts/mutations.py --part 2/6      every sixth one, from the second on
-    tests/hosts/mutations.py --part 2/6 --added FILE    the same of those alone that FILE,
+    tests/hosts/mutations.py --part 2/9      every ninth one, from the second on
+    tests/hosts/mutations.py --part 2/9 --added FILE    the same of those alone that FILE,
                                              an older mutations.py, doesn't have as they are
-    tests/hosts/mutations.py --part 2/6 --others FILE   and of all the others
+    tests/hosts/mutations.py --part 2/9 --others FILE   and of all the others
                                              (a fault is its five fields here; if only its
                                              suite changed, it is one of the others)
     tests/hosts/mutations.py --look          only whether each still fits the source
@@ -18,8 +18,10 @@ import importlib.util
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 
 
 PROJECT = ["bash", "tests/hosts/projects.sh"]
@@ -47,6 +49,7 @@ SETUP = ["bash", "tests/setup/run.sh"]
 TERMINAL = ["bash", "tests/terminal/run.sh"]
 # A fault that the build itself has to refuse, at the proof that is named beside this.
 PROOF = "proof"
+LEAST_FREE_GB = 5
 BINARY = "bazel-bin/cli/moult"
 
 MUTATIONS = [
@@ -537,6 +540,14 @@ def chosen(words, before=None):
     return [int(word) for word in words] or everything
 
 
+def room():
+    """A suite that fails because the disk is full has caught nothing. None needs as much as this."""
+    for folder in (".", tempfile.gettempdir()):
+        free = shutil.disk_usage(folder).free // 10**9
+        if free < LEAST_FREE_GB:
+            raise SystemExit(f"The disk is nearly full: {free} GB free for {folder}, and {LEAST_FREE_GB} are wanted. No suite was asked.")
+
+
 def main():
     wrong = misfits()
     if wrong:
@@ -544,7 +555,7 @@ def main():
     if sys.argv[1:] == ["--look"]:
         # The added ones and the others are all there are, each once, whatever was there before.
         for before in ([], MUTATIONS, MUTATIONS[:-5], MUTATIONS[3:]):
-            parts = [chosen(["--part", f"{n}/6", how, ""], before) for n in range(1, 7) for how in ("--added", "--others")]
+            parts = [chosen(["--part", f"{n}/9", how, ""], before) for n in range(1, 10) for how in ("--added", "--others")]
             assert sorted(sum(parts, [])) == chosen([]), "a fault is in no part, or in two"
         print(f"{len(MUTATIONS)} faults fit the source")
         return
@@ -581,6 +592,7 @@ def main():
                 print(f"{number}: BUILD FAILED ({label})\n{built.stdout}{built.stderr}", flush=True)
                 failed.append(number)
                 continue
+            room()
             said = "" if test[0] == PROOF else fails(test)
             if said:
                 lines = said.strip().splitlines()
