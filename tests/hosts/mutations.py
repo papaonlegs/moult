@@ -668,6 +668,8 @@ MUTATIONS = [
      (CORE, "beside a log of the user's a disputed state stays where it was")),
     ("a search doesn't ask for a log of the user's", "store/src/lib.rt",
      "states: some && self.has_log_of_the_user(finder, ask) };", "states: !some && self.has_log_of_the_user(finder, ask) };", DISPUTED),
+    ("only the hits are asked for a state, not what is brought in", "store/src/lib.rt",
+     "out.iter().chain(more.iter()).any(|note| note.head.kind == Kind::Status)", "out.iter().any(|note| note.head.kind == Kind::Status)", DISPUTED),
 ]
 
 

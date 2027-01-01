@@ -69,6 +69,17 @@ def main(moult):
             long = shown(9)
             assert shown(1) == [old] == long[:1] and len(long) == 3 and new in long and log not in long, (old, new, log, long)
             assert all(shown(most) == long[:most] for most in (1, 2, 3)), long
+            # That state can stand behind the limit, too: it comes forward for the fact that it
+            # disputes, and what disputes the state doesn't come before it.
+            old = write("heron", "fact", "The gunwale gunwale is oak.")
+            state = write("owl", "status", "Since the repair in the spring the gunwale is elm, as the keeper told everybody at the quay.", key="gunwale", disputes=[int(old)])
+            new = write("fox", "fact", "Whoever looks at the gunwale from the towpath in the evening can see that it was made of steel all along.", disputes=[int(state)])
+            shown = lambda most: re.findall(r"(?m)^#(\d+) ", peers["heron"].tool("moult_search", query="gunwale", limit=most))
+            assert shown(1) == [new] and shown(3) == [new, state, old], (old, state, new, shown(9))
+            confirm(moult, "confirm", write("heron", "log", "The gunwale was painted today, and after that all the boats had to wait until the evening."))
+            long = shown(9)
+            assert len(long) == 4 and long.index(state) < long.index(old) and long[0] == state, (old, state, new, long)
+            assert all(shown(most) == long[:most] for most in (1, 2, 3, 4)), (long, shown(1), shown(2), shown(3))
             # Of a chain both stand behind the limit, and the newest comes first.
             old = write("heron", "fact", "The bollard bollard is iron.")
             new = write("owl", "fact", "Somebody at the quay said of the bollard that it is made of brass and was painted black.", disputes=[int(old)])
