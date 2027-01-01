@@ -207,6 +207,19 @@ def main():
         out = run("setup", "goose", "--yes", **alone | {"GOOSE_PATH_ROOT": str(home / "g")})
         check("GOOSE_PATH_ROOT moves the plugin", (home / "g/.agents/plugins/moult/hooks/hooks.json").is_file(), out)
         check("from another machine Goose isn't set up: it wouldn't obey a guard", "give a supported program" in run("setup", "goose", "--remote", "mill-host", code=None, **alone))
+        there = home / ".kimi-code/config.toml"
+        there.parent.mkdir()
+        by_hand = 'model = "m"\n\n[[hooks]]\nevent = "PreToolUse"\ncommand = "moult hook tool --as claude"\n'
+        there.write_text(by_hand)
+        out = run("setup", "kimi", "--yes", code=None, **alone)
+        check("a hook for Moult by hand in Kimi Code isn't doubled", there.read_text() == by_hand and "take that out first" in out, out)
+        there.write_text('model = "m"\n')
+        run("setup", "kimi", "--yes", **alone)
+        bell = '[[hooks]]\nevent = "Stop"\ncommand = "bell"\n'
+        there.write_text(there.read_text().replace("# moult setup: to here", bell + "# moult setup: to here"))
+        check("control: with a hook of the user's between the marks it is set up", run("setup", "kimi", "--check", **alone).startswith("ok "))
+        run("setup", "kimi", "--undo", "--yes", **alone)
+        check("and that one stays when Moult's are taken out", bell in there.read_text() and "moult" not in there.read_text(), there.read_text())
         run("setup", "codex", "--yes", **alone)
         there = home / ".codex" / "config.toml"
         plainly = there.read_text()

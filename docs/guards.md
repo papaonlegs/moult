@@ -69,9 +69,10 @@ remove Moult. Goose gives the agent no reminders and doesn't say when Moult coul
 look; `--strict` stops the step then.
 
 With the same stand-in a guard stopped the step in four more, each with a hook before a
-tool call that was written by hand: Qwen Code 0.34.0 with `moult hook tool --as claude`
-(`moult setup qwen` writes `--as qwen`, so that a question becomes a stop), Crush 1.2.1 and Mistral Vibe 3.2.9 with `--as
-plugin`, Kimi Code 2.11.1 with `--as kimi`.
+tool call that was written by hand: Qwen Code 0.34.0 with `moult hook tool --as claude`,
+Crush 1.2.1 and Mistral Vibe 3.2.9 with `--as plugin`, Kimi Code 2.11.1 with `--as kimi`.
+For Qwen Code and Kimi Code `moult setup` writes that hook now. For Qwen Code it says `--as
+qwen`, so that a question becomes a stop.
 
 In Codex, after your yes, run the step yourself or end the guard for that time: an
 agent that tries again is stopped again. Codex has to trust the hook once (`/hooks`).

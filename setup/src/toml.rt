@@ -254,15 +254,15 @@ fn tables(text: &str) -> Vec<String> {
     let mut held = String::new();
     let mut open: Option<&'static str> = None;
     for line in text.lines() {
-        let within = open.is_some();
+        let inside = open.is_some();
         open = open_after(line, open);
         let start = line.trim_start();
-        if !within && (start.is_empty() || start.starts_with("#")) {
+        if !inside && (start.is_empty() || start.starts_with("#")) {
             held.push_str(line);
             held.push_str("\n");
             continue;
         }
-        if !within && start.starts_with("[") {
+        if !inside && start.starts_with("[") {
             out.push(now);
             now = String::new();
         }

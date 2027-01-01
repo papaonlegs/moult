@@ -460,6 +460,10 @@ MUTATIONS = [
      'is_moults_json(own.as_str(), item.as_str()) && is_strict(own.as_str())', 'is_moults_json(own.as_str(), item.as_str()) && is_strict(own.as_str()) && own.is_empty()', EDGES),
     ("Goose is set up for another machine, where it wouldn't obey a guard", "setup/src/programs.rt",
      '"goose" if call.remote.is_none() && call.far.is_none() => {', '"goose" if call.remote.is_none() || call.far.is_none() => {', EDGES),
+    ("a hook for Moult that the user wrote is doubled in Kimi Code", "setup/src/programs.rt",
+     "if toml::has_hook(rest.as_str()) {", "if toml::has_hook(rest.as_str()) && rest.is_empty() {", EDGES),
+    ("taking Moult out of Kimi Code takes the user's hook along", "setup/src/toml.rt",
+     "    out.push_str(hooks_in(block(text).unwrap_or(String::new()).as_str()).1.as_str());\n", "", EDGES),
 ]
 
 
