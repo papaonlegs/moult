@@ -20,7 +20,7 @@ def state(moult, folder, count):
     out = []
     for number in range(1, count + 1):
         os.environ["MOULT_DIR"] = str(folder)
-        out.append(re.sub(r" \d+s\b|recorded=\S+|closed=\S+", "", run(moult, "get", str(number))))
+        out.append(re.sub(r" \d+(?:s|min)\b|recorded=\S+|closed=\S+", "", run(moult, "get", str(number))))
     return out
 
 
