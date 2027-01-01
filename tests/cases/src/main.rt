@@ -57,7 +57,7 @@ impl Tally {
 pub const TIME: u64 = 1767225600;
 
 /// So many cases there are, or more.
-const AT_LEAST: u32 = 2763;
+const AT_LEAST: u32 = 2828;
 
 /// A made-up note, as one comes before it is stored.
 pub fn note(kind: Kind, text: &str) -> Draft {
