@@ -519,7 +519,7 @@ MUTATIONS = [
     ("a search cuts a permission short and doesn't say so", "core/src/show.rt",
      "if line.all > 0 && [Kind::Rule,", "if line.all > 0 && line.expired && [Kind::Rule,", SHOWN),
     ("a session writes another's status", "store/src/lib.rt",
-     "Post::Anothers => return Err(Error::AnothersStatus),", "Post::Anothers => {}", STATUS),
+     "Post::Anothers => return Err(Error::AnothersStatus(previous)),", "Post::Anothers => {}", STATUS),
     ("a status that was left open is closed to others", "store/src/lib.rt",
      "if holder.is_some_and(|head| head.open) {", "if holder.is_some_and(|head| head.open && head.id == 0) {", STATUS),
     ("a session can't write below its own status", "store/src/lib.rt",
@@ -537,9 +537,11 @@ MUTATIONS = [
     ("whoever writes in an open status closes it", "store/src/lib.rt",
      "Post::Open => draft.open = true,", "Post::Open => {}", STATUS),
     ("a refused status holds up all notes that wait behind it", "store/src/damage.rt",
-     "                        Err(Error::AnothersStatus) => false,\n", "", STATUS),
-    ("the user's yes at a session's status holds for a note that wasn't shown", "cli/src/main.rt",
-     "            draft.body.replaces = ends;\n", "", STATUS),
+     "                        Err(Error::AnothersStatus(_)) => false,\n", "", STATUS),
+    ("the user's yes at a session's status holds for a note that wasn't shown", "store/src/lib.rt",
+     "find(|&id| !shown.iter().any(|note| note.head.id == *id))", "find(|&id| *id == 0)", STATUS),
+    ("a session is told that its own note is the user's", "store/src/lib.rt",
+     "&& speaks_for_user(heads.as_slice(), held, head.author) =>", "&& held != 0 =>", STATUS),
 ]
 
 

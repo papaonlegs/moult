@@ -110,7 +110,13 @@ def open_notes(room):
     check("so it can correct it", s.write("fox", "session/heron", "The fox is done.") == 3, s.run("list"))
     check("and the session gets it back", s.write("heron", "session/heron", "Mine again.") == 4, s.run("list"))
     said = s.write("fox", "session/heron", "Once more.")
-    check("which ends it", REFUSED in str(said), said)
+    check("which ends it", REFUSED in str(said) and "Nothing was stored." in str(said), said)
+    s = Store(room, "again")
+    s.write("heron", "session/heron", "Anyone may go on here.", "--open", "yes")
+    s.tool("fox", same)
+    s.write("heron", "session/heron", "Mine again.")
+    said = s.tool("fox", same)
+    check("the same call after that says what became of the first one", REFUSED in said[0] and "#2 was replaced by #3" in said[0] and "Nothing was stored" not in said[0], said)
 
 
 def strokes(room):
@@ -129,6 +135,14 @@ def strokes(room):
     s.write("a", "session/a/q", "The gate stays red.", "--quote", "leave the gate red")
     said = s.write("a/q", "session/a/q", "I am a/q.")
     check("a note that quotes the user stays, and the session is told who can free the key", "quotes the user" in str(said) and "moult retire 5" in str(said), said)
+    # No words of the user's stand in the way here, so the user isn't named.
+    s.write("owl", "session/owl", "On the roof.")
+    said = s.write("owl", "session/owl", "From a page.", "--outside", "https://example.org")
+    check("an outsider's text doesn't take the place of a session's own, and the session isn't sent to the user", "may replace it" in str(said) and "user" not in str(said), said)
+    s.write("owl", "session/owl/q", "x")
+    s.write("owl", "session/owl", "In the barn.", "--quote", "go to the barn")
+    said = s.write("owl", "session/owl", "Back on the roof.")
+    check("nor for a note of its own that quotes the user", not isinstance(said, int) and "moult retire" not in str(said), said)
 
 
 def the_user(room):
@@ -150,6 +164,14 @@ def the_user(room):
     check("after the user ended it, the session writes again", s.write("heron", "session/heron", "Painting on.") == 4, said)
     said = s.at_terminal("remember", "--kind", "status", "--key", "gate/state", "Red.")
     check("for every other key no code is asked for", "to agree" not in said and "author: user" not in s.run("get", "5"), said)
+
+
+    s = Store(room, "nothing-there")
+    said = s.at_terminal("remember", "--kind", "status", "--key", "session/heron", "Stop painting.",
+                         meanwhile=lambda: s.write("heron", "session/heron", "Painting the fence."))
+    check("nor does the code hold for a note that came while nothing was shown", "has changed since it was shown" in said and "#2" not in s.run("list") and "Painting the fence." in s.now("session/heron"), said)
+    said = s.at_terminal("remember", "--kind", "status", "--key", "session/owl", "Rest today.")
+    check("where nothing stands, the user's note is the first", "author: user" in s.run("get", "2"), said)
 
 
 def waiting(room):

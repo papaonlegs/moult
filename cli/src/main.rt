@@ -326,7 +326,7 @@ fn store_in(mut notes: Notes, draft: Draft, shown: &[Note]) -> Result<(), Stop> 
     let author = draft.author.clone();
     let saved = match notes.remember_shown(draft, shown, time) {
         Ok(saved) => saved,
-        Err(why @ Error::AnothersStatus) => return Err(Stop::Failed(why.message_to(author.as_str()))),
+        Err(why @ Error::AnothersStatus(_)) => return Err(Stop::Failed(why.message_to(author.as_str()))),
         Err(why) => return Err(failed(why)),
     };
     let reader = notes.reader();
@@ -406,8 +406,6 @@ fn remember(given: Vec<String>) -> Result<(), Stop> {
         Consent::Given => {
             draft.channel = Trust::User;
             draft.author = String::from(USER);
-            // The note that was shown, and no other that took its place meanwhile.
-            draft.body.replaces = ends;
             store_in(notes, draft, shown.as_slice())
         }
         Consent::Refused => Err(Stop::Failed(String::from("the code wasn't typed, so nothing was stored"))),

@@ -415,7 +415,7 @@ fn anothers_status(t: &mut Tally, base: &str) -> Result<(), Error> {
         let fox = notes.board("session/quiet-heron", &[])?;
         t.check(fox.len() == 1 && fox.first().is_some_and(|note| note.author.as_str() == "sly-fox"), format!("{} the note stands as it did", what).as_str());
         let again = notes.remember(state("sly-fox", "session/quiet-heron", "Still done.", time), time);
-        t.check(again.err() == Some(Error::AnothersStatus), format!("{} its writer can't write there again", what).as_str());
+        t.check(again.err() == Some(Error::AnothersStatus(None)), format!("{} its writer can't write there again", what).as_str());
         t.check(notes.remember(state("sly-fox", "session/sly-fox", "Dug.", time), time).is_ok(), format!("{} its own status it can", what).as_str());
         let mine = notes.remember(state("quiet-heron", "session/quiet-heron", "Painting.", time), time)?;
         t.check(mine.replaced == vec![2], format!("{} the session puts its own in that place", what).as_str());

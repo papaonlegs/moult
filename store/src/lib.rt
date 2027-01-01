@@ -135,9 +135,10 @@ pub enum Error {
     /// The id of a note from before two projects were told apart.
     SharedPast(u64),
     EarlierRun(u64),
-    /// The key is the own status of another session.
-    AnothersStatus,
-    /// At a session's own status stands a note that no session can replace.
+    /// The key is the own status of another session. With what became of the same note if
+    /// it was stored before.
+    AnothersStatus(Option<retry::Previous>),
+    /// At a session's own status stands the user's note, or another's that quotes the user.
     StatusHeld(u64),
     RetryDenied(Why, retry::Previous),
     /// Another version of Moult made it.
@@ -202,8 +203,8 @@ impl Error {
             Error::Busy => String::from("busy: another process has had the store open for 5 seconds"),
             Error::RetryDenied(why, earlier) => format!("{} {}", denial(*why), earlier.say()),
             Error::EarlierRun(id) => with_number("an earlier session wrote #", *id),
-            Error::AnothersStatus => String::from("a key that begins with `session/` and a name is the own status of the session with that name. Nobody else writes there but the user, or anyone if the note that stands there is open. Nothing was stored"),
-            Error::StatusHeld(id) => format!("#{} stands under your own status key. It is the user's or quotes the user, so no session can take its place. Keep to it. Only the user can free the key, at a terminal with `moult retire {}`", id, id),
+            Error::AnothersStatus(_) => self.message_to(""),
+            Error::StatusHeld(id) => format!("#{} stands under your own status key. It is the user's or quotes the user, so what you say of yourself can't take its place. Keep to it. The user can free the key, at a terminal with `moult retire {}`", id, id),
             Error::ProjectsUnread(id) => format!("the list of projects can't be read, so it can't be told whether #{} holds in two of them, and nothing took its place. `moult doctor` says more", id),
             Error::SharedPast(id) => format!("#{} is from before two projects of one name were told apart, and holds in both, so nothing outside its own project can take its place. Either replace it there, with the scope it has; the other project then keeps the old one. Or withdraw it, which holds for both, and store a new note for each", id),
             Error::NoSuggested => String::from("the file `suggested` in the store's folder is damaged, so agents offer nothing. `moult suggestions clear` makes a new one"),
@@ -308,11 +309,16 @@ fn denial(why: Why) -> String {
 impl Error {
     /// The same for a session of this name, which is told where its own status goes.
     pub fn message_to(&self, session: &str) -> String {
-        let mut out = self.message();
-        if *self == Error::AnothersStatus {
-            out.push_str(". Your own status goes under session/");
+        let Error::AnothersStatus(previous) = self else { return self.message(); };
+        let mut out = String::from("a key that begins with `session/` and a name is the own status of the session with that name. Nobody else writes there but the user, or anyone if the note that stands there is open. ");
+        if !session.is_empty() {
+            out.push_str("Your own status goes under session/");
             out.push_str(moult_core::show::safe(session, false).as_str());
-            out.push_str(", and anything else under another key");
+            out.push_str(", and anything else under another key. ");
+        }
+        match previous {
+            Some(earlier) => out.push_str(earlier.say().as_str()),
+            None => out.push_str("Nothing was stored."),
         }
         out
     }
@@ -349,6 +355,11 @@ fn post_of(draft: &Draft, heads: &[Head], names: &Names) -> Post {
         return Post::Free;
     }
     if holder.is_some_and(|head| head.open) { Post::Open } else { Post::Anothers }
+}
+
+/// Whether this note is the user's, or one that another session stored with the user's words.
+fn speaks_for_user(heads: &[Head], id: u64, author: u64) -> bool {
+    heads.iter().any(|head| head.id == id && (head.trust.is_user() || head.spoken && head.author != author))
 }
 
 /// The records as `decide` sees them where a session puts its own status in the place of
@@ -2005,7 +2016,7 @@ impl Notes {
             }
             let post = post_of(&draft, heads.as_slice(), &names);
             match post {
-                Post::Anothers => return Err(Error::AnothersStatus),
+                Post::Anothers => return Err(Error::AnothersStatus(previous)),
                 // Whoever writes there without being the session leaves it open, too.
                 Post::Open => draft.open = true,
                 Post::Free | Post::Own(_) => {}
@@ -2041,7 +2052,7 @@ impl Notes {
                 _ => decide(by, &head, draft.body.replaces.as_slice(), draft.body.disputes.as_slice(), heads.as_slice()),
             };
             match answer {
-                Answer::Refused(Why::KeyHeld(held)) if previous.is_none() && matches!(post, Post::Own(_)) => return Err(Error::StatusHeld(held)),
+                Answer::Refused(Why::KeyHeld(held)) if previous.is_none() && matches!(post, Post::Own(_)) && speaks_for_user(heads.as_slice(), held, head.author) => return Err(Error::StatusHeld(held)),
                 Answer::Refused(why) => return Err(previous.map(|old| Error::RetryDenied(why, old)).unwrap_or(Error::Denied(why))),
                 Answer::Accepted { replaces, disputes } => {
                     // The terminal showed which settings this would replace.
@@ -2050,6 +2061,13 @@ impl Notes {
                         && replaces != draft.body.replaces
                     {
                         return Err(Error::Changed(replaces.first().copied().unwrap_or(0)));
+                    }
+                    // The terminal showed what stood at the status of a session, or that nothing did.
+                    if draft.channel.is_user() && asked.is_none() && draft.scope.as_str() == "shared" && draft.key.starts_with(rules::OWN) {
+                        match replaces.iter().find(|&id| !shown.iter().any(|note| note.head.id == *id)) {
+                            Some(&id) => return Err(Error::Changed(id)),
+                            None => {}
+                        }
                     }
                     for &old in replaces.iter() {
                         let Some(before) = heads.iter().find(|head| head.id == old) else { continue; };
