@@ -481,14 +481,16 @@ fn dense(text: &str) -> String {
     out
 }
 
-/// Whether the entry stands in the text just so.
+/// Whether the entry stands in the text just so, or with something that somebody added to
+/// it and that changes nothing of it.
 fn is_there(text: &str, entry: &Entry) -> bool {
     match entry {
-        Entry::Json { path, value } | Entry::Word { path, value } => jsonc::value_at(text, path.as_slice()).map(dense) == Some(dense(value.as_str())),
+        Entry::Word { path, value } => jsonc::value_at(text, path.as_slice()).map(dense) == Some(dense(value.as_str())),
+        Entry::Json { path, value } => jsonc::value_at(text, path.as_slice()).is_some_and(|found| dense(found) == dense(value.as_str()) || is_kept_json(found, value.as_str())),
         Entry::Item { path, item, word } => is_among(jsonc::items_at(text, path.as_slice()).as_slice(), item.as_str(), word.as_str()),
-        Entry::Toml(block) => toml::has(text, block.as_str()),
-        Entry::TomlList { list, tables } => toml::has_items(text, list, tables.as_str()) && !toml::has_item(toml::remove_items(text, list).as_str(), list),
-        Entry::Yaml { top, name, block } => yaml::entry(text, top, name).map(|found| dense(found.as_str())) == Some(dense(block.as_str())),
+        Entry::Toml(block) => toml::has(text, block.as_str(), &IN_TOML),
+        Entry::TomlList { list, tables } => toml::has_items(text, list, tables.as_str(), &IN_TOML) && !toml::has_item(toml::remove_items(text, list).as_str(), list),
+        Entry::Yaml { top, name, block } => yaml::entry(text, top, name).is_some_and(|found| dense(without_others(found.as_str()).as_str()) == dense(block.as_str())),
     }
 }
 
@@ -588,6 +590,34 @@ fn is_added_json(found: &str, value: &str) -> bool {
     let wanted = jsonc::names(value);
     let others: Vec<String> = jsonc::names(found).into_iter().filter(|name| !wanted.contains(name)).collect();
     is_more(others.as_slice(), &IN_JSON) || tools(found).is_some() && tools(found) != tools(value) || matcher(found) != matcher(value)
+}
+
+/// Whether setup's own entry in JSON holds all that setup writes, each name with the same
+/// value, and beside it only what setup never writes.
+fn is_kept_json(found: &str, value: &str) -> bool {
+    let wanted = jsonc::names(value);
+    let same = |name: &String| jsonc::value_at(found, &[name.as_str()]).map(dense) == jsonc::value_at(value, &[name.as_str()]).map(dense);
+    is_moults_json(found, value) && !is_off_json(found) && wanted.iter().all(same) && !(jsonc::value_at(found, &["tools"]).is_some() && jsonc::value_at(value, &["tools"]).is_none())
+}
+
+/// An entry in YAML without what gives a name a value that setup never writes, and what
+/// stands below that. `matcher` and `tools` stay, as they make another entry of it.
+fn without_others(block: &str) -> String {
+    let depth = |line: &str| line.len().saturating_sub(line.trim_start_matches(|c: char| c == ' ' || c == '-').len());
+    let mut out = String::new();
+    let mut first: Option<usize> = None;
+    let mut is_kept = true;
+    for (at, line) in block.lines().enumerate() {
+        if at > 0 && !line.trim().is_empty() && depth(line) <= *first.get_or_insert(depth(line)) {
+            let named = format!("-\n{}", line);
+            is_kept = names_in(named.as_str()).iter().all(|name| ["matcher", "tools"].contains(&name.as_str()) || IN_YAML.contains(&name.as_str()));
+        }
+        if is_kept {
+            out.push_str(line);
+            out.push_str("\n");
+        }
+    }
+    out
 }
 
 /// The names in an entry in YAML, without its own.

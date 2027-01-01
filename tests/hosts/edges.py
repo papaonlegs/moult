@@ -259,6 +259,12 @@ def main():
             files = lambda: {file: file.read_bytes() for file in Path(own["HOME"]).rglob("*") if file.is_file() and "share/moult" not in str(file)}
             before, out = files(), run("setup", name, "--dir", other, "--yes", code=None, **own)
             check(f"{name}: {new.split(old)[0].strip() or new!r}: setup keeps it, and says why it changes nothing", files() == before and "didn't write, and would lose it" in out and "Nothing was changed" in out, out)
+            # If nothing has to be written, an addition is no fault, but what narrows the entry is.
+            narrows = any(word in new for word in ("matcher", "tools\"", "tools:", "moult_search", "hooks.env"))
+            out = run("setup", name, "--check", code=None, **own)
+            check(f"{name}: and --check {'says so' if narrows else 'is content, as the entry is the same'}", ("would lose it" in out) == narrows and ("isn't set up fully" in out) == narrows, out)
+            out = run("setup", name, "--yes", code=1 if narrows else 0, **own)
+            check(f"{name}: and a second setup changes nothing", files() == before, out)
             there.write_text(written)
             run("setup", name, "--dir", other, "--yes", **own)
             check(f"{name}: control: without it the entry is written anew", other in there.read_text())

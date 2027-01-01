@@ -216,9 +216,29 @@ pub fn block(text: &str) -> Option<String> {
     Some(String::from(whole.trim()))
 }
 
-/// Whether setup's own part of the block is this one, whatever else stands there.
-pub fn has(text: &str, wanted: &str) -> bool {
-    block(text).is_some_and(|found| parts(found.as_str()).own.as_str().trim() == parts(wanted).own.as_str().trim())
+/// Whether setup's own part of the block is this one, whatever else stands there, and
+/// whatever names beside these it gives a value.
+pub fn has(text: &str, wanted: &str, written: &[&str]) -> bool {
+    block(text).is_some_and(|found| without_others(parts(found.as_str()).own.as_str(), written).as_str().trim() == parts(wanted).own.as_str().trim())
+}
+
+/// These tables without what gives another name than these a value. `matcher` and
+/// `tools` stay: with them Moult isn't called at each step, or for each tool.
+fn without_others(tables: &str, written: &[&str]) -> String {
+    let mut out = String::new();
+    let mut open = Within::NOTHING;
+    let mut is_kept = true;
+    for line in tables.lines() {
+        if !open.is_value() {
+            is_kept = names(line).iter().all(|name| ["matcher", "tools"].contains(&name.as_str()) || written.contains(&name.as_str()));
+        }
+        open = open.after(line);
+        if is_kept {
+            out.push_str(line);
+            out.push_str("\n");
+        }
+    }
+    out
 }
 
 /// The program that the block's server starts.
@@ -387,10 +407,11 @@ fn is_strict(line: &str) -> bool {
 
 /// Whether Moult's tables between the two comments are these, whatever else stands there.
 /// A hook that the user made strict is still the same.
-pub fn has_items(text: &str, list: &str, wanted: &str) -> bool {
+/// So is one that gives another name than these a value.
+pub fn has_items(text: &str, list: &str, wanted: &str, written: &[&str]) -> bool {
     let Some(found) = block(text) else { return false; };
     let mut own = String::new();
-    for line in items_in(found.as_str(), list).0.as_str().lines() {
+    for line in without_others(items_in(found.as_str(), list).0.as_str(), written).as_str().lines() {
         if !is_strict(line) {
             own.push_str(line);
             own.push_str("\n");
