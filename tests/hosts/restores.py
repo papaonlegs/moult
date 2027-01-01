@@ -106,6 +106,12 @@ def main():
         check("without the code nothing is changed, and nothing stays", code != 0 and listed() == before and not list(store.glob("restoring-*")), seen)
         seen, code = typed(env, "restore", str(same))
         check("an export that is as the store changes nothing, and that is said", code == 0 and "stay as they are" in seen, seen)
+        for what, place in (("an empty folder", base / "nothing in it"), ("no folder at all", base / "not there")):
+            if "empty" in what:
+                place.mkdir()
+            seen, code = typed(env, "restore", str(place))
+            check(f"{what} instead of a backup: it is named, without a code, and nobody hears that their store is missing",
+                  code == 1 and str(place) in seen and "nothing was changed" in seen and "missing" not in seen and "to agree" not in seen and listed() == before, seen)
         # What was shown is what comes.
         good, other = base / "good", base / "other"
         run("export", str(good))

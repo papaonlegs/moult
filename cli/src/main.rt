@@ -1641,7 +1641,12 @@ fn put_store_back(given: Vec<String>) -> Result<(), Stop> {
     let dir = folder(&args)?;
     // Made ready first: what is shown here is read from the very files that are put in
     // place after the code.
-    let ready = Ready::of(from, dir.as_str(), now()).map_err(failed)?;
+    let ready = match Ready::of(from, dir.as_str(), now()) {
+        Ok(ready) => ready,
+        // Not the usual words for this, which are about the user's own store.
+        Err(Error::NoStore) => return Err(Stop::Failed(format!("there is no backup and no export in {}, so nothing was changed", safe(from, false)))),
+        Err(why) => return Err(failed(why)),
+    };
     let mut question = format!("{}\ninto {}\n\nWhat it changes of your own words, which every session goes by:\n", safe(from, false), safe(dir.as_str(), false));
     match compared(dir.as_str(), ready.folder(), now()) {
         Ok(changes) => question.push_str(changes.told(only_show).trim_end()),
