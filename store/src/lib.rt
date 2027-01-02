@@ -114,6 +114,9 @@ const ALIKE: u32 = 500;
 /// What tells others what to do. Of these a writer is told what else there is.
 const BINDING: [Kind; 3] = [Kind::Rule, Kind::Permission, Kind::Decision];
 
+/// So many notes that took each other's place are followed from one to the next.
+const MOST_STEPS: usize = 64;
+
 /// So many states may come before the logs of a search.
 const STATES_FIRST: usize = 3;
 
@@ -702,6 +705,12 @@ fn is_searched(head: &Head) -> bool {
     is_here(head.place) && head.replaced_by == 0
 }
 
+/// Whether this one's words lead to the note that took its place. A state and a log don't:
+/// a session writes its state anew many times a day, and the last is found by its key.
+fn leads_on(head: &Head) -> bool {
+    is_here(head.place) && head.replaced_by != 0 && head.replaced_by != head.id && head.kind != Kind::Status && head.kind != Kind::Log
+}
+
 fn is_wanted(head: &Head, archived: bool) -> bool {
     if archived { head.place == Place::Archived } else { is_searched(head) }
 }
@@ -757,13 +766,16 @@ struct View {
     checked: BTreeMap<u64, u64>,
     /// `None` until the first search.
     finder: Option<Finder>,
+    /// The same of notes that another took the place of: `None` until somebody asks for
+    /// them, and again after a change to one.
+    older: Option<Finder>,
     /// To know an earlier try of the same note.
     marks: retry::Marks,
 }
 
 impl View {
     fn read(state: &State) -> Result<View, Error> {
-        let mut view = View { heads: Vec::new(), names: Names::new(), gone: BTreeMap::new(), checked: BTreeMap::new(), finder: None, marks: retry::Marks::new() };
+        let mut view = View { heads: Vec::new(), names: Names::new(), gone: BTreeMap::new(), checked: BTreeMap::new(), finder: None, older: None, marks: retry::Marks::new() };
         for &table in [NAMES, HEADS, ABOUT].iter() {
             let mut rows = Rows::of(table);
             for _ in 0..state.count(table).map_err(refusal)? {
@@ -929,6 +941,13 @@ impl View {
 
     /// Brings the index up to date for these records.
     fn index_again(&mut self, state: &State, ids: &Vec<u64>) -> Result<(), Error> {
+        // One whose text is purged or archived is in it still, and a new one isn't yet.
+        let touched = self.older.as_ref().is_some_and(|older| ids.iter().any(|&id| {
+            older.contains(id) || head_at(self.heads.as_slice(), id).is_some_and(|head| leads_on(&head))
+        }));
+        if touched {
+            self.older = None;
+        }
         let Some(mut finder) = self.finder.take() else {
             return Ok(());
         };
@@ -967,6 +986,34 @@ impl View {
             self.finder = Some(self.filled(Finder::new(), state)?);
         }
         Ok(())
+    }
+
+    fn with_older(&mut self, state: &State) -> Result<(), Error> {
+        if self.older.is_none() {
+            let mut finder = Finder::new();
+            for head in self.heads.iter() {
+                if leads_on(head) {
+                    self.index_one(&mut finder, state, head)?;
+                }
+            }
+            self.older = Some(finder);
+        }
+        Ok(())
+    }
+
+    /// The last of those that took each other's place after this one, if it's current.
+    fn last_after(&self, head: &Head) -> Option<Head> {
+        let mut at = *head;
+        for _ in 0..MOST_STEPS {
+            if at.replaced_by == at.id {
+                return None;
+            }
+            if at.replaced_by == 0 {
+                return if is_current(&at) { Some(at) } else { None };
+            }
+            at = head_at(self.heads.as_slice(), at.replaced_by)?;
+        }
+        None
     }
 
     /// Adds every record that a search may give.
@@ -2589,6 +2636,7 @@ impl Notes {
         self.view.checked.remove(&id);
         // The index still has the words that were taken out.
         self.view.finder = None;
+        self.view.older = None;
         finish_own_purge(self.dir.as_str(), &mut writer, &self.view)
     }
 
@@ -3011,6 +3059,64 @@ impl Notes {
             return self.search_archive(ask);
         }
         self.found(&self.view.filled(Finder::once(ask.query.as_str()), self.store.state())?, ask)
+    }
+
+    /// For a search that gave these hits: the current note that took the place of one with
+    /// more of the words than any hit, and the number of that older one. At least half of
+    /// the words, and two of them unless there is only one. Who asks may read both, and the
+    /// hits stay as they are.
+    #[unconfined]
+    pub fn led_to(&mut self, ask: &Ask, hits: &[Note]) -> Result<Option<(Note, u64)>, Error> {
+        if ask.archived {
+            return Ok(None);
+        }
+        let query = ask.query.as_str();
+        let mut best: u64 = 0;
+        for note in hits {
+            let (has, of) = fit(query, note);
+            if has >= of {
+                return Ok(None);
+            }
+            best = best.max(has);
+        }
+        self.view.with_older(self.store.state())?;
+        let Some(older) = &self.view.older else {
+            return Ok(None);
+        };
+        let mut among = Among::new();
+        for head in self.view.heads.iter().filter(|head| leads_on(head)) {
+            let scope = self.view.names.text(head.scope);
+            let here = ask.history.allows(scope, head) && leads_on(&ask.history.head(scope, head))
+                && (ask.scopes.is_empty() || ask.scopes.iter().any(|one| one.as_str() == scope));
+            if here {
+                among.add(head.id);
+            }
+        }
+        for id in older.search(query, 8, &among) {
+            let Some(head) = head_at(self.view.heads.as_slice(), id) else {
+                continue;
+            };
+            let Some(mut old) = self.get(id)? else {
+                continue;
+            };
+            let (has, of) = fit(query, &old);
+            let enough = has > best && has.saturating_mul(2) >= of && (has >= 2 || of == 1);
+            if !enough || !ask.history.show(&mut old) {
+                continue;
+            }
+            let Some(last) = self.view.last_after(&head) else {
+                continue;
+            };
+            if hits.iter().any(|note| note.head.id == last.id) || self.view.among(ask, Which::These(&[last.id])).is_empty() {
+                continue;
+            }
+            if let Some(mut note) = self.get(last.id)? {
+                if ask.history.show(&mut note) && is_current(&note.head) && (ask.at == 0 || !is_expired(&note.body, ask.at)) {
+                    return Ok(Some((note, id)));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// The current records that fit all of `ask` but its words, the oldest first:

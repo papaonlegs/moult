@@ -25,7 +25,9 @@ decision, fact, pointer, status, log or summary), a text of at most 8 KB, a gist
 of one line, an author, a scope and a source. It never changes. A newer one
 takes its place, by its id or by the same key, and then the old one leaves the
 search and says what replaced it. Nothing is ever replaced because two texts
-look alike.
+look alike. If a search has words that only such an older note had, it names the
+note that took its place, and the older one's number, so that you can read both
+with `moult get` and see whether the one is really the newer word on the other.
 
 Lists and searches show the gist. If a rule, a permission or a correction says more
 than that, they say so: `[first 120 of 260 characters]`, or `[gist; the text has 260
