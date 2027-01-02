@@ -604,6 +604,21 @@ def main():
         check("what both had stays", "gone from its file" not in run("search", "Both say this"), run("search", "Both say this"))
         check("nor is the other file touched", "gone from its file" not in run("search", "kettle copper"))
         check("the same again changes nothing", "0 new, 1 known" in run("import", "docs/mill.md", cwd=base / "p1"))
+        # A copy that went wrong has no bytes. It isn't a file whose notes were all taken out.
+        (base / "p1" / "docs" / "mill.md").rename(base / "p1" / "kept.md")
+        (base / "p1" / "docs" / "other.md").write_text("The crane is oiled.\n")
+        for what, nothing in (("of no bytes", b""), ("of blank lines", b"\n \r\n\t\n"), ("with only a mark at its beginning", b"\xef\xbb\xbf")):
+            (base / "p1" / "docs" / "mill.md").write_bytes(nothing)
+            (base / "p1" / "notes.json").write_bytes(nothing)
+            before = run("list", "--limit", "1000", "--everywhere")
+            for file in ("docs/mill.md", "notes.json"):
+                for more in ([], ["--apply", "yes"]) if file.endswith(".json") else ([],):
+                    out = run("import", file, *more, cwd=base / "p1", code=None)
+                    check(f"an import says that a file {what} is empty ({file}{' ' if more else ''}{' '.join(more)})", "is empty" in out and "not every file was brought in" in out and " known" not in out, out)
+            check(f"and no note changes by it ({what})", run("list", "--limit", "1000", "--everywhere").replace("1s", "0s") == before.replace("1s", "0s") and "gone from its file" not in run("search", "weir shut"))
+        out = run("import", "docs/mill.md", "docs/other.md", cwd=base / "p1", code=1)
+        check("the files beside it still come in", "1 new" in out, out)
+        (base / "p1" / "kept.md").rename(base / "p1" / "docs" / "mill.md")
         # Each signs off its own, and the answer says what stays open.
         done = run("sign", "docs/mill.md", who="finch", code=None)
         check("a session with no notes from there can't sign any off", "signed off" not in done, done)
