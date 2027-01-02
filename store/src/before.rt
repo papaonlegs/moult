@@ -41,7 +41,9 @@ fn clear(path: &str, is_ours: bool) -> Result<(), Error> {
         Ok(about) if about.is_dir() => {}
         Ok(_) => return Ok(()),
         // A name that is too long for a folder is the name of none.
-        Err(why) if matches!(why.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidFilename) => return Ok(()),
+        Err(why) if why.kind() == io::ErrorKind::InvalidFilename => return Ok(()),
+        // A list of guards alone is what a stop left of a copy.
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return emptied(guards::beside(path).as_str()),
         Err(why) => return Err(Error::Io(why.kind())),
     }
     if !is_ours && !["store.snap", "store.log"].iter().any(|name| fs::symlink_metadata(format!("{}/{}", path, name).as_str()).is_ok()) {

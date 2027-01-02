@@ -136,6 +136,9 @@ def there_and_back(moult, root):
         assert sorted(one.name for one in at.bin.iterdir()) == [f".moult-before-{at.old}", "moult"]
         assert at.before.stat().st_mode & 0o777 == 0o700
         os.environ["MOULT_DIR"] = str(at.before)
+        assert "nightjar" in run(str(at.moult), "get", at.note) and "is whole: 1 notes" in run(str(at.moult), "doctor")
+        os.environ["MOULT_DIR"] = str(root / way / "again")
+        confirm(str(at.moult), "restore", str(at.before))
         assert "nightjar" in run(str(at.moult), "get", at.note)
         os.environ["MOULT_DIR"] = str(at.store)
         for now, then in ((at.old, NEWER), (NEWER, at.old)):
