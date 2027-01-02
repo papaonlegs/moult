@@ -60,24 +60,28 @@ fn place() -> Result<(String, String), Stop> {
 
 #[unconfined]
 fn incoming(args: &Args) -> Result<Vec<u8>, Stop> {
-    let mut source: Box<dyn Read> = match args.rest.first() {
-        Some(file) => Box::new(File::open(file.as_str()).map_err(|why| kind_of(file.as_str(), why))?),
+    let all = match args.rest.first() {
+        Some(file) => drain(&mut File::open(file.as_str()).map_err(|why| kind_of(file.as_str(), why))?),
         None if is_typed() => return Ok(Vec::new()),
-        None => Box::new(io::stdin()),
+        None => drain(&mut io::stdin()),
     };
+    all.map_err(|why| kind_of("the file couldn't be read", why))
+}
+
+/// All of it, or a little more than a release file can have.
+#[unconfined]
+fn drain<R: Read>(source: &mut R) -> io::Result<Vec<u8>> {
     let mut out: Vec<u8> = Vec::new();
     let mut part: Vec<u8> = vec![0; 65536];
-    loop {
+    while out.len() <= MOST_PACKED {
         match source.read(part.as_mut_slice()) {
-            Ok(0) => return Ok(out),
+            Ok(0) => break,
             Ok(n) => out.extend_from_slice(part.get(..n).unwrap_or(&[])),
             Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
-            Err(why) => return Err(kind_of("the file couldn't be read", why)),
-        }
-        if out.len() > MOST_PACKED {
-            return Ok(out);
+            Err(why) => return Err(why),
         }
     }
+    Ok(out)
 }
 
 /// The program that is kept from before, and its version.
