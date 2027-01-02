@@ -3,13 +3,36 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
 from history import confirm, run
-from sessions import Session, stored
+from sessions import Session, apart, below_claude, stored
+
+
+def shell(moult, root):
+    """Another project's questions are for the user too, but not for a session. A program named
+    claude runs this, as Moult knows a session's shell by that program above it."""
+    os.environ["MOULT_DIR"] = str(root / "store")
+    os.environ.pop("MOULT_SESSION", None)
+    run(moult, "init")
+    # Of a project with no session: below one program Moult takes a second server for the same session.
+    strange = run(moult, "remember", "--kind", "question", "--to", "user", "--scope", "project:orchard", "Who oils the sluice?")
+    numbers = {"orchard": strange.strip().lstrip("#")}
+    os.environ["MOULT_PROJECT"] = "brewery"
+    peer = Session(moult, "brewery", root)
+    os.environ.pop("MOULT_PROJECT")
+    try:
+        numbers["brewery"] = stored(peer.tool("moult_remember", kind="question", scope="project", text="Which malt for the spring ale?", to="user"))
+        seen = lambda *words: subprocess.run([moult, "waiting", *words], env=peer.env, stdin=subprocess.DEVNULL, text=True, check=True, capture_output=True).stdout
+        assert f"#{numbers['brewery']} " in seen() and "sluice" not in seen(), seen()
+        every = seen("--everywhere")
+        assert all(f"#{number} " in every for number in numbers.values()), every
+    finally:
+        peer.close()
 
 
 def main(moult):
@@ -44,21 +67,6 @@ def main(moult):
             parts, text, said = view()
             assert parts == {} and text == "" and "nothing waits for you" in said, (text, said)
 
-            # Another project's questions are for the user too, but not for a session: this one has
-            # the name that Moult gave it, and its shell is known by it.
-            os.environ["MOULT_PROJECT"] = "brewery"
-            peer = Session(moult, "brewery", root)
-            os.environ.pop("MOULT_PROJECT")
-            own = stored(peer.tool("moult_remember", kind="question", scope="project", text="Which malt for the spring ale?", to="user"))
-            strange = write("heron", "question", "Who oils the sluice?", to="user")
-            shown = subprocess.run([moult, "waiting"], env=peer.env, stdin=subprocess.DEVNULL, text=True, check=True, capture_output=True).stdout
-            assert f"#{own} " in shown and "sluice" not in shown, shown
-            every = view("--everywhere")[1]
-            assert f"#{own} " in every and f"#{strange} " in every, every
-            peer.close()
-            confirm(moult, "close", own)
-            confirm(moult, "close", strange)
-            assert view("--everywhere")[0] == {}
             now = int(time.time())
             question = write("heron", "question", "Shall the sluice stay open on Sunday?", to="user")
             write("heron", "question", "Who has the key of the lock?", to="owl")
@@ -124,4 +132,19 @@ def main(moult):
 
 
 if __name__ == "__main__":
-    main(str(Path(sys.argv[1]).resolve()))
+    if len(sys.argv) == 2 and below_claude():
+        raise SystemExit(apart())
+    program = str(Path(sys.argv[1]).resolve())
+    if len(sys.argv) == 3:
+        shell(program, Path(sys.argv[2]))
+        raise SystemExit
+    main(program)
+    if not Path("/proc/self/exe").exists():
+        print("not run: the view in a session's shell, because Moult can't tell the shell without /proc (docs/limits.md)")
+        raise SystemExit
+    with tempfile.TemporaryDirectory() as folder:
+        claude = Path(folder) / "claude"
+        shutil.copy2(sys.executable, claude)
+        work = Path(folder) / "work"
+        work.mkdir()
+        subprocess.run([str(claude), "-B", __file__, program, str(work)], check=True, timeout=30)
