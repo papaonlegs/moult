@@ -20,6 +20,8 @@ use crate::rules::{OWN, all_seen};
 use crate::waiting::{all_of, said_of, waiting};
 use crate::{Ask, Error, Notes};
 
+/// So often a page is begun again that a purge or another page took away.
+const TRIES: usize = 3;
 /// So many of each part the page shows; more make it slow to read, not more useful.
 const MOST_WAITING: usize = 200;
 const MOST_RULES: usize = 20;
@@ -238,41 +240,82 @@ pub fn remove(dir: &str) -> Result<(), Error> {
     // A link that somebody put there isn't followed.
     match fs::symlink_metadata(folder.as_str()) {
         Ok(about) if about.is_dir() => {}
-        _ => return Ok(()),
+        Ok(_) => return Ok(()),
+        // A name that is too long for a folder is the name of none.
+        Err(why) if matches!(why.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidFilename) => return Ok(()),
+        // Whoever purges has to hear that nobody could look.
+        Err(why) => return Err(Error::Io(why.kind())),
     }
     sweep(folder.as_str(), "")?;
     let _ = fs::remove_dir(folder.as_str());
     Ok(())
 }
 
-/// Writes the page and gives the path of its file.
+/// A new file for a page, with nothing in it yet, and its name. None if somebody took the
+/// folder away meanwhile.
 #[unconfined]
-pub fn write(notes: &Notes, ask: &Ask) -> Result<String, Error> {
-    let page = sheet(&gathered(notes, ask)?);
-    let folder = folder(notes.dir());
+fn begin(folder: &str) -> Result<Option<(fs::File, String)>, Error> {
     let io = |why: io::Error| Error::Io(why.kind());
-    match fs::DirBuilder::new().mode(0o700).create(folder.as_str()) {
+    match fs::DirBuilder::new().mode(0o700).create(folder) {
         Ok(()) => {}
         Err(why) if why.kind() == io::ErrorKind::AlreadyExists => {}
         Err(why) => return Err(io(why)),
     }
-    let about = fs::symlink_metadata(folder.as_str()).map_err(io)?;
+    let about = match fs::symlink_metadata(folder) {
+        Ok(about) => about,
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(why) => return Err(io(why)),
+    };
     if !about.is_dir() {
         return Err(Error::Io(io::ErrorKind::AlreadyExists));
     }
     if about.mode() & 0o077 != 0 {
-        fs::set_permissions(folder.as_str(), fs::Permissions::from_mode(0o700)).map_err(io)?;
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).map_err(io)?;
     }
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_nanos()).unwrap_or(0);
     let name = format!("{}{}-{}.html", NAME, nanos, std::process::id());
-    let path = format!("{}/{}", folder, name);
     // Never over a file or through a link that is there.
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path.as_str()).map_err(io)?;
-    if let Err(why) = file.write_all(page.as_bytes()) {
-        let _ = fs::remove_file(path.as_str());
-        return Err(io(why));
+    match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(format!("{}/{}", folder, name).as_str()) {
+        Ok(file) => Ok(Some((file, name))),
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(why) => Err(io(why)),
     }
-    sweep(folder.as_str(), name.as_str())?;
-    // A browser needs the whole path.
-    Ok(format!("{}/{}", real_folder(folder.as_str()).map_err(io)?, name))
+}
+
+/// The notes as they are now, into this file.
+#[unconfined]
+fn fill(notes: &mut Notes, ask: &Ask, file: &mut fs::File) -> Result<(), Error> {
+    notes.refresh()?;
+    let page = sheet(&gathered(notes, ask)?);
+    file.write_all(page.as_bytes()).map_err(|why| Error::Io(why.kind()))
+}
+
+/// Writes the page and gives the path of its file.
+///
+/// The file is there before the notes are read. So a purge comes either before the
+/// reading, and the page doesn't have its text; or after it, and then it finds the file
+/// and takes it away, and what is still written goes into a file without a name. That
+/// holds because a purge first stores that the text is gone and then calls `remove`.
+#[unconfined]
+pub fn write(notes: &mut Notes, ask: &Ask) -> Result<String, Error> {
+    let folder = folder(notes.dir());
+    for _ in 0..TRIES {
+        let Some((mut file, name)) = begin(folder.as_str())? else {
+            continue;
+        };
+        let path = format!("{}/{}", folder, name);
+        if let Err(why) = fill(notes, ask, &mut file).and_then(|_| sweep(folder.as_str(), name.as_str())) {
+            let _ = fs::remove_file(path.as_str());
+            return Err(why);
+        }
+        // A browser needs the whole path, and a page that is still there.
+        match real_folder(folder.as_str()) {
+            Ok(whole) => if fs::symlink_metadata(path.as_str()).is_ok() {
+                return Ok(format!("{}/{}", whole, name));
+            },
+            Err(why) if why.kind() == io::ErrorKind::NotFound => {}
+            Err(why) => return Err(Error::Io(why.kind())),
+        }
+    }
+    Err(Error::Busy)
 }

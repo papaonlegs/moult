@@ -57,7 +57,7 @@ many terminals open with a click. To open it at once: `open "$(moult waiting --p
   built on. Safari itself wasn't tried.
 
 The file lies beside the store, in a folder with its name and `.page`, readable by you only.
-The next page replaces it, `moult purge` removes it, and `moult waiting --page --off` takes it
+The next page replaces it, also one that a session's shell makes, `moult purge` removes it, and `moult waiting --page --off` takes it
 away. What your browser keeps of it, in an open tab or in its history, is the browser's. Like
 the store, it holds notes in plain text. A backup and an export don't have it. A Moult before
 0.7.2 doesn't know the folder: if you purge a note with one, remove the page yourself.

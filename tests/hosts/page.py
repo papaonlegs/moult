@@ -1,11 +1,14 @@
 """`moult waiting --page`: what sessions wrote stays text, whatever it is, and the file is the user's alone."""
 import base64
+import fcntl
 import hashlib
 from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
+import random
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -213,6 +216,59 @@ def file(moult, root):
         done = subprocess.run([moult, "waiting", *words], text=True, capture_output=True, stdin=subprocess.DEVNULL)
         assert done.returncode == 2 and not done.stdout, (words, done)
     assert not folder.exists()
+    # Beside a store with so long a name there is no room for a page, and nothing to take away.
+    os.environ["MOULT_DIR"] = str(root / ("n" * 251))
+    run(moult, "init")
+    number = run(moult, "remember", "--kind", "log", "The nightjar sails.").strip().lstrip("#")
+    assert subprocess.run([moult, "waiting", "--page"], text=True, capture_output=True, stdin=subprocess.DEVNULL).returncode != 0
+    confirm(moult, "purge", number)
+    assert "nightjar" not in run(moult, "list")
+
+
+def stopped(moult, root):
+    """A purge while a page is being made, wherever that is held up, leaves no page with the purged text."""
+    os.environ["MOULT_DIR"] = str(root / "held")
+    run(moult, "init")
+    store, folder = root / "held", root / "held.page"
+    parts = "\n\n".join(f"Gate {n} of the weir was looked at on day {n} by the keeper." for n in range(1500))
+    (root / "gates.md").write_text(parts + "\n")
+    run(moult, "import", str(root / "gates.md"))
+    for n in range(100):
+        run(moult, "remember", "--kind", "question", "--to", "user", f"Shall gate {n} be painted? " + "It is the keeper who asks. " * 20)
+    start = time.monotonic()
+    for _ in range(5):
+        page_of(moult)
+    usual = (time.monotonic() - start) / 5
+    dice, held, tries = random.Random(20270102), 0, 0
+    while held < 30 and tries < 150:
+        tries += 1
+        word = f"Nightjar-{tries}-{dice.randrange(10**6)}"
+        number = run(moult, "remember", "--kind", "question", "--to", "user", f"Shall the {word} sail?").strip().lstrip("#")
+        page = subprocess.Popen([moult, "waiting", "--page"], text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        time.sleep(dice.uniform(0, usual))
+        page.send_signal(signal.SIGSTOP)
+        # Whoever is stopped with the store in its hand would hold up the purge, too.
+        free = page.poll() is None
+        for name in ("store.lock", "store.gate"):
+            if free and (store / name).exists():
+                with open(store / name) as lock:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        free = False
+        try:
+            if free:
+                held += 1
+                confirm(moult, "purge", number)
+        finally:
+            page.send_signal(signal.SIGCONT)
+        said = page.communicate(timeout=60)[0]
+        if free:
+            there = page.returncode != 0 or Path(unquote(urlparse(said.strip()).path)).is_file()
+            assert there, f"try {tries}, stop {held}: no page at the address it gave, {said!r}"
+            left = [one.name for one in folder.glob("*") if word in one.read_text()]
+            assert not left, f"try {tries}, stop {held}: the purged text is in {left}"
+    assert held == 30, f"only {held} of {tries} tries were stopped without the store in hand"
 
 
 NAMED, PLACED = set(), set()
@@ -234,7 +290,7 @@ def main(moult):
                 PLACED.add(at)
         print(f"planted in {len(PLANTED)} texts, {len(NAMED)} names of sessions and {len(PLACED)} of projects")
         assert len(NAMED) > 20 and len(PLACED) > 20, (len(NAMED), len(PLACED))
-        for part in (structure, order, file):
+        for part in (structure, order, file, stopped):
             part(moult, root)
             print("ok  ", part.__doc__.splitlines()[0])
     print("PASS")
