@@ -286,6 +286,13 @@ def purged(moult, root):
             left = [str(one) for folder in at.store.parent.glob("store.before*") for one in folder.rglob("*") if one.is_file() and word.encode() in one.read_bytes()]
             assert not left, f"try {tries}, stop {held}: the purged text is in {left}"
     assert held == 12, f"only {held} of {tries} tries were stopped without the store in hand"
+    # Names so long that the copy, or what lies beside it, has no room for its own.
+    for long in (238, 241, 245, 251):
+        os.environ["MOULT_DIR"] = str(root / ("n" * long))
+        run(moult, "init")
+        confirm(moult, "purge", run(moult, "remember", "--kind", "log", "The nightjar sails.").strip().lstrip("#"))
+        assert "nightjar" not in run(moult, "list")
+    os.environ["MOULT_DIR"] = str(at.store)
     shutil.rmtree(at.before, ignore_errors=True)
     at.before.mkdir()
     (at.before / "mine.txt").write_text("the user's")

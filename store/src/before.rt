@@ -62,6 +62,8 @@ fn emptied(path: &str) -> Result<(), Error> {
     loop {
         match fs::remove_dir_all(path) {
             Ok(()) => return Ok(()),
+            // A name that is too long for a folder is the name of none.
+            Err(why) if why.kind() == io::ErrorKind::InvalidFilename => return Ok(()),
             Err(why) if why.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(path).is_err() => return Ok(()),
             Err(why) if left == 0 => return Err(Error::Io(why.kind())),
             Err(_) => left -= 1,
