@@ -878,8 +878,10 @@ MUTATIONS = [
     ("a question that goes into a file counts as seen", "cli/src/terminal.rt",
      """    if !(io::stdout().is_terminal() || is_a_ttys("/dev/fd/1")) {""", "    if false {", UPDATE),
     ("the program before isn't kept", "cli/src/update.rt",
-     """    keep_this(at, name).map_err(|why| kind_of("this version couldn't be kept", why))?;
+     """    keep_this(at, name).map_err(is_as_it_was)?;
     fs::rename(staged,""", "    fs::rename(staged,", UPDATE),
+    ("an update that was stopped leads back to the wrong version", "cli/src/update.rt",
+     " && version != VERSION && found.as_ref().is_none_or(|best| numbers(version) > numbers(best.as_str()))", " && found.as_ref().is_none_or(|best| numbers(version) < numbers(best.as_str()))", UPDATE),
     ("an update without a copy of the notes", "cli/src/update.rt",
      "    let copy = match &mut notes {", "    let mut nobody: Option<Notes> = None;\n    let copy = match &mut nobody {", UPDATE),
     ("a purge leaves the copy from before an update", "store/src/lib.rt",

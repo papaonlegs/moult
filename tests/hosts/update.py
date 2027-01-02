@@ -147,6 +147,11 @@ def there_and_back(moult, root):
             assert "nightjar" in run(str(at.moult), "get", at.note)
         code, seen = update(at.moult, archive=at.file)
         assert code != 0 and "Nothing was changed" in seen, "the same version again: " + seen
+        # What a stop at the wrong moment leaves: one from long ago, and this version itself.
+        (at.bin / ".moult-before-0.0.1").write_bytes(at.was)
+        (at.bin / f".moult-before-{NEWER}").write_bytes(at.newer)
+        code, seen = update(at.moult, "--back")
+        assert code == 0 and f"Moult {at.old} is in place of {NEWER}" in seen and version(at.moult) == at.old, seen
 
 
 def refused(moult, root):

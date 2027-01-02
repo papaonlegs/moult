@@ -84,16 +84,21 @@ fn drain<R: Read>(source: &mut R) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// The program that is kept from before, and its version.
+/// The program that is kept from before, and its version. An update that was stopped can
+/// leave two: this version itself isn't the one before, and of others the newest is.
 #[unconfined]
 fn kept(folder: &str) -> Option<(String, String)> {
+    let mut found: Option<String> = None;
     for entry in fs::read_dir(folder).ok()? {
         let name = entry.ok()?.file_name();
-        if let Some(version) = name.to_str().and_then(|name| name.strip_prefix(KEPT)).filter(|version| numbers(version).is_some()) {
-            return Some((format!("{}/{}{}", folder, KEPT, version), String::from(version)));
+        let Some(version) = name.to_str().and_then(|name| name.strip_prefix(KEPT)) else {
+            continue;
+        };
+        if numbers(version).is_some() && version != VERSION && found.as_ref().is_none_or(|best| numbers(version) > numbers(best.as_str())) {
+            found = Some(String::from(version));
         }
     }
-    None
+    found.map(|version| (format!("{}/{}{}", folder, KEPT, version), version))
 }
 
 /// Takes away what begins so, but for one. Only files, and only in this folder.
@@ -238,8 +243,9 @@ fn swap(args: &Args, at: &str, name: &str, release: &Release, staged: &str) -> R
         Some(notes) => Some(before::keep(notes).map_err(|why| nothing_done(format!("the copy of the notes failed: {}", why.message()).as_str()))?),
         None => None,
     };
-    keep_this(at, name).map_err(|why| kind_of("this version couldn't be kept", why))?;
-    fs::rename(staged, format!("{}/{}", at, name).as_str()).map_err(|why| kind_of(at, why))?;
+    let is_as_it_was = |why: io::Error| Stop::Failed(format!("the new version couldn't be put in place: {}. The program is as it was; only the copy of your notes is new", Error::Io(why.kind()).message()));
+    keep_this(at, name).map_err(is_as_it_was)?;
+    fs::rename(staged, format!("{}/{}", at, name).as_str()).map_err(is_as_it_was)?;
     // From here on the new one is in place. What fails now is said, and undoes nothing.
     let _ = sweep(at, KEPT, format!("{}{}", KEPT, VERSION).as_str());
     let _ = File::open(at).and_then(|folder| folder.sync_all());
