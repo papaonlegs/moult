@@ -189,7 +189,7 @@ def main(moult):
         text = run(moult, "waiting", "--everywhere", "--limit", "1000")
         assert "`git push` was started; before it, only a failed `bazel test` was seen in this session (session " in text, text[-900:]
         step("git push", "failed-claude")
-        assert "`git push` was started; before it, no `bazel test` was seen in this session since the last `git push`, or only a failed one (session " in run(moult, "waiting", "--everywhere", "--limit", "1000")
+        assert "`git push` was started; since the last one in this session, no `bazel test` was seen, or only a failed one (session " in run(moult, "waiting", "--everywhere", "--limit", "1000")
         # A push that failed uses up nothing: the tests went before the one that follows, too.
         size = len(found())
         step("bazel test //...", "upstream"); step("git push", "upstream", **failed); step("git push -u origin work", "upstream")
@@ -278,12 +278,30 @@ def main(moult):
         assert view()["checks"]["cut_short"] == 1, took
         print(f"a hook that hangs ended after {took:.1f} s")
 
+        # Of a very long file the newest lines count.
+        known = set(beside.glob("s-*"))
+        step("git status", "long"); step("bazel test //...", "long")
+        long = (set(beside.glob("s-*")) - known).pop()
+        long.write_text(f"{int(time.time())} 999999 done Bash long\n" * 40_000 + long.read_text())
+        size = len(found())
+        step("git push", "long")
+        assert long.stat().st_size > 1 << 20 and len(found()) == size
+        step("git push", "long")
+        assert len(found()) == size + 1
+
         # Two hooks at the same moment: each writes its line, and each yes is remembered.
         guards = [dict(packet("sluice flash", f"both{n}"), hook_event_name="PreToolUse") for n in range(24)]
         asked = [subprocess.Popen([moult, "hook", "tool", "--as", "claude"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env=env, cwd=work, text=True) for _ in guards]
         for one, given in zip(asked, guards):
             one.stdin.write(json.dumps(given)); one.stdin.close()
         assert [one.wait(30) for one in asked] == [0] * 24
+        # While the log of the guards changes its file, a line may be in both, and counts once.
+        guards_log = Path(str(beside)[:-len(".checks")] + ".guards")
+        asked_times = lambda: re.findall(r"asked (\d+)", run(moult, "guard"))
+        before = asked_times()
+        (guards_log / "log.before").write_bytes((guards_log / "log").read_bytes())
+        assert before and int(before[0]) >= 24 and asked_times() == before, (before, asked_times())
+        (guards_log / "log.before").unlink()
         size = len(found())
         at_once = [dict(given, hook_event_name="PostToolUse") for given in guards] + [packet("git push", "crowd") for _ in range(24)]
         ended = [subprocess.Popen([moult, "hook", "after", "--as", "claude"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env=env, cwd=work, text=True) for _ in at_once]

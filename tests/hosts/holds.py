@@ -4,7 +4,7 @@
 A lock that somebody holds, a link to the store, a store that was unreadable for a moment,
 an empty file of the store, and a rule of several lines.
 """
-import fcntl, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
+import fcntl, json, os, re, shlex, shutil, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -20,6 +20,79 @@ def check(what, fits, more=""):
     global bad
     print("ok  " if fits else "FAIL", what, "" if fits else f"\n     {more}")
     bad += not fits
+
+
+class Agent:
+    """A session's own `moult mcp`."""
+    def __init__(self, env, name):
+        self.at = subprocess.Popen([MOULT, "mcp"], env=env | {"MOULT_SESSION": name}, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.ask("initialize", dict(protocolVersion="2025-11-25", capabilities={}, clientInfo=dict(name="holds", version="1")))
+
+    def ask(self, method, params):
+        self.at.stdin.write(json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)) + "\n")
+        self.at.stdin.flush()
+        return json.loads(self.at.stdout.readline())["result"]
+
+    def call(self, name, **arguments):
+        start = time.monotonic()
+        said = self.ask("tools/call", dict(name=name, arguments=arguments))
+        return said["content"][0]["text"], time.monotonic() - start
+
+
+def answers_when_busy(env):
+    """While others have the store, a call waits for it once, and not again to see if it is damaged."""
+    subprocess.run([MOULT, "init"], env=env, check=True, capture_output=True)
+    texts = {"one note": ["A spool was turned"], "three notes": ["A reel was wound", "A hank was tied", "A skein was cut"], "a search": []}
+
+    def mine(what, known):
+        return [f"{text} by {'the old hand' if known else 'the new one'}." for text in texts[what]]
+
+    def given(what, known):
+        """The tool and what it is given: the same each time, as an agent repeats it."""
+        if what == "a search":
+            return "moult_search", dict(query="bobbin")
+        first, *more = [dict(kind="log", text=text) for text in mine(what, known)]
+        return "moult_remember", first | ({"more": more} if more else {})
+
+    def stored(name):
+        """How often each text is in the store."""
+        folder = Path(env["MOULT_DIR"] + "-" + name)
+        subprocess.run([MOULT, "export", str(folder)], env=env, check=True, capture_output=True)
+        # A note's header has its short form, too, so only whole lines count.
+        lines = [line for one in folder.rglob("*") if one.is_file() for line in one.read_text().splitlines()]
+        return [lines.count(text) for what in texts for known in (False, True) for text in mine(what, known)]
+
+    agents = []
+    for what in texts:
+        for known in (False, True):
+            agents.append((what, known, Agent(env, f"s{len(agents)}")))
+            if known:
+                agents[-1][2].call("moult_search", query="bobbin")
+    held = open(Path(env["MOULT_DIR"]) / "store.lock", "r+")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    seen = {}
+
+    def run(what, known, agent):
+        tool, arguments = given(what, known)
+        seen[what, known] = agent.call(tool, **arguments)
+    threads = [threading.Thread(target=run, args=one) for one in agents]
+    for one in threads:
+        one.start()
+    for one in threads:
+        one.join()
+    held.close()
+    for (what, known), (said, took) in sorted(seen.items()):
+        check(f"a busy store is told after one wait ({what}, {'read before' if known else 'new'})", "busy: others have kept" in said and 4 < took < 8, (round(took, 1), said))
+    check("nothing of them is stored once the store is free", stored("at once") == [0] * 8, stored("seen"))
+    time.sleep(1)
+    check("nor a moment later", stored("later") == [0] * 8, stored("seen later"))
+    for what, known, agent in agents:
+        tool, arguments = given(what, known)
+        said, took = agent.call(tool, **arguments)
+        check(f"and the next call finds it ({what}, {'read before' if known else 'new'})", "busy" not in said and took < 2, (round(took, 1), said))
+        agent.at.stdin.close()
+        agent.at.wait(timeout=10)
+    check("the same call again stores each note once", stored("again") == [1] * 8, stored("seen again"))
 
 
 def main():
@@ -45,6 +118,8 @@ def main():
 
             run("init")
             return store, env, run, say, step
+
+        answers_when_busy(plain | {"MOULT_DIR": str(base / "taken"), "MOULT_PROJECT": "mill"})
 
         # Another program holds the lock of what a session has read.
         store, env, run, say, step = world("held")

@@ -64,6 +64,9 @@ What Moult doesn't do, and what is known to be wrong with it.
 - The store belongs to one Unix account on a local disk with working file
   locks. Remote credentials can read the whole store. Whoever has an agent's
   host has its SSH key or its credential for HTTP. [SSH](remote.md), [HTTP](http.md)
+- A write that finds the store in use waits for up to ten seconds and then says that it
+  is busy; nothing of it is stored then. That happens if a program that is just writing
+  is stopped and not ended, with Ctrl-Z for example.
 - `moult serve` has no encryption of its own. It doesn't run on a Mac yet, nor do
   the hooks over HTTP there; both say so. It keeps the store in
   memory between tool calls and first catches up with what others wrote. The first

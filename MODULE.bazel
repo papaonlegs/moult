@@ -2,7 +2,7 @@
 
 module(
     name = "moult",
-    version = "0.7.0",
+    version = "0.7.1",
 )
 
 bazel_dep(name = "rattle")
@@ -15,6 +15,6 @@ bazel_dep(name = "rattle_journal", version = "0.3.1")
 bazel_dep(name = "rattle_mcp", version = "0.2.1")
 bazel_dep(name = "rattle_outline", version = "0.1.0")
 bazel_dep(name = "rattle_search", version = "0.1.0")
-bazel_dep(name = "rattle_store", version = "0.2.1")
+bazel_dep(name = "rattle_store", version = "0.2.2")
 bazel_dep(name = "rattle_time", version = "0.1.1")
 bazel_dep(name = "rattle_words", version = "0.2.0")

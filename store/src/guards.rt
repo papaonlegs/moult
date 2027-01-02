@@ -613,11 +613,15 @@ fn log_call(dir: &str, ids: &[u64], what: &str, call: &str, now: u64) {
     }
 }
 
-/// What the log holds, the older file first.
+/// What the log holds, the older lines first. The newer file is read first: between the two
+/// it may become the older one, and then it is there twice, but never missing.
 #[unconfined]
 fn logged(dir: &str) -> String {
+    let newer = fs::read_to_string(inside(dir, LOG).as_str()).unwrap_or(String::new());
     let mut out = fs::read_to_string(inside(dir, LOG_BEFORE).as_str()).unwrap_or(String::new());
-    out.push_str(fs::read_to_string(inside(dir, LOG).as_str()).unwrap_or(String::new()).as_str());
+    if !out.starts_with(newer.as_str()) {
+        out.push_str(newer.as_str());
+    }
     out
 }
 

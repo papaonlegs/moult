@@ -117,12 +117,19 @@ fn lines_of(text: &str) -> Vec<Seen> {
 
 #[unconfined]
 fn read_lines(path: &str) -> Vec<Seen> {
-    use std::io::Read;
-    let mut text = String::new();
-    if let Ok(file) = fs::File::open(path) {
-        let _ = file.take(MOST).read_to_string(&mut text);
+    use std::io::{Read, Seek, SeekFrom};
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut is_cut = false;
+    if let Ok(mut file) = fs::File::open(path) {
+        let size = file.metadata().map_or(0, |about| about.len());
+        // The newest lines count.
+        is_cut = size > MOST;
+        let _ = file.seek(SeekFrom::Start(size.saturating_sub(MOST)));
+        let _ = file.take(MOST).read_to_end(&mut bytes);
     }
-    lines_of(text.as_str())
+    let text = String::from_utf8_lossy(bytes.as_slice());
+    // What is left of the first line isn't one.
+    lines_of(if is_cut { text.split_once('\n').map_or("", |(_, rest)| rest) } else { text.as_ref() })
 }
 
 /// What is known in a session of what should run before a step.
