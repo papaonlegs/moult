@@ -332,7 +332,12 @@ def main(moult):
         for name, lines in (("s-empty", f"{old} {push} done Bash a\n"), ("s-seen", f"{old} {push} ran Bash b\n"), ("s-open", f"{old} 999999 ran Bash c\n")):
             (beside / name).write_text(lines)
         (beside / "s-young").write_text(f"{int(time.time()) - 59 * 24 * 3600} {push} done Bash d\n")
+        # Another hook has just made its file, and its line isn't in it yet.
+        for name in ("s-begun", "s-bare"):
+            (beside / name).write_text("")
+        os.utime(beside / "s-bare", (int(old), int(old)))
         step("git push", "a new one")
+        assert (beside / "s-begun").exists() and not (beside / "s-bare").exists()
         assert {path.name for path in beside.glob("s-*")} >= {"s-open", "s-young"} and not (beside / "s-empty").exists() and not (beside / "s-seen").exists()
 
         # A rule gets a new number with its guard: what was seen stays, and so does what is known.

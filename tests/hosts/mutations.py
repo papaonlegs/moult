@@ -901,6 +901,8 @@ MUTATIONS = [
     ("a replaced note leads to any kind", "store/src/lib.rt",
      "|| self.view.among(ask, Which::These(&[last.id])).is_empty()", "",
      [CASES, "and only one of the kinds that were asked for"]),
+    ("the file that another hook has just made goes before its line is in it", "store/src/checks.rt",
+     "            None => fs::symlink_metadata(path.as_str()).ok().and_then(|about| u64::try_from(about.mtime()).ok()),", "            None => Some(0),", CHECKS),
 ]
 
 
