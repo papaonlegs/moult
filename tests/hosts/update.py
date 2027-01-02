@@ -136,7 +136,8 @@ def there_and_back(moult, root):
     """Through a pipe and from a file: the newer one is in place, the notes are copied, and --back goes back and forward."""
     for way in ("pipe", "file"):
         at = Place(moult, root, way)
-        said = run(str(at.moult), "update")
+        code, said = update(at.moult)
+        assert code == 0
         assert f"curl -fsSL https://github.com/papaonlegs/moult/releases/latest/download/moult-{HERE}.tar.gz | moult update" in said, said
         at.is_as_before()
         code, seen = update(at.moult, *([at.file] if way == "file" else []), archive=at.file if way == "pipe" else None)
@@ -192,8 +193,9 @@ def refused(moult, root):
         at.is_as_before()
     print(f"     {len(wrong)} files refused")
     bad.write_bytes(b"")
-    code, seen = update(at.moult, bad)
-    assert code != 0 and "Nothing was changed" in seen, seen
+    for words, given, why in (([bad], None, "the file is empty"), ([], bad, "nothing came through the pipe")):
+        code, seen = update(at.moult, *words, archive=given)
+        assert code != 0 and why in seen and "Nothing was changed" in seen, seen
     code, seen = update(at.moult, root / "nowhere")
     assert code != 0 and "Nothing was changed" in seen, seen
     code, seen = update(at.moult, "--back")
@@ -251,6 +253,7 @@ def places(moult, root):
     first.type("no")
     assert first.done() != 0
     at.is_as_before()
+    overtaken(moult, root)
     if not MAC:
         link = root / "link"
         link.symlink_to(at.moult)
@@ -279,12 +282,82 @@ def places(moult, root):
     assert code == 0 and "no notes to copy" in seen and version(other / "moult") == NEWER and not list(root.glob("no-store*")), seen
 
 
+def overtaken(moult, root):
+    """While one waits for its file, another is done: then the first may not keep the new program as the old one."""
+    at = Place(moult, root, "overtaken")
+    line, whole = root / "line", at.file.read_bytes()
+    os.mkfifo(line)
+    first = Terminal("/bin/sh", "-c", f"exec '{at.moult}' update < '{line}'")
+    with open(line, "wb", buffering=0) as sink:
+        # More than a pipe holds: so the first one is reading, and knows its place.
+        rest = memoryview(whole)
+        while len(whole) - len(rest) < 300_000:
+            rest = rest[sink.write(rest[:300_000]):]
+        code, seen = update(at.moult, at.file)
+        assert code == 0 and at.moult.read_bytes() == at.newer, seen
+        try:
+            while rest:
+                rest = rest[sink.write(rest):]
+        except BrokenPipeError:
+            pass
+    if first.until(r"Type (\d+) to agree: "):
+        first.type(re.search(r"Type (\d+) to agree: ", first.seen)[1])
+    assert first.done() != 0 and "was quicker" in first.seen and "Nothing was changed" in first.seen, first.seen
+    assert at.moult.read_bytes() == at.newer and (at.bin / f".moult-before-{at.old}").read_bytes() == at.was, "the way back is lost"
+    assert sorted(one.name for one in at.bin.iterdir()) == [f".moult-before-{at.old}", "moult"]
+
+
+def holding(at, word):
+    """The files of the copy, under whichever name, that have this word in them."""
+    return [one for folder in at.store.parent.glob("store.before*") for one in folder.rglob("*") if one.is_file() and word.encode() in one.read_bytes()]
+
+
+def stopped(moult, at):
+    """A purge that is killed while it takes the copy away: the next write takes the rest, whatever is gone already."""
+    many, done = 4000, 0
+    for turn in range(12):
+        word = f"Curlew-{turn}-calls"
+        number = run(moult, "remember", "--kind", "log", f"The {word}.").strip().lstrip("#")
+        at.moult.write_bytes(at.was)
+        code, seen = update(at.moult, at.file)
+        assert code == 0 and holding(at, word), "after a stop the next update works: " + seen
+        months = at.before / "archive"
+        months.mkdir(exist_ok=True)
+        for n in range(many):
+            (months / f"{n}.log").write_text(word)
+        there = Terminal(moult, "purge", number)
+        assert there.until(r"Type (\d+) to agree: "), there.seen
+        there.type(re.search(r"Type (\d+) to agree: ", there.seen)[1])
+        end = time.monotonic() + 20
+        while time.monotonic() < end:
+            try:
+                if len(os.listdir(months)) < many:
+                    break
+            except FileNotFoundError:
+                break
+        os.kill(there.pid, signal.SIGKILL)
+        there.done()
+        left = {one.parent.parent for one in holding(at, word) if one.parent.name == "archive"}
+        # A disk gives the files in any order. Here the two that tell a store go first.
+        for folder in left:
+            for name in ("store.snap", "store.log"):
+                (folder / name).unlink(missing_ok=True)
+        run(moult, "remember", "--kind", "log", "The heron waits.")
+        assert not holding(at, word), f"the purged text is in {holding(at, word)[:3]}"
+        assert not list(at.store.parent.glob("store.before*")), "something is left of the copy"
+        done += 1 if left else 0
+        if done == 3:
+            return
+    raise AssertionError(f"only {done} purges were stopped halfway")
+
+
 def purged(moult, root):
     """A purge takes the copy away, also one that is being made at that moment; a folder of the user's with that name stays."""
     at = Place(moult, root, "purged")
     assert update(at.moult, archive=at.file)[0] == 0 and at.before.exists()
     confirm(str(at.moult), "purge", at.note)
     assert not list(at.store.parent.glob("store.before*"))
+    stopped(moult, at)
     (root / "gates.md").write_text("\n\n".join(f"Gate {n} of the weir was looked at on day {n} by the keeper." for n in range(1500)) + "\n")
     run(str(at.moult), "import", str(root / "gates.md"))
     dice, held, tries = random.Random(20270102), 0, 0
@@ -318,7 +391,7 @@ def purged(moult, root):
         code = there.done()
         assert code == 0 or "Nothing was changed" in there.seen, there.seen
         if free:
-            left = [str(one) for folder in at.store.parent.glob("store.before*") for one in folder.rglob("*") if one.is_file() and word.encode() in one.read_bytes()]
+            left = holding(at, word)
             assert not left, f"try {tries}, stop {held}: the purged text is in {left}"
     assert held == 12, f"only {held} of {tries} tries were stopped without the store in hand"
     # Names so long that the copy, or what lies beside it, has no room for its own.

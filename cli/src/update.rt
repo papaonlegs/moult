@@ -75,14 +75,15 @@ fn by_name(called: String) -> Result<String, Stop> {
     Ok(path)
 }
 
+/// `None` if nobody hands a file over.
 #[unconfined]
-fn incoming(args: &Args) -> Result<Vec<u8>, Stop> {
+fn incoming(args: &Args) -> Result<Option<Vec<u8>>, Stop> {
     let all = match args.rest.first() {
         Some(file) => drain(&mut File::open(file.as_str()).map_err(|why| kind_of(file.as_str(), why))?),
-        None if is_typed() => return Ok(Vec::new()),
+        None if is_typed() => return Ok(None),
         None => drain(&mut io::stdin()),
     };
-    all.map_err(|why| kind_of("the file couldn't be read", why))
+    all.map(|all| Some(all)).map_err(|why| kind_of("the file couldn't be read", why))
 }
 
 /// All of it, or a little more than a release file can have.
@@ -201,13 +202,12 @@ pub fn update(given: Vec<String>) -> Result<(), Stop> {
     if is_back {
         return back(&args, at.as_str(), name.as_str());
     }
-    let packed = incoming(&args)?;
+    let Some(packed) = incoming(&args)? else {
+        say(how().as_str());
+        return Ok(());
+    };
     if packed.is_empty() {
-        if args.rest.is_empty() {
-            say(how().as_str());
-            return Ok(());
-        }
-        return Err(nothing_done("the file is empty"));
+        return Err(nothing_done(if args.rest.is_empty() { "nothing came through the pipe. `moult update` alone, at a terminal, prints the line to copy" } else { "the file is empty" }));
     }
     let release = read(packed.as_slice()).map_err(|flaw| nothing_done(flaw.message()))?;
     drop(packed);
@@ -220,20 +220,26 @@ pub fn update(given: Vec<String>) -> Result<(), Stop> {
     bring(&args, at.as_str(), name.as_str(), &release)
 }
 
-/// One update at a time in this folder.
+/// One update at a time in this folder, and only while this program still lies there:
+/// another one may have been done while this one waited for its file. Then what lies
+/// there isn't this version, and would be kept as if it were.
 #[unconfined]
-fn alone(at: &str) -> Result<File, Stop> {
+fn alone(at: &str, name: &str) -> Result<File, Stop> {
     let lock = File::open(at).map_err(|why| kind_of(at, why))?;
     match lock.try_lock() {
-        Ok(()) => Ok(lock),
-        Err(TryLockError::WouldBlock) => Err(nothing_done("another `moult update` is running")),
-        Err(TryLockError::Error(why)) => Err(kind_of(at, why)),
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Err(nothing_done("another `moult update` is running")),
+        Err(TryLockError::Error(why)) => return Err(kind_of(at, why)),
+    }
+    match place() {
+        Ok((folder, same)) if folder.as_str() == at && same.as_str() == name => Ok(lock),
+        _ => Err(nothing_done("this program isn't in its place any more, perhaps because another `moult update` was quicker")),
     }
 }
 
 #[unconfined]
 fn bring(args: &Args, at: &str, name: &str, release: &Release) -> Result<(), Stop> {
-    let _lock = alone(at)?;
+    let _lock = alone(at, name)?;
     let staged = format!("{}/{}{}", at, NEW, release.version);
     sweep(at, NEW, "").map_err(|why| kind_of(at, why))?;
     // First of all: whoever can't write here needs no code.
@@ -288,7 +294,7 @@ fn swap(args: &Args, at: &str, name: &str, release: &Release, staged: &str) -> R
 /// Puts the kept program in place, and keeps this one. The notes stay as they are.
 #[unconfined]
 fn back(args: &Args, at: &str, name: &str) -> Result<(), Stop> {
-    let _lock = alone(at)?;
+    let _lock = alone(at, name)?;
     let Some((path, version)) = kept(at) else {
         return Err(nothing_done("no version from before is kept here"));
     };
