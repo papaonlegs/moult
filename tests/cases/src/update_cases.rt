@@ -136,4 +136,10 @@ pub fn run(t: &mut Tally) {
         all.resize(all.len().saturating_add(1024), 0);
         t.check(is(read(gzip(all.as_slice()).as_slice()), Flaw::NotMoult), format!("{} is no program", label).as_str());
     }
+    let mut all: Vec<u8> = Vec::new();
+    member(&mut all, "moult", b'0', program("9.8.7").as_slice());
+    member(&mut all, "LICENSE", b'2', b"");
+    member(&mut all, "README", b'0', readme.as_bytes());
+    all.resize(all.len().saturating_add(1024), 0);
+    t.check(is(read(gzip(all.as_slice()).as_slice()), Flaw::NotMoult), "each file of a release is a plain one, the licence too");
 }
