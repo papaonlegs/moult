@@ -179,7 +179,7 @@ fn say_done(id: u64, what: &str) {
 #[unconfined]
 fn others_may_read(dir: &str) -> String {
     let mut out = String::new();
-    for (folder, holds) in [(String::from(dir), "THE STORE"), (moult_store::guards_folder(dir), "THE LIST OF GUARDS"), (moult_store::checks::folder(dir), "WHAT CHECKS SAW")] {
+    for (folder, holds) in [(String::from(dir), "THE STORE"), (moult_store::guards_folder(dir), "THE LIST OF GUARDS"), (moult_store::checks::folder(dir), "WHAT CHECKS SAW"), (moult_store::paged::folder(dir), "THE PAGE OF WHAT WAITS")] {
         if is_open_to_others(folder.as_str()) {
             out.push_str(format!("OTHERS WHO USE THIS COMPUTER MAY BE ABLE TO READ {}: its folder isn't closed to them. `chmod 700 {}` closes it. If this line comes again after that, the drive can't close it, as can be with a drive of Windows; keep the store on this system's own disk then.\n", holds, safe(folder.as_str(), false)).as_str());
         }
@@ -2053,14 +2053,54 @@ fn list(given: Vec<String>) -> Result<(), Stop> {
     Ok(())
 }
 
+/// The address of a file, for a browser.
+fn address(path: &str) -> String {
+    let mut out = String::from("file://");
+    for &byte in path.as_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(format!("%{:02X}", byte).as_str());
+        }
+    }
+    out
+}
+
+/// The same as a page for the browser: writes the file and says where it is.
+#[unconfined]
+fn paged(args: &Args) -> Result<(), Stop> {
+    if args.option("--json").is_some() || args.option("--limit").is_some() {
+        return Err(usage("--page goes without --json and --limit"));
+    }
+    if is_yes(args, "--off")? {
+        moult_store::paged::remove(folder(args)?.as_str()).map_err(failed)?;
+        complain("the page is gone; a tab that is still open, and the browser's own history, are the browser's");
+        return Ok(());
+    }
+    let ask = asked(args, "")?;
+    let notes = open(args)?;
+    let path = moult_store::paged::write(&notes, &ask).map_err(failed)?;
+    let path = fs::canonicalize(path.as_str()).ok().and_then(|whole| whole.to_str().map(|whole| String::from(whole))).unwrap_or(path);
+    say(address(path.as_str()).as_str());
+    say("\n");
+    say_there_is_more(&ask.scopes);
+    Ok(())
+}
+
 /// What waits for the user, in all projects, or for a session's shell in its own.
 #[unconfined]
 fn waiting(given: Vec<String>) -> Result<(), Stop> {
-    let args = Args::read(given, &["--dir", "--limit", "--everywhere", "--json"]).map_err(Stop::Usage)?;
+    let args = Args::read(given, &["--dir", "--limit", "--everywhere", "--json", "--page", "--off"]).map_err(Stop::Usage)?;
     if !args.rest.is_empty() {
         return Err(usage("waiting takes no words"));
     }
     let is_json = is_yes(&args, "--json")?;
+    if is_yes(&args, "--page")? {
+        return paged(&args);
+    }
+    if is_yes(&args, "--off")? {
+        return Err(usage("--off goes with --page and takes the page away"));
+    }
     let mut ask = asked(&args, "")?;
     if args.option("--limit").is_none() {
         ask.limit = if is_json { usize::MAX } else { WAITING };

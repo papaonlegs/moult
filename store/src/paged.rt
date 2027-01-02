@@ -1,0 +1,267 @@
+//! `moult waiting --page`: what the page shows, and the file it lies in.
+//!
+//! The file lies beside the store, in a folder with the store's name and `.page` that only
+//! this account can open. Each page has a new name, and the ones before go. It holds words of
+//! notes, so a purge takes it away like every other copy of them.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use moult_core::sheet::{Ruled, Session, Settle, Sheet, Shown, Sort, Waits, sheet};
+use moult_core::{Kind, Line, Note, Trust, age, is_denied, is_expired};
+
+use crate::guards::folder as guards_folder;
+use crate::projects::Registry;
+use crate::rules::{OWN, all_seen};
+use crate::waiting::{all_of, said_of, waiting};
+use crate::{Ask, Error, Notes};
+
+/// So many of each part the page shows; more make it slow to read, not more useful.
+const MOST_WAITING: usize = 200;
+const MOST_RULES: usize = 20;
+const MOST_SESSIONS: usize = 30;
+/// So many notes that say another is wrong stand below it.
+const MOST_AGAINST: usize = 3;
+/// So many reports stand below one rule.
+const MOST_SEEN: usize = 5;
+/// So much of what a session wrote of itself.
+const STATUS: usize = 280;
+const NAME: &str = "waiting-";
+
+/// The folder of the page, whichever name somebody came by.
+#[unconfined]
+pub fn folder(dir: &str) -> String {
+    let guards = guards_folder(dir);
+    let mut out = String::from(guards.strip_suffix(".guards").unwrap_or(guards.as_str()));
+    out.push_str(".page");
+    out
+}
+
+/// The name of a project, or nothing for what is for all.
+fn place_of(registry: &Option<Registry>, scope: &str) -> String {
+    let now = match registry {
+        Some(registry) => registry.named_now(scope),
+        None => String::from(scope),
+    };
+    if now.as_str() == "shared" { String::new() } else { String::from(now.as_str().strip_prefix("project:").unwrap_or(now.as_str())) }
+}
+
+fn shown(note: &Note, what: &'static str, registry: &Option<Registry>, now: u64) -> Shown {
+    let line = Line::of(note, now);
+    Shown {
+        id: note.head.id,
+        what,
+        age: age(now, note.head.recorded),
+        place: place_of(registry, note.scope.as_str()),
+        who: note.author.clone(),
+        text: String::from(line.gist()),
+        all: line.all() as u64,
+    }
+}
+
+/// What somebody would confirm or take back, in a word.
+fn says(note: &Note) -> &'static str {
+    match note.head.kind {
+        Kind::Permission => if is_denied(&note.body) { "a no" } else { "a yes" },
+        Kind::Rule => "a rule",
+        Kind::Correction => "a correction",
+        Kind::Decision => "a decision",
+        Kind::Fact => "a fact",
+        Kind::Promise => "a promise",
+        Kind::Question => "a question",
+        Kind::Status => "a status",
+        _ => "a note",
+    }
+}
+
+fn settle(when: &'static str, command: &'static str, id: u64) -> Settle {
+    Settle { when, who: String::new(), then: "", command, id }
+}
+
+/// What belongs on the page, for the scopes of this search.
+#[unconfined]
+fn gathered(notes: &Notes, ask: &Ask) -> Result<Sheet, Error> {
+    let now = ask.at;
+    let registry = Registry::read(notes.dir()).ok();
+    let found = waiting(notes, ask)?;
+    let mut all: Vec<(Sort, &Note)> = Vec::new();
+    for note in found.questions.iter() {
+        all.push((Sort::Question, note));
+    }
+    for note in found.promises.iter() {
+        all.push((Sort::Promise { late: is_expired(&note.body, now) }, note));
+    }
+    for note in found.disputed.iter() {
+        all.push((Sort::Disputed, note));
+    }
+    for note in found.reported.iter() {
+        all.push((Sort::Reported, note));
+    }
+    all.sort_by(|(_, a), (_, b)| (a.head.recorded, a.head.id).cmp(&(b.head.recorded, b.head.id)));
+    let count = all.len() as u64;
+    let mut waits: Vec<Waits> = Vec::new();
+    for (sort, note) in all.iter().take(MOST_WAITING) {
+        let id = note.head.id;
+        let mut against: Vec<Shown> = Vec::new();
+        for other in note.disputed_by.iter().take(MOST_AGAINST) {
+            if let Some(other) = notes.get(*other)? {
+                against.push(shown(&other, says(&other), &registry, now));
+            }
+        }
+        let mut settles: Vec<Settle> = match sort {
+            Sort::Question => vec![Settle { when: "answer in the session ", who: note.author.clone(), then: ", then", command: "close", id }],
+            Sort::Promise { .. } => vec![settle("when it is kept", "close", id), settle("if it is off", "retire", id)],
+            Sort::Disputed => vec![settle("if this one is wrong", "retire", id)],
+            Sort::Reported => vec![settle("if you said so", "confirm", id), settle("if you didn't", "retire", id)],
+        };
+        for other in against.iter() {
+            settles.push(settle("if the one against it is wrong", "retire", other.id));
+        }
+        let what = match sort {
+            Sort::Disputed | Sort::Reported => says(note),
+            _ => "",
+        };
+        waits.push(Waits { sort: *sort, note: shown(note, what, &registry, now), against, settle: settles });
+    }
+
+    let mut seen: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    for (rule, check, report) in found.seen.iter() {
+        seen.entry(rule.head.id).or_insert(Vec::new()).push(said_of(check, report, now));
+    }
+    let mut rules: Vec<Note> = all_of(notes, ask, &[Kind::Rule], "", false)?;
+    rules.retain(|note| note.head.trust == Trust::User && (!is_expired(&note.body, now) || seen.contains_key(&note.head.id)));
+    rules.sort_by(|a, b| (!seen.contains_key(&a.head.id), a.head.id).cmp(&(!seen.contains_key(&b.head.id), b.head.id)));
+    let ruled: Vec<Ruled> = rules.iter().take(MOST_RULES).map(|note| {
+        let mut seen = seen.get(&note.head.id).cloned().unwrap_or(Vec::new());
+        let more = seen.len().saturating_sub(MOST_SEEN);
+        seen.truncate(MOST_SEEN);
+        if more > 0 {
+            seen.push(format!("And {} more like these.", more));
+        }
+        let mut note = shown(note, "", &registry, now);
+        // All of these are the user's own, and they know since when.
+        note.who = String::new();
+        note.age = String::new();
+        Ruled { note, seen }
+    }).collect();
+
+    // A session is known by what it wrote of itself, or from its start.
+    let mut heard: BTreeMap<String, (u64, Option<Note>)> = BTreeMap::new();
+    for one in all_seen(notes.dir())? {
+        if ask.scopes.is_empty() || ask.scopes.iter().any(|scope| scope.as_str().strip_prefix("project:") == Some(one.project.as_str())) {
+            let known = heard.entry(one.session).or_insert((0, None));
+            known.0 = known.0.max(one.at);
+        }
+    }
+    for note in all_of(notes, ask, &[Kind::Status], "", false)? {
+        let Some(name) = note.key.as_str().strip_prefix(OWN).map(|name| String::from(name)) else {
+            continue;
+        };
+        // A page of a session's own project names the others only if they were there.
+        if !name.is_empty() && !is_expired(&note.body, now) {
+            heard.entry(name).or_insert((0, None)).1 = Some(note);
+        }
+    }
+    let known = heard.len() as u64;
+    let mut sessions: Vec<(u64, Session)> = heard.iter().map(|(name, (at, note))| {
+        let recorded = note.as_ref().map_or(0, |note| note.head.recorded);
+        let mut status = String::new();
+        if let Some(body) = note.as_ref().and_then(|note| note.body.as_ref()) {
+            status = body.text.chars().take(STATUS).collect();
+            if body.text.chars().nth(STATUS).is_some() {
+                status.push_str(" …");
+            }
+        }
+        let last = (*at).max(recorded);
+        (last, Session {
+            name: name.clone(),
+            status,
+            written: if recorded == 0 { String::new() } else { age(now, recorded) },
+            heard: age(now, last),
+        })
+    }).collect();
+    sessions.sort_by(|(a, one), (b, two)| b.cmp(a).then_with(|| one.name.cmp(&two.name)));
+    Ok(Sheet {
+        made: moult_core::show::date(now).replace("T", ", ").replace("Z", " UTC"),
+        is_part: !ask.scopes.is_empty(),
+        waits,
+        waiting: count,
+        rules: ruled,
+        ruled: rules.len() as u64,
+        to_look_at: seen.len() as u64,
+        heard: found.heard(now),
+        sessions: sessions.into_iter().take(MOST_SESSIONS).map(|(_, one)| one).collect(),
+        known,
+    })
+}
+
+/// The pages in the folder but for this one. What else lies there isn't ours.
+#[unconfined]
+fn sweep(folder: &str, but: &str) -> Result<(), Error> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(why) => return if why.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(Error::Io(why.kind())) },
+    };
+    for entry in entries {
+        let name = entry.map_err(|why| Error::Io(why.kind()))?.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with(NAME) && name.ends_with(".html") && name != but {
+            match fs::remove_file(format!("{}/{}", folder, name).as_str()) {
+                Ok(()) => {}
+                Err(why) if why.kind() == io::ErrorKind::NotFound => {}
+                Err(why) => return Err(Error::Io(why.kind())),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Takes the page away, and the folder if nothing else is in it.
+#[unconfined]
+pub fn remove(dir: &str) -> Result<(), Error> {
+    let folder = folder(dir);
+    // A link that somebody put there isn't followed.
+    match fs::symlink_metadata(folder.as_str()) {
+        Ok(about) if about.is_dir() => {}
+        _ => return Ok(()),
+    }
+    sweep(folder.as_str(), "")?;
+    let _ = fs::remove_dir(folder.as_str());
+    Ok(())
+}
+
+/// Writes the page and gives the path of its file.
+#[unconfined]
+pub fn write(notes: &Notes, ask: &Ask) -> Result<String, Error> {
+    let page = sheet(&gathered(notes, ask)?);
+    let folder = folder(notes.dir());
+    let io = |why: io::Error| Error::Io(why.kind());
+    match fs::DirBuilder::new().mode(0o700).create(folder.as_str()) {
+        Ok(()) => {}
+        Err(why) if why.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(why) => return Err(io(why)),
+    }
+    let about = fs::symlink_metadata(folder.as_str()).map_err(io)?;
+    if !about.is_dir() {
+        return Err(Error::Io(io::ErrorKind::AlreadyExists));
+    }
+    if about.mode() & 0o077 != 0 {
+        fs::set_permissions(folder.as_str(), fs::Permissions::from_mode(0o700)).map_err(io)?;
+    }
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_nanos()).unwrap_or(0);
+    let name = format!("{}{}-{}.html", NAME, nanos, std::process::id());
+    let path = format!("{}/{}", folder, name);
+    // Never over a file or through a link that is there.
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path.as_str()).map_err(io)?;
+    if let Err(why) = file.write_all(page.as_bytes()) {
+        let _ = fs::remove_file(path.as_str());
+        return Err(io(why));
+    }
+    sweep(folder.as_str(), name.as_str())?;
+    Ok(path)
+}

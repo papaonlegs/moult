@@ -33,6 +33,7 @@ pub mod record;
 pub mod run;
 pub mod secret;
 pub mod seek;
+pub mod sheet;
 pub mod show;
 pub mod state;
 pub mod suggest;

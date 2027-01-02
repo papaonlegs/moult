@@ -101,13 +101,15 @@ It finds words, not meanings: try another word if one finds nothing.
   --to NAME       of these only the ones for that session, or for \"user\"
   --disputed      only notes that another note says are wrong, the oldest first
 " },
-    Command { name: "waiting", takes: "", about: "what waits for you, and what settles it", options: "--limit --everywhere --json", more: "\
+    Command { name: "waiting", takes: "", about: "what waits for you, and what settles it", options: "--limit --everywhere --json --page --off", more: "\
   Questions to you, promises past their day or without one, notes that another
   note says are wrong, what a session wrote down as your words, and what a check
   saw. The oldest first in each part.
 
   --limit N       how many of each part, 5 if left out
   --json          all of it on one line for a program, see docs/waiting.md
+  --page          as a page for your browser; prints the address of the file
+  --page --off    takes that file away
   --everywhere    in a session's shell: other projects and sessions too
 " },
     Command { name: "get", takes: "ID", about: "one note, whole", options: "", more: "" },
