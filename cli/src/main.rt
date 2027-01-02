@@ -2080,7 +2080,6 @@ fn paged(args: &Args) -> Result<(), Stop> {
     let ask = asked(args, "")?;
     let notes = open(args)?;
     let path = moult_store::paged::write(&notes, &ask).map_err(failed)?;
-    let path = fs::canonicalize(path.as_str()).ok().and_then(|whole| whole.to_str().map(|whole| String::from(whole))).unwrap_or(path);
     say(address(path.as_str()).as_str());
     say("\n");
     say_there_is_more(&ask.scopes);

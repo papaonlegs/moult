@@ -263,5 +263,6 @@ pub fn write(notes: &Notes, ask: &Ask) -> Result<String, Error> {
         return Err(io(why));
     }
     sweep(folder.as_str(), name.as_str())?;
-    Ok(path)
+    // A browser needs the whole path.
+    Ok(fs::canonicalize(path.as_str()).ok().and_then(|whole| whole.to_str().map(|whole| String::from(whole))).unwrap_or(path))
 }
