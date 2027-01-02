@@ -1,9 +1,13 @@
 //! The release file that `moult update` is handed: whole and of Moult, or refused.
 
+use std::fs;
+
+use moult_core::Kind;
+use moult_store::{Error, Notes};
 use moult_update::{Flaw, MOST_PACKED, Release, numbers, read};
 use rattle_gzip::crc32;
 
-use crate::Tally;
+use crate::{TIME, Tally, fresh, note};
 
 /// One file of a tar archive.
 #[total]
@@ -87,8 +91,29 @@ fn is(found: Result<Release, Flaw>, wanted: Flaw) -> bool {
     }
 }
 
+/// A purge can take the folder of the copy away at any moment, also just before the store
+/// is written into it. Here that moment isn't left to chance.
 #[unconfined]
-pub fn run(t: &mut Tally) {
+fn taken_away(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "update-within");
+    let mut notes = Notes::create(dir.as_str())?;
+    notes.remember(note(Kind::Fact, "The winch is oiled."), TIME)?;
+    let to = fresh(base, "update-within-copy");
+    let here = std::env::current_dir().ok();
+    notes.write_within(to.as_str())?;
+    t.check(Notes::open(to.as_str())?.heads().len() == 1 && here.is_some() && std::env::current_dir().ok() == here, "the store is written into a folder that is there, and Moult works where it did before");
+    let _ = fs::remove_dir_all(to.as_str());
+    let refused = notes.write_within(to.as_str()).is_err();
+    t.check(refused && fs::symlink_metadata(to.as_str()).is_err() && std::env::current_dir().ok() == here, "a folder that was taken away isn't made again for the copy of an update");
+    let _ = fs::remove_dir_all(dir.as_str());
+    Ok(())
+}
+
+#[unconfined]
+pub fn run(t: &mut Tally, base: &str) {
+    if taken_away(t, base).is_err() {
+        t.check(false, "the cases of a copy that is taken away run to their end");
+    }
     for (text, wanted) in [("0.7.3", Some((0, 7, 3))), ("10.0.999999", Some((10, 0, 999999))), ("0.7", None), ("0.7.3.1", None), ("0.7.3-rc1", None), ("0.07.3", None), ("0.7.+3", None), ("0..3", None), ("", None), ("0.7.1000000", None), (" 0.7.3", None)] {
         t.check(numbers(text) == wanted, format!("the version {:?} is read right", text).as_str());
     }

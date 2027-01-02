@@ -2745,13 +2745,19 @@ impl Notes {
         let texts = self.settled()?;
         let out = summed(self.store.state(), &texts)?;
         self.lay_out(dir, texts)?;
-        // The library makes a folder that is missing. From inside it can't: a folder that
-        // was taken away stays away, and no file gets into it.
+        self.write_within(dir).map(|()| out)
+    }
+
+    /// The store itself, without the texts of its archive, into a folder that has to be
+    /// there. The library makes a folder that is missing. From inside it can't: a folder
+    /// that was taken away stays away, and no file gets into it.
+    #[unconfined]
+    pub fn write_within(&self, dir: &str) -> Result<(), Error> {
         let here = std::env::current_dir().map_err(|why| Error::Io(why.kind()))?;
         std::env::set_current_dir(dir).map_err(|why| Error::Io(why.kind()))?;
         let done = self.store.copy_to(".", patience()).map_err(refusal);
         std::env::set_current_dir(&here).map_err(|why| Error::Io(why.kind()))?;
-        done.map(|()| out)
+        done
     }
 
     #[unconfined]

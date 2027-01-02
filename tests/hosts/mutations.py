@@ -876,7 +876,7 @@ MUTATIONS = [
      "    let kept = before::remove(dir);\n", "    let kept: Result<(), Error> = Ok(());\n", UPDATE),
     ("the copy's folder comes back after a purge", "store/src/lib.rt",
      """        std::env::set_current_dir(dir).map_err(|why| Error::Io(why.kind()))?;
-        let done = self.store.copy_to(".", patience())""", """        let done = self.store.copy_to(dir, patience())""", UPDATE),
+        let done = self.store.copy_to(".", patience())""", """        let done = self.store.copy_to(dir, patience())""", [CASES, "a folder that was taken away isn't made again for the copy of an update"]),
     ("the copy of an update takes a folder of the user's", "store/src/before.rt",
      "    take(dir, to, false)?;\n", "    take(dir, to, true)?;\n", UPDATE),
     ("what a stopped purge leaves of the copy counts as somebody else's", "store/src/before.rt",
