@@ -43,6 +43,7 @@ starts no other program, so it doesn't try the new one out either.
   that sets out to act as a person at a terminal.
 - **There is one copy of the notes and one old program.** The next update replaces both.
   `moult purge` takes the copy away, because it would still hold the text. To keep a copy
-  for longer, use `moult backup` ([backups](backups.md)).
+  for longer, use `moult backup` ([backups](backups.md)). A Moult older than 0.7.3 doesn't
+  know that copy: if you purge a note with one, remove the folder yourself.
 - It needs to write to the folder of the program. It never asks for other rights; where
   you can't write, it says so and stops.

@@ -37,6 +37,9 @@ silicon (macOS 15 or later). The Mac program is made by another compiler,
 The script checks the download against a checksum that it holds itself before it
 unpacks anything, puts one file in `~/.local/bin`, and needs no `sudo`. For anything else: [build it](docs/building.md).
 
+Later, `moult update` prints the line for a newer version, and `moult update --back`
+puts the one before in place again ([updating](docs/updating.md)).
+
 **On Windows** the Linux program works in WSL 2, if your agent runs in there too. Keep the
 store on the Linux disk, where `moult setup` puts it, and not under `/mnt/c`: such a
 drive can't close it to others. On 30 December 2026 we tried Moult 0.6.3 there (WSL
