@@ -15,6 +15,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 from history import confirm, run
@@ -39,6 +40,14 @@ def release(program, version=NEWER, system=HERE, files=None):
                 member.size, member.mode = len(data), mode
                 archive.addfile(member, io.BytesIO(data))
     return gzip.compress(plain.getvalue(), 1, mtime=0)
+
+
+def same(data, good):
+    """Whether another unpacker finds the very same bytes in both."""
+    try:
+        return gzip.decompress(data) == gzip.decompress(good)
+    except (OSError, EOFError, zlib.error):
+        return False
 
 
 class Terminal:
@@ -160,10 +169,11 @@ def refused(moult, root):
     good, dice = at.file.read_bytes(), random.Random(20270102)
     three = lambda program, readme: [("moult", program, 0o755), ("LICENSE", b"MIT\n", 0o644), ("README", readme, 0o644)]
     flipped = lambda place: good[:place] + bytes([good[place] ^ 4]) + good[place + 1:]
+    other = b"\x7fELF\2\1\1" + bytes(9) + b"\3\0\x3e\0" if MAC else b"\xcf\xfa\xed\xfe\x0c\0\0\1" + bytes(4) + b"\2\0\0\0"
     wrong = {
         "a page of an error": b"<!DOCTYPE html><title>Not Found</title>",
         "the same version": release(at.was, at.old), "an older one": release(at.was.replace(at.old.encode(), b"0.0.9"), "0.0.9"),
-        "another system": release(at.newer, system=OTHER), "another system's program": release(b"\xcf\xfa\xed\xfe\x0c\0\0\1" + bytes(4) + b"\2\0\0\0" + NEWER.encode() if not MAC else b"\x7fELF\2\1\1" + bytes(9) + b"\3\0\x3e\0" + NEWER.encode()),
+        "another system": release(other + NEWER.encode(), system=OTHER), "another system's program": release(other + NEWER.encode()), "another system's name": release(at.newer, system=OTHER),
         "another version in the program": release(at.was), "no program at all": release(b"#!/bin/sh\necho 9.9.9\n"), "no version": release(at.newer, "9.9"), "a version with a word": release(at.newer, "9.9.9-rc1"),
         "one file more": release(at.newer, files=lambda p, r: three(p, r) + [("extra", b"x", 0o644)]), "two programs": release(at.newer, files=lambda p, r: three(p, r) + [("moult", p, 0o755)]),
         "a link for the program": release(at.newer, files=lambda p, r: [("moult", "/bin/sh", 0)] + three(p, r)[1:]), "no README": release(at.newer, files=lambda p, r: three(p, r)[:2]),
@@ -172,6 +182,8 @@ def refused(moult, root):
         **{f"cut at {place}": good[:place] for place in (1, 5, 11, 600, len(good) // 2, len(good) - 9, len(good) - 1)},
         **{f"a bit at {place}": flipped(place) for place in [0, 2, len(good) - 1, len(good) - 5] + [dice.randrange(20, len(good) - 8) for _ in range(8)]},
     }
+    # About one changed bit in 600 unpacks to the same bytes, such as zeros copied from another place.
+    wrong = {what: data for what, data in wrong.items() if not (what.startswith("a bit at") and same(data, good))}
     bad = root / "bad.tar.gz"
     for what, data in wrong.items():
         bad.write_bytes(data)
