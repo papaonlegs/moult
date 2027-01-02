@@ -34,6 +34,32 @@ Not in the view:
 - notes that an agent offered you to keep: Moult stores no text of an offer, so there would
   be nothing to look at
 
+## As a page
+
+```sh
+moult waiting --page
+```
+
+writes the same as one page for your browser and prints its address, a `file://` line that
+many terminals open with a click. To open it at once: `open "$(moult waiting --page)"` on a Mac,
+`xdg-open "$(moult waiting --page)"` on Linux.
+
+- What waits stands at the top, the oldest first over all kinds, at most 200 of them. Below are
+  your rules, at most 20, first those that may not have been followed. Beside them: each
+  session's own status and when Moult last heard from it. Where the page leaves some out, it
+  says how many.
+- Under each entry is the command that settles it. A click selects all of it, to copy. Nothing
+  on the page changes a note.
+- It is a picture of that moment. It doesn't follow what happens later; run the command again.
+- It has no script, and its policy forbids a browser to load or send anything. What sessions
+  wrote is shown as text, also if it looks like HTML.
+
+The file lies beside the store, in a folder with its name and `.page`, readable by you only.
+The next page replaces it, `moult purge` removes it, and `moult waiting --page --off` takes it
+away. What your browser keeps of it, in an open tab or in its history, is the browser's. Like
+the store, it holds notes in plain text. A backup and an export don't have it. A Moult before
+0.7.2 doesn't know the folder: if you purge a note with one, remove the page yourself.
+
 ## What a session is told
 
 If you were asked something for this project or for all, or such a promise waits, a session

@@ -67,6 +67,7 @@ LEAST_FREE_GB = 5
 BINARY = "bazel-bin/cli/moult"
 
 WAITING = ["python3", "tests/hosts/waiting.py"]
+PAGE = ["python3", "tests/hosts/page.py"]
 CHECKS = ["python3", "tests/hosts/checks.py"]
 MUTATIONS = [
     ("a dispute is told as if it ended the user's rule", "store/src/given.rt",
@@ -797,6 +798,30 @@ MUTATIONS = [
      "SeekFrom::Start(size.saturating_sub(MOST))", "SeekFrom::Start(0)", CHECKS),
     ("a guard's log that changes its file counts twice", "store/src/guards.rt",
      "    if !out.starts_with(newer.as_str()) {", "    if !newer.is_empty() {", CHECKS),
+    ("what a session wrote goes into the page as it is", "core/src/sheet.rt",
+     "            '<' => out.push_str(\"&lt;\"),\n", "", PAGE),
+    ("the page shows a sign for an entity that a session wrote", "core/src/sheet.rt",
+     "            '&' => out.push_str(\"&amp;\"),\n", "", PAGE),
+    ("the page shows hidden characters as they are", "core/src/sheet.rt",
+     "    for c in safe(given, false).chars() {", "    for c in given.chars() {", PAGE),
+    ("the page lets in every style", "core/src/sheet.rt",
+     "    raw(&mut out, STYLE_SUM);\n", "    raw(&mut out, \"unsafe-inline\");\n", PAGE),
+    ("others can read the page", "store/src/paged.rt",
+     "create_new(true).mode(0o600)", "create_new(true).mode(0o644)", PAGE),
+    ("the folder of the page stays open to others", "store/src/paged.rt",
+     "    if about.mode() & 0o077 != 0 {", "    if false {", PAGE),
+    ("the page goes through a link", "store/src/paged.rt",
+     "    if !about.is_dir() {", "    if false {", PAGE),
+    ("the pages before stay", "store/src/paged.rt",
+     "    sweep(folder.as_str(), name.as_str())?;\n", "", PAGE),
+    ("a purge leaves the page", "store/src/lib.rt",
+     "    let paged = paged::remove(dir);\n", "    let paged: Result<(), Error> = Ok(());\n", PAGE),
+    ("the page has each kind for itself, not the oldest first", "store/src/paged.rt",
+     "    all.sort_by(|(_, a), (_, b)| (a.head.recorded, a.head.id).cmp(&(b.head.recorded, b.head.id)));\n", "", PAGE),
+    ("the page calls a refusal a yes", "store/src/paged.rt",
+     "if Line::of(note, now).denied() { \"a no\" }", "if false { \"a no\" }", PAGE),
+    ("a rule that may not have been followed stands below the others", "store/src/paged.rt",
+     "(!seen.contains_key(&a.head.id), a.head.id).cmp(&(!seen.contains_key(&b.head.id), b.head.id))", "b.head.id.cmp(&a.head.id)", CHECKS),
     ("a search waits for a busy store once more, to see if it is damaged", "mcp/src/lib.rt",
      "        if self.is_busy {\n            return Err(why);", "        if false {\n            return Err(why);", HOLDS),
     ("each note of a call waits for a busy store anew", "mcp/src/lib.rt",
