@@ -240,7 +240,11 @@ impl Moult {
                 Ok(()) => Ok(notes.in_run(self.run())),
                 Err(Error::Busy) => Err(self.others_have_it()),
                 // Such as a store put back from a backup. Read what is there now.
-                Err(_) => Notes::open(self.dir.as_str()).map(|notes| notes.in_run(self.run())).map_err(|why| why.message()),
+                Err(_) => match Notes::open(self.dir.as_str()) {
+                    Ok(notes) => Ok(notes.in_run(self.run())),
+                    Err(Error::Busy) => Err(self.others_have_it()),
+                    Err(why) => Err(why.message()),
+                },
             },
             None => {
                 let mut notes = match Notes::open(self.dir.as_str()) {
