@@ -10,10 +10,12 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use moult_core::show::safe;
 use moult_mcp::VERSION;
+use moult_store::host::real_folder;
 use moult_store::{Error, Notes, all_seen, before};
-use moult_update::{MOST_PACKED, Release, numbers, read};
+use moult_update::{MOST_PACKED, Release, holds, numbers, read};
 
 use crate::args::Args;
+use crate::setup::as_called;
 use crate::terminal::{Consent, ask, ask_beside_a_pipe, is_typed};
 use crate::{Stop, folder, is_yes, now, say, usage};
 
@@ -39,23 +41,37 @@ fn kind_of(what: &str, why: io::Error) -> Stop {
     nothing_done(format!("{}: {}", what, Error::Io(why.kind()).message()).as_str())
 }
 
-/// Where this program lies: its folder and its name.
+/// Where this program lies: its folder and its name, with no link on the way.
 #[unconfined]
 fn place() -> Result<(String, String), Stop> {
     let unknown = || nothing_done("can't tell where this program is");
-    let path = std::env::current_exe().map_err(|_| unknown())?;
-    // A Mac can't follow a link here. The name of a link isn't the program.
-    let path = match fs::canonicalize(&path) {
-        Ok(path) => path,
-        Err(_) if fs::symlink_metadata(&path).is_ok_and(|about| about.is_file()) => path,
-        Err(_) => return Err(unknown()),
+    let path = match std::env::current_exe() {
+        Ok(path) => String::from(fs::canonicalize(path).map_err(|_| unknown())?.to_str().ok_or_else(unknown)?),
+        // On a Mac Rattle's library can't say. Then it is the name this was called by.
+        Err(_) => by_name(as_called().ok_or_else(unknown)?)?,
     };
-    let path = path.to_str().ok_or_else(unknown)?;
     if path.contains("/Cellar/") {
         return Err(nothing_done("this Moult came with Homebrew, which also updates it: brew upgrade moult"));
     }
     let (folder, name) = path.rsplit_once('/').ok_or_else(unknown)?;
     Ok((String::from(folder), String::from(name)))
+}
+
+/// A folder says where it is on a Mac too; a link to a file doesn't say where it leads.
+/// A name is no proof, so the file has to hold a Moult of this version.
+#[unconfined]
+fn by_name(called: String) -> Result<String, Stop> {
+    let unknown = || nothing_done("can't tell where this program is. Call it by its whole path");
+    let (folder, name) = called.rsplit_once('/').ok_or_else(unknown)?;
+    let path = format!("{}/{}", real_folder(if folder.is_empty() { "/" } else { folder }).map_err(|_| unknown())?.trim_end_matches('/'), name);
+    let about = fs::symlink_metadata(path.as_str()).map_err(|_| unknown())?;
+    if about.file_type().is_symlink() {
+        return Err(nothing_done(format!("{} is a link, and on a Mac Moult can't see where it leads. If it came with Homebrew: brew upgrade moult. If not, call the program itself by its whole path", path).as_str()));
+    }
+    if !about.is_file() || !holds(system(), fs::read(path.as_str()).map_err(|_| unknown())?.as_slice(), VERSION) {
+        return Err(unknown());
+    }
+    Ok(path)
 }
 
 #[unconfined]

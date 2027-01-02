@@ -253,6 +253,21 @@ def places(moult, root):
         link.symlink_to(at.moult)
         code, seen = update(link, archive=at.file)
         assert code == 0 and link.is_symlink() and version(link) == NEWER and at.moult.read_bytes() == at.newer, seen
+    else:
+        link = root / "link"
+        link.symlink_to(at.moult)
+        code, seen = update(link, archive=at.file)
+        assert code != 0 and "is a link" in seen and "Nothing was changed" in seen, seen
+        at.is_as_before()
+        # The name is all it has there. Another program's name has to stop it, and a folder's link is followed.
+        other = root / "another/moult"
+        other.parent.mkdir()
+        other.write_bytes(b"#!/bin/sh\n")
+        there = subprocess.run([str(other), "update"], executable=str(at.moult), capture_output=True, text=True)
+        assert there.returncode != 0 and "can't tell where this program is" in there.stderr and other.read_bytes() == b"#!/bin/sh\n", there
+        cellar.parent.joinpath("opt").symlink_to(cellar)
+        code, seen = update(cellar.parent / "opt/moult", archive=at.file)
+        assert code != 0 and "brew upgrade moult" in seen and "is a link" not in seen, seen
     os.environ["MOULT_DIR"] = str(root / "no-store")
     other = root / "other"
     other.mkdir()

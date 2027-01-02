@@ -101,6 +101,11 @@ fn has(all: &[u8], wanted: &[u8]) -> bool {
     !wanted.is_empty() && all.windows(wanted.len()).any(|here| here == wanted)
 }
 
+/// Whether this is a program of that version for that system, as far as its bytes say.
+pub fn holds(system: &str, program: &[u8], version: &str) -> bool {
+    is_program(system, program) && has(program, version.as_bytes())
+}
+
 /// Opens a release file. Nothing of it is used before all of it is checked.
 pub fn read(packed: &[u8]) -> Result<Release, Flaw> {
     if packed.len() > MOST_PACKED {
@@ -126,7 +131,7 @@ pub fn read(packed: &[u8]) -> Result<Release, Flaw> {
     let Some((version, system)) = named(readme.as_str()) else {
         return Err(Flaw::NotMoult);
     };
-    if !is_program(system, program.as_slice()) || !has(program.as_slice(), version.as_bytes()) {
+    if !holds(system, program.as_slice(), version) {
         return Err(Flaw::Mixed);
     }
     Ok(Release { version: String::from(version), system: String::from(system), program })
