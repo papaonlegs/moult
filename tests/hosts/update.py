@@ -210,6 +210,9 @@ def only_a_person(moult, root):
         at.is_as_before()
     # A terminal, but what is printed goes elsewhere: nobody would see the question.
     hidden = Terminal("/bin/sh", "-c", f"'{at.moult}' update '{at.file}' > '{root}/out'; cat '{at.file}' | '{at.moult}' update > '{root}/out'; echo ended $?")
+    hidden.until(r"to agree|ended \d+")
+    if "to agree" in hidden.seen:
+        os.kill(hidden.pid, signal.SIGKILL)
     hidden.done()
     assert "ended 1" in hidden.seen and "to agree" not in hidden.seen, hidden.seen
     at.is_as_before()
