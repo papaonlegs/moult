@@ -46,7 +46,9 @@ installer and the formula link.
      before, with its checksums. When the checks are green, tag that commit `v$V`
      and merge with a merge commit, so that the tag stays in the history of `main`.
    - Create a release for the tag as a **pre-release**, with the two `.tar.gz` files,
-     `moult-$V.mcpb` and `SHA256SUMS`. The version before stays the latest one.
+     the same two as `moult-linux-x86_64.tar.gz` and `moult-macos-arm64.tar.gz`, which
+     `moult update` names, `moult-$V.mcpb` and `SHA256SUMS`. Compare each pair first
+     (`cmp`): a file can't be added to a release later. The version before stays the latest one.
      Confirm that the public assets download and match the sums, and compare them
      with the tag: `python3 tools/ci/published.py release "v$V"`.
    - From the tag on, a fault means a new version. The tag never moves, and the

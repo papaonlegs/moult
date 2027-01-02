@@ -68,6 +68,7 @@ BINARY = "bazel-bin/cli/moult"
 
 WAITING = ["python3", "tests/hosts/waiting.py"]
 PAGE = ["python3", "tests/hosts/page.py"]
+UPDATE = ["python3", "tests/hosts/update.py"]
 CHECKS = ["python3", "tests/hosts/checks.py"]
 HELD_BEFORE = """        let Some((mut file, name)) = begin(folder.as_str())? else {
             continue;
@@ -856,6 +857,38 @@ MUTATIONS = [
      "        if self.is_busy {\n            return Err(why);", "        if false {\n            return Err(why);", HOLDS),
     ("each note of a call waits for a busy store anew", "mcp/src/lib.rt",
      "            Err(why) if self.is_busy => return Some(", "            Err(why) if false => return Some(", HOLDS),
+    ("a release file with more than its three files is taken", "update/src/lib.rt",
+     "    if inside.len() != FILES.len() || ", "    if ", UPDATE),
+    ("a link passes for the program of a release", "update/src/lib.rt",
+     " && PLAIN.contains(&one.kind)", "", (CASES, "a link is no program")),
+    ("the program may be for another system than its README says", "update/src/lib.rt",
+     "    if !is_program(system, program.as_slice()) || ", "    if ", UPDATE),
+    ("the program may be of another version than its README says", "update/src/lib.rt",
+     " || !has(program.as_slice(), version.as_bytes()) {", " {", UPDATE),
+    ("versions are compared by letter", "cli/src/update.rt",
+     "    if numbers(release.version.as_str()) <= numbers(VERSION) {", "    if numbers(release.version.as_str()) == numbers(VERSION) {", UPDATE),
+    ("Moult for another system is put in place", "cli/src/update.rt",
+     "    if release.system.as_str() != system() {", "    if false {", UPDATE),
+    ("an update in Homebrew's folder", "cli/src/update.rt",
+     '    if path.contains("/Cellar/") {', "    if false {", UPDATE),
+    ("an update without the person's code", "cli/src/update.rt",
+     """        Consent::Refused => Err(nothing_done("the code wasn't typed")),""", "        Consent::Refused => Ok(()),", UPDATE),
+    ("two updates at once", "cli/src/update.rt",
+     """        Err(TryLockError::WouldBlock) => Err(nothing_done("another `moult update` is running")),""", "        Err(TryLockError::WouldBlock) => Ok(lock),", UPDATE),
+    ("a question that goes into a file counts as seen", "cli/src/terminal.rt",
+     """    if !(io::stdout().is_terminal() || is_a_ttys("/dev/fd/1")) {""", "    if false {", UPDATE),
+    ("the program before isn't kept", "cli/src/update.rt",
+     """    keep_this(at, name).map_err(|why| kind_of("this version couldn't be kept", why))?;
+    fs::rename(staged,""", "    fs::rename(staged,", UPDATE),
+    ("an update without a copy of the notes", "cli/src/update.rt",
+     "    let copy = match &mut notes {", "    let mut nobody: Option<Notes> = None;\n    let copy = match &mut nobody {", UPDATE),
+    ("a purge leaves the copy from before an update", "store/src/lib.rt",
+     "    let kept = before::remove(dir);\n", "    let kept: Result<(), Error> = Ok(());\n", UPDATE),
+    ("the copy's folder comes back after a purge", "store/src/lib.rt",
+     """        std::env::set_current_dir(dir).map_err(|why| Error::Io(why.kind()))?;
+        let done = self.store.copy_to(".", patience())""", """        let done = self.store.copy_to(dir, patience())""", UPDATE),
+    ("the copy of an update takes a folder of the user's", "store/src/before.rt",
+     "    clear(to, false)?;\n", "    clear(to, true)?;\n", UPDATE),
     ("undo leaves the hook after a step in settings of TOML", "setup/src/toml.rt",
      "\"compact\", \"tool\", \"after\"]", "\"compact\", \"tool\"]", CHECKS),
     ("a check of a guard stays when the guard's word is purged", "core/src/record.rt",

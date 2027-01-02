@@ -67,7 +67,8 @@ class NameThatStays(unittest.TestCase):
             published.unnamed("0.7.3", {}, missing)
 
     def test_releases_before_have_none(self):
-        self.assertTrue(self.is_green("0.7.2", {"moult-linux-x86_64.tar.gz": b""}))
+        for version in ("0.7.2", "0.6.14", "0.4.8"):
+            self.assertTrue(self.is_green(version, {"moult-linux-x86_64.tar.gz": b""}))
 
 
 class InstallLine(unittest.TestCase):

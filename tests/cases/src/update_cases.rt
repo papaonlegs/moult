@@ -1,0 +1,127 @@
+//! The release file that `moult update` is handed: whole and of Moult, or refused.
+
+use moult_update::{Flaw, MOST_PACKED, Release, numbers, read};
+use rattle_gzip::crc32;
+
+use crate::Tally;
+
+/// One file of a tar archive.
+#[total]
+fn member(out: &mut Vec<u8>, name: &str, kind: u8, data: &[u8]) {
+    let mut head: Vec<u8> = vec![0; 512];
+    put(&mut head, 0, name.as_bytes());
+    put(&mut head, 100, b"0000755\0");
+    put(&mut head, 108, b"0000000\0");
+    put(&mut head, 116, b"0000000\0");
+    put(&mut head, 124, format!("{:011o}\0", data.len()).as_bytes());
+    put(&mut head, 136, b"00000000000\0");
+    put(&mut head, 148, b"        ");
+    put(&mut head, 156, &[kind]);
+    put(&mut head, 257, b"ustar\x0000");
+    let sum = head.iter().fold(0u32, |sum, &byte| sum.saturating_add(byte as u32));
+    put(&mut head, 148, format!("{:06o}\0 ", sum).as_bytes());
+    out.extend_from_slice(head.as_slice());
+    out.extend_from_slice(data);
+    while out.len() % 512 != 0 {
+        out.push(0);
+    }
+}
+
+#[total]
+fn put(head: &mut Vec<u8>, at: usize, bytes: &[u8]) {
+    for (offset, &byte) in bytes.iter().enumerate() {
+        if let Some(place) = head.get_mut(at.saturating_add(offset)) {
+            *place = byte;
+        }
+    }
+}
+
+/// Packed without making it smaller, so that every byte stands there as it is.
+#[total]
+fn gzip(plain: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 1];
+    let long = plain.len() as u16;
+    out.extend_from_slice(&long.to_le_bytes());
+    out.extend_from_slice(&(!long).to_le_bytes());
+    out.extend_from_slice(plain);
+    out.extend_from_slice(&crc32(plain).to_le_bytes());
+    out.extend_from_slice(&(plain.len() as u32).to_le_bytes());
+    out
+}
+
+/// The first bytes of a program for Linux, with a version in it.
+#[total]
+fn program(version: &str) -> Vec<u8> {
+    let mut out: Vec<u8> = vec![0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 62, 0];
+    out.extend_from_slice(version.as_bytes());
+    out
+}
+
+#[total]
+fn packed(readme: &str, program: &[u8], end: usize) -> Vec<u8> {
+    let mut all: Vec<u8> = Vec::new();
+    member(&mut all, "moult", b'0', program);
+    member(&mut all, "LICENSE", b'0', b"MIT\n");
+    member(&mut all, "README", b'0', readme.as_bytes());
+    all.resize(all.len().saturating_add(end), 0);
+    gzip(all.as_slice())
+}
+
+#[total]
+fn is_it(found: &Result<Release, Flaw>, version: &str) -> bool {
+    match found {
+        Ok(one) => one.version.as_str() == version && one.system.as_str() == "linux-x86_64" && one.program.as_slice() == program(version).as_slice(),
+        Err(_) => false,
+    }
+}
+
+#[unconfined]
+pub fn run(t: &mut Tally) {
+    for (text, wanted) in [("0.7.3", Some((0, 7, 3))), ("10.0.999999", Some((10, 0, 999999))), ("0.7", None), ("0.7.3.1", None), ("0.7.3-rc1", None), ("0.07.3", None), ("0.7.+3", None), ("0..3", None), ("", None), ("0.7.1000000", None), (" 0.7.3", None)] {
+        t.check(numbers(text) == wanted, format!("the version {:?} is read right", text).as_str());
+    }
+    t.check(numbers("0.10.0") > numbers("0.9.9") && numbers("1.0.0") > numbers("0.99.99"), "versions are compared by number, not by letter");
+
+    let good = packed("Moult 9.8.7 for linux-x86_64.\n", program("9.8.7").as_slice(), 1024);
+    t.check(is_it(&read(good.as_slice()), "9.8.7"), "a release file is read");
+    let mut passed = 0usize;
+    for end in 0..good.len() {
+        if read(good.get(..end).unwrap_or(&[])).is_ok() {
+            passed += 1;
+        }
+    }
+    t.check(passed == 0, "a release file that was cut at any byte is refused");
+    // The time and the system that packed it are in no checksum, and nothing reads them.
+    let mut wrong = 0usize;
+    let mut same = 0usize;
+    for place in 0..good.len() {
+        let mut other = good.clone();
+        if let Some(byte) = other.get_mut(place) {
+            *byte ^= 0x10;
+        }
+        match read(other.as_slice()) {
+            Err(_) => {}
+            found if is_it(&found, "9.8.7") && (4..10).contains(&place) => same += 1,
+            _ => wrong += 1,
+        }
+    }
+    t.check(wrong == 0 && same == 6, "a release file with a changed bit in any byte is refused");
+
+    let readme = "Moult 9.8.7 for linux-x86_64.\n";
+    let is = |found: Result<Release, Flaw>, wanted: Flaw| found.err() == Some(wanted);
+    t.check(is(read(b"<!DOCTYPE html>"), Flaw::NotPacked), "an error page is no release file");
+    t.check(is(read(vec![0; MOST_PACKED + 1].as_slice()), Flaw::TooLong), "a file that is too long is refused unread");
+    t.check(is(read(packed(readme, program("9.8.6").as_slice(), 1024).as_slice()), Flaw::Mixed), "the program has to hold the version of the README");
+    t.check(is(read(packed("Moult 9.8.7 for macos-arm64.\n", program("9.8.7").as_slice(), 1024).as_slice()), Flaw::Mixed), "the program has to be for the system of the README");
+    for line in ["Moult 9.8 for linux-x86_64.\n", "Moult 9.8.7 for linux-x86_64\n", "moult 9.8.7 for linux-x86_64.\n", "\nMoult 9.8.7 for linux-x86_64.\n", ""] {
+        t.check(is(read(packed(line, program("9.8.7").as_slice(), 1024).as_slice()), Flaw::NotMoult), format!("the README may not begin with {:?}", line).as_str());
+    }
+    for (kind, label) in [(b'1', "a hard link"), (b'2', "a link"), (b'5', "a folder"), (b'x', "a header of its own")] {
+        let mut all: Vec<u8> = Vec::new();
+        member(&mut all, "moult", kind, program("9.8.7").as_slice());
+        member(&mut all, "LICENSE", b'0', b"MIT\n");
+        member(&mut all, "README", b'0', readme.as_bytes());
+        all.resize(all.len() + 1024, 0);
+        t.check(is(read(gzip(all.as_slice()).as_slice()), Flaw::NotMoult), format!("{} is no program", label).as_str());
+    }
+}

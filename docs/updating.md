@@ -32,7 +32,9 @@ it suits you; the two versions work on one store meanwhile.
 **What it doesn't protect you from.** "Whole" means that nothing was lost or changed by
 accident on the way. Who made the file, Moult can't tell: as with the install line, that
 rests on GitHub and on your connection. Somebody who has taken over the GitHub account
-could publish a false release, and Moult would take it. There is no signature yet. Moult
+could publish a false release, and Moult would take it. There is no signature yet. To
+compare a download by hand: the release's `SHA256SUMS` has the sum beside the same file's
+name with the version. Moult
 starts no other program, so it doesn't try the new one out either.
 
 - **Moult never looks for a new version by itself**, and it tells nobody which one you have.
