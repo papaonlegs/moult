@@ -398,7 +398,7 @@ fn tables(text: &str) -> Vec<String> {
 /// Whether a command, or a line of one, calls a hook of Moult's. Its program may have
 /// another name, so the last words of such a call will do, too.
 fn calls_moult(command: &str) -> bool {
-    ["start", "prompt", "compact", "tool"].iter().any(|step| command.contains(format!(" hook {}", step).as_str()))
+    ["start", "prompt", "compact", "tool", "after"].iter().any(|step| command.contains(format!(" hook {}", step).as_str()))
         && ["moult", " --as kimi", " --as vibe"].iter().any(|word| command.contains(*word))
 }
 

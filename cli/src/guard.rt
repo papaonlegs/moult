@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use moult_core::show::{decimal, safe};
-use moult_core::{Draft, Form, Guard, Kind, Standing, Trust, USER, age, clean, full, reason};
+use moult_core::{Draft, Form, Guard, Kind, Standing, Trust, USER, age, clean, full, reason, without_guard};
 use moult_setup::spoken::json_string;
 use moult_store::projects::Registry;
 use moult_store::{acted, all_guards, caught, end_lost, guard_places, lost_guards, may_be_meant, now, try_all};
@@ -73,6 +73,13 @@ pub fn guard(given: Vec<String>) -> Result<(), Stop> {
         shown.push_str("moult guard --try 'COMMAND' shows what it catches.");
     }
     body.guard = if off { None } else { Some(guard) };
+    // A check after the guard ends with it.
+    let had = body.check.is_some();
+    if off && body.check.as_ref().is_some_and(|check| check.guarded) {
+        shown.push_str("\nWhat is looked at after steps for this guard ends, too.\n");
+        body.check = without_guard(body.check.take());
+    }
+    let ends = had && body.check.is_none();
     body.replaces = vec![id];
     body.disputes = Vec::new();
     body.run = 0;
@@ -91,6 +98,9 @@ pub fn guard(given: Vec<String>) -> Result<(), Stop> {
     draft.scope = note.scope.clone();
     store_in(notes, draft, &[note])?;
     let dir = folder(&args)?;
+    if ends {
+        crate::check::say_if_last(dir.as_str());
+    }
     if !off && !moult_store::is_listed(dir.as_str()) {
         say(format!("The guard works, but the list for the time when the store can't be read is missing: {} can't be written. Until it can, nobody is told then that a step wasn't checked, and --strict stops nothing. moult doctor tries it again.\n", moult_store::guards_folder(dir.as_str())).as_str());
     }

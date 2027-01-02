@@ -253,6 +253,52 @@ fn folder(own: &Option<String>, home: &str, usual: &str) -> String {
     }
 }
 
+/// The plan with a hook after a step, for the programs that tell one what ran. Setup adds
+/// it only once a rule of the user's has a check, and always takes it out with the rest.
+pub fn with_checks(plan: Plan, call: &Call) -> Plan {
+    let call = Invocation { program: call.program.as_str(), store: call.store.as_deref(), project: call.project.as_deref(), remote: None, far: None };
+    let mut plan = plan;
+    let name = plan.name;
+    // Where a step that failed is an event of its own, it is needed to tell the two apart.
+    let events: &[&'static str] = match name {
+        "claude" | "qwen" | "kimi" | "goose" => &["PostToolUse", "PostToolUseFailure"],
+        "codex" => &["PostToolUse"],
+        "vibe" => &["post_tool"],
+        _ => &[],
+    };
+    for want in plan.files.iter_mut() {
+        let mut more: Vec<Entry> = Vec::new();
+        for entry in want.entries.iter_mut() {
+            match entry {
+                Entry::Item { path, .. } if path.last() == Some(&"PreToolUse") => {
+                    for event in events.iter() {
+                        more.push(call.nested(event, "after", name));
+                    }
+                }
+                Entry::TomlList { list, tables } if *list == "hooks" => {
+                    for event in events.iter() {
+                        let command = toml::quoted(call.hook("after", name).as_str());
+                        if name == "vibe" {
+                            tables.push_str(format!("\n\n[[hooks]]\nname = \"moult-after\"\ntype = \"{}\"\ncommand = {}", event, command).as_str());
+                        } else {
+                            tables.push_str(format!("\n\n[[hooks]]\nevent = \"{}\"\ncommand = {}", event, command).as_str());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        want.entries.append(&mut more);
+    }
+    if name == "codex" {
+        for line in plan.by_hand.iter_mut() {
+            *line = line.replace("the three new hooks", "the new hooks");
+        }
+        plan.by_hand.push(String::from("Codex skips a hook that is new or changed until you trust it: without that, nothing is looked at after a step"));
+    }
+    plan
+}
+
 /// What has to be done for a program, or `None` if Moult doesn't know it.
 pub fn plan(name: &str, homes: &Homes, call: &Call) -> Option<Plan> {
     plan_for(name, homes, &Invocation { program: call.program.as_str(), store: call.store.as_deref(), project: call.project.as_deref(), remote: None, far: None })
@@ -700,6 +746,19 @@ fn is_among(items: &[String], item: &str, word: &str) -> bool {
     exact == 1 && spoken <= 1
 }
 
+/// What of a plan with checks is only for the look after a step, to take it out again when
+/// no rule has a check any more. A list of TOML is written anew as a whole.
+pub fn only_checks(plan: Plan) -> Vec<Want> {
+    let mut files = plan.files;
+    for want in files.iter_mut() {
+        want.entries.retain(|entry| match entry {
+            Entry::Item { path, .. } => path.last().is_some_and(|event| event.starts_with("PostToolUse")),
+            _ => false,
+        });
+    }
+    files
+}
+
 /// The text of the file with every entry in it. A text that isn't understood is
 /// refused with the reason, and never changed.
 pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {
@@ -975,7 +1034,7 @@ pub fn strays(text: &str, name: &str) -> usize {
     let mut own = String::from(" --as ");
     own.push_str(name);
     let mut out = 0usize;
-    for which in ["start", "prompt", "compact", "tool"].iter() {
+    for which in ["start", "prompt", "compact", "tool", "after"].iter() {
         let mut call = String::from("moult hook ");
         call.push_str(which);
         // The first part is what stands before the first call.

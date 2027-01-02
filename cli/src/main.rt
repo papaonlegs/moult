@@ -5,6 +5,7 @@
 mod agents;
 mod args;
 mod block;
+mod check;
 mod guard;
 mod far;
 mod feedback;
@@ -30,10 +31,11 @@ use moult_mcp::{SUGGEST_SIZE, TOOLS_SIZE, VERSION};
 use moult_core::hook::fresh_session;
 use moult_core::show::{date, decimal, safe};
 use moult_core::scoped_line;
-use moult_core::{Body, Draft, cwd_of, form_of, only_stops, told_as, EXCHANGE, FORGETTING_KEY, Foreign, Given, Kind, MOST_NOTES, Taken, Line, NEVER, Note, Stays, Trust, USER, age, board, from_exchange, full, line, no_state, poor_fit, said_from};
+use moult_core::{Body, Draft, cwd_of, form_of, only_stops, told_as, EXCHANGE, FORGETTING_KEY, Foreign, Given, Kind, MOST_NOTES, Taken, Line, NEVER, Note, Stays, Trust, USER, Why, age, board, from_exchange, full, line, no_state, poor_fit, said_from};
 use moult_store::compare::compared;
 use moult_store::projects::{Choice, History, Registry};
 use moult_store::runs::mark_name;
+use moult_store::checks::look_after;
 use moult_store::{
     Act, Ask, Brought, Error, Notes, Ready, Told, UNPLACED, all_seen, busy, clear_ready, has_guards, is_open_to_others, look_soon, marked_in, now, odd_file, read_rules, reset_given, scopes_of, session_compact, session_prompt, session_start, start_size, was_told_in,
 };
@@ -177,7 +179,7 @@ fn say_done(id: u64, what: &str) {
 #[unconfined]
 fn others_may_read(dir: &str) -> String {
     let mut out = String::new();
-    for (folder, holds) in [(String::from(dir), "THE STORE"), (moult_store::guards_folder(dir), "THE LIST OF GUARDS")] {
+    for (folder, holds) in [(String::from(dir), "THE STORE"), (moult_store::guards_folder(dir), "THE LIST OF GUARDS"), (moult_store::checks::folder(dir), "WHAT CHECKS SAW")] {
         if is_open_to_others(folder.as_str()) {
             out.push_str(format!("OTHERS WHO USE THIS COMPUTER MAY BE ABLE TO READ {}: its folder isn't closed to them. `chmod 700 {}` closes it. If this line comes again after that, the drive can't close it, as can be with a drive of Windows; keep the store on this system's own disk then.\n", holds, safe(folder.as_str(), false)).as_str());
         }
@@ -324,11 +326,17 @@ fn store_in(mut notes: Notes, draft: Draft, shown: &[Note]) -> Result<(), Stop> 
         scopes.push(draft.scope.clone());
     }
     let author = draft.author.clone();
+    let by_user = draft.channel.is_user();
     let saved = match notes.remember_shown(draft, shown, time) {
         Ok(saved) => saved,
         Err(why @ Error::AnothersStatus(_)) => return Err(Stop::Failed(why.message_to(author.as_str()))),
         Err(why) => return Err(failed(why)),
     };
+    if by_user {
+        for &old in saved.replaced.iter() {
+            moult_store::checks::renumbered(&notes, old, saved.id, time);
+        }
+    }
     let reader = notes.reader();
     notes.gave(reader.as_str(), &[saved.id]);
     if saved.blanked {
@@ -443,6 +451,9 @@ fn proposed(args: &Args, notes: &Notes, text: &str, replaces: &[u64]) -> Result<
             }
             if body.guard.is_some() {
                 out.push_str("Its guard ends with it. To keep one, set it for the new rule with `moult guard`.\n");
+            }
+            if body.check.is_some() {
+                out.push_str("Its check ends with it. To keep one, set it for the new rule with `moult watch`.\n");
             }
         }
         shown_notes.push(note);
@@ -832,6 +843,9 @@ fn purge(given: Vec<String>) -> Result<(), Stop> {
             question.push_str(secret);
             if note.body.as_ref().and_then(|body| body.guard.as_ref()).is_some_and(|guard| [&guard.command, &guard.tool, &guard.path].iter().any(|text| text.contains(secret))) {
                 question.push_str("\nIt stands in the rule's guard too, and that ends.");
+            }
+            if note.body.as_ref().and_then(|body| body.check.as_ref()).is_some_and(|check| check.before.contains(secret) || check.needs.contains(secret)) {
+                question.push_str("\nIt stands in the rule's check too, and that ends.");
             }
             let (channel, author) = who(&args, "A piece of this note is destroyed for good:", question.as_str())?;
             half = not_everywhere(notes.blank_shown(channel, author.as_str(), &note, secret, now()))?;
@@ -1362,7 +1376,7 @@ fn is_first_start(args: &Args, dir: &str) -> bool {
 
 /// Said where the session reads it, because a hook that only fails is silence,
 /// and silence reads as "there are no rules".
-const MISCALLED: &str = "MOULT: THIS HOOK IS SET UP WRONGLY, so you have not been given the user's rules. It takes one of start, compact, prompt and tool. Tell the user.\n";
+const MISCALLED: &str = "MOULT: THIS HOOK IS SET UP WRONGLY, so you have not been given the user's rules. It takes one of start, compact, prompt, tool and after. Tell the user.\n";
 
 const ASK_FOR_PROJECT: &str = "Moult isn't told here which project you work in, so the user's rules of every project are above; one that is only for a project holds there. Call moult_context with your task before you begin: it finds what others left. Keep a status of your work with moult_remember, kind status.\n";
 const UNSURE: &str = "Moult couldn't tell for certain which session or project this is, so rules of this project may be missing below. What the user told you still holds. Tell the user if this comes again.\n";
@@ -1437,7 +1451,7 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     }
     let Ok(dir) = folder(&args) else {
         // What is printed before a tool call isn't text for the session.
-        if args.only() != Some("tool") {
+        if which != "tool" && which != "after" {
             say(spoken(program, which, "MOULT: THIS HOOK ISN'T TOLD WHICH STORE TO READ, so you have not been given the user's rules. Its settings lack MOULT_DIR. Tell the user.\n").as_str());
         }
         return Ok(());
@@ -1486,12 +1500,12 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     // might never close it, and the session would wait here for its rules.
     let says_why = ["", "claude", "codex", "gemini", "copilot", "qwen", "kimi", "vibe"].contains(&program);
     let has_input = program == "claude" || program == "hermes" && which == "prompt" || which == "start" && says_why;
-    if !is_portable && (which == "tool" || has_input && !is_typed()) {
+    if !is_portable && (which == "tool" || which == "after" || has_input && !is_typed()) {
         let _ = io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input);
     }
     let claimed = if unsure {
         let held = session::held(dir.as_str(), program, input.as_str());
-        if held.is_none() && which == "tool" {
+        if held.is_none() && (which == "tool" || which == "after") {
             // The guards of every project then, for one of them may be this one's.
             session = String::from(UNPLACED);
             project = String::new();
@@ -1544,6 +1558,17 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
             looked.is_given();
             return Ok(());
         }
+        Some("after") => {
+            let home = variable("HOME").unwrap_or(String::new());
+            let around = if is_unplaced || unsure || args.option("--project").is_some() || variable("MOULT_PROJECT").is_some() {
+                Vec::new()
+            } else {
+                let told = if is_told(&args) { cwd_of(input.as_str()) } else { None };
+                project::around(dir, told.as_deref())
+            };
+            look_after(absolute(dir).as_str(), program, session, project, around.as_slice(), input.as_str(), home.as_str(), now());
+            return Ok(());
+        }
         _ => {
             say(spoken(program, which, MISCALLED).as_str());
             return Ok(());
@@ -1563,6 +1588,9 @@ fn hook(given: Vec<String>) -> Result<(), Stop> {
     say(spoken(program, which, out.as_str()).as_str());
     Ok(())
 }
+
+/// So many notes of each part `moult waiting` shows if it isn't told.
+const WAITING: usize = 5;
 
 /// How many of the user's own notes `status` lists.
 const LISTED: usize = 10;
@@ -1887,7 +1915,20 @@ fn change(given: Vec<String>, act: Act) -> Result<(), Stop> {
     let id = one_id(&args)?;
     let mut notes = open(&args)?;
     let time = now();
-    notes.change(act, Trust::Agent, session(&args).as_str(), id, time).map_err(failed)?;
+    match notes.change(act, Trust::Agent, session(&args).as_str(), id, time) {
+        Err(Error::Denied(Why::NotYours(other))) if act == Act::Close => {
+            // Somebody else's: the user closes that with a code, as they retire any note.
+            let Some(note) = notes.get(id).map_err(failed)? else {
+                return Err(failed(Error::NoSuchNote(id)));
+            };
+            match ask("This is settled then, and nobody is asked for it any more:", ends_too(&note).as_str()) {
+                Consent::Given => notes.change_shown(act, Trust::User, USER, &note, now()).map_err(failed)?,
+                Consent::Refused => return Err(Stop::Failed(String::from("the code wasn't typed, so nothing was changed"))),
+                Consent::NobodyThere => return Err(failed(Error::Denied(Why::NotYours(other)))),
+            }
+        }
+        done => done.map_err(failed)?,
+    }
     say_done(id, if act == Act::Close { " is closed" } else { " is withdrawn" });
     Ok(())
 }
@@ -2009,6 +2050,39 @@ fn list(given: Vec<String>) -> Result<(), Stop> {
     let found = notes.list(&ask, args.option("--from").unwrap_or("")).map_err(failed)?;
     say_lines(&notes, found.as_slice(), &ask.history);
     say_there_is_more(&ask.scopes);
+    Ok(())
+}
+
+/// What waits for the user, in all projects, or for a session's shell in its own.
+#[unconfined]
+fn waiting(given: Vec<String>) -> Result<(), Stop> {
+    let args = Args::read(given, &["--dir", "--limit", "--everywhere", "--json"]).map_err(Stop::Usage)?;
+    if !args.rest.is_empty() {
+        return Err(usage("waiting takes no words"));
+    }
+    let is_json = is_yes(&args, "--json")?;
+    let mut ask = asked(&args, "")?;
+    if args.option("--limit").is_none() {
+        ask.limit = if is_json { usize::MAX } else { WAITING };
+    }
+    let notes = open(&args)?;
+    let found = moult_store::waiting::waiting(&notes, &ask).map_err(failed)?;
+    if is_json {
+        let mut text = found.json(ask.limit, ask.at);
+        text.push_str("\n");
+        notes.gave_answer(notes.reader().as_str(), text.as_str());
+        say(text.as_str());
+        return Ok(());
+    }
+    let text = found.text(ask.limit, ask.at);
+    notes.gave_answer(notes.reader().as_str(), text.as_str());
+    say(text.as_str());
+    say_there_is_more(&ask.scopes);
+    if found.count() == 0 {
+        complain("nothing waits for you here");
+    } else if found.is_longer(ask.limit) {
+        complain("more is waiting; --limit shows more of each part");
+    }
     Ok(())
 }
 
@@ -2207,9 +2281,12 @@ fn run() -> Result<(), Stop> {
         "now" => state(rest),
         "checked" => checked(rest),
         "close" => change(rest, Act::Close),
+        "waiting" => waiting(rest),
         "used" => used(rest),
         "withdraw" => change(rest, Act::Withdraw),
         "rule" => decree(rest, Kind::Rule, false, "Moult will keep this as your rule"),
+        "watch" => check::watch(rest),
+        "seen" => check::seen(rest),
         "guard" => guard::guard(rest),
         "agents-md" => agents::agents_md(rest),
         "allow" => decree(rest, Kind::Permission, false, "Moult will keep this as something you allow"),

@@ -13,6 +13,7 @@ mod codex_cases;
 mod core_cases;
 mod damage_cases;
 mod forget_cases;
+mod check_cases;
 mod guard_cases;
 mod handover_cases;
 mod hook_cases;
@@ -56,7 +57,7 @@ impl Tally {
 pub const TIME: u64 = 1767225600;
 
 /// So many cases there are, or more.
-const AT_LEAST: u32 = 2763;
+const AT_LEAST: u32 = 2828;
 
 /// A made-up note, as one comes before it is stored.
 pub fn note(kind: Kind, text: &str) -> Draft {
@@ -105,6 +106,7 @@ fn main() -> u8 {
     damage_cases::all(&mut t, base.as_str());
     hook_cases::all(&mut t, base.as_str());
     guard_cases::all(&mut t, base.as_str());
+    check_cases::all(&mut t, base.as_str());
     published_cases::all(&mut t, base.as_str());
     mcp_cases::all(&mut t, base.as_str());
     hostile_cases::all(&mut t, base.as_str());

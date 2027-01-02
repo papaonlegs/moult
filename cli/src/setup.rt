@@ -5,7 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
-use moult_setup::programs::{ADDED, Call, Homes, OFF, PROGRAMS, Plan, Server, Want, any, applied, changed, claude_server, count, hides, is_bare, left, plan, project_in, remains, started, strays, switched_off, taken_out, title, undo_by_hand};
+use moult_setup::programs::{ADDED, Call, Homes, OFF, PROGRAMS, Plan, Server, Want, any, applied, changed, claude_server, count, hides, is_bare, left, only_checks, plan, project_in, remains, started, strays, switched_off, taken_out, title, undo_by_hand, with_checks};
 use moult_setup::who::{above, dotted, lasting, under};
 use moult_core::show::decimal;
 use moult_store::Notes;
@@ -151,7 +151,7 @@ fn put_back(done: &Change) -> bool {
 
 /// What changes a plan comes to, each file read once.
 #[unconfined]
-fn changes(plan: &Plan, undo: bool) -> Result<Vec<Change>, Stop> {
+fn changes(plan: &Plan, ended: &[Want], undo: bool) -> Result<Vec<Change>, Stop> {
     let mut out: Vec<Change> = Vec::new();
     for want in plan.files.iter() {
         let file = to_read(want.file.as_str());
@@ -160,7 +160,12 @@ fn changes(plan: &Plan, undo: bool) -> Result<Vec<Change>, Stop> {
         if let (true, Some(why)) = (undo, hides(text, want)) {
             return Err(stop(file.as_str(), why));
         }
-        let new = if undo { taken_out(text, want) } else { applied(text, want).map_err(|why| by_hand(file.as_str(), why, want))? };
+        let new = if undo {
+            taken_out(text, want)
+        } else {
+            let left = ended.iter().filter(|old| old.file == want.file).fold(String::from(text), |left, old| taken_out(left.as_str(), old));
+            applied(left.as_str(), want).map_err(|why| by_hand(file.as_str(), why, want))?
+        };
         if new.as_str() != text {
             // A file put in a link's place would part the user from their own.
             if real(want.file.as_str()).is_none() {
@@ -434,13 +439,30 @@ fn kept_project(name: &str, homes: &Homes, call: &Call) -> Result<Option<String>
     Ok(None)
 }
 
+/// The plan, with the hook after a step if a rule of this store has a check.
+#[unconfined]
+fn as_checked(plan: Plan, call: &Call) -> Plan {
+    let dir = call.store.clone().unwrap_or(given_folder());
+    if moult_store::checks::has_checks(dir.as_str()) == Some(true) { with_checks(plan, call) } else { plan }
+}
+
+/// The hooks after a step, if it is sure that no rule has a check any more.
+#[unconfined]
+fn ended_checks(name: &str, homes: &Homes, call: &Call) -> Vec<Want> {
+    let dir = call.store.clone().unwrap_or(given_folder());
+    if moult_store::checks::has_checks(dir.as_str()) != Some(false) {
+        return Vec::new();
+    }
+    plan(name, homes, call).map_or(Vec::new(), |plan| only_checks(with_checks(plan, call)))
+}
+
 /// The programs that are here, and whether they know of Moult.
 #[unconfined]
 fn overview(homes: &Homes, call: &Call) -> Result<(), Stop> {
     let mut out = String::from("moult setup NAME shows what it would change, and asks. With --check it only looks, with --undo it takes it out.\n\n");
     let mut partly = false;
     for (name, title) in PROGRAMS.iter() {
-        let Some(plan) = plan(name, homes, call) else {
+        let Some(plan) = plan(name, homes, call).map(|plan| as_checked(plan, call)) else {
             continue;
         };
         let mut set = 0usize;
@@ -539,6 +561,8 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
     let Some(plan) = plan(name.as_str(), &homes, &call) else {
         return Err(usage("setup doesn't know that program; `moult setup` lists those it knows, and `moult setup any` is for all others"));
     };
+    let plan = if undo { with_checks(plan, &call) } else { as_checked(plan, &call) };
+    let ended = if undo { Vec::new() } else { ended_checks(plan.name, &homes, &call) };
     // One from here would be another file in every folder that setup is called in.
     if !plan.folder.starts_with("/") {
         return Err(stop(plan.folder.as_str(), "isn't a whole path, and it comes from a variable such as CODEX_HOME; setup needs one that begins with /"));
@@ -554,7 +578,7 @@ pub fn setup(given: Vec<String>) -> Result<(), Stop> {
         tell_of_usual(&plan, &homes);
         return check(&plan, store.as_str(), server);
     }
-    let changes = changes(&plan, undo)?;
+    let changes = changes(&plan, ended.as_slice(), undo)?;
     let missing = !undo && !here(store.as_str());
     let mut text = String::new();
     for change in changes.iter() {

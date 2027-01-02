@@ -1,5 +1,6 @@
 //! A record on its way into the store, and a whole record on its way out.
 
+use crate::after::may_have_check;
 use crate::decide::find;
 use crate::forget::FORGETTING_KEY;
 use crate::guard::may_guard;
@@ -82,6 +83,7 @@ fn takes_key(kind: Kind) -> bool {
 /// Whether a draft meets the limits. Who may write it is for `decide` to say.
 pub fn check(draft: &Draft) -> Result<(), Refusal>
     ensures { specs.WhenOk result (λ _. specs.OnlyUsersGuard draft.now) }
+    ensures checked { specs.WhenOk result (λ _. specs.OnlyUsersCheck draft.now) }
     ensures marked { specs.WhenOk result (λ _. specs.OnlyUsersMark draft.now) }
 {
     check_body(&draft.body, draft.kind)?;
@@ -112,6 +114,9 @@ pub fn check(draft: &Draft) -> Result<(), Refusal>
     }
     if !may_guard(draft) {
         return Err(Refusal::NoGuardHere);
+    }
+    if !may_have_check(draft) {
+        return Err(Refusal::NoCheckHere);
     }
     if !may_publish(draft) {
         return Err(Refusal::NoMarkHere);

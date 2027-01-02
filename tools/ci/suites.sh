@@ -54,6 +54,8 @@ sessions python3 tests/hosts/sessions.py
 history python3 tests/hosts/history.py
 retry python3 tests/hosts/retry.py
 disputed python3 tests/hosts/disputed.py
+waiting python3 tests/hosts/waiting.py
+checks python3 tests/hosts/checks.py
 together python3 tests/hosts/together.py
 projects bash tests/hosts/projects.sh
 upgrade bash tests/hosts/upgrade.sh

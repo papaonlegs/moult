@@ -1,0 +1,379 @@
+//! What waits for the user: questions to them, promises whose day is over or that never had
+//! one, notes that another note says are wrong, and what sessions wrote down as the user's
+//! words; and what was seen after a step against a rule that has a check. Each part has the
+//! oldest first.
+
+use std::collections::BTreeSet;
+
+use coilson::{Json, Number, write};
+use moult_core::show::decimal;
+use moult_core::show::named;
+use moult_core::{Check, Kind, Line, Note, Origin, Trust, USER, age, is_current, is_expired, safe, scoped_line};
+
+use crate::checks::{Report, check_of, cut_short, heard, reports};
+use crate::projects::Registry;
+use crate::{Ask, Error, Notes};
+
+#[derive(Drop)]
+pub struct Waiting {
+    pub questions: Vec<Note>,
+    pub promises: Vec<Note>,
+    pub disputed: Vec<Note>,
+    pub reported: Vec<Note>,
+    /// What was seen against rules with a check, each with the rule as it is now and the
+    /// check as it was then.
+    pub seen: Vec<(Note, Option<Check>, Report)>,
+    /// If a rule here has a check: when each program last told of a step, and how many
+    /// looks didn't come to their end.
+    pub checks: Option<(Vec<(String, u64)>, usize)>,
+}
+
+/// The current notes of these kinds in the scopes of the search.
+#[unconfined]
+fn all_of(notes: &Notes, ask: &Ask, kinds: &[Kind], to: &str, disputed: bool) -> Result<Vec<Note>, Error> {
+    let mut wanted = ask.clone();
+    wanted.kinds = kinds.to_vec();
+    wanted.to = String::from(to);
+    wanted.disputed = disputed;
+    wanted.limit = usize::MAX;
+    notes.listed(&wanted, 0)
+}
+
+/// Whether this promise waits for the user. One to another session is that session's
+/// business until its day is over.
+fn is_due(note: &Note, now: u64) -> bool {
+    let has_day = note.body.as_ref().is_some_and(|body| body.until != 0);
+    is_expired(&note.body, now) || (!has_day && (note.to.is_empty() || note.to.as_str() == USER))
+}
+
+/// The rule of the user's that a number leads to now: a rule gets a new one with each
+/// change to its guard or its check.
+#[unconfined]
+fn now_at(notes: &Notes, id: u64) -> Option<u64> {
+    let mut at = id;
+    for _ in 0..1_000 {
+        let note = notes.get(at).ok()??;
+        if is_current(&note.head) {
+            return Some(at);
+        }
+        if note.head.replaced_by == 0 || note.head.replaced_by == at {
+            return None;
+        }
+        at = note.head.replaced_by;
+    }
+    None
+}
+
+/// What of it waits in the scopes of this search, whose words, kinds and limit don't count.
+/// A note that fits two parts stands in one only, where the command is that settles it.
+#[unconfined]
+pub fn waiting(notes: &Notes, ask: &Ask) -> Result<Waiting, Error> {
+    let now = ask.at;
+    let mut seen: BTreeSet<u64> = BTreeSet::new();
+    let mut questions: Vec<Note> = Vec::new();
+    for note in all_of(notes, ask, &[Kind::Question], USER, false)? {
+        if !is_expired(&note.body, now) && seen.insert(note.head.id) {
+            questions.push(note);
+        }
+    }
+    let mut promises: Vec<Note> = Vec::new();
+    for note in all_of(notes, ask, &[Kind::Promise], "", false)? {
+        if is_due(&note, now) && seen.insert(note.head.id) {
+            promises.push(note);
+        }
+    }
+    // Before the disputed ones: one that is both says so in its line, and can be confirmed.
+    let mut reported: Vec<Note> = Vec::new();
+    for note in all_of(notes, ask, &[Kind::Rule, Kind::Permission, Kind::Correction], "", false)? {
+        if note.head.trust == Trust::Reported && note.head.origin == Origin::Written && !is_expired(&note.body, now) && seen.insert(note.head.id) {
+            reported.push(note);
+        }
+    }
+    let mut disputed: Vec<Note> = Vec::new();
+    for note in all_of(notes, ask, &[], "", true)? {
+        if !is_expired(&note.body, now) && seen.insert(note.head.id) {
+            disputed.push(note);
+        }
+    }
+    let rules = all_of(notes, ask, &[Kind::Rule], "", false)?;
+    let mut checked: Vec<(Note, Option<Check>, Report)> = Vec::new();
+    // What was seen stays until the user has looked, also if the check has ended since.
+    for report in reports(notes.dir()) {
+        let rule = now_at(notes, report.id).and_then(|id| rules.iter().find(|note| note.head.id == id && note.head.trust.is_user()));
+        if let Some(rule) = rule {
+            let then = notes.get(report.id)?.and_then(|note| note.body).and_then(|body| body.check);
+            checked.push((rule.clone(), then, report));
+        }
+    }
+    let has = rules.iter().any(|note| check_of(note).is_some() && !is_expired(&note.body, now));
+    let checks = if has { Some((heard(notes.dir()), cut_short(notes.dir(), now))) } else { None };
+    let mut out = Waiting { questions, promises, disputed, reported, seen: checked, checks };
+    if let Ok(registry) = Registry::read(notes.dir()) {
+        for part in [&mut out.questions, &mut out.promises, &mut out.disputed, &mut out.reported] {
+            for note in part.iter_mut() {
+                note.scope = registry.named_now(note.scope.as_str());
+            }
+        }
+        for (note, _, _) in out.seen.iter_mut() {
+            note.scope = registry.named_now(note.scope.as_str());
+        }
+    }
+    Ok(out)
+}
+
+fn many(out: &mut Vec<String>, n: usize, one: &str) {
+    if n > 0 {
+        out.push(format!("{} {}{}", n, one, if n == 1 { "" } else { "s" }));
+    }
+}
+
+/// The one line of it for a session that starts: what was asked and promised to the user in
+/// its project and what is shared. Empty if nothing of that waits.
+#[unconfined]
+pub fn start_line(notes: &Notes, ask: &Ask) -> Result<String, Error> {
+    let mut near = ask.clone();
+    near.scopes.retain(|scope| !scope.starts_with("session:"));
+    if near.scopes.is_empty() {
+        return Ok(String::new());
+    }
+    let found = waiting(notes, &near)?;
+    let mut counts: Vec<String> = Vec::new();
+    many(&mut counts, found.questions.len(), "question");
+    many(&mut counts, found.promises.len(), "promise");
+    if counts.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(format!("Waiting for the user: {}. If they ask what is open: moult waiting\n", counts.join(", ")))
+}
+
+/// What a part is called in the view and in JSON, and what settles a note of it: when, and
+/// with which command before the note's number.
+#[derive(Drop, Clone, Copy)]
+struct Part<'a> {
+    title: &'a str,
+    kind: &'a str,
+    notes: &'a [Note],
+    settles: &'a [(&'a str, &'a str)],
+}
+
+/// A command that settles this note.
+fn command(name: &str, note: &Note) -> String {
+    format!("moult {} {}", name, note.head.id)
+}
+
+/// One part: its first `most` notes, each with what settles it. Outside of the frame stand
+/// only Moult's own words and the number: a scope is as free as a text.
+fn push_part(out: &mut String, part: &Part<'_>, most: usize, now: u64) {
+    if part.notes.is_empty() {
+        return;
+    }
+    if !out.is_empty() {
+        out.push_str("\n");
+    }
+    out.push_str(part.title);
+    out.push_str(": ");
+    out.push_str(decimal(part.notes.len() as u64).as_str());
+    out.push_str("\n");
+    for note in part.notes.iter().take(most) {
+        out.push_str(scoped_line(note, now).as_str());
+        out.push_str("  ");
+        for (at, (when, name)) in part.settles.iter().enumerate() {
+            out.push_str(if at == 0 { "" } else { ", " });
+            out.push_str(when);
+            out.push_str(": ");
+            out.push_str(command(name, note).as_str());
+        }
+        out.push_str("\n");
+    }
+    if part.notes.len() > most {
+        out.push_str("and ");
+        out.push_str(decimal(part.notes.len().saturating_sub(most) as u64).as_str());
+        out.push_str(" more\n");
+    }
+}
+
+/// What was seen, as it was seen: nobody knows whether another session or a script did
+/// what is missing here.
+fn said_of(check: &Option<Check>, report: &Report, now: u64) -> String {
+    let mut out = String::new();
+    if report.guarded {
+        out.push_str(if report.like { "something that looks like a step its guard is about was started, and Moult hadn't asked you" } else { "a step its guard is about was started, and Moult hadn't asked you" });
+    } else if let Some(check) = check {
+        out.push_str(if report.like { "something that looks like `" } else { "`" });
+        out.push_str(check.before.as_str());
+        out.push_str("` was started; before it, ");
+        out.push_str(if report.failed == 0 || report.failed < report.times { "no `" } else { "only a failed `" });
+        out.push_str(check.needs.as_str());
+        out.push_str("` was seen in this session");
+        if report.again {
+            out.push_str(" since the last `");
+            out.push_str(check.before.as_str());
+            out.push_str("`");
+        }
+        out.push_str(if report.failed > 0 && report.failed < report.times { ", or only a failed one" } else { "" });
+    } else {
+        // Its words were purged.
+        out.push_str("a step was started without what should go before it");
+    }
+    out.push_str(" (session ");
+    out.push_str(report.session.as_str());
+    out.push_str(", ");
+    out.push_str(report.tool.as_str());
+    out.push_str(", ");
+    if report.times > 1 {
+        out.push_str(decimal(report.times).as_str());
+        out.push_str(" times, last ");
+    }
+    out.push_str(age(now, report.last).as_str());
+    out.push_str(" ago)");
+    safe(out.as_str(), false)
+}
+
+const SEEN: &str = "Rules of yours that may not have been followed";
+
+fn push_seen(out: &mut String, seen: &[(Note, Option<Check>, Report)], most: usize, now: u64) {
+    if seen.is_empty() {
+        return;
+    }
+    if !out.is_empty() {
+        out.push_str("\n");
+    }
+    out.push_str(format!("{}: {}\n", SEEN, seen.len()).as_str());
+    for (note, check, report) in seen.iter().take(most) {
+        out.push_str(scoped_line(note, now).as_str());
+        out.push_str("  ");
+        out.push_str(said_of(check, report, now).as_str());
+        out.push_str("\n  looked at: ");
+        out.push_str(command("seen", note).as_str());
+        out.push_str("\n");
+    }
+    if seen.len() > most {
+        out.push_str(format!("and {} more\n", seen.len().saturating_sub(most)).as_str());
+    }
+}
+
+/// From whom Moult hears after a step. Without it no report would read as if all were well.
+fn push_heard(out: &mut String, heard: &[(String, u64)], cut: usize, now: u64) {
+    if !out.is_empty() {
+        out.push_str("\n");
+    }
+    if heard.is_empty() {
+        out.push_str("You have checks after a step, but no program has told Moult of a step yet, so nothing was checked. moult setup PROGRAM adds the hook.\n");
+    } else {
+        out.push_str("Checks after a step: last heard from ");
+        let all: Vec<String> = heard.iter().map(|(program, at)| format!("{} {} ago", safe(program.as_str(), false), age(now, *at))).collect();
+        out.push_str(all.join(", ").as_str());
+        out.push_str(". That nothing is reported doesn't mean that every rule was followed.\n");
+    }
+    if cut > 0 {
+        out.push_str(format!("{} of these looks didn't come to an end, so something may be missing here. moult seen: you have read this\n", cut).as_str());
+    }
+}
+
+fn string(text: &str) -> Json {
+    Json::String(safe(text, false))
+}
+
+fn number(n: u64) -> Json {
+    Json::Number(Number::from(n))
+}
+
+/// A note for a program: what the view shows of it, its marks as fields of their own. `who`
+/// has the mark of a name that could be taken for the user's or Moult's.
+fn entry(kind: &str, note: &Note, age: u64, who: &str, said: &str, settle: Vec<Json>, now: u64) -> Json {
+    let line = Line::of(note, now);
+    let project = match note.scope.as_str().strip_prefix("project:") {
+        Some(name) => string(name),
+        None => Json::Null,
+    };
+    Json::Object(vec![
+        (String::from("kind"), string(kind)),
+        (String::from("number"), number(note.head.id)),
+        (String::from("age"), number(age)),
+        (String::from("project"), project),
+        (String::from("who"), string(named(who).as_str())),
+        (String::from("note"), string(note.head.kind.name())),
+        (String::from("denied"), Json::Bool(line.denied())),
+        (String::from("line"), string(line.gist())),
+        (String::from("length"), if line.all() > 0 { number(line.all() as u64) } else { Json::Null }),
+        (String::from("seen"), if said.is_empty() { Json::Null } else { string(said) }),
+        (String::from("settle"), Json::Array(settle)),
+    ])
+}
+
+impl Waiting {
+    fn parts(&self) -> Vec<Part<'_>> {
+        vec![
+            Part { title: "Questions to you", kind: "question", notes: self.questions.as_slice(), settles: &[("when it is answered", "close")] },
+            Part { title: "Promises past their day, or without one", kind: "promise", notes: self.promises.as_slice(), settles: &[("kept", "close"), ("no longer wanted", "retire")] },
+            Part { title: "Notes that another note says are wrong", kind: "disputed", notes: self.disputed.as_slice(), settles: &[("if it is wrong", "retire"), ("both sides", "get")] },
+            Part { title: "Written down by a session as your words, not confirmed by you", kind: "reported", notes: self.reported.as_slice(), settles: &[("if you said so", "confirm"), ("if not", "retire")] },
+        ]
+    }
+
+    pub fn count(&self) -> usize {
+        self.parts().iter().fold(self.seen.len(), |sum, part| sum.saturating_add(part.notes.len()))
+    }
+
+    /// Whether a part has more than so many, so that the text leaves some out.
+    pub fn is_longer(&self, most: usize) -> bool {
+        self.seen.len() > most || self.parts().iter().any(|part| part.notes.len() > most)
+    }
+
+    /// What was seen after steps, all of it, and the looks that didn't come to their end.
+    pub fn seen_text(&self, now: u64) -> String {
+        let mut out = String::new();
+        push_seen(&mut out, self.seen.as_slice(), usize::MAX, now);
+        out.push_str(self.heard(now).as_str());
+        out
+    }
+
+    /// From which programs Moult hears after a step, if a rule here has a check.
+    pub fn heard(&self, now: u64) -> String {
+        let mut out = String::new();
+        if let Some((heard, cut)) = &self.checks {
+            push_heard(&mut out, heard.as_slice(), *cut, now);
+        }
+        out
+    }
+
+    /// The view, with at most so many notes of each part. Empty if nothing waits.
+    pub fn text(&self, most: usize, now: u64) -> String {
+        let mut out = String::new();
+        for part in self.parts().iter() {
+            push_part(&mut out, part, most, now);
+        }
+        push_seen(&mut out, self.seen.as_slice(), most, now);
+        if let Some((heard, cut)) = &self.checks {
+            push_heard(&mut out, heard.as_slice(), *cut, now);
+        }
+        out
+    }
+
+    /// The same for a program: one line of JSON. `count` has all, `waiting` at most so many
+    /// of each part. Every text is made safe to show, as in the view.
+    pub fn json(&self, most: usize, now: u64) -> String {
+        let mut waiting: Vec<Json> = Vec::new();
+        for part in self.parts().iter() {
+            for note in part.notes.iter().take(most) {
+                let mut settle: Vec<Json> = Vec::new();
+                for (when, name) in part.settles.iter() {
+                    settle.push(Json::Object(vec![(String::from("when"), string(when)), (String::from("run"), Json::String(command(name, note)))]));
+                }
+                waiting.push(entry(part.kind, note, now.saturating_sub(note.head.recorded), note.author.as_str(), "", settle, now));
+            }
+        }
+        for (note, check, report) in self.seen.iter().take(most) {
+            let settle = Json::Object(vec![(String::from("when"), string("looked at")), (String::from("run"), Json::String(command("seen", note)))]);
+            waiting.push(entry("check", note, now.saturating_sub(report.last), report.session.as_str(), said_of(check, report, now).as_str(), vec![settle], now));
+        }
+        let checks = match &self.checks {
+            None => Json::Null,
+            Some((heard, cut)) => {
+                let heard: Vec<Json> = heard.iter().map(|(program, at)| Json::Object(vec![(String::from("program"), string(program.as_str())), (String::from("age"), number(now.saturating_sub(*at)))])).collect();
+                Json::Object(vec![(String::from("heard"), Json::Array(heard)), (String::from("cut_short"), number(*cut as u64))])
+            }
+        };
+        String::from_utf8(write(&Json::Object(vec![(String::from("version"), number(1)), (String::from("at"), number(now)), (String::from("count"), number(self.count() as u64)), (String::from("waiting"), Json::Array(waiting)), (String::from("checks"), checks)]))).unwrap_or(String::new())
+    }
+}

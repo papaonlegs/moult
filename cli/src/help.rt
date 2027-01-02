@@ -29,7 +29,7 @@ const ABOUT_NOTE: &str = "  --source S      where it comes from: a file with its
 ";
 
 /// An empty name begins a group.
-pub const COMMANDS: [Command; 48] = [
+pub const COMMANDS: [Command; 51] = [
     Command { name: "", takes: "", about: "Begin", options: "", more: "" },
     Command { name: "setup", takes: "[PROGRAM]", about: "have a program use Moult; without a name, list them", options: "--check --undo --yes --remote --project", more: "\
 It shows what it would change in the program's settings and asks before it
@@ -101,6 +101,15 @@ It finds words, not meanings: try another word if one finds nothing.
   --to NAME       of these only the ones for that session, or for \"user\"
   --disputed      only notes that another note says are wrong, the oldest first
 " },
+    Command { name: "waiting", takes: "", about: "what waits for you, and what settles it", options: "--limit --everywhere --json", more: "\
+  Questions to you, promises past their day or without one, notes that another
+  note says are wrong, what a session wrote down as your words, and what a check
+  saw. The oldest first in each part.
+
+  --limit N       how many of each part, 5 if left out
+  --json          all of it on one line for a program, see docs/waiting.md
+  --everywhere    in a session's shell: other projects and sessions too
+" },
     Command { name: "get", takes: "ID", about: "one note, whole", options: "", more: "" },
     Command { name: "now", takes: "[KEY]", about: "what is true now under a key, and all below it", options: "--everywhere", more: "  moult now                every key
   moult now pr/mill        pr/mill, pr/mill/7 and so on
@@ -111,6 +120,19 @@ It finds words, not meanings: try another word if one finds nothing.
 Without a terminal it is stored as what a session says that you said.
 
 " },
+    Command { name: "watch", takes: "[ID]", about: "after a step, report if a rule of yours may not have been followed", options: "--before --needs --guarded --off --try", more: "\
+It reports afterwards and stops nothing; to stop a step or be asked, use `moult guard`.
+What it saw stands in `moult waiting`, and no session is told. It compares words, so it
+can't see what a script or another session did.
+
+  moult watch 7 --before \"git push\" --needs \"bazel test\"
+                  was there a `bazel test` in this session before the push
+  moult watch 7 --guarded                  did a guarded step run after all
+  moult watch 7 --off                      the rule stays, its check ends
+  moult watch --try 'git push -f'          what the checks would see; runs nothing
+  moult watch                              the checks, and who tells Moult of steps
+" },
+    Command { name: "seen", takes: "[ID]", about: "you have looked at what a check saw", options: "", more: "" },
     Command { name: "guard", takes: "[ID]", about: "have a rule of yours stop a step, or ask you first", options: "--command --path --tool --stop --strict --off --try", more: "\
 A help against mistakes and no lock: an agent with a shell can write a script or
 take another way, and if the hook crashes, the program lets the step run.

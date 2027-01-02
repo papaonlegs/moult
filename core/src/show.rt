@@ -281,6 +281,15 @@ impl Line {
     pub fn expired(&self) -> bool {
         self.expired
     }
+
+    pub fn denied(&self) -> bool {
+        self.denied
+    }
+
+    /// How many characters the text has, if the gist isn't all of it; or 0.
+    pub fn all(&self) -> usize {
+        self.all
+    }
 }
 
 /// The lines of some records, in their order: each is the line of the record
@@ -647,6 +656,9 @@ pub fn full(note: &Note, now: u64) -> String {
             match &body.guard {
                 Some(guard) => push_named(&mut inside, "guard: ", guard.line().as_str()),
                 None => {}
+            }
+            if let Some(check) = &body.check {
+                push_named(&mut inside, "check: ", check.line().as_str());
             }
             push_named(&mut inside, "trigger: ", body.trigger.as_str());
             if body.published {
