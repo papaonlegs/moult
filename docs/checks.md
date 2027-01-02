@@ -7,16 +7,16 @@ a rule of yours. It stops nothing and tells no session anything; what it saw sta
 There is none until you set one, on a rule of your own, at a terminal with a code:
 
 ```
-moult check 7 --before "git push" --needs "bazel test"
-moult check 7 --guarded
+moult watch 7 --before "git push" --needs "bazel test"
+moult watch 7 --guarded
 ```
 
 - `--before X --needs Y`: when X ran, was there a Y in the same session since the last X?
 - `--guarded`: did a step that the rule's guard is about run without Moult having asked you?
   That happens if the guard's hook crashed, was switched off or isn't trusted yet.
 
-The rule gets a new number, as with a guard. `moult check` lists the checks, `moult check 7
---off` ends one, and `moult check --try 'git push -f'` says what the checks would make of a
+The rule gets a new number, as with a guard. `moult watch` lists the checks, `moult watch 7
+--off` ends one, and `moult watch --try 'git push -f'` says what the checks would make of a
 command, without running it.
 
 Then run `moult setup PROGRAM` once more. It adds the hook after a step, which it leaves out

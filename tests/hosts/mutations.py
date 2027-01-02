@@ -696,7 +696,7 @@ MUTATIONS = [
     # Checks after a step.
     ("a session gives a rule a check", "core/src/after.rt",
      "            Kind::Rule => draft.channel.is_user(),\n            _ => false,\n        },\n    }\n}\n\n/// A check that holds.",
-     "            Kind::Rule => true,\n            _ => false,\n        },\n    }\n}\n\n/// A check that holds.", [PROOF, "may_have_check"]),
+     "            Kind::Rule => true,\n            _ => false,\n        },\n    }\n}\n\n/// A check that holds.", [PROOF, "after-may_have_check"]),
     ("what stands in a text counts as run", "core/src/after.rt",
      "                    for words in split_words(without_texts(text.as_str()).as_str()) {",
      "                    for words in split_words(text.as_str()) {", CHECKS),

@@ -447,7 +447,7 @@ fn proposed(args: &Args, notes: &Notes, text: &str, replaces: &[u64]) -> Result<
                 out.push_str("Its guard ends with it. To keep one, set it for the new rule with `moult guard`.\n");
             }
             if body.check.is_some() {
-                out.push_str("Its check ends with it. To keep one, set it for the new rule with `moult check`.\n");
+                out.push_str("Its check ends with it. To keep one, set it for the new rule with `moult watch`.\n");
             }
         }
         shown_notes.push(note);
@@ -2279,7 +2279,7 @@ fn run() -> Result<(), Stop> {
         "used" => used(rest),
         "withdraw" => change(rest, Act::Withdraw),
         "rule" => decree(rest, Kind::Rule, false, "Moult will keep this as your rule"),
-        "check" => check::check(rest),
+        "watch" => check::watch(rest),
         "seen" => check::seen(rest),
         "guard" => guard::guard(rest),
         "agents-md" => agents::agents_md(rest),

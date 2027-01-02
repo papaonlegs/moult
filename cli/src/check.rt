@@ -1,4 +1,4 @@
-//! `moult check`: what is looked at after a step, and `moult seen`: the user has looked.
+//! `moult watch`: what is looked at after a step, and `moult seen`: the user has looked.
 
 use moult_core::show::decimal;
 use moult_core::{Check, Draft, Kind, Likeness, Trust, Turn, USER, full, guarded_step, safe, step_of, turns};
@@ -15,24 +15,24 @@ use crate::{Stop, failed, folder, is_yes, open, say, store_in, usage};
 const ABOUT: &str = "Moult looks when a step is over. It stops nothing and tells the session nothing; you find what it saw in moult waiting. It compares words, so it can't see what a script, an alias, a shell that was open already or another session did, and a step that was started in the background counts as run. Codex and Mistral Vibe don't say whether a command failed: there one that failed counts as run, too. Claude Code, Qwen Code, Goose and Kimi Code say it, and one that failed doesn't count.\nThe hook for it comes with moult setup PROGRAM, once a rule has a check. Without the hook nothing is looked at, and moult waiting says from which programs Moult hears.";
 
 #[unconfined]
-pub fn check(given: Vec<String>) -> Result<(), Stop> {
+pub fn watch(given: Vec<String>) -> Result<(), Stop> {
     let args = Args::read(given, &["--dir", "--before", "--needs", "--guarded", "--off", "--try"]).map_err(Stop::Usage)?;
     let part = |name: &str| String::from(args.option(name).unwrap_or(""));
     let named = ["--before", "--needs", "--guarded"].iter().any(|name| args.option(*name).is_some());
     let off = is_yes(&args, "--off")?;
     if is_yes(&args, "--try")? {
         let Some(command) = args.only().filter(|_| !named && !off) else {
-            return Err(usage("moult check --try 'COMMAND'"));
+            return Err(usage("moult watch --try 'COMMAND'"));
         };
         return tried(&args, command);
     }
     let Some(id) = args.only().and_then(|text| number(text.strip_prefix("#").unwrap_or(text))) else {
         if args.rest.is_empty() && !named && !off {
             let text = listed(&args)?;
-            say(if text.is_empty() { "No rule of yours has a check. moult check ID --before \"WORDS\" --needs \"WORDS\" gives it one.\n" } else { text.as_str() });
+            say(if text.is_empty() { "No rule of yours has a check. moult watch ID --before \"WORDS\" --needs \"WORDS\" gives it one.\n" } else { text.as_str() });
             return Ok(());
         }
-        return Err(usage("moult check ID with --before WORDS and --needs WORDS, or --guarded; or moult check ID --off"));
+        return Err(usage("moult watch ID with --before WORDS and --needs WORDS, or --guarded; or moult watch ID --off"));
     };
     if off == named {
         return Err(usage("give --before and --needs, or --guarded, or --off alone"));
@@ -116,7 +116,7 @@ fn tried(args: &Args, command: &str) -> Result<(), Stop> {
     let input = format!("{{\"tool_name\": \"Bash\", \"tool_input\": {{\"command\": {}}}}}", json_string(command));
     let home = std::env::var("HOME").unwrap_or(String::new());
     let Some(step) = step_of(input.as_str(), home.as_str()) else {
-        return Err(usage("moult check --try 'COMMAND'"));
+        return Err(usage("moult watch --try 'COMMAND'"));
     };
     let mut out = String::new();
     for note in notes.listed(&ask, 0).map_err(failed)? {

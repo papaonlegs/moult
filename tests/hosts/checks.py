@@ -99,15 +99,26 @@ def main(moult):
         assert len(rules) == 2, run(moult, "list", "--kind", "rule")
         step("git push", "early")
         assert not beside.exists()
-        assert "hook after" not in subprocess.run([moult, "setup", "claude", "--check"], stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout and view()["checks"] is None
+        (home / ".claude").mkdir()
+
+        def hooks():
+            """Which hooks the setup for Claude Code writes now."""
+            run(moult, "setup", "claude", "--yes")
+            return set(re.findall(r"hook (\w+)", (home / ".claude/settings.json").read_text()))
+
+        assert hooks() == {"start", "prompt", "compact", "tool"} and view()["checks"] is None, hooks()
         confirm(moult, "guard", rules["flash"], "--command", "sluice flash")
         numbers = lambda: {text: number for number, text in re.findall(LISTED, run(moult, "list", "--kind", "rule"))}
-        confirm(moult, "check", numbers()["flash"], "--guarded")
-        confirm(moult, "check", numbers()["push"], "--before", "git push", "--needs", "bazel test")
+        confirm(moult, "watch", numbers()["flash"], "--guarded")
+        confirm(moult, "watch", numbers()["push"], "--before", "git push", "--needs", "bazel test")
         push, flash = int(numbers()["push"]), int(numbers()["flash"])
+        assert hooks() == {"start", "prompt", "compact", "tool", "after"}, hooks()
+        # No command has the name of another: the older one wouldn't be reached.
+        names = re.findall(r"^  ([a-z][a-z-]*)\b", run(moult, "help"), re.M)
+        assert len(names) > 40 and len(names) == len(set(names)) and "The store is" not in run(moult, "watch") and "notes" in run(moult, "check"), names
         text = run(moult, "waiting", "--everywhere")
         assert "no program has told Moult of a step yet" in text, text
-        listed = run(moult, "check")
+        listed = run(moult, "watch")
         assert f"#{push} looks whether `bazel test` ran before `git push`" in listed and f"#{flash} looks whether a guarded step ran after all" in listed, listed
 
         # Mark 1: all of these are reported, as what they are.
@@ -243,10 +254,10 @@ def main(moult):
         step("git push", "later")
         assert len([number for number, _ in found() if number == push]) == 1
         # Only the user sets one, and only on a rule of theirs.
-        assert subprocess.run([moult, "check", str(push), "--off"], stdin=subprocess.DEVNULL, capture_output=True, start_new_session=True).returncode != 0
+        assert subprocess.run([moult, "watch", str(push), "--off"], stdin=subprocess.DEVNULL, capture_output=True, start_new_session=True).returncode != 0
         # The guard's end is the end of the check after it; the other stays until it is ended.
         confirm(moult, "guard", str(flash), "--off")
-        confirm(moult, "check", numbers()["push"], "--off")
+        confirm(moult, "watch", numbers()["push"], "--off")
         assert view()["checks"] is None and not [one for one in view()["waiting"] if one["kind"] == "check"]
         print(f"all passed; of {len(HARMLESS)} harmless steps {len(like)} looked like one against a rule")
 
