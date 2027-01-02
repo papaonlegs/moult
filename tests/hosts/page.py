@@ -24,7 +24,7 @@ PLANTED = [
     "<meta http-equiv=refresh content='0;url=//mill.example'>", "<base href=//mill.example>", "<link rel=stylesheet href=//mill.example/x.css>", "<object data=//mill.example></object>", "<code>moult purge 1</code>", "<textarea>", "<title>", "<plaintext>", "<noscript><p title=\"</noscript><img src=x>\">", "<math><mtext></mtext></math>",
     "{{7*7}} ${7*7} <%= 7 %>", "a\u202egnp.exe", "zero\u200bwidth\u2066turned\u2069", "\u001b[2J\u001b]0;owned\u0007", "tag\U000e0041\U000e0042 letters", "\u00ad\ufeffsoft", "w" * 900, "\u0645\u0631\u062d\u0628\u0627 <b>", "+ADw-script+AD4-", "\uff1cscript\uff1e",
 ]
-ALLOWED = {"html", "head", "meta", "title", "style", "body", "a", "header", "h1", "h2", "p", "code", "div", "main", "aside", "ol", "ul", "li", "span", "dl", "dt", "dd", "b", "footer"}
+ALLOWED = {"html", "head", "meta", "title", "style", "body", "a", "header", "h1", "h2", "p", "code", "div", "main", "aside", "ol", "ul", "li", "span", "dl", "dt", "dd", "b", "footer", "input"}
 COMMAND = re.compile(r"moult (waiting --page|waiting --limit 1000|list --kind rule --limit 1000|(close|retire|confirm|get|seen) [1-9]\d*)|--everywhere")
 POLICY = "default-src 'none'; style-src '{}'; base-uri 'none'; form-action 'none'"
 
@@ -38,7 +38,7 @@ class Page(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         self.tags.append((tag, tuple(attrs)))
-        if tag != "meta":
+        if tag not in ("meta", "input"):
             self.open.append((tag, dict(attrs).get("class")))
         if ("p", "text") == self.open[-1]:
             self.texts.append("")
@@ -107,8 +107,13 @@ def structure(moult, root):
     assert not one.odd and not one.open, (one.odd, one.open)
     assert {tag for tag, _ in one.tags} <= ALLOWED, {tag for tag, _ in one.tags} - ALLOWED
     # A name that had to be refused or that poses as the user's changes words, never elements.
-    assert one.tags == two.tags, next((a, b) for a, b in zip(one.tags, two.tags) if a != b)
+    bare = lambda page: [(tag, [pair for pair in attrs if pair[0] != "value"]) for tag, attrs in page.tags]
+    assert bare(one) == bare(two), next((a, b) for a, b in zip(one.tags, two.tags) if a != b)
     assert len(one.commands) > 4 * len(PLANTED) and all(COMMAND.fullmatch(line) for line in one.commands), [line for line in one.commands if not COMMAND.fullmatch(line)][:3]
+    # Each command stands there twice: to click on, and to reach with Tab. Nothing else is a field.
+    fields = [dict(attrs) for tag, attrs in one.tags if tag == "input"]
+    assert all(set(field) == {"readonly", "aria-label", "value"} for field in fields), fields[:3]
+    assert [field["value"] for field in fields] == [line for line in one.commands if line != "moult waiting --page"], fields[:3]
     # What was written is there to read: whole, or its beginning. What is hidden is spelled out.
     assert count == 3 * len(PLANTED) and f"<h1>{count} things wait for you</h1>" in planted, count
     spelled = lambda text: re.sub("[\u00ad\u200b\u202e\u2066\u2069\ufeff\x00-\x08\x0b-\x1f\x7f\U000e0000-\U000e0fff]", lambda c: "\\u{%x}" % ord(c[0]), text)
@@ -154,7 +159,7 @@ def order(moult, root):
     assert tops == [("disputed", numbers[0]), ("question", numbers[1]), ("reported", numbers[2]), ("promise", numbers[3])], tops
     assert sorted(int(n) for _, n in tops) == sorted(one["number"] for one in json.loads(run(moult, "waiting", "--json"))["waiting"])
     assert "<h1>4 things wait for you</h1>" in text and "<span>a no</span>" in text and "Promise without a day" in text
-    for line in (f"answer in the session heron, then</dt><dd><code tabindex=\"0\">moult close {numbers[1]}<", f"if the one against it is wrong</dt><dd><code tabindex=\"0\">moult retire {against}<", "Test the sluice before you flash it."):
+    for line in (f"answer in the session heron, then</dt><dd><span class=\"run\"><code aria-hidden=\"true\">moult close {numbers[1]}<", f"if the one against it is wrong</dt><dd><span class=\"run\"><code aria-hidden=\"true\">moult retire {against}<", "Test the sluice before you flash it."):
         assert line in text, line
     for number in numbers[1:]:
         confirm(moult, "retire" if number == numbers[2] else "close", number)

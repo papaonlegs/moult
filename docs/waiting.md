@@ -48,7 +48,8 @@ many terminals open with a click. To open it at once: `open "$(moult waiting --p
   your rules, at most 20, first those that may not have been followed. Beside them: each
   session's own status and when Moult last heard from it. Where the page leaves some out, it
   says how many.
-- Under each entry is the command that settles it. A click selects all of it, to copy. Nothing
+- Under each entry is the command that settles it. A click selects all of it, to copy, and
+  so does the Tab key. Nothing
   on the page changes a note.
 - It is a picture of that moment. It doesn't follow what happens later; run the command again.
 - It has no script, and its policy forbids a browser to load or send anything. What sessions
