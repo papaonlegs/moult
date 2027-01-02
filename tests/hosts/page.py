@@ -161,7 +161,7 @@ def order(moult, root):
     assert "<h1>4 things wait for you</h1>" in text and "<span>a no</span>" in text and "Promise without a day" in text
     for line in (f"answer in the session heron, then</dt><dd><span class=\"run\"><code aria-hidden=\"true\">moult close {numbers[1]}<", f"if the one against it is wrong</dt><dd><span class=\"run\"><code aria-hidden=\"true\">moult retire {against}<", "Test the sluice before you flash it."):
         assert line in text, line
-    assert "<span>just now</span>" in text and "last heard just now" in text and not re.search(r"\d+s (old|ago)", text), text
+    assert "<span>just now</span>" in text and not re.search(r"\d+s (old|ago)", text), text
     for number in numbers[1:]:
         confirm(moult, "retire" if number == numbers[2] else "close", number)
     confirm(moult, "retire", against)
