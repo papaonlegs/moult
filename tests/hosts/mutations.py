@@ -822,6 +822,8 @@ MUTATIONS = [
      "    all.sort_by(|(_, a), (_, b)| (a.head.recorded, a.head.id).cmp(&(b.head.recorded, b.head.id)));\n", "", PAGE),
     ("the page calls a refusal a yes", "store/src/paged.rt",
      "if Line::of(note, now).denied() { \"a no\" }", "if false { \"a no\" }", PAGE),
+    ("the address of the page begins where the person stands", "store/src/paged.rt",
+     'Ok(format!("{}/{}", real_folder(folder.as_str()).map_err(io)?, name))', "Ok(path)", PAGE),
     ("the page calls an old entry new", "core/src/sheet.rt",
      "    if age.ends_with('s') {", "    if !age.is_empty() {", (CORE, "after a minute the page says how old it is")),
     ("a rule that may not have been followed stands below the others", "store/src/paged.rt",

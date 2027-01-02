@@ -192,6 +192,13 @@ def file(moult, root):
     run(moult, "waiting", "--page", "--off")
     assert not folder.exists()
     run(moult, "waiting", "--page", "--off")
+    # The address is whole, also if the store's folder is given from here and through a link.
+    (root / "deep" / "er").mkdir(parents=True)
+    (root / "link").symlink_to(root / "deep")
+    near = os.environ | {"MOULT_DIR": "link/er/store"}
+    for words in (["init"], ["waiting", "--page"]):
+        said = subprocess.run([moult, *words], env=near, cwd=root, text=True, check=True, capture_output=True, stdin=subprocess.DEVNULL).stdout
+    assert where(said).parent == (root / "deep" / "er" / "store.page").resolve() and where(said).exists(), said
     # A link in its place isn't followed, neither to write nor to take away.
     other = root / "elsewhere"
     other.mkdir()

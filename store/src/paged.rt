@@ -14,6 +14,7 @@ use moult_core::sheet::{Ruled, Session, Settle, Sheet, Shown, Sort, Waits, sheet
 use moult_core::{Kind, Line, Note, Trust, age, is_expired};
 
 use crate::guards::folder as guards_folder;
+use crate::host::real_folder;
 use crate::projects::Registry;
 use crate::rules::{OWN, all_seen};
 use crate::waiting::{all_of, said_of, waiting};
@@ -273,5 +274,5 @@ pub fn write(notes: &Notes, ask: &Ask) -> Result<String, Error> {
     }
     sweep(folder.as_str(), name.as_str())?;
     // A browser needs the whole path.
-    Ok(fs::canonicalize(path.as_str()).ok().and_then(|whole| whole.to_str().map(|whole| String::from(whole))).unwrap_or(path))
+    Ok(format!("{}/{}", real_folder(folder.as_str()).map_err(io)?, name))
 }
