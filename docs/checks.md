@@ -38,9 +38,9 @@ Rules of yours that may not have been followed: 1
 Checks after a step: last heard from claude 4min ago. That nothing is reported doesn't mean that every rule was followed.
 ```
 
-If there was a push before, it says "was seen in this session since the last `git push`". If
-Moult saw a test that failed, it says "only a failed `bazel test` was seen". For a rule and a
-session there is at most one such entry, and one more for a guarded step, each with a count.
+If there was a push before, it says "since the last one in this session, no `bazel test` was
+seen". If Moult saw a test that failed, it says "only a failed `bazel test` was seen". For a rule
+and a session there is at most one such entry, and one more for a guarded step, each with a count.
 `moult seen 7` takes them away, and `moult seen` those of all rules; the rules are checked as
 before.
 
