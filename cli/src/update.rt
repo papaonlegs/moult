@@ -15,6 +15,7 @@ use moult_store::{Error, Notes, all_seen, before};
 use moult_update::{MOST_PACKED, Release, holds, numbers, read};
 
 use crate::args::Args;
+use crate::help::meant;
 use crate::setup::as_called;
 use crate::terminal::{Consent, ask, ask_beside_a_pipe, is_typed};
 use crate::{Stop, folder, is_yes, now, say, usage};
@@ -169,6 +170,13 @@ fn how() -> String {
     format!("This is Moult {}. Moult never looks for a newer one. This line fetches the newest release and hands it to Moult:\n\n    curl -fsSL https://github.com/papaonlegs/moult/releases/latest/download/moult-{}.tar.gz | moult update\n\nMoult then checks that the file came whole, asks you for a code, copies your notes, and keeps this version for `moult update --back`.\n", VERSION, system())
 }
 
+/// The number of a note, as it is typed or copied.
+#[total]
+fn is_id(word: &str) -> bool {
+    let digits = word.strip_prefix("#").unwrap_or(word);
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 #[unconfined]
 fn agreed(consent: Consent) -> Result<(), Stop> {
     match consent {
@@ -180,6 +188,10 @@ fn agreed(consent: Consent) -> Result<(), Stop> {
 
 #[unconfined]
 pub fn update(given: Vec<String>) -> Result<(), Stop> {
+    // Who names a note wants to change it, as the tool of that name does.
+    if given.first().is_some_and(|first| is_id(first.as_str())) {
+        return Err(usage(format!("update puts a newer Moult in place, not a note; {}", meant("change")).as_str()));
+    }
     let args = Args::read(given, &["--dir", "--back"]).map_err(Stop::Usage)?;
     let is_back = is_yes(&args, "--back")?;
     if args.rest.len() > if is_back { 0 } else { 1 } {

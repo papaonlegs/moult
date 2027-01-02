@@ -853,6 +853,8 @@ MUTATIONS = [
      "    if release.system.as_str() != system() {", "    if false {", UPDATE),
     ("an update in Homebrew's folder", "cli/src/update.rt",
      '    if path.contains("/Cellar/") {', "    if false {", UPDATE),
+    ("who wants to change a note by update is told about files", "cli/src/update.rt",
+     "    if given.first().is_some_and(|first| is_id(first.as_str())) {", "    if false {", TERMINAL),
     ("an update without the person's code", "cli/src/update.rt",
      """        Consent::Refused => Err(nothing_done("the code wasn't typed")),""", "        Consent::Refused => Ok(()),", UPDATE),
     ("two updates at once", "cli/src/update.rt",

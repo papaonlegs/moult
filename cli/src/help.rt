@@ -338,11 +338,12 @@ fn is_note(command: &Command) -> bool {
 /// What somebody may have meant who typed a command that isn't there.
 pub fn meant(name: &str) -> String {
     let mut out = String::from(match name {
-        "update" | "edit" | "replace" | "change" => "to change a note, store a new one in its place: moult remember --kind KIND --replaces ID TEXT",
+        "edit" | "replace" | "change" => "to change a note, store a new one in its place: moult remember --kind KIND --replaces ID TEXT",
         "add" | "new" | "store" | "save" | "note" | "write" => "to store a note: moult remember --kind KIND TEXT",
         "show" | "cat" | "read" | "view" | "open" => "to read a note: moult get ID",
         "find" | "grep" | "query" => "to find notes: moult search QUERY",
         "ls" => "to see the newest notes: moult list",
+        "upgrade" => "for a newer Moult: moult update",
         "delete" | "rm" | "remove" => "a note that was wrong: moult withdraw ID. Out of the way: moult archive ID. Its text destroyed for good: moult purge ID",
         "install" | "configure" | "config" => "to have a program use Moult: moult setup",
         "undo" => "to take Moult out of a program: moult setup PROGRAM --undo. A note out of the archive: moult unarchive ID",
