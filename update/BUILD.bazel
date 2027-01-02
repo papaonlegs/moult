@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "moult_update",
+    deps = [
+        "@rattle//library/std",
+        "@rattle_gzip//:rattle_gzip",
+        "@rattle_tar//:rattle_tar",
+    ],
+)

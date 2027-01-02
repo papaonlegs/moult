@@ -64,7 +64,7 @@ pub fn folder(dir: &str) -> String {
     beside(led(dir).as_str())
 }
 
-fn beside(dir: &str) -> String {
+pub(crate) fn beside(dir: &str) -> String {
     let mut out = String::from(dir.trim_end_matches('/'));
     out.push_str(".guards");
     out
@@ -72,7 +72,7 @@ fn beside(dir: &str) -> String {
 
 /// Where the links lead, a few in a row at most. The store itself needn't be there.
 #[unconfined]
-fn led(dir: &str) -> String {
+pub(crate) fn led(dir: &str) -> String {
     let mut at = String::from(dir.trim_end_matches('/'));
     for _ in 0..8 {
         if !fs::symlink_metadata(at.as_str()).is_ok_and(|about| about.file_type().is_symlink()) {

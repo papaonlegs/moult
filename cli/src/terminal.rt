@@ -138,6 +138,21 @@ pub fn ask(question: &str, text: &str) -> Consent {
     if !is_somebody_there() {
         return Consent::NobodyThere;
     }
+    ask_there(question, text)
+}
+
+/// The same for a command whose standard input is a file that comes through a pipe.
+/// The answer never comes from there: it is read from the terminal itself.
+#[unconfined]
+pub fn ask_beside_a_pipe(question: &str, text: &str) -> Consent {
+    if !(io::stdout().is_terminal() || is_a_ttys("/dev/fd/1")) {
+        return Consent::NobodyThere;
+    }
+    ask_there(question, text)
+}
+
+#[unconfined]
+fn ask_there(question: &str, text: &str) -> Consent {
     let Ok(mut terminal) = OpenOptions::new().read(true).write(true).open("/dev/tty") else {
         return Consent::NobodyThere;
     };

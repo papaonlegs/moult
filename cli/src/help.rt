@@ -227,6 +227,15 @@ A JSON file in the format artificial-persona.memory.v1 is taken too. Without
 " },
     Command { name: "backup", takes: "FOLDER", about: "write a copy of the store into a new folder", options: "", more: "" },
     Command { name: "", takes: "", about: "Look after it", options: "", more: "" },
+    Command { name: "update", takes: "[FILE]", about: "put a newer Moult in place, which you fetched", options: "--back", more: "\
+  moult update         prints the line that fetches the newest release
+  ... | moult update   checks that it came whole, asks you, copies your notes
+  --back               puts the version from before in place again
+
+  Only you at a terminal. Moult never looks for a new version by itself. That
+  the file is really ours rests on GitHub and your connection: there is no
+  signature yet.
+" },
     Command { name: "doctor", takes: "", about: "is the store whole, and what to do if not", options: "--into", more: "  --into FOLDER   save what can be read of a damaged store there
 " },
     Command { name: "feedback", takes: "[feature|bug] TEXT...", about: "draft a GitHub issue from your feedback", options: "--anyway", more: "  --anyway   include text that looks like a key or password\n  --         take the following arguments literally\n  Send security reports privately at https://github.com/papaonlegs/moult/security/advisories/new\n" },

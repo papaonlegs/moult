@@ -28,6 +28,7 @@ pub mod checks;
 mod guards;
 pub mod host;
 pub mod paged;
+pub mod before;
 pub mod projects;
 mod published;
 mod rules;
@@ -1554,6 +1555,7 @@ fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View) -
     // month comes before the others, because it doesn't mend.
     let swept = rules::sweep(dir);
     let paged = paged::remove(dir);
+    let kept = before::remove(dir);
     let months = archive::drop_all(dir, &ids);
     let snapshot = writer.checkpoint().map_err(refusal);
     if let Err(Error::DamagedArchive(month)) = months {
@@ -1561,6 +1563,7 @@ fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View) -
     }
     swept?;
     paged?;
+    kept?;
     months?;
     snapshot?;
     let mut batch = Batch::new();
