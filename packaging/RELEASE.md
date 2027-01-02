@@ -66,12 +66,13 @@ installer and the formula link.
      out, run `brew trust --formula papaonlegs/tap/moult`,
      `brew audit --strict papaonlegs/tap/moult`, `brew style Formula/moult.rb` and
      `brew test papaonlegs/tap/moult`.
-   - Try both ways on both systems, from the version before and back:
+   - Try both ways on both systems, from the version before and back. The tap's branch
+     has to be on GitHub before the run starts, or its Homebrew jobs are red:
      `gh workflow run released.yml --ref "install-$V" -f release="v$V"`.
    - When all eight jobs are green, one right after the other: merge the pull request,
      bring the tap's branch to its `main`, and make the release the latest one:
-     `gh release edit "v$V" --prerelease=false --latest`. In between, the daily
-     run of Released Moult (05:37 UTC) would be red.
+     `gh release edit "v$V" --prerelease=false --latest`. A daily run of Released
+     Moult in between would be red, so look first that none is queued or running.
    - The switch starts the workflow Released Moult, now with what everybody gets; if
      it doesn't, run it by hand.
 
