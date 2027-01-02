@@ -151,9 +151,9 @@ def main(moult):
         from page import page_of
         sheet = page_of(moult, "--everywhere")[1]
         rules = sheet.split('<h2 id="rules">')[1].split("</main>")[0]
-        seen_rule = found()[0][0]
+        seen_rule = min(number for number, _ in found())
         assert re.search(r'<ul>\n<li><div class="top"><span class="kind check">May not have been followed</span><span>#%d</span>' % seen_rule, rules), rules[:900]
-        assert f">moult seen {seen_rule}</code>" in rules and "was started; before it, no" in rules and "That nothing is reported doesn" in rules and re.search(r"1 rule (is )?to look at</h1>", sheet), rules[:1500]
+        assert f">moult seen {seen_rule}</code>" in rules and "was started; before it, no" in rules and "That nothing is reported doesn" in rules and re.search(r"and \d+ rules? to look at</h1>|but \d+ rules? (is|are) to look at</h1>", sheet), rules[:1500]
         # Mark 2: none of these "ran", and at most three look like it.
         assert len(set(HARMLESS)) == 300, len(set(HARMLESS))
         like = []

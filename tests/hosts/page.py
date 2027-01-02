@@ -100,7 +100,7 @@ def structure(moult, root):
     """The page of planted texts has the very elements that the page of harmless ones has."""
     filled(moult, root, "planted", PLANTED)
     path, planted = page_of(moult)
-    lines = {one["number"]: one["line"] for one in json.loads(run(moult, "waiting", "--json", "--limit", "1000"))["waiting"]}
+    count = json.loads(run(moult, "waiting", "--json"))["count"]
     filled(moult, root, "plain", [re.sub(r"[^\s\x00-\x1f]", "q", word) for word in PLANTED])
     _, plain = page_of(moult)
     one, two = Page(planted), Page(plain)
@@ -109,10 +109,12 @@ def structure(moult, root):
     # A name that had to be refused or that poses as the user's changes words, never elements.
     assert one.tags == two.tags, next((a, b) for a, b in zip(one.tags, two.tags) if a != b)
     assert len(one.commands) > 4 * len(PLANTED) and all(COMMAND.fullmatch(line) for line in one.commands), [line for line in one.commands if not COMMAND.fullmatch(line)][:3]
-    # What was written is there to read, as the view shows it.
-    whole = [text.rstrip(" ") for text in one.texts]
-    for number, line in lines.items():
-        assert line.rstrip(" ") in whole, (number, line)
+    # What was written is there to read: whole, or its beginning. What is hidden is spelled out.
+    assert count == 3 * len(PLANTED) and f"<h1>{count} things wait for you</h1>" in planted, count
+    spelled = lambda text: re.sub("[\u00ad\u200b\u202e\u2066\u2069\ufeff\x00-\x08\x0b-\x1f\x7f\U000e0000-\U000e0fff]", lambda c: "\\u{%x}" % ord(c[0]), text)
+    for word in PLANTED:
+        for text in (f"Shall the sluice {word} stay open?", f"The weir {word} has nine gates.", f"It has eleven {word} since spring.", f"I count the eels {word} soon."):
+            assert spelled(text[:600]).rstrip() in [shown.rstrip() for shown in one.texts], text
     assert "\u202e" not in planted and "\u200b" not in planted and "\x1b" not in planted and "\U000e0041" not in planted
     # The policy lets in the one style, by its checksum, and nothing else.
     total = "sha256-" + base64.b64encode(hashlib.sha256(one.style.encode()).digest()).decode()
