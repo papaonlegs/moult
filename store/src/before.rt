@@ -102,6 +102,8 @@ pub fn keep(notes: &mut Notes) -> Result<String, Error> {
             }
         }
     }
+    // The purges took the copies. What was put beside one since goes too.
+    remove(dir.as_str())?;
     Err(Error::Busy)
 }
 
