@@ -103,7 +103,8 @@ pub fn run(t: &mut Tally) {
         }
     }
     t.check(passed == 0, "a release file that was cut at any byte is refused");
-    // The time and the system that packed it are in no checksum, and nothing reads them.
+    // In no checksum, and read by nothing: the time and the system that packed it (4 to 9), and
+    // the bits that fill up the first byte of a block that is stored as it is (10).
     let mut wrong = 0usize;
     let mut same = 0usize;
     for place in 0..good.len() {
@@ -113,11 +114,11 @@ pub fn run(t: &mut Tally) {
         }
         match read(other.as_slice()) {
             Err(_) => {}
-            found if is_it(&found, "9.8.7") && place >= 4 && place < 10 => same = same.saturating_add(1),
+            found if is_it(&found, "9.8.7") && place >= 4 && place <= 10 => same = same.saturating_add(1),
             _ => wrong = wrong.saturating_add(1),
         }
     }
-    t.check(wrong == 0 && same == 6, "a release file with a changed bit in any byte is refused");
+    t.check(wrong == 0 && same == 7, "a changed bit in any byte of a release file never gives another release");
 
     let readme = "Moult 9.8.7 for linux-x86_64.\n";
     t.check(is(read(b"<!DOCTYPE html>"), Flaw::NotPacked), "an error page is no release file");
