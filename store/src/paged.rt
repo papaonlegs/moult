@@ -11,7 +11,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use moult_core::sheet::{Ruled, Session, Settle, Sheet, Shown, Sort, Waits, sheet};
-use moult_core::{Kind, Line, Note, Trust, age, is_denied, is_expired};
+use moult_core::{Kind, Line, Note, Trust, age, is_expired};
 
 use crate::guards::folder as guards_folder;
 use crate::projects::Registry;
@@ -63,9 +63,9 @@ fn shown(note: &Note, what: &'static str, registry: &Option<Registry>, now: u64)
 }
 
 /// What somebody would confirm or take back, in a word.
-fn says(note: &Note) -> &'static str {
+fn says(note: &Note, now: u64) -> &'static str {
     match note.head.kind {
-        Kind::Permission => if is_denied(&note.body) { "a no" } else { "a yes" },
+        Kind::Permission => if Line::of(note, now).denied() { "a no" } else { "a yes" },
         Kind::Rule => "a rule",
         Kind::Correction => "a correction",
         Kind::Decision => "a decision",
@@ -108,7 +108,7 @@ fn gathered(notes: &Notes, ask: &Ask) -> Result<Sheet, Error> {
         let mut against: Vec<Shown> = Vec::new();
         for other in note.disputed_by.iter().take(MOST_AGAINST) {
             if let Some(other) = notes.get(*other)? {
-                against.push(shown(&other, says(&other), &registry, now));
+                against.push(shown(&other, says(&other, now), &registry, now));
             }
         }
         let mut settles: Vec<Settle> = match sort {
@@ -121,7 +121,7 @@ fn gathered(notes: &Notes, ask: &Ask) -> Result<Sheet, Error> {
             settles.push(settle("if the one against it is wrong", "retire", other.id));
         }
         let what = match sort {
-            Sort::Disputed | Sort::Reported => says(note),
+            Sort::Disputed | Sort::Reported => says(note, now),
             _ => "",
         };
         waits.push(Waits { sort: *sort, note: shown(note, what, &registry, now), against, settle: settles });
