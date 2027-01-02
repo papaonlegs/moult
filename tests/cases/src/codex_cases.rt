@@ -75,15 +75,16 @@ fn archived(dir: &str, author: &str, text: &str) -> Result<Notes, Error> {
 #[unconfined]
 fn page_after_purge(t: &mut Tally, base: &str) -> Result<(), Error> {
     let dir = fresh(base, "codex-page");
-    let mut first = Notes::open_or_create(dir.as_str())?;
+    let dir = path(dir.as_str(), "/store");
+    let mut first = Notes::create(dir.as_str())?;
     first.remember(Draft::new(Kind::Question, "wren", TIME, Body::new("Shall the nightjar sail?")), TIME)?;
     first.remember(Draft::new(Kind::Question, "wren", TIME, Body::new("Shall the sluice open?")), TIME)?;
     let mut beside = Notes::open(dir.as_str())?;
     beside.purge(Trust::User, "user", 1, TIME + 10)?;
     let mut ask = Ask::new("", 5);
     ask.at = TIME + 20;
-    let path = moult_store::paged::write(&mut first, &ask)?;
-    let page = fs::read(path.as_str()).unwrap_or(Vec::new());
+    let file = moult_store::paged::write(&mut first, &ask)?;
+    let page = fs::read(file.as_str()).unwrap_or(Vec::new());
     t.check(holds(page.as_slice(), "sluice") && !holds(page.as_slice(), "nightjar"), "a page has no text that was purged after the store was opened");
     Ok(())
 }
