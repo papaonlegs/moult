@@ -179,7 +179,7 @@ fn say_done(id: u64, what: &str) {
 #[unconfined]
 fn others_may_read(dir: &str) -> String {
     let mut out = String::new();
-    for (folder, holds) in [(String::from(dir), "THE STORE"), (moult_store::guards_folder(dir), "THE LIST OF GUARDS")] {
+    for (folder, holds) in [(String::from(dir), "THE STORE"), (moult_store::guards_folder(dir), "THE LIST OF GUARDS"), (moult_store::checks::folder(dir), "WHAT CHECKS SAW")] {
         if is_open_to_others(folder.as_str()) {
             out.push_str(format!("OTHERS WHO USE THIS COMPUTER MAY BE ABLE TO READ {}: its folder isn't closed to them. `chmod 700 {}` closes it. If this line comes again after that, the drive can't close it, as can be with a drive of Windows; keep the store on this system's own disk then.\n", holds, safe(folder.as_str(), false)).as_str());
         }
@@ -326,11 +326,17 @@ fn store_in(mut notes: Notes, draft: Draft, shown: &[Note]) -> Result<(), Stop> 
         scopes.push(draft.scope.clone());
     }
     let author = draft.author.clone();
+    let by_user = draft.channel.is_user();
     let saved = match notes.remember_shown(draft, shown, time) {
         Ok(saved) => saved,
         Err(why @ Error::AnothersStatus(_)) => return Err(Stop::Failed(why.message_to(author.as_str()))),
         Err(why) => return Err(failed(why)),
     };
+    if by_user {
+        for &old in saved.replaced.iter() {
+            moult_store::checks::renumbered(&notes, old, saved.id, time);
+        }
+    }
     let reader = notes.reader();
     notes.gave(reader.as_str(), &[saved.id]);
     if saved.blanked {

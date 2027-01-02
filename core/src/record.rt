@@ -1,7 +1,7 @@
 //! What a record says, and the limits it has to meet.
 
 use crate::forget::Stays;
-use crate::after::Check;
+use crate::after::{Check, without_guard};
 use crate::guard::Guard;
 
 /// What a note is for. The names are the ones agents and people type.
@@ -176,6 +176,7 @@ pub fn without(body: &Body, secret: &str) -> Option<Body> {
     // A guard that lost a piece would catch something else.
     if body.guard.as_ref().is_some_and(|guard| guard.command.contains(secret) || guard.tool.contains(secret) || guard.path.contains(secret)) {
         out.guard = None;
+        out.check = without_guard(out.check.take());
     }
     if body.check.as_ref().is_some_and(|check| check.before.contains(secret) || check.needs.contains(secret)) {
         out.check = None;

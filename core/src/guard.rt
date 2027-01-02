@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use coilson::{Json, read, write};
 
-use crate::after::{only_says, reads_commands, without_texts};
+use crate::after::{bare, only_says, reads_commands, without_texts};
 use crate::brief::in_reach;
 use crate::draft::{Draft, Note};
 use crate::head::is_current;
@@ -152,13 +152,22 @@ pub struct Named {
     pub sure: bool,
     /// The path as it is compared: in small letters, with a stroke at its end.
     low: String,
+    /// A command that ran removed it, moved it or gave it other rights.
+    pub taken: bool,
 }
 
 impl Named {
     /// A path that is whole already.
     pub fn new(path: String, sure: bool) -> Named {
         let low = compared(path.as_str());
-        Named { path, sure, low }
+        Named { path, sure, low, taken: false }
+    }
+
+    /// Another path of the same thing, such as the one that a link leads to.
+    pub fn like(&self, path: String) -> Named {
+        let mut out = Named::new(path, true);
+        out.taken = self.taken;
+        out
     }
 }
 
@@ -465,6 +474,21 @@ fn add_word(call: &mut Call, known: &mut BTreeSet<String>, word: &str, still: bo
     call.paths.push(Named::new(path, sure));
 }
 
+/// The words of a command that ran which are paths for certain, though a bare one may be
+/// gone by now; and whether it removed them, moved them or gave them other rights.
+fn ran_on(words: &[String]) -> (Vec<String>, bool) {
+    let words = bare(words);
+    let named = |at: usize| -> Vec<String> { words.iter().skip(at).filter(|word| !word.starts_with("-")).cloned().collect() };
+    let program = words.first().map_or("", |word| word.rsplit('/').next().unwrap_or(""));
+    if ["rm", "rmdir", "unlink", "mv", "chmod", "chown"].contains(&program) {
+        return (named(1), true);
+    }
+    if program == "git" && words.get(1).is_some_and(|word| word.as_str() == "rm" || word.as_str() == "mv") {
+        return (named(2), true);
+    }
+    (if program == "cd" || program == "pushd" { named(1) } else { Vec::new() }, false)
+}
+
 /// So many ways to fill in the braces of one word are looked at.
 const WAYS: usize = 64;
 /// So many braces of one word are filled in, those of every way counted.
@@ -686,6 +710,14 @@ fn add_commands(call: &mut Call, text: &str, folder: &str, home: &str) {
                 }
                 if !(call.ran && only_says(plain.words.as_slice())) {
                     add_words(call, &mut known, plain, *script, here.as_str(), home);
+                }
+                if call.ran {
+                    let (paths, taken) = ran_on(plain.words.as_slice());
+                    for path in paths.iter() {
+                        let mut named = Named::new(whole(here.as_str(), home, path.as_str()), true);
+                        named.taken = taken;
+                        call.paths.push(named);
+                    }
                 }
                 for file in plain.read.iter() {
                     add_word(call, &mut known, file.as_str(), *script || plain.is_still(file), false, here.as_str(), home);
@@ -1119,8 +1151,7 @@ pub fn catches(guard: &Guard, call: &Call) -> bool {
     tool_path_fits(guard, call)
 }
 
-/// Whether the tool and the path of a guard fit this call, if it has them. Of a call that
-/// ran a bare word counts for a whole path, as what it named may be gone by now.
+/// Whether the tool and the path of a guard fit this call, if it has them.
 pub(crate) fn tool_path_fits(guard: &Guard, call: &Call) -> bool {
     if !guard.tool.is_empty() && !tool_fits(guard.tool.trim(), call.tool.as_str()) {
         return false;
@@ -1131,15 +1162,16 @@ pub(crate) fn tool_path_fits(guard: &Guard, call: &Call) -> bool {
         }
         let wanted = compared(guard.path.trim());
         let from_root = guard.path.trim().starts_with("/");
-        return wanted.as_str() != "/" && call.paths.iter().any(|named| (named.sure || call.ran && from_root) && path_fits(wanted.as_str(), from_root, named.low.as_str()));
+        return wanted.as_str() != "/" && call.paths.iter().any(|named| named.sure && path_fits(wanted.as_str(), from_root, named.low.as_str()));
     }
     true
 }
 
-/// Whether the call names a folder in which the guarded path lies.
+/// Whether the call removed, moved or gave other rights to a folder in which the guarded
+/// path lies.
 pub(crate) fn folder_above(guard: &Guard, call: &Call) -> bool {
     let wanted = compared(guard.path.trim());
-    guard.path.trim().starts_with("/") && call.paths.iter().any(|named| named.sure && named.low.as_str() != "/" && wanted.starts_with(named.low.as_str()))
+    guard.path.trim().starts_with("/") && call.paths.iter().any(|named| named.taken && named.low.as_str() != "/" && wanted.starts_with(named.low.as_str()))
 }
 
 /// The plain commands of a text, each as its words.

@@ -3,7 +3,7 @@
 use moult_core::show::decimal;
 use moult_core::{Check, Draft, Kind, Likeness, Trust, Turn, USER, full, guarded_step, safe, step_of, turns};
 use moult_setup::spoken::json_string;
-use moult_store::checks::{check_of, forget_cut_short, looked_at, reports};
+use moult_store::checks::{check_of, forget_cut_short, has_checks, looked_at};
 use moult_store::waiting::waiting;
 use moult_store::{Ask, now};
 
@@ -12,7 +12,7 @@ use crate::terminal::{Consent, ask};
 use crate::{Stop, failed, folder, is_yes, open, say, store_in, usage};
 
 /// What is said before the code. The user has to know what a silence is worth.
-const ABOUT: &str = "Moult looks when a step is over. It stops nothing and tells the session nothing; you find what it saw in moult waiting. It compares words, so it can't see what a script, an alias, a shell that was open already or another session did, and a step that was started in the background counts as run. Codex and Mistral Vibe don't say whether a command failed: there one that failed counts as run, too. Claude Code, Qwen Code, Goose and Kimi Code say it, and one that failed doesn't count.\nThe hook for it comes with moult setup PROGRAM, once a rule has a check. Without the hook nothing is looked at, and moult waiting says from which programs Moult hears.";
+const ABOUT: &str = "Moult looks when a step is over. It stops nothing and tells the session nothing; you find what it saw in moult waiting. What ran before now it doesn't know. It compares words, so it can't see what a script, an alias, a shell that was open already or another session did, and a step that was started in the background counts as run. Codex and Mistral Vibe don't say whether a command failed: there one that failed counts as run, too. Claude Code, Qwen Code, Goose and Kimi Code say it, and one that failed doesn't count.\nThe hook for it comes with moult setup PROGRAM, once a rule has a check. Without the hook nothing is looked at, and moult waiting says from which programs Moult hears.";
 
 #[unconfined]
 pub fn watch(given: Vec<String>) -> Result<(), Stop> {
@@ -45,9 +45,17 @@ pub fn watch(given: Vec<String>) -> Result<(), Stop> {
     let Some(mut body) = note.body.clone().filter(|_| stands) else {
         return Err(Stop::Failed(String::from("only a rule of your own that holds can have a check; moult rule makes one, and moult confirm makes one yours that a session took down")));
     };
-    let check = Check { guarded: is_yes(&args, "--guarded")?, before: part("--before"), needs: part("--needs") };
+    let mut check = Check { guarded: is_yes(&args, "--guarded")?, before: part("--before"), needs: part("--needs") };
     if !off && !check.is_fit() {
         return Err(usage("--before and --needs go together, each one line that names a command"));
+    }
+    // A rule can have both, and the second comes beside the first.
+    if let Some(had) = &body.check {
+        check.guarded = check.guarded || had.guarded;
+        if check.before.is_empty() {
+            check.before = had.before.clone();
+            check.needs = had.needs.clone();
+        }
     }
     if !off && check.guarded && body.guard.is_none() {
         return Err(Stop::Failed(String::from("--guarded looks after the rule's guard, and this rule has none; moult guard sets one")));
@@ -79,8 +87,20 @@ pub fn watch(given: Vec<String>) -> Result<(), Stop> {
     let mut draft = Draft::new(Kind::Rule, USER, now(), body);
     draft.channel = Trust::User;
     draft.scope = note.scope.clone();
+    let dir = String::from(notes.dir());
     store_in(notes, draft, &[note])?;
+    if off {
+        say_if_last(dir.as_str());
+    }
     Ok(())
+}
+
+/// After the end of a check: says where the hook for it still stands, if that was the last.
+#[unconfined]
+pub fn say_if_last(dir: &str) {
+    if has_checks(dir) == Some(false) {
+        say("That was the last check. The hook after a step stays in the settings of your programs and does nothing there; moult setup PROGRAM takes it out.\n");
+    }
 }
 
 /// The rules with a check, each with its line.
@@ -130,9 +150,9 @@ fn tried(args: &Args, command: &str) -> Result<(), Stop> {
         }
         for turn in turns(&check, &step) {
             let (how, words) = match turn {
-                Turn::Needed | Turn::Failed => ("this counts as", &check.needs),
-                Turn::Before(Likeness::Ran) => ("this is", &check.before),
-                Turn::Before(Likeness::LooksLike) => ("this looks like", &check.before),
+                Turn::Needed | Turn::Failed | Turn::Unclear => ("this counts as", &check.needs),
+                Turn::Before(Likeness::Ran) | Turn::Tried(Likeness::Ran) => ("this is", &check.before),
+                Turn::Before(Likeness::LooksLike) | Turn::Tried(Likeness::LooksLike) => ("this looks like", &check.before),
             };
             out.push_str(format!("#{}: {} `{}`\n", id, how, safe(words.as_str(), false)).as_str());
         }
@@ -157,7 +177,7 @@ pub fn seen(given: Vec<String>) -> Result<(), Stop> {
     wanted.at = now();
     let mut found = waiting(&notes, &wanted).map_err(failed)?;
     if let Some(id) = only {
-        found.seen.retain(|(note, _, _)| note.head.id == id);
+        found.seen.retain(|(note, _, report)| note.head.id == id || report.id == id);
     }
     let cut = found.checks.as_ref().is_some_and(|(_, cut)| *cut > 0);
     if found.seen.is_empty() && !cut {
@@ -171,12 +191,12 @@ pub fn seen(given: Vec<String>) -> Result<(), Stop> {
         Consent::NobodyThere => return Err(Stop::Failed(String::from("only the user at a terminal can say that they have looked"))),
     }
     let dir = folder(&args)?;
-    let mut ids: Vec<u64> = found.seen.iter().map(|(note, _, _)| note.head.id).collect();
+    // Under the numbers that the rules had when it was seen.
+    let mut ids: Vec<u64> = found.seen.iter().map(|(_, _, report)| report.id).collect();
+    ids.sort();
     ids.dedup();
     for id in ids {
-        if !reports(dir.as_str(), &[id]).is_empty() {
-            looked_at(dir.as_str(), id, time).map_err(failed)?;
-        }
+        looked_at(dir.as_str(), id, time).map_err(failed)?;
     }
     forget_cut_short(dir.as_str(), time);
     Ok(())

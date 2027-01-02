@@ -46,7 +46,7 @@ pub use draft::{Draft, Note, channel_of, check, head_of};
 pub use exchange::{EXCHANGE, Foreign, Given, MOST_NOTES, Taken, from_exchange, to_exchange};
 pub use forget::{CLOSED_STAYS, FORGETTING_KEY, LOG_STAYS, LORE_STAYS, NEVER, STATUS_STAYS, Stays, covers, forget, goes_early, may_leave, old, plan, protected};
 pub use frame::{FENCE, push_framed};
-pub use after::{Check, End, Likeness, Step, Turn, Watched, guarded_step, likeness, may_have_check, step_of, turns, watched};
+pub use after::{Check, End, Likeness, Step, Turn, Watched, guarded_step, likeness, may_have_check, step_of, turns, watched, without_guard};
 pub use guard::{Call, Form, Guard, Named, Standing, answer, at_home, call_of, catches, form_of, is_stop, may_catch, may_guard, only_stops, reason, standing, told_as};
 pub use head::{
     Head, Name, Origin, Place, Trust, Writer, closes, current, is_current, is_here, is_knowledge, is_lore, is_obligation,

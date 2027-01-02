@@ -746,6 +746,19 @@ fn is_among(items: &[String], item: &str, word: &str) -> bool {
     exact == 1 && spoken <= 1
 }
 
+/// What of a plan with checks is only for the look after a step, to take it out again when
+/// no rule has a check any more. A list of TOML is written anew as a whole.
+pub fn only_checks(plan: Plan) -> Vec<Want> {
+    let mut files = plan.files;
+    for want in files.iter_mut() {
+        want.entries.retain(|entry| match entry {
+            Entry::Item { path, .. } => path.last().is_some_and(|event| event.starts_with("PostToolUse")),
+            _ => false,
+        });
+    }
+    files
+}
+
 /// The text of the file with every entry in it. A text that isn't understood is
 /// refused with the reason, and never changed.
 pub fn applied(text: &str, want: &Want) -> Result<String, &'static str> {

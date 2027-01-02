@@ -8,10 +8,10 @@
 //! mark for each look that is under way. A mark that stays is of a look that
 //! didn't come to its end, and the next one says so.
 
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -34,8 +34,9 @@ const LOG: &str = "log";
 const MARK: &str = "look-";
 /// A look takes at most a few seconds, so an older mark is of one that ended early.
 const LOOK_SECONDS: u64 = 10;
-/// So many lines the log keeps.
-const LOGGED: usize = 1000;
+/// The log's lines from before, once it has so many bytes: about a thousand lines.
+const LOG_BEFORE: &str = "log.before";
+const LOG_BYTES: u64 = 40_000;
 /// Of so many paths in a call it is looked up which file they lead to.
 const FOLLOWED: usize = 200;
 /// So many bare words of a command are tried as names of files.
@@ -330,7 +331,7 @@ pub(crate) fn publish(dir: &str, state: &State, view: &View) {
     // Moult made it as open as the user's other files.
     let _ = fs::create_dir(folder.as_str());
     let _ = fs::set_permissions(folder.as_str(), fs::Permissions::from_mode(0o700));
-    for name in [LIST, LOG] {
+    for name in [LIST, LOG, LOG_BEFORE] {
         let _ = fs::set_permissions(inside(dir, name).as_str(), fs::Permissions::from_mode(0o600));
     }
     text.push_str(END);
@@ -407,7 +408,9 @@ fn looked_up(named: &[Named]) -> (Vec<Named>, bool) {
     let mut followed: usize = 0;
     let mut whole = true;
     for named in named {
-        if known.contains(&named.path) || !named.sure && missing.contains(&named.path) {
+        // One that was removed or moved stays, also where it was named before in another way.
+        let seen = if named.taken { format!("{}\n", named.path) } else { named.path.clone() };
+        if known.contains(&seen) || !named.sure && missing.contains(&named.path) {
             continue;
         }
         if !named.sure {
@@ -421,8 +424,8 @@ fn looked_up(named: &[Named]) -> (Vec<Named>, bool) {
                 continue;
             }
         }
-        let _ = known.insert(named.path.clone());
-        paths.push(Named::new(named.path.clone(), true));
+        let _ = known.insert(seen);
+        paths.push(named.like(named.path.clone()));
         if followed >= FOLLOWED {
             whole = false;
             continue;
@@ -430,7 +433,7 @@ fn looked_up(named: &[Named]) -> (Vec<Named>, bool) {
         followed = followed.saturating_add(1);
         if let Some(path) = real(named.path.as_str()) {
             if path != named.path {
-                paths.push(Named::new(path, true));
+                paths.push(named.like(path));
             }
         }
     }
@@ -579,8 +582,7 @@ fn unfinished(dir: &str, now: u64) -> u64 {
     out
 }
 
-/// Two that write at the same moment may lose a line. The numbers are for the
-/// user to see how often a guard acts, not a proof of anything.
+/// The numbers are for the user to see how often a guard acts, not a proof of anything.
 #[unconfined]
 fn log(dir: &str, ids: &[u64], what: &str, now: u64) {
     log_call(dir, ids, what, "", now);
@@ -591,17 +593,32 @@ fn log(dir: &str, ids: &[u64], what: &str, now: u64) {
 #[unconfined]
 fn log_call(dir: &str, ids: &[u64], what: &str, call: &str, now: u64) {
     let path = inside(dir, LOG);
-    let before = fs::read_to_string(path.as_str()).unwrap_or(String::new());
-    let lines: Vec<&str> = before.lines().collect();
-    let mut out = String::new();
-    for line in lines.iter().skip(lines.len().saturating_sub(LOGGED)) {
-        out.push_str(line);
-        out.push_str("\n");
+    let is_long = || fs::metadata(path.as_str()).is_ok_and(|about| about.len() > LOG_BYTES);
+    if is_long() {
+        // A hook that has the file open already still writes into it under its new name, and
+        // both are read. One at a time, as a second would push a short file over the long one.
+        if let Ok(_turn) = crate::carry::hold(dir, Duration::from_millis(10)) {
+            if is_long() {
+                let _ = fs::rename(path.as_str(), inside(dir, LOG_BEFORE).as_str());
+            }
+        }
     }
+    let mut out = String::new();
     for &id in ids {
         out.push_str(format!("{} {} {}{}{}\n", now, id, what, if call.is_empty() { "" } else { " " }, call).as_str());
     }
-    let _ = fs::write(path.as_str(), out.as_bytes());
+    // One piece at the end of the file, so two at the same moment lose nothing.
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path.as_str()) {
+        let _ = file.write_all(out.as_bytes());
+    }
+}
+
+/// What the log holds, the older file first.
+#[unconfined]
+fn logged(dir: &str) -> String {
+    let mut out = fs::read_to_string(inside(dir, LOG_BEFORE).as_str()).unwrap_or(String::new());
+    out.push_str(fs::read_to_string(inside(dir, LOG).as_str()).unwrap_or(String::new()).as_str());
+    out
 }
 
 /// One line of the log: when, which rule, and `asked`, `stopped`, `unchecked` or,
@@ -616,7 +633,7 @@ pub struct Acted {
 #[unconfined]
 pub fn acted(dir: &str) -> Vec<Acted> {
     let mut out: Vec<Acted> = Vec::new();
-    for line in fs::read_to_string(inside(dir, LOG).as_str()).unwrap_or(String::new()).lines() {
+    for line in logged(dir).lines() {
         let mut words = line.split_whitespace();
         let at = words.next().and_then(|word| word.parse::<u64>().ok());
         let id = words.next().and_then(|word| word.parse::<u64>().ok());
@@ -656,7 +673,7 @@ fn call_mark(id: &str) -> String {
 #[unconfined]
 pub(crate) fn was_asked(dir: &str, id: u64, call: &str, now: u64) -> bool {
     let wanted = call_mark(call);
-    fs::read_to_string(inside(dir, LOG).as_str()).unwrap_or(String::new()).lines().any(|line| {
+    logged(dir).lines().any(|line| {
         let words: Vec<&str> = line.split_whitespace().collect();
         let is_it = words.get(1).and_then(|word| word.parse::<u64>().ok()) == Some(id) && words.get(2) == Some(&"asked");
         let recent = words.first().and_then(|word| word.parse::<u64>().ok()).is_some_and(|at| at.saturating_add(3_600) >= now);

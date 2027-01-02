@@ -7,9 +7,11 @@ use std::collections::BTreeSet;
 
 use coilson::{Json, Number, write};
 use moult_core::show::decimal;
-use moult_core::{Check, Kind, Line, Note, Origin, Trust, USER, age, is_expired, line, safe};
+use moult_core::show::named;
+use moult_core::{Check, Kind, Line, Note, Origin, Trust, USER, age, is_current, is_expired, safe, scoped_line};
 
 use crate::checks::{Report, check_of, cut_short, heard, reports};
+use crate::projects::Registry;
 use crate::{Ask, Error, Notes};
 
 #[derive(Drop)]
@@ -18,8 +20,9 @@ pub struct Waiting {
     pub promises: Vec<Note>,
     pub disputed: Vec<Note>,
     pub reported: Vec<Note>,
-    /// What was seen against rules with a check, each with its rule.
-    pub seen: Vec<(Note, Check, Report)>,
+    /// What was seen against rules with a check, each with the rule as it is now and the
+    /// check as it was then.
+    pub seen: Vec<(Note, Option<Check>, Report)>,
     /// If a rule here has a check: when each program last told of a step, and how many
     /// looks didn't come to their end.
     pub checks: Option<(Vec<(String, u64)>, usize)>,
@@ -43,8 +46,26 @@ fn is_due(note: &Note, now: u64) -> bool {
     is_expired(&note.body, now) || (!has_day && (note.to.is_empty() || note.to.as_str() == USER))
 }
 
+/// The rule of the user's that a number leads to now: a rule gets a new one with each
+/// change to its guard or its check.
+#[unconfined]
+fn now_at(notes: &Notes, id: u64) -> Option<u64> {
+    let mut at = id;
+    for _ in 0..1_000 {
+        let note = notes.get(at).ok()??;
+        if is_current(&note.head) {
+            return Some(at);
+        }
+        if note.head.replaced_by == 0 || note.head.replaced_by == at {
+            return None;
+        }
+        at = note.head.replaced_by;
+    }
+    None
+}
+
 /// What of it waits in the scopes of this search, whose words, kinds and limit don't count.
-/// A note that fits two parts stands in the first only.
+/// A note that fits two parts stands in one only, where the command is that settles it.
 #[unconfined]
 pub fn waiting(notes: &Notes, ask: &Ask) -> Result<Waiting, Error> {
     let now = ask.at;
@@ -61,36 +82,43 @@ pub fn waiting(notes: &Notes, ask: &Ask) -> Result<Waiting, Error> {
             promises.push(note);
         }
     }
-    let mut disputed: Vec<Note> = Vec::new();
-    for note in all_of(notes, ask, &[], "", true)? {
-        if !is_expired(&note.body, now) && seen.insert(note.head.id) {
-            disputed.push(note);
-        }
-    }
+    // Before the disputed ones: one that is both says so in its line, and can be confirmed.
     let mut reported: Vec<Note> = Vec::new();
     for note in all_of(notes, ask, &[Kind::Rule, Kind::Permission, Kind::Correction], "", false)? {
         if note.head.trust == Trust::Reported && note.head.origin == Origin::Written && !is_expired(&note.body, now) && seen.insert(note.head.id) {
             reported.push(note);
         }
     }
-    let mut rules: Vec<(Note, Check)> = Vec::new();
-    for note in all_of(notes, ask, &[Kind::Rule], "", false)? {
-        if let Some(check) = check_of(&note).filter(|_| !is_expired(&note.body, now)) {
-            rules.push((note, check));
+    let mut disputed: Vec<Note> = Vec::new();
+    for note in all_of(notes, ask, &[], "", true)? {
+        if !is_expired(&note.body, now) && seen.insert(note.head.id) {
+            disputed.push(note);
         }
     }
-    let mut checked: Vec<(Note, Check, Report)> = Vec::new();
-    let mut checks = None;
-    if !rules.is_empty() {
-        let ids: Vec<u64> = rules.iter().map(|(note, _)| note.head.id).collect();
-        for report in reports(notes.dir(), ids.as_slice()) {
-            if let Some((note, check)) = rules.iter().find(|(note, _)| note.head.id == report.id) {
-                checked.push((note.clone(), check.clone(), report));
+    let rules = all_of(notes, ask, &[Kind::Rule], "", false)?;
+    let mut checked: Vec<(Note, Option<Check>, Report)> = Vec::new();
+    // What was seen stays until the user has looked, also if the check has ended since.
+    for report in reports(notes.dir()) {
+        let rule = now_at(notes, report.id).and_then(|id| rules.iter().find(|note| note.head.id == id && note.head.trust.is_user()));
+        if let Some(rule) = rule {
+            let then = notes.get(report.id)?.and_then(|note| note.body).and_then(|body| body.check);
+            checked.push((rule.clone(), then, report));
+        }
+    }
+    let has = rules.iter().any(|note| check_of(note).is_some() && !is_expired(&note.body, now));
+    let checks = if has { Some((heard(notes.dir()), cut_short(notes.dir(), now))) } else { None };
+    let mut out = Waiting { questions, promises, disputed, reported, seen: checked, checks };
+    if let Ok(registry) = Registry::read(notes.dir()) {
+        for part in [&mut out.questions, &mut out.promises, &mut out.disputed, &mut out.reported] {
+            for note in part.iter_mut() {
+                note.scope = registry.named_now(note.scope.as_str());
             }
         }
-        checks = Some((heard(notes.dir()), cut_short(notes.dir(), now)));
+        for (note, _, _) in out.seen.iter_mut() {
+            note.scope = registry.named_now(note.scope.as_str());
+        }
     }
-    Ok(Waiting { questions, promises, disputed, reported, seen: checked, checks })
+    Ok(out)
 }
 
 fn many(out: &mut Vec<String>, n: usize, one: &str) {
@@ -103,7 +131,12 @@ fn many(out: &mut Vec<String>, n: usize, one: &str) {
 /// its project and what is shared. Empty if nothing of that waits.
 #[unconfined]
 pub fn start_line(notes: &Notes, ask: &Ask) -> Result<String, Error> {
-    let found = waiting(notes, ask)?;
+    let mut near = ask.clone();
+    near.scopes.retain(|scope| !scope.starts_with("session:"));
+    if near.scopes.is_empty() {
+        return Ok(String::new());
+    }
+    let found = waiting(notes, &near)?;
     let mut counts: Vec<String> = Vec::new();
     many(&mut counts, found.questions.len(), "question");
     many(&mut counts, found.promises.len(), "promise");
@@ -128,7 +161,8 @@ fn command(name: &str, note: &Note) -> String {
     format!("moult {} {}", name, note.head.id)
 }
 
-/// One part: its first `most` notes, each with its project and what settles it.
+/// One part: its first `most` notes, each with what settles it. Outside of the frame stand
+/// only Moult's own words and the number: a scope is as free as a text.
 fn push_part(out: &mut String, part: &Part<'_>, most: usize, now: u64) {
     if part.notes.is_empty() {
         return;
@@ -141,12 +175,8 @@ fn push_part(out: &mut String, part: &Part<'_>, most: usize, now: u64) {
     out.push_str(decimal(part.notes.len() as u64).as_str());
     out.push_str("\n");
     for note in part.notes.iter().take(most) {
-        out.push_str(line(&Line::of(note, now), now).as_str());
+        out.push_str(scoped_line(note, now).as_str());
         out.push_str("  ");
-        if note.scope.as_str() != "shared" {
-            out.push_str(safe(note.scope.as_str(), false).as_str());
-            out.push_str(". ");
-        }
         for (at, (when, name)) in part.settles.iter().enumerate() {
             out.push_str(if at == 0 { "" } else { ", " });
             out.push_str(when);
@@ -164,18 +194,26 @@ fn push_part(out: &mut String, part: &Part<'_>, most: usize, now: u64) {
 
 /// What was seen, as it was seen: nobody knows whether another session or a script did
 /// what is missing here.
-fn said_of(check: &Check, report: &Report, now: u64) -> String {
+fn said_of(check: &Option<Check>, report: &Report, now: u64) -> String {
     let mut out = String::new();
     if report.guarded {
         out.push_str(if report.like { "something that looks like a step its guard is about was started, and Moult hadn't asked you" } else { "a step its guard is about was started, and Moult hadn't asked you" });
-    } else {
+    } else if let Some(check) = check {
         out.push_str(if report.like { "something that looks like `" } else { "`" });
         out.push_str(check.before.as_str());
         out.push_str("` was started; before it, ");
         out.push_str(if report.failed == 0 || report.failed < report.times { "no `" } else { "only a failed `" });
         out.push_str(check.needs.as_str());
         out.push_str("` was seen in this session");
+        if report.again {
+            out.push_str(" since the last `");
+            out.push_str(check.before.as_str());
+            out.push_str("`");
+        }
         out.push_str(if report.failed > 0 && report.failed < report.times { ", or only a failed one" } else { "" });
+    } else {
+        // Its words were purged.
+        out.push_str("a step was started without what should go before it");
     }
     out.push_str(" (session ");
     out.push_str(report.session.as_str());
@@ -193,7 +231,7 @@ fn said_of(check: &Check, report: &Report, now: u64) -> String {
 
 const SEEN: &str = "Rules of yours that may not have been followed";
 
-fn push_seen(out: &mut String, seen: &[(Note, Check, Report)], most: usize, now: u64) {
+fn push_seen(out: &mut String, seen: &[(Note, Option<Check>, Report)], most: usize, now: u64) {
     if seen.is_empty() {
         return;
     }
@@ -202,7 +240,7 @@ fn push_seen(out: &mut String, seen: &[(Note, Check, Report)], most: usize, now:
     }
     out.push_str(format!("{}: {}\n", SEEN, seen.len()).as_str());
     for (note, check, report) in seen.iter().take(most) {
-        out.push_str(line(&Line::of(note, now), now).as_str());
+        out.push_str(scoped_line(note, now).as_str());
         out.push_str("  ");
         out.push_str(said_of(check, report, now).as_str());
         out.push_str("\n  looked at: ");
@@ -238,6 +276,29 @@ fn string(text: &str) -> Json {
 
 fn number(n: u64) -> Json {
     Json::Number(Number::from(n))
+}
+
+/// A note for a program: what the view shows of it, its marks as fields of their own. `who`
+/// has the mark of a name that could be taken for the user's or Moult's.
+fn entry(kind: &str, note: &Note, age: u64, who: &str, said: &str, settle: Vec<Json>, now: u64) -> Json {
+    let line = Line::of(note, now);
+    let project = match note.scope.as_str().strip_prefix("project:") {
+        Some(name) => string(name),
+        None => Json::Null,
+    };
+    Json::Object(vec![
+        (String::from("kind"), string(kind)),
+        (String::from("number"), number(note.head.id)),
+        (String::from("age"), number(age)),
+        (String::from("project"), project),
+        (String::from("who"), string(named(who).as_str())),
+        (String::from("note"), string(note.head.kind.name())),
+        (String::from("denied"), Json::Bool(line.denied())),
+        (String::from("line"), string(line.gist())),
+        (String::from("length"), if line.all() > 0 { number(line.all() as u64) } else { Json::Null }),
+        (String::from("seen"), if said.is_empty() { Json::Null } else { string(said) }),
+        (String::from("settle"), Json::Array(settle)),
+    ])
 }
 
 impl Waiting {
@@ -299,28 +360,12 @@ impl Waiting {
                 for (when, name) in part.settles.iter() {
                     settle.push(Json::Object(vec![(String::from("when"), string(when)), (String::from("run"), Json::String(command(name, note)))]));
                 }
-                waiting.push(Json::Object(vec![
-                    (String::from("kind"), string(part.kind)),
-                    (String::from("number"), number(note.head.id)),
-                    (String::from("age"), number(now.saturating_sub(note.head.recorded))),
-                    (String::from("project"), match note.scope.as_str().strip_prefix("project:") { Some(name) => string(name), None => Json::Null }),
-                    (String::from("who"), string(note.author.as_str())),
-                    (String::from("line"), string(Line::of(note, now).gist())),
-                    (String::from("settle"), Json::Array(settle)),
-                ]));
+                waiting.push(entry(part.kind, note, now.saturating_sub(note.head.recorded), note.author.as_str(), "", settle, now));
             }
         }
         for (note, check, report) in self.seen.iter().take(most) {
             let settle = Json::Object(vec![(String::from("when"), string("looked at")), (String::from("run"), Json::String(command("seen", note)))]);
-            waiting.push(Json::Object(vec![
-                (String::from("kind"), string("check")),
-                (String::from("number"), number(note.head.id)),
-                (String::from("age"), number(now.saturating_sub(report.last))),
-                (String::from("project"), match note.scope.as_str().strip_prefix("project:") { Some(name) => string(name), None => Json::Null }),
-                (String::from("who"), string(report.session.as_str())),
-                (String::from("line"), string(format!("{}: {}", Line::of(note, now).gist(), said_of(check, report, now)).as_str())),
-                (String::from("settle"), Json::Array(vec![settle])),
-            ]));
+            waiting.push(entry("check", note, now.saturating_sub(report.last), report.session.as_str(), said_of(check, report, now).as_str(), vec![settle], now));
         }
         let checks = match &self.checks {
             None => Json::Null,

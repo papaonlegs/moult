@@ -281,6 +281,15 @@ impl Line {
     pub fn expired(&self) -> bool {
         self.expired
     }
+
+    pub fn denied(&self) -> bool {
+        self.denied
+    }
+
+    /// How many characters the text has, if the gist isn't all of it; or 0.
+    pub fn all(&self) -> usize {
+        self.all
+    }
 }
 
 /// The lines of some records, in their order: each is the line of the record

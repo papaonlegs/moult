@@ -10,14 +10,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use moult_core::{Check, Kind, Likeness, Note, Turn, Watched, guarded_step, step_of, turns, watched};
 use rattle_crypto::sha256;
 
 use crate::guards::{folder as guards_folder, looked_up_soon, reach_in, was_asked, within};
-use crate::{Error, rules_now};
+use crate::{Error, Notes, rules_now};
 
 const HEARD: &str = "heard-";
 const MARK: &str = "look-";
@@ -68,20 +68,28 @@ fn put(path: &str, text: &str, more: bool) -> io::Result<()> {
     file.write_all(text.as_bytes())
 }
 
-/// Which case a line is about.
-fn word_of(guarded: bool, tried: bool, how: Likeness) -> &'static str {
-    match (guarded, tried, how) {
-        (true, _, Likeness::Ran) => "guarded",
-        (true, _, Likeness::LooksLike) => "guarded-like",
-        (false, false, Likeness::Ran) => "ran",
-        (false, false, Likeness::LooksLike) => "like",
-        (false, true, Likeness::Ran) => "failed-ran",
-        (false, true, Likeness::LooksLike) => "failed-like",
-    }
+/// What a line says: its first word, and marks behind it. `needed`: what should go before
+/// ran. `failed`: it was tried. `unclear`: it may have run. `done`: the step ran, and all
+/// was well. These are told to the user: `ran`, the step without what should go before,
+/// and `guarded`. Marks: `like`, it only looks like it; `failed`, what should go before
+/// had failed; `again`, the same step ran earlier; `vain`, the step itself failed.
+fn has_mark(what: &str, mark: &str) -> bool {
+    what.split('-').skip(1).any(|one| one == mark)
 }
 
 fn is_told(what: &str) -> bool {
-    ["guarded", "guarded-like", "ran", "like", "failed-ran", "failed-like"].contains(&what)
+    ["guarded", "ran"].contains(&what.split('-').next().unwrap_or(""))
+}
+
+fn word_of(first: &str, marks: &[(&str, bool)]) -> String {
+    let mut out = String::from(first);
+    for (mark, is_so) in marks {
+        if *is_so {
+            out.push_str("-");
+            out.push_str(mark);
+        }
+    }
+    out
 }
 
 /// A line of a session's file.
@@ -117,18 +125,35 @@ fn read_lines(path: &str) -> Vec<Seen> {
     lines_of(text.as_str())
 }
 
-/// Of what should run before a step: whether it has run since that step last did, and
-/// whether it was at least tried. One that failed takes back nothing that ran.
-fn since_last(lines: &[Seen], id: u64) -> (bool, bool) {
-    let mut tried = false;
-    for line in lines.iter().rev().filter(|line| line.id == id && !line.what.starts_with("guarded")) {
+/// What is known in a session of what should run before a step.
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+struct Since {
+    /// It has run since that step last did, or may have.
+    met: bool,
+    /// It was at least tried. One that failed takes back nothing that ran.
+    tried: bool,
+    /// The step ran earlier.
+    again: bool,
+}
+
+/// A step that failed, or that only looked like it, uses up nothing.
+fn since_last(lines: &[Seen], id: u64) -> Since {
+    let mut out = Since { met: false, tried: false, again: false };
+    for line in lines.iter().rev().filter(|line| line.id == id) {
         match line.what.as_str() {
-            "needed" => return (true, tried),
-            "failed" => tried = true,
-            _ => break,
+            "needed" | "unclear" => {
+                out.met = true;
+                // Whether the step ran before that isn't asked any more.
+                return out;
+            }
+            "failed" => out.tried = true,
+            what => if what == "done" || what.starts_with("ran") && !has_mark(what, "vain") && !has_mark(what, "like") {
+                out.again = true;
+                return out;
+            },
         }
     }
-    (false, tried)
+    out
 }
 
 #[unconfined]
@@ -145,14 +170,66 @@ fn names_in(dir: &str) -> Vec<String> {
     out
 }
 
+/// Up to when the user has looked at what was seen against each rule.
+#[unconfined]
+fn looked_until(dir: &str) -> BTreeMap<u64, u64> {
+    let mut out: BTreeMap<u64, u64> = BTreeMap::new();
+    for line in fs::read_to_string(inside(dir, SEEN).as_str()).unwrap_or(String::new()).lines() {
+        if let Some((id, at)) = line.split_once(' ') {
+            if let (Ok(id), Ok(at)) = (id.parse::<u64>(), at.parse::<u64>()) {
+                let _ = out.insert(id, at);
+            }
+        }
+    }
+    out
+}
+
+/// Whether a line is for the user, who hasn't looked at it yet.
+fn is_open(line: &Seen, looked: &BTreeMap<u64, u64>) -> bool {
+    is_told(line.what.as_str()) && !looked.get(&line.id).is_some_and(|at| line.at < *at)
+}
+
+/// A rule of the user's has a new number. What is known for its check goes along, if the
+/// check is about the same commands: or the next step would be reported although what
+/// should go before it ran. What was reported stays under the old number.
+#[unconfined]
+pub fn renumbered(notes: &Notes, old: u64, new: u64, now: u64) {
+    let check_at = |id: u64| notes.get(id).ok().and_then(|note| note).and_then(|note| note.body).and_then(|body| body.check);
+    let (Some(was), Some(is)) = (check_at(old), check_at(new)) else {
+        return;
+    };
+    if is.before.is_empty() || was.before != is.before || was.needs != is.needs {
+        return;
+    }
+    let dir = notes.dir();
+    for name in names_in(dir).iter().filter(|name| name.starts_with(SESSION)) {
+        let path = inside(dir, name.as_str());
+        let lines = read_lines(path.as_str());
+        let Some(last) = lines.iter().rev().find(|line| line.id == old) else {
+            continue;
+        };
+        let known = since_last(lines.as_slice(), old);
+        let mut text = String::new();
+        for (what, is_so) in [("done", known.again), ("failed", known.tried), ("needed", known.met)] {
+            if is_so {
+                text.push_str(format!("{} {} {} {} {}\n", now, new, what, last.tool, last.session).as_str());
+            }
+        }
+        if !text.is_empty() {
+            let _ = put(path.as_str(), text.as_str(), true);
+        }
+    }
+}
+
 /// Takes away the files of sessions long over that have nothing for the user.
 #[unconfined]
 fn tidy(dir: &str, now: u64) {
+    let looked = looked_until(dir);
     for name in names_in(dir).iter().filter(|name| name.starts_with(SESSION)) {
         let path = inside(dir, name.as_str());
         let lines = read_lines(path.as_str());
         let is_old = lines.last().is_none_or(|line| line.at.saturating_add(KEPT) < now);
-        if is_old && !lines.iter().any(|line| is_told(line.what.as_str())) {
+        if is_old && !lines.iter().any(|line| is_open(line, &looked)) {
             let _ = fs::remove_file(path.as_str());
         }
     }
@@ -177,6 +254,12 @@ pub fn look_after(dir: &str, program: &str, session: &str, project: &str, around
     }
     if fs::DirBuilder::new().mode(0o700).create(folder(dir).as_str()).is_err() && fs::symlink_metadata(folder(dir).as_str()).is_err() {
         return;
+    }
+    // One that was there may be open to others. A link is left alone.
+    if let Ok(about) = fs::symlink_metadata(folder(dir).as_str()) {
+        if about.is_dir() && about.mode() & 0o077 != 0 {
+            let _ = fs::set_permissions(folder(dir).as_str(), fs::Permissions::from_mode(0o700));
+        }
     }
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.subsec_nanos()).unwrap_or(0);
     let mark = inside(dir, format!("{}{}-{}-{}", MARK, now, std::process::id(), nanos).as_str());
@@ -224,19 +307,28 @@ fn looked(dir: &str, program: &str, session: &str, project: &str, around: &[Stri
         if let (true, Some(guard)) = (one.check().guarded, guard) {
             if let Some(how) = guarded_step(guard, &step) {
                 if !was_asked(dir, one.id(), step.id.as_str(), now) {
-                    add_line(&mut lines, now, one.id(), word_of(true, false, how), tool.as_str(), name.as_str());
+                    let what = word_of("guarded", &[("like", how == Likeness::LooksLike)]);
+                    add_line(&mut lines, now, one.id(), what.as_str(), tool.as_str(), name.as_str());
                 }
             }
         }
-        for turn in turns(one.check(), &step).iter() {
-            match turn {
-                Turn::Needed => add_line(&mut lines, now, one.id(), "needed", tool.as_str(), name.as_str()),
-                Turn::Failed => add_line(&mut lines, now, one.id(), "failed", tool.as_str(), name.as_str()),
-                Turn::Before(how) => {
-                    let (met, tried) = since_last(lines.as_slice(), one.id());
-                    let what = if met { "done" } else { word_of(false, tried, *how) };
+        for turn in turns(one.check(), &step) {
+            let known = since_last(lines.as_slice(), one.id());
+            let (how, vain) = match turn {
+                Turn::Before(how) => (how, false),
+                Turn::Tried(how) => (how, true),
+                Turn::Needed | Turn::Failed | Turn::Unclear => {
+                    let what = match turn { Turn::Needed => "needed", Turn::Failed => "failed", _ => "unclear" };
                     add_line(&mut lines, now, one.id(), what, tool.as_str(), name.as_str());
+                    continue;
                 }
+            };
+            let like = how == Likeness::LooksLike;
+            if !known.met {
+                let what = word_of("ran", &[("like", like), ("failed", known.tried), ("again", known.again), ("vain", vain)]);
+                add_line(&mut lines, now, one.id(), what.as_str(), tool.as_str(), name.as_str());
+            } else if !vain && !like {
+                add_line(&mut lines, now, one.id(), "done", tool.as_str(), name.as_str());
             }
         }
     }
@@ -264,9 +356,11 @@ fn checks_in(dir: &str, rules: &crate::Rules, session: &str, project: &str, now:
     watched(notes.as_slice(), scopes.as_slice(), now)
 }
 
-/// What was seen against one rule in one session since the user last looked.
+/// What was seen against one rule in one session since the user last looked: of its
+/// guard, or of what should go before a step.
 #[derive(Drop, Clone, PartialEq, Eq, Debug)]
 pub struct Report {
+    /// The number that the rule had then.
     pub id: u64,
     pub session: String,
     pub tool: String,
@@ -276,44 +370,40 @@ pub struct Report {
     pub like: bool,
     /// How often what should go before had been tried and had failed.
     pub failed: u64,
+    /// Whether the step had run earlier in the session.
+    pub again: bool,
     pub times: u64,
     pub first: u64,
     pub last: u64,
 }
 
-/// The open reports on these rules, the oldest first: one for each rule and session.
+/// The open reports, the oldest first: for each rule and session one of its guard and one
+/// of what should go before a step.
 #[unconfined]
-pub fn reports(dir: &str, rules: &[u64]) -> Vec<Report> {
-    let mut looked: BTreeMap<u64, u64> = BTreeMap::new();
-    for line in fs::read_to_string(inside(dir, SEEN).as_str()).unwrap_or(String::new()).lines() {
-        if let Some((id, at)) = line.split_once(' ') {
-            if let (Ok(id), Ok(at)) = (id.parse::<u64>(), at.parse::<u64>()) {
-                let _ = looked.insert(id, at);
-            }
-        }
-    }
+pub fn reports(dir: &str) -> Vec<Report> {
+    let looked = looked_until(dir);
     let mut out: Vec<Report> = Vec::new();
     for name in names_in(dir).iter().filter(|name| name.starts_with(SESSION)) {
-        let mut here: BTreeMap<u64, Report> = BTreeMap::new();
+        let mut here: BTreeMap<(u64, bool), Report> = BTreeMap::new();
         for line in read_lines(inside(dir, name.as_str()).as_str()) {
-            if !is_told(line.what.as_str()) || !rules.contains(&line.id) || looked.get(&line.id).is_some_and(|at| line.at < *at) {
+            if !is_open(&line, &looked) {
                 continue;
             }
-            let (guarded, like) = (line.what.starts_with("guarded"), line.what.ends_with("like"));
-            let mut one = match here.get(&line.id) {
+            let (guarded, like) = (line.what.starts_with("guarded"), has_mark(line.what.as_str(), "like"));
+            let mut one = match here.get(&(line.id, guarded)) {
                 Some(one) => one.clone(),
-                None => Report { id: line.id, session: line.session.clone(), tool: line.tool.clone(), guarded, like, failed: 0, times: 0, first: line.at, last: line.at },
+                None => Report { id: line.id, session: line.session.clone(), tool: line.tool.clone(), guarded, like, failed: 0, again: false, times: 0, first: line.at, last: line.at },
             };
             // What is surer stands for the rest.
             if !like || one.like {
-                one.guarded = guarded;
                 one.like = like;
                 one.tool = line.tool.clone();
             }
             one.times = one.times.saturating_add(1);
-            one.failed = one.failed.saturating_add(if line.what.starts_with("failed") { 1 } else { 0 });
+            one.failed = one.failed.saturating_add(if has_mark(line.what.as_str(), "failed") { 1 } else { 0 });
+            one.again = one.again || has_mark(line.what.as_str(), "again");
             one.last = line.at;
-            let _ = here.insert(line.id, one);
+            let _ = here.insert((line.id, guarded), one);
         }
         for (_, one) in here {
             out.push(one);

@@ -390,6 +390,15 @@ impl Registry {
         self.projects.iter().any(|p| p.split != 0 && (id < p.end() && p.base.as_str() == base || takes(p) && self.root(p.base.as_str()) == ours) && self.root(p.scope.as_str()) != ours)
     }
 
+    /// The scope of a note under the name that its project has now.
+    pub fn named_now(&self, scope: &str) -> String {
+        let Some(of) = scope.strip_prefix("project:") else {
+            return String::from(scope);
+        };
+        let root = self.root(of);
+        format!("project:{}", self.projects.iter().find(|p| p.scope.as_str() == root).map_or(root, |p| p.name.as_str()))
+    }
+
     pub fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.projects.iter().filter(|p| self.root(p.scope.as_str()) == p.scope.as_str()).map(|p| p.name.clone()).collect();
         names.sort();

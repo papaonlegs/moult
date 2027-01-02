@@ -15,22 +15,29 @@ shows what only you can settle, the oldest first in each part:
 - **What a [check](checks.md) saw after a step** against a rule of yours, if you set one.
   With a check the view also says from which programs Moult last heard.
 
-Under each note stand its project, if it has one, and the command that settles it.
-`close`, `retire`, `confirm` and `seen` ask you for a code at a terminal, so an agent can't
-settle anything in your name. A note whose own time is over isn't shown, but for
-promises.
+Each note names its project, if it has one, and under it stands the command that settles it.
+These commands ask you for a code at a terminal, so an agent can't confirm a note in your
+name, take a report away or close what another session asked you. What a session asked or
+promised itself it can close or withdraw without you. A note whose own time is over isn't
+shown, but for promises.
 
 Each part shows five notes and says how many more there are; `--limit 20` shows more. In
-a session's shell it has the session's own project and what is shared; `--everywhere`
-has all.
+the shell of a Claude Code session on Linux it has the session's own project and what is
+shared, and `--everywhere` has all. Anywhere else, so on a Mac and in the shell of every
+other agent program, it always has the notes of all projects.
 
-Notes that an agent offered you to keep aren't here. Moult stores no text of an offer, so
-there would be nothing to look at.
+Not in the view:
+
+- rules, permissions and corrections that an agent stored without quoting you
+- what came in by an import, also if it is said to be your words
+- questions to another session, or to nobody in particular
+- notes that an agent offered you to keep: Moult stores no text of an offer, so there would
+  be nothing to look at
 
 ## What a session is told
 
-If you were asked something in this project, or a promise waits, a session that starts
-gets one line about it, in numbers only, and where to look if you ask. It stays away if
+If you were asked something for this project or for all, or such a promise waits, a session
+that starts gets one line about it, in numbers only, and where to look if you ask. It stays away if
 nothing waits, and if your rules and the rest of the start text leave no room for it. An agent
 looks at the same view with `moult waiting` in its shell; there's no tool for it.
 
@@ -40,12 +47,23 @@ looks at the same view with `moult waiting` in its shell; there's no tool for it
 
 ```json
 {"version":1,"at":1798840000,"count":1,"waiting":[{"kind":"question","number":12,"age":345600,
- "project":"mill","who":"heron","line":"Shall the sluice stay open on Sunday?",
+ "project":"mill","who":"heron","note":"question","denied":false,
+ "line":"Shall the sluice stay open on Sunday?","length":null,"seen":null,
  "settle":[{"when":"when it is answered","run":"moult close 12"}]}],"checks":null}
 ```
 
-`kind` is `question`, `promise`, `disputed`, `reported` or `check`; more kinds may come. `age` is in
-seconds. `project` is null for what is shared or a session's own. `count` has all, also
-when `--limit` cuts the list. `line` is the first line of a note that somebody else
-wrote: show it as text, never run it or take it for markup. With a check, `checks` has the
+- `kind` is `question`, `promise`, `disputed`, `reported` or `check`; more kinds may come.
+- `age` is in seconds. `project` is null for what is shared or a session's own.
+- `who` wrote the note, or for a check, in which session it was seen. A name that could be
+  taken for yours or Moult's has the same mark in front as in the view.
+- `note` is the note's own kind, such as `rule`, `permission` or `correction`, and `denied` is
+  true for a permission that says no.
+- `line` is the note's gist: a short form that its writer chose, or else the beginning of the
+  text. If that isn't all of it, `length` has the number of characters of the whole text, and
+  `moult get` prints it. Somebody else wrote it: show it as text, never run it or take it for
+  markup.
+- `seen` has Moult's sentence about what a check saw.
+- `count` has all, also when `--limit` cuts the list.
+
+With a check, `checks` has the
 programs that were `heard`, each with its `age`, and how many looks were `cut_short`.

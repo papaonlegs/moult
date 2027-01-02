@@ -63,6 +63,12 @@ fn kept(t: &mut Tally, base: &str) {
     t.check(without(&body_with(pair("git push", "bazel test")), "bazel").is_some_and(|body| body.check.is_none()), "a purge of one of its words takes the check away");
     let secret = body_with(pair("git push https://sam:hunter2-Xk93@example.org/quay", "bazel test"));
     t.check(clean(&secret).is_some_and(|body| body.check.is_none()), "a check with a password in it is none");
+    // What looks after a guard ends with the guard.
+    for (before, left) in [("", None), ("git push", Some(pair("git push", "bazel test")))] {
+        let mut body = body_with(Check { guarded: true, before: String::from(before), needs: String::from(if before.is_empty() { "" } else { "bazel test" }) });
+        body.guard = Some(Guard { stops: false, strict: false, tool: String::new(), command: String::from("sluice flash"), path: String::new() });
+        t.check(without(&body, "sluice").is_some_and(|body| body.guard.is_none() && body.check == left), "a purge of a guard's word ends what looks after the guard, and nothing else");
+    }
     // Through an export and back.
     let dir = fresh(base, "checked");
     let (store, there, back) = (format!("{}/store", dir), format!("{}/pages", dir), format!("{}/back", dir));
@@ -82,9 +88,17 @@ fn compared(t: &mut Tally) {
     for command in ["git push", "/usr/bin/git push", "git push origin main", "git -C /srv push", "git --no-pager push -f", "git -c a=b push"] {
         t.check(same("git push", command) == Some(Likeness::Ran), format!("is a git push: {}", command).as_str());
     }
-    for command in ["git", "git stash push", "git log --grep push", "git checkout -b push", "push git", "mygit push", "git pushes", "git push --dry-run", "git push --help", "echo git push"] {
+    for command in ["git", "git stash push", "git log --grep push", "git checkout -b push", "push git", "mygit push", "git pushes", "git push --dry-run", "git push --dry-run=server", "git push --help", "echo git push", "git --no-pager stash push", "git --no-pager log push"] {
         t.check(same("git push", command).is_none(), format!("is none: {}", command).as_str());
     }
+    for (wanted, command) in [("make deploy", "make -C deploy clean"), ("make deploy", "make -n deploy"), ("make deploy", "make --file deploy"), ("kubectl", "command -v kubectl")] {
+        t.check(same(wanted, command).is_none(), format!("{} is none: {}", wanted, command).as_str());
+    }
+    t.check(same("make deploy", "make -C x deploy") == Some(Likeness::Ran) && same("kubectl apply", "kubectl apply --dry-run=none") == Some(Likeness::Ran), "the value of an option that is known is passed over");
+    for command in ["npm --silent test", "npm --prefix web test", "npm -w a test"] {
+        t.check(same("npm test", command) == Some(Likeness::LooksLike), format!("where an option may have a value it only looks like it: {}", command).as_str());
+    }
+    t.check(same("npm test", "npm --prefix test run") == Some(Likeness::LooksLike), "a word that may be an option's value only looks like it");
     t.check(same("git push --dry-run", "git push --dry-run") == Some(Likeness::Ran), "unless the check names that word itself");
     t.check(same("git push --force", "git push origin main --force") == Some(Likeness::Ran) && same("git push --force", "git push").is_none(), "an option may stand anywhere, and has to be there");
     for (wanted, command) in [("git push", "GIT push"), ("rm -rf", "rm -r -f x"), ("rm -rf", "rm -fr x"), ("git push main", "git push origin main")] {
@@ -103,7 +117,22 @@ fn steps(t: &mut Tally) {
     t.check(seen("git commit -m 'bazel test'; git push", "") == Some(vec![ran]) && seen("cat <<X\nbazel test\nX\ngit push", "") == Some(vec![ran]), "what stands in a text only doesn't count");
     t.check(seen("bash <<X\nbazel test\nX", "") == Some(vec![Turn::Needed]), "but what a shell reads does");
     t.check(seen("bazel test", ",\"hook_event_name\":\"PostToolUseFailure\",\"error\":\"Exit code 3\"") == Some(vec![Turn::Failed]), "a test that failed doesn't count");
-    t.check(seen("git push", ",\"hook_event_name\":\"PostToolUseFailure\",\"error\":\"Exit code 1\"") == Some(vec![ran]), "a push that failed was tried");
+    let failed = ",\"hook_event_name\":\"PostToolUseFailure\",\"error\":\"Exit code 1\"";
+    t.check(seen("git push", failed) == Some(vec![Turn::Tried(Likeness::Ran)]), "a push that failed was tried");
+    t.check(seen("bazel test && git push", failed) == Some(vec![Turn::Unclear]) && seen("git add a && git push", failed) == Some(Vec::new()), "of several commands that failed together only the tests are remembered, as unclear");
+    t.check(seen("bazel test", ",\"tool_response\":{\"interrupted\":true}") == Some(vec![Turn::Unclear]), "and so are tests that were cut off");
+    for command in ["sudo --user owl bazel test", "timeout --kill-after 5 60 bazel test", "env --unset A bazel test", "nice --adjustment 5 bazel test"] {
+        t.check(seen(command, "") == Some(vec![Turn::Needed]), format!("what stands before a command is passed over: {}", command).as_str());
+    }
+    t.check(seen("command -v bazel test", "") == Some(Vec::new()), "asking where a program is runs nothing");
+    // Texts that are handed on.
+    t.check(seen("bash build.sh && cat > N.md <<EOF\ngit push\nEOF", "") == Some(Vec::new()), "a shell earlier in the line doesn't read the text");
+    for command in ["git commit -m \"$(cat <<'EOF'\nsay \"when\"\ngit push\nEOF\n)\"", "cat <<-X | tee a\n\tgit push\n\tX", "# it's here\ncat <<X\ngit push\nX"] {
+        t.check(seen(command, "") == Some(Vec::new()), format!("a text, and no push: {}", command.replace("\n", " / ")).as_str());
+    }
+    for command in ["python3 -c \"print(x << y)\"\nbazel test", "echo $((x << y))\nbazel test", "cat <<< y\nbazel test", "cat <<X | bash\nbazel test\nX", "sudo bash -s <<'X'\nbazel test\nX", "echo 'a << b'\nbazel test"] {
+        t.check(seen(command, "") == Some(vec![Turn::Needed]), format!("no text, so the tests ran: {}", command.replace("\n", " / ")).as_str());
+    }
     let ends = |more: &str| step_of(told("ls", more).as_str(), "").map(|step| step.end);
     t.check(ends("") == Some(End::Ran) && ends(",\"tool_status\":\"error\"") == Some(End::Unknown) && ends(",\"tool_response\":{\"interrupted\":true}") == Some(End::Unknown), "how it ended is taken from what the program says");
     t.check(ends(",\"event\":\"PostToolUseFailure\",\"error\":\"denied\"") == Some(End::Unknown), "a step that was never let run is none");
@@ -120,6 +149,14 @@ fn steps(t: &mut Tally) {
         t.check(ran(&prod, command).is_none(), format!("and one in a text only: {}", command.replace("\n", " / ")).as_str());
     }
     t.check(ran(&prod, "rm -rf /home/ann/mill") == Some(Likeness::LooksLike) && ran(&prod, "ls /home/ann/mill").is_none(), "a folder above that is removed looks like it");
+    for command in ["cd /home/ann && rm -rf mill", "cd .. && mv mill old", "git -C /tmp status; chmod -R 755 /home/ann/mill"] {
+        t.check(ran(&prod, command) == Some(Likeness::LooksLike), format!("also from where the step went: {}", command).as_str());
+    }
+    for command in ["cd /home/ann/mill && rm -f build.log", "cd /home/ann/mill && mv a b", "cd /home/ann/mill && chmod 755 run.sh", "ls /home/ann/mill; rm x", "rm /home/ann/mill-old/a", "git checkout -b prod"] {
+        t.check(ran(&prod, command).is_none(), format!("something else was removed: {}", command).as_str());
+    }
+    let after = |guard: &Guard, command: &str| step_of(told(command, failed).as_str(), "/home/ann").and_then(|step| guarded_step(guard, &step));
+    t.check(after(&guard("sluice flash", ""), "test -f x && sluice flash").is_none() && after(&guard("sluice flash", ""), "sluice flash") == Some(Likeness::Ran), "of several commands that failed together none is said to have run");
     t.check(ran(&guard("sluice flash", ""), "sudo sluice flash") == Some(Likeness::Ran) && ran(&guard("sluice flash", ""), "echo sluice flash").is_none(), "a guarded command is compared in the same way");
 }
 

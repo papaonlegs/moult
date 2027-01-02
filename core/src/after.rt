@@ -45,12 +45,19 @@ impl Check {
             out.push_str(if out.is_empty() { "" } else { "; " });
             out.push_str("whether `");
             out.push_str(self.needs.as_str());
-            out.push_str("` ran before `");
+            out.push_str("` ran before each `");
             out.push_str(self.before.as_str());
             out.push_str("`");
         }
         out
     }
+}
+
+/// What is left of a check when its rule loses its guard.
+pub fn without_guard(check: Option<Check>) -> Option<Check> {
+    let mut left = check?;
+    left.guarded = false;
+    if left.before.is_empty() { None } else { Some(left) }
 }
 
 fn check_in(body: &Option<Body>) -> Option<Check>
@@ -232,18 +239,21 @@ fn is_set(word: &str) -> bool {
 /// The options of such a word that take the next one.
 fn with_value(front: &str) -> Vec<&'static str> {
     match front {
-        "sudo" => vec!["-u", "-g", "-h", "-p", "-C"],
-        "env" => vec!["-u", "-C"],
-        "nice" => vec!["-n"],
-        "timeout" => vec!["-s", "-k"],
-        "xargs" => vec!["-n", "-I", "-P", "-L", "-d"],
-        "stdbuf" => vec!["-i", "-o", "-e"],
+        "sudo" => vec!["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-r", "-t", "-U", "--user", "--group", "--host", "--prompt", "--close-from", "--chdir", "--chroot", "--command-timeout", "--role", "--type", "--other-user"],
+        "env" => vec!["-u", "-C", "--unset", "--chdir"],
+        "nice" => vec!["-n", "--adjustment"],
+        "timeout" => vec!["-s", "-k", "--signal", "--kill-after"],
+        "time" => vec!["-f", "-o", "--format", "--output"],
+        "exec" => vec!["-a"],
+        "xargs" => vec!["-n", "-I", "-P", "-L", "-d", "-a", "-s", "-E", "--max-args", "--max-procs", "--max-lines", "--max-chars", "--delimiter", "--arg-file"],
+        "stdbuf" => vec!["-i", "-o", "-e", "--input", "--output", "--error"],
+        "caffeinate" => vec!["-t", "-w"],
         _ => Vec::new(),
     }
 }
 
 /// The command itself, without what may stand before it: `sudo`, `time`, `do`, `CI=1`.
-fn bare(words: &[String]) -> Vec<String> {
+pub(crate) fn bare(words: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     // After a word such as `sudo` its options, some of which take the next word.
     let mut front = String::new();
@@ -255,6 +265,9 @@ fn bare(words: &[String]) -> Vec<String> {
             out.push(word.clone());
         } else if value {
             value = false;
+        } else if front.as_str() == "command" && letters(text).is_some_and(|found| found.contains(|c: char| c == 'v' || c == 'V')) {
+            // This only asks where a command is.
+            return words.to_vec();
         } else if !front.is_empty() && text.starts_with("-") {
             value = with_value(front.as_str()).contains(&text);
         } else if period && text.bytes().next().is_some_and(|byte| byte.is_ascii_digit()) {
@@ -302,12 +315,81 @@ pub(crate) fn only_says(words: &[String]) -> bool {
     bare(words).first().is_some_and(|program| ["echo", "printf"].contains(&name_of(program.as_str())))
 }
 
+/// Where a line of a command hands on a text with `<<`: the place behind it. `around` has
+/// what is open from the lines before: quotes, and brackets with a command in them.
+fn handed(line: &str, around: &mut Vec<char>) -> Option<usize> {
+    let mut skip = false;
+    let mut before = ' ';
+    // How many `<` stand right before this place.
+    let mut run: usize = 0;
+    let mut found: Option<usize> = None;
+    for (at, c) in line.char_indices() {
+        let top = around.last().map(|top| *top).unwrap_or(' ');
+        let arrows = run;
+        run = 0;
+        if arrows == 2 && c != '<' && found.is_none() {
+            found = Some(at);
+        }
+        if skip {
+            skip = false;
+        } else if top == '\'' {
+            if c == '\'' {
+                let _ = around.pop();
+            }
+        } else if c == '\\' {
+            skip = true;
+        } else if top == '"' {
+            if c == '"' {
+                let _ = around.pop();
+            } else if c == '(' && before == '$' {
+                around.push('(');
+            }
+        } else if c == '\'' || c == '"' {
+            around.push(c);
+        } else if c == '(' {
+            if before == '(' && top == '(' {
+                // Two of them hold a sum, where `<<` moves bits.
+                let _ = around.pop();
+                around.push('+');
+                around.push('+');
+            } else {
+                around.push(if top == '+' { '+' } else { '(' });
+            }
+        } else if c == ')' {
+            if top == '(' || top == '+' {
+                let _ = around.pop();
+            }
+        } else if c == '#' && [' ', '\t', ';'].contains(&before) && top != '+' {
+            // The rest is a remark.
+            return found;
+        } else if c == '<' && top != '+' {
+            run = arrows.saturating_add(1);
+        }
+        before = c;
+    }
+    found
+}
+
+/// Whether the command that stands last in this text, or first, is a shell.
+fn shell_at(text: &str, last: bool) -> bool {
+    let ends = |c: char| [';', '|', '&', '(', '`'].contains(&c);
+    let one = if last { text.rsplit(ends).next() } else { text.split(ends).next() };
+    let words: Vec<String> = one.unwrap_or("").split_whitespace().map(|word| String::from(word)).collect();
+    bare(words.as_slice()).first().is_some_and(|program| is_shell(program.as_str()))
+}
+
 /// A command without the texts that it hands on with `<<`, unless a shell reads them.
 pub(crate) fn without_texts(text: &str) -> String {
     let mut out = String::new();
-    let mut end: Option<String> = None;
+    let mut around: Vec<char> = Vec::new();
+    // The word that ends a text, and whether the text is kept.
+    let mut end: Option<(String, bool)> = None;
     for line in text.split('\n') {
-        if let Some(word) = &end {
+        if let Some((word, kept)) = &end {
+            if *kept {
+                out.push_str(line);
+                out.push_str("\n");
+            }
             if line.trim() == word.as_str() {
                 end = None;
             }
@@ -315,16 +397,17 @@ pub(crate) fn without_texts(text: &str) -> String {
         }
         out.push_str(line);
         out.push_str("\n");
-        let Some((front, rest)) = line.split_once("<<") else {
+        let Some(at) = handed(line, &mut around) else {
             continue;
         };
-        if rest.starts_with("<") || front.split_whitespace().any(|word| is_shell(word)) {
-            continue;
-        }
-        let word = rest.trim_start_matches('-').trim_start().split(|c: char| [' ', '\t', ';', '|', '&', '>', ')'].contains(&c)).next().unwrap_or("");
+        let (front, rest) = (line.get(..at).unwrap_or(""), line.get(at..).unwrap_or(""));
+        let rest = rest.trim_start_matches('-').trim_start();
+        let word = rest.split(|c: char| [' ', '\t', ';', '|', '&', '>', ')'].contains(&c)).next().unwrap_or("");
+        // `cat <<X | bash` hands it to a shell, too.
+        let piped = rest.split('|').skip(1).any(|next| shell_at(next, false));
         let word = word.trim_matches(|c: char| ['\'', '"', '\\'].contains(&c));
-        if !word.is_empty() && !word.bytes().all(|byte| byte.is_ascii_digit()) {
-            end = Some(String::from(word));
+        if !word.is_empty() {
+            end = Some((String::from(word), piped || shell_at(front.trim_end_matches('<'), true)));
         }
     }
     out
@@ -378,6 +461,50 @@ fn is_option(wanted: &str, word: &str) -> bool {
     word == wanted || word.strip_prefix(wanted).is_some_and(|rest| rest.starts_with("="))
 }
 
+/// Whether a command only tells what it would do, or about itself.
+fn only_tells(wanted: &[&str], words: &[String]) -> bool {
+    for only in ["--help", "--dry-run", "--version"] {
+        if wanted.iter().any(|want| is_option(only, want)) {
+            continue;
+        }
+        if words.iter().any(|word| is_option(only, word.as_str()) && !["--dry-run=none", "--dry-run=false"].contains(&word.as_str())) {
+            return true;
+        }
+    }
+    let program = words.first().map_or("", |word| name_of(word.as_str()));
+    ["make", "gmake"].contains(&program) && words.iter().any(|word| ["-n", "--just-print", "--recon"].contains(&word.as_str()))
+}
+
+/// What the word after an option is.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+enum After {
+    Word,
+    Value,
+    /// Either, as Moult doesn't know this option of this program.
+    Maybe,
+}
+
+/// Before its first plain word a program takes options of its own, which are known of
+/// some programs.
+fn after_option(program: &str, option: &str, first: bool) -> After {
+    if option.contains('=') {
+        return After::Word;
+    }
+    let known = match program {
+        "git" if first => vec!["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"],
+        "make" | "gmake" => vec!["-C", "-f", "-I", "-o", "-W", "-E", "--directory", "--file", "--makefile", "--include-dir", "--old-file", "--new-file", "--what-if", "--assume-new", "--assume-old", "--eval"],
+        _ => return After::Maybe,
+    };
+    if known.contains(&option) {
+        After::Value
+    } else if program != "git" && ["-j", "-l", "--jobs", "--load-average"].contains(&option) {
+        // A number may stand behind these.
+        After::Maybe
+    } else {
+        After::Word
+    }
+}
+
 /// Whether this command is the one that the wanted words name. Its program stands first
 /// and its plain words follow without others between them, but for options: so
 /// `git stash push` isn't `git push`. An option may stand anywhere.
@@ -390,11 +517,8 @@ pub fn likeness(wanted: &str, words: &[String]) -> Option<Likeness> {
     if !sure && !(name_of(first.as_str()).to_ascii_lowercase() == name_of(program).to_ascii_lowercase()) {
         return None;
     }
-    // These only tell what a command would do.
-    for only in ["--help", "--dry-run", "--version"] {
-        if words.iter().any(|word| word.as_str() == only) && !wanted.contains(&only) {
-            return None;
-        }
+    if only_tells(wanted.as_slice(), words) {
+        return None;
     }
     let rest: Vec<&str> = words.iter().skip(1).map(|word| word.as_str()).collect();
     let mut at: usize = 0;
@@ -414,19 +538,23 @@ pub fn likeness(wanted: &str, words: &[String]) -> Option<Likeness> {
             continue;
         }
         let mut found = false;
-        let mut value = false;
+        let mut next = After::Word;
         for (place, word) in rest.iter().enumerate().skip(at) {
+            let here = std::mem::replace(&mut next, After::Word);
+            if here == After::Value {
+                continue;
+            }
             let same = *word == *want;
             if same || word.to_ascii_lowercase() == want.to_ascii_lowercase() {
-                sure = sure && same;
+                sure = sure && same && here == After::Word;
                 at = place.saturating_add(1);
                 found = true;
                 break;
             }
             if word.starts_with("-") {
-                value = !word.contains('=');
-            } else if value {
-                value = false;
+                next = after_option(name_of(program), word, plain == 0);
+            } else if here == After::Maybe {
+                sure = false;
             } else {
                 // The word behind the program says what it does. Later ones may be names.
                 if plain == 0 {
@@ -443,9 +571,15 @@ pub fn likeness(wanted: &str, words: &[String]) -> Option<Likeness> {
     Some(if sure { Likeness::Ran } else { Likeness::LooksLike })
 }
 
+/// Whether nobody says which of its commands ran: it was cut off, or never let run, or
+/// several commands failed together.
+fn nobody_knows(step: &Step) -> bool {
+    step.end == End::Unknown || step.end == End::Failed && step.commands.len() > 1
+}
+
 /// Whether a guarded step ran. It is for the caller to know whether the user was asked.
 pub fn guarded_step(guard: &Guard, step: &Step) -> Option<Likeness> {
-    if !guard.is_fit() || step.end == End::Unknown {
+    if !guard.is_fit() || nobody_knows(step) {
         return None;
     }
     let mut out = Likeness::Ran;
@@ -461,8 +595,7 @@ pub fn guarded_step(guard: &Guard, step: &Step) -> Option<Likeness> {
         out = best?;
     }
     if !tool_path_fits(guard, &step.call) {
-        let removes = |words: &Vec<String>| words.first().is_some_and(|program| ["rm", "rmdir", "mv", "chmod", "chown"].contains(&name_of(program.as_str())));
-        if guard.tool.is_empty() && folder_above(guard, &step.call) && step.commands.iter().any(removes) {
+        if guard.tool.is_empty() && folder_above(guard, &step.call) {
             return Some(Likeness::LooksLike);
         }
         return None;
@@ -477,22 +610,32 @@ pub enum Turn {
     Needed,
     /// It was tried, and the program says that it failed.
     Failed,
+    /// It may have run: it stood in a step of which nobody knows that.
+    Unclear,
     /// The step itself ran.
     Before(Likeness),
+    /// The step itself was tried and failed.
+    Tried(Likeness),
 }
 
 /// The turns of a step, in their order. Of several commands that failed together nobody
-/// says which ones ran, so they say nothing; and one that failed wasn't done.
+/// says which ones ran, so nothing is said of them; and one that failed wasn't done.
 pub fn turns(check: &Check, step: &Step) -> Vec<Turn> {
     let mut out: Vec<Turn> = Vec::new();
-    if check.before.is_empty() || step.end == End::Unknown || step.end == End::Failed && step.commands.len() > 1 {
+    if check.before.is_empty() {
+        return out;
+    }
+    if nobody_knows(step) {
+        if step.commands.iter().any(|words| likeness(check.needs.as_str(), words.as_slice()).is_some()) {
+            out.push(Turn::Unclear);
+        }
         return out;
     }
     for words in step.commands.iter() {
         if likeness(check.needs.as_str(), words.as_slice()).is_some() {
             out.push(if step.end == End::Ran { Turn::Needed } else { Turn::Failed });
         } else if let Some(how) = likeness(check.before.as_str(), words.as_slice()) {
-            out.push(Turn::Before(how));
+            out.push(if step.end == End::Ran { Turn::Before(how) } else { Turn::Tried(how) });
         }
     }
     out
