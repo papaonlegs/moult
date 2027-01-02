@@ -3,7 +3,7 @@
 
 use moult_core::{Body, Draft, Kind, Refusal, SAID_UNKNOWN, Trust};
 use moult_mcp::Moult;
-use moult_store::{Error, Notes, hook_compact, hook_start, now};
+use moult_store::{Act, Error, Notes, hook_compact, hook_start, now};
 
 use crate::mcp_cases::Peer;
 use crate::{Tally, fresh, has};
@@ -22,6 +22,11 @@ fn copied(kind: Kind, text: &str, at: u64, said: u64) -> Draft {
     body.source = String::from("mill/BRIEF.md:12");
     body.said = said;
     Draft::new(kind, "quiet-heron", at, body)
+}
+
+/// A fact of the session that asks in these cases: only its own notes can it replace.
+fn own(text: &str, at: u64) -> Draft {
+    Draft::new(Kind::Fact, "amber-otter", at, Body::new(text))
 }
 
 #[unconfined]
@@ -144,6 +149,53 @@ fn the_same_matter(t: &mut Tally, dir: &str) -> Result<(), Error> {
     t.check(!has(got.as_str(), "On the same matter"), "and two words in common are no matter in common");
     let got = one.call("moult_remember", "{\"kind\":\"log\",\"text\":\"The reviewer approves a waiting check run of a contributor.\"}");
     t.check(!has(got.as_str(), "On the same matter"), "nor for a log");
+    Ok(())
+}
+
+/// The words of a note lead to the one that took its place, if no hit has as many.
+#[unconfined]
+fn led_on(t: &mut Tally, dir: &str) -> Result<(), Error> {
+    let mut notes = Notes::create(dir)?;
+    let time = now();
+    notes.remember(own("Parcels wait at the bakery counter.", time), time)?;
+    notes.remember(copied(Kind::Fact, "The cellar is dry.", time, 0), time)?;
+    notes.remember(copied(Kind::Fact, "Rosa counts the spare lanterns.", time, 0), time)?;
+    notes.change(Act::Withdraw, Trust::User, "user", 3, time)?;
+    let mut one = peer(dir)?;
+    let asked = "{\"query\":\"parcels bakery counter\"}";
+    let got = one.call("moult_search", asked);
+    t.check(has(got.as_str(), "\n#1 fact ") || got.as_str().starts_with("#1 fact "), "before, the note itself is found");
+    let got = one.call("moult_search", "{\"query\":\"spare lanterns\"}");
+    t.check(has(got.as_str(), "No note matches.") && !has(got.as_str(), "matches your words better"), "a withdrawn note leads nowhere");
+    one.call("moult_remember", "{\"kind\":\"fact\",\"text\":\"Post is handed out by the smith now.\",\"replaces\":[1]}");
+    let got = one.call("moult_search", asked);
+    t.check(has(got.as_str(), "replaced #1, which") && has(got.as_str(), "handed out by the smith"), "then its words lead to the one in its place");
+    t.check(!has(got.as_str(), "No note matches") && !has(got.as_str(), "Parcels wait"), "and the older text isn't shown as if it held");
+    let got = one.call("moult_search", "{\"query\":\"smith post\"}");
+    t.check(has(got.as_str(), "handed out") && !has(got.as_str(), "matches your words better"), "a search that finds it by its own words says nothing more");
+    let got = one.call("moult_search", "{\"query\":\"dry cellar parcels counter\"}");
+    t.check(has(got.as_str(), "cellar is dry") && !has(got.as_str(), "matches your words better"), "nor one that finds as many of its words in a current note");
+    let got = one.call("moult_search", "{\"query\":\"bakery opens early tomorrow\"}");
+    t.check(!has(got.as_str(), "matches your words better"), "one word of four is too little");
+    one.call("moult_remember", "{\"kind\":\"fact\",\"text\":\"Letters lie in the chapel.\",\"replaces\":[4]}");
+    let got = one.call("moult_search", asked);
+    t.check(has(got.as_str(), "replaced #1, which") && has(got.as_str(), "in the chapel") && !has(got.as_str(), "smith"), "along a chain it's the last");
+    let got = one.call("moult_search", "{\"query\":\"parcels bakery counter\",\"kinds\":[\"rule\"]}");
+    t.check(!has(got.as_str(), "matches your words better"), "and only one of the kinds that were asked for");
+    // The same session in another project: what it noted there and then for all.
+    if let Some(mut other) = Peer::open(Moult::new(dir, Some(String::from("amber-otter")), Some(String::from("quay")))) {
+        other.call("moult_remember", "{\"kind\":\"fact\",\"scope\":\"project\",\"text\":\"The crane driver sleeps until noon.\"}");
+        other.call("moult_remember", "{\"kind\":\"fact\",\"scope\":\"shared\",\"text\":\"Loading begins after lunch.\",\"replaces\":[6]}");
+        let asked = "{\"query\":\"crane driver noon\"}";
+        t.check(has(other.call("moult_search", asked).as_str(), "replaced #6, which"), "in the project itself a replaced note of its own leads on");
+        let got = one.call("moult_search", asked);
+        t.check(!has(got.as_str(), "matches your words better") && !has(got.as_str(), "#6"), "another project isn't told of it, though the newer note is for all");
+    }
+    let mut notes = Notes::open(dir)?;
+    let old = notes.search(&moult_store::Ask::new("parcels bakery counter", 10))?;
+    t.check(old.is_empty(), "the search itself gives what it gave");
+    notes.change(Act::Withdraw, Trust::User, "user", 5, time)?;
+    t.check(notes.led_to(&moult_store::Ask::new("parcels bakery counter", 10), &[])?.is_none(), "nor does it lead to a note that was withdrawn");
     Ok(())
 }
 
@@ -270,6 +322,8 @@ pub fn all(t: &mut Tally, base: &str) {
     run(t, done, "dates given");
     let done = the_same_matter(t, fresh(base, "said-matter").as_str());
     run(t, done, "the same matter");
+    let done = led_on(t, fresh(base, "said-led").as_str());
+    run(t, done, "led on");
     let done = used_up(t, fresh(base, "said-used").as_str());
     run(t, done, "used up");
     let done = carried(t, fresh(base, "said-carried").as_str());

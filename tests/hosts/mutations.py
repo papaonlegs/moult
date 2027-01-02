@@ -889,6 +889,18 @@ MUTATIONS = [
      "                sure = sure && same && here == After::Word;", "                sure = sure && same;", [CASES, "a word that may be an option's value only looks like it"]),
     ("a shell anywhere in the line reads every text", "core/src/after.rt",
      "piped || shell_at(front.trim_end_matches('<'), true)", "piped || front.split_whitespace().any(|word| is_shell(word))", [CASES, "a shell earlier in the line doesn't read the text"]),
+    ("a note replaced since the last search doesn't lead on", "store/src/lib.rt",
+     "        if touched {\n            self.older = None;\n        }\n", "        let _ = touched;\n",
+     [CASES, "then its words lead to the one in its place"]),
+    ("a replaced note leads on though a hit has as many of the words", "store/src/lib.rt",
+     "let enough = has > best && ", "let enough = ",
+     [CASES, "nor one that finds as many of its words in a current note"]),
+    ("another project's replaced note leads on", "store/src/lib.rt",
+     "                && (ask.scopes.is_empty() || ask.scopes.iter().any(|one| one.as_str() == scope));\n            if here {", ";\n            if here {",
+     [CASES, "another project isn't told of it, though the newer note is for all"]),
+    ("a replaced note leads to any kind", "store/src/lib.rt",
+     "|| self.view.among(ask, Which::These(&[last.id])).is_empty()", "",
+     [CASES, "and only one of the kinds that were asked for"]),
 ]
 
 

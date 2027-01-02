@@ -2002,7 +2002,15 @@ fn search(given: Vec<String>) -> Result<(), Stop> {
     say_there_is_more(&ask.scopes);
     // Beside the notes and not among them, for whoever reads them by program.
     let poor = poor_fit(query, found.as_slice());
-    if found.is_empty() {
+    let led = notes.led_to(&ask, found.as_slice()).unwrap_or(None);
+    if let Some((note, old)) = &led {
+        let text = scoped_line(note, now());
+        notes.gave(notes.reader().as_str(), &[note.head.id]);
+        complain(format!("this note replaced #{}, which matches your words better; `moult get {}` shows #{}:\n{}", old, old, old, text.as_str().trim_end()).as_str());
+    }
+    if found.is_empty() && led.is_some() {
+        // It was said above where the words lead.
+    } else if found.is_empty() {
         complain(if ask.archived { "no forgotten note matches" } else { "no note matches; try fewer or other words, or `--archived` for forgotten notes" });
     } else if !poor.is_empty() {
         complain(poor.as_str());
