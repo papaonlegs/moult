@@ -343,13 +343,14 @@ def killed(moult, root):
     """Killed at any moment: there is always a whole Moult, the old or the new one, and the next update works."""
     at = Place(moult, root, "killed")
     dice, seen = random.Random(7), {at.old: 0, NEWER: 0}
-    for _ in range(25):
+    for turn in range(30):
         at.moult.write_bytes(at.was)
         at.moult.chmod(0o755)
         there = Terminal(str(at.moult), "update", str(at.file))
         assert there.until(r"Type (\d+) to agree: "), there.seen
         there.type(re.search(r"Type (\d+) to agree: ", there.seen)[1])
-        time.sleep(dice.uniform(0, 0.12))
+        # Every second time early, since a fast machine is done in a few thousandths.
+        time.sleep(dice.uniform(0, 0.12 if turn % 2 else 0.012))
         os.kill(there.pid, signal.SIGKILL)
         there.done()
         assert at.moult.read_bytes() in (at.was, at.newer), "half a program"

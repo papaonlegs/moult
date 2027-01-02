@@ -45,5 +45,7 @@ starts no other program, so it doesn't try the new one out either.
   `moult purge` takes the copy away, because it would still hold the text. To keep a copy
   for longer, use `moult backup` ([backups](backups.md)). A Moult older than 0.7.3 doesn't
   know that copy: if you purge a note with one, remove the folder yourself.
+- On a Mac Moult can't see where a link leads. If the `moult` you call is a link, it says so
+  and changes nothing: call the program itself by its whole path.
 - It needs to write to the folder of the program. It never asks for other rights; where
   you can't write, it says so and stops.
