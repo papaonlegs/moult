@@ -4,7 +4,7 @@
 A lock that somebody holds, a link to the store, a store that was unreadable for a moment,
 an empty file of the store, and a rule of several lines.
 """
-import fcntl, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
+import fcntl, json, os, re, shlex, shutil, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -20,6 +20,58 @@ def check(what, fits, more=""):
     global bad
     print("ok  " if fits else "FAIL", what, "" if fits else f"\n     {more}")
     bad += not fits
+
+
+class Agent:
+    """A session's own `moult mcp`."""
+    def __init__(self, env, name):
+        self.at = subprocess.Popen([MOULT, "mcp"], env=env | {"MOULT_SESSION": name}, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.ask("initialize", dict(protocolVersion="2025-11-25", capabilities={}, clientInfo=dict(name="holds", version="1")))
+
+    def ask(self, method, params):
+        self.at.stdin.write(json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)) + "\n")
+        self.at.stdin.flush()
+        return json.loads(self.at.stdout.readline())["result"]
+
+    def call(self, name, **arguments):
+        start = time.monotonic()
+        said = self.ask("tools/call", dict(name=name, arguments=arguments))
+        return said["content"][0]["text"], time.monotonic() - start
+
+
+def answers_when_busy(env):
+    """While others have the store, a call waits for it once, and not again to see if it is damaged."""
+    subprocess.run([MOULT, "init"], env=env, check=True, capture_output=True)
+    calls = {"one note": ("moult_remember", dict(kind="log", text="A spool was turned.")),
+             "three notes": ("moult_remember", dict(kind="log", text="A reel was wound.", more=[dict(kind="log", text="A hank was tied."), dict(kind="log", text="A skein was cut.")])),
+             "a search": ("moult_search", dict(query="bobbin"))}
+    agents = []
+    for what in calls:
+        for known in (False, True):
+            agents.append((what, known, Agent(env, f"s{len(agents)}")))
+            if known:
+                agents[-1][2].call("moult_search", query="bobbin")
+    held = open(Path(env["MOULT_DIR"]) / "store.lock", "r+")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    seen = {}
+
+    def run(what, known, agent):
+        tool, arguments = calls[what]
+        seen[what, known] = agent.call(tool, **arguments)
+    threads = [threading.Thread(target=run, args=one) for one in agents]
+    for one in threads:
+        one.start()
+    for one in threads:
+        one.join()
+    held.close()
+    for (what, known), (said, took) in sorted(seen.items()):
+        check(f"a busy store is told after one wait ({what}, {'read before' if known else 'new'})", "busy: others have kept" in said and 4 < took < 8, (round(took, 1), said))
+    for what, known, agent in agents:
+        tool, arguments = calls[what]
+        said, took = agent.call(tool, **arguments)
+        check(f"and the next call finds it ({what}, {'read before' if known else 'new'})", "busy" not in said and took < 2, (round(took, 1), said))
+        agent.at.stdin.close()
+        agent.at.wait(timeout=10)
 
 
 def main():
@@ -45,6 +97,8 @@ def main():
 
             run("init")
             return store, env, run, say, step
+
+        answers_when_busy(plain | {"MOULT_DIR": str(base / "taken"), "MOULT_PROJECT": "mill"})
 
         # Another program holds the lock of what a session has read.
         store, env, run, say, step = world("held")

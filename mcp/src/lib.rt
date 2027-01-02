@@ -156,11 +156,14 @@ pub struct Moult {
     notes: Option<Notes>,
     /// What the next answer has to say first.
     notice: String,
+    /// Whether others had the store when this call wanted it. Then it isn't damaged, and to
+    /// look for that would wait as long once more.
+    is_busy: bool,
 }
 
 impl Moult {
     pub fn new(dir: &str, author: Option<String>, project: Option<String>) -> Moult {
-        Moult { dir: String::from(dir), author, project, lease: None, remote: None, remote_run: 0, remote_ended: false, unplaced: false, notes: None, notice: String::new() }
+        Moult { dir: String::from(dir), author, project, lease: None, remote: None, remote_run: 0, remote_ended: false, unplaced: false, notes: None, notice: String::new(), is_busy: false }
     }
 
     /// The scopes that this session sees unless it asks for more.
@@ -230,16 +233,21 @@ impl Moult {
     /// The store as it is now. Whoever calls this gives it back if all is well.
     #[unconfined]
     fn current(&mut self) -> Result<Notes, String> {
+        self.is_busy = false;
         let mut opened = match self.notes.take() {
             Some(mut notes) => match notes.refresh() {
                 // Over HTTP it may have been another credential's until now.
                 Ok(()) => Ok(notes.in_run(self.run())),
-                Err(Error::Busy) => Err(busy(self.dir.as_str())),
+                Err(Error::Busy) => Err(self.others_have_it()),
                 // Such as a store put back from a backup. Read what is there now.
                 Err(_) => Notes::open(self.dir.as_str()).map(|notes| notes.in_run(self.run())).map_err(|why| why.message()),
             },
             None => {
-                let mut notes = Notes::open(self.dir.as_str()).map_err(|why| why.message())?;
+                let mut notes = match Notes::open(self.dir.as_str()) {
+                    Ok(notes) => notes,
+                    Err(Error::Busy) => return Err(self.others_have_it()),
+                    Err(why) => return Err(why.message()),
+                };
                 // What sessions wrote while the store was damaged.
                 match notes.replay(now()) {
                     Ok(waited) => {
@@ -271,6 +279,12 @@ impl Moult {
         Ok(opened)
     }
 
+    #[unconfined]
+    fn others_have_it(&mut self) -> String {
+        self.is_busy = true;
+        busy(self.dir.as_str())
+    }
+
     /// The store for reading, and what to say first. If a part of it can't be
     /// read, this is what stood before that part.
     #[unconfined]
@@ -285,6 +299,9 @@ impl Moult {
             }
             Err(why) => why,
         };
+        if self.is_busy {
+            return Err(why);
+        }
         let Ok(notes) = Notes::open_anyway(self.dir.as_str()) else {
             return Err(why);
         };
@@ -467,7 +484,7 @@ impl Moult {
         let mut notes = match self.current() {
             Ok(notes) => notes,
             Err(why) => {
-                if self.remote.is_some() || !self.is_damaged() {
+                if self.is_busy || self.remote.is_some() || !self.is_damaged() {
                     return Err(why);
                 }
                 let blanked = Notes::queue(self.dir.as_str(), &draft).map_err(|why| why.message())?;
@@ -516,7 +533,11 @@ impl Moult {
             drafts.push(draft);
         }
         let keyless: Vec<bool> = drafts.iter().map(|draft| draft.kind == Kind::Decision && draft.key.is_empty()).collect();
-        let mut notes = self.current().ok()?;
+        let mut notes = match self.current() {
+            Ok(notes) => notes,
+            Err(why) if self.is_busy => return Some(Err(format!("NOT STORED, note 1 of this call: {}{}", why, NOT_TRIED))),
+            Err(_) => return None,
+        };
         let saved = match notes.remember_together(drafts, time) {
             Ok(saved) => saved,
             Err(why) => {
