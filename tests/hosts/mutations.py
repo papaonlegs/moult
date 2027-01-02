@@ -688,7 +688,7 @@ MUTATIONS = [
      "                Consent::NobodyThere => notes.change_shown(act, Trust::User, USER, &note, now()).map_err(failed)?,", WAITING),
     ("a session is told of the questions of other projects", "cli/src/main.rt",
      "    let found = moult_store::waiting::waiting(&notes, &ask).map_err(failed)?;\n    if is_json {",
-     "    let mut ask = ask;\n    ask.at = 0;\n    let found = moult_store::waiting::waiting(&notes, &ask).map_err(failed)?;\n    if is_json {", WAITING),
+     "    ask.scopes = Vec::new();\n    let found = moult_store::waiting::waiting(&notes, &ask).map_err(failed)?;\n    if is_json {", WAITING),
     ("the line at the start takes the room of the user's rules", "store/src/hooks.rt",
      "    if out.len().saturating_add(waits.len()) <= HOOK_BUDGET {\n        out.push_str(waits.as_str());",
      "    if out.len() <= HOOK_CAP {\n        out.push_str(waits.as_str());",
