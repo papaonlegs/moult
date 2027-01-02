@@ -42,11 +42,28 @@ class Agent:
 def answers_when_busy(env):
     """While others have the store, a call waits for it once, and not again to see if it is damaged."""
     subprocess.run([MOULT, "init"], env=env, check=True, capture_output=True)
-    calls = {"one note": ("moult_remember", dict(kind="log", text="A spool was turned.")),
-             "three notes": ("moult_remember", dict(kind="log", text="A reel was wound.", more=[dict(kind="log", text="A hank was tied."), dict(kind="log", text="A skein was cut.")])),
-             "a search": ("moult_search", dict(query="bobbin"))}
+    texts = {"one note": ["A spool was turned"], "three notes": ["A reel was wound", "A hank was tied", "A skein was cut"], "a search": []}
+
+    def mine(what, known):
+        return [f"{text} by {'the old hand' if known else 'the new one'}." for text in texts[what]]
+
+    def given(what, known):
+        """The tool and what it is given: the same each time, as an agent repeats it."""
+        if what == "a search":
+            return "moult_search", dict(query="bobbin")
+        first, *more = [dict(kind="log", text=text) for text in mine(what, known)]
+        return "moult_remember", first | ({"more": more} if more else {})
+
+    def stored(name):
+        """How often each text is in the store."""
+        folder = Path(env["MOULT_DIR"] + "-" + name)
+        subprocess.run([MOULT, "export", str(folder)], env=env, check=True, capture_output=True)
+        # A note's header has its short form, too, so only whole lines count.
+        lines = [line for one in folder.rglob("*") if one.is_file() for line in one.read_text().splitlines()]
+        return [lines.count(text) for what in texts for known in (False, True) for text in mine(what, known)]
+
     agents = []
-    for what in calls:
+    for what in texts:
         for known in (False, True):
             agents.append((what, known, Agent(env, f"s{len(agents)}")))
             if known:
@@ -56,7 +73,7 @@ def answers_when_busy(env):
     seen = {}
 
     def run(what, known, agent):
-        tool, arguments = calls[what]
+        tool, arguments = given(what, known)
         seen[what, known] = agent.call(tool, **arguments)
     threads = [threading.Thread(target=run, args=one) for one in agents]
     for one in threads:
@@ -66,12 +83,16 @@ def answers_when_busy(env):
     held.close()
     for (what, known), (said, took) in sorted(seen.items()):
         check(f"a busy store is told after one wait ({what}, {'read before' if known else 'new'})", "busy: others have kept" in said and 4 < took < 8, (round(took, 1), said))
+    check("nothing of them is stored once the store is free", stored("at once") == [0] * 8, stored("seen"))
+    time.sleep(1)
+    check("nor a moment later", stored("later") == [0] * 8, stored("seen later"))
     for what, known, agent in agents:
-        tool, arguments = calls[what]
+        tool, arguments = given(what, known)
         said, took = agent.call(tool, **arguments)
         check(f"and the next call finds it ({what}, {'read before' if known else 'new'})", "busy" not in said and took < 2, (round(took, 1), said))
         agent.at.stdin.close()
         agent.at.wait(timeout=10)
+    check("the same call again stores each note once", stored("again") == [1] * 8, stored("seen again"))
 
 
 def main():
