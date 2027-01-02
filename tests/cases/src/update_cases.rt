@@ -25,7 +25,7 @@ fn member(out: &mut Vec<u8>, name: &str, kind: u8, data: &[u8]) {
     put(&mut head, 148, format!("{:06o}\0 ", sum).as_bytes());
     out.extend_from_slice(head.as_slice());
     out.extend_from_slice(data);
-    while out.len() % 512 != 0 {
+    for _ in 0..512usize.saturating_sub(data.len() % 512) % 512 {
         out.push(0);
     }
 }
