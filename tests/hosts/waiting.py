@@ -80,7 +80,12 @@ def main(moult):
             line = "Waiting for the user: 1 question, 2 promises. If they ask what is open: moult waiting\n"
             assert start("mill").count(line) == 1, start("mill")
             assert "Waiting for the user" not in start("brewery"), start("brewery")
-            mine = peers["heron"].tool("moult_get", waiting=True)
+            def asked(name, project):
+                """The view as a session's shell in this project has it."""
+                done = subprocess.run([moult, "waiting"], env=dict(os.environ, MOULT_SESSION=name, MOULT_PROJECT=project), stdin=subprocess.DEVNULL, text=True, check=True, capture_output=True)
+                return done.stdout or done.stderr
+
+            mine = asked("heron", "mill")
             ageless = lambda text: re.sub(r" \d+(?:s|min)\b", "", text)
             assert ageless(mine) == ageless(view()[1]), (mine, view()[1])
             # A short view says how many more there are.
@@ -96,13 +101,13 @@ def main(moult):
             confirm(moult, "confirm", rule)
             parts, text, said = view()
             assert parts == {} and "nothing waits for you" in said, (text, said)
-            assert "Waiting for the user" not in start("mill") and "Nothing waits" in peers["heron"].tool("moult_get", waiting=True)
+            assert "Waiting for the user" not in start("mill") and "nothing waits" in asked("heron", "mill")
             # Another project's are the user's too, but not a session's.
             os.environ.update(MOULT_SESSION="wren", MOULT_PROJECT="brewery")
             peers["wren"] = Session(moult, "wren", root)
             other = write("wren", "question", "Which malt for the spring ale?", to="user")
             assert other in view("--everywhere")[1]
-            assert "Nothing waits" in peers["heron"].tool("moult_get", waiting=True)
+            assert "nothing waits" in asked("heron", "mill") and "malt" in asked("wren", "brewery")
             # A text can't pass for a line of the view.
             os.environ.pop("MOULT_SESSION")
             os.environ.pop("MOULT_PROJECT")
