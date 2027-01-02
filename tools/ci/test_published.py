@@ -41,6 +41,35 @@ def script(version, linux, mac):
     return text
 
 
+class NameThatStays(unittest.TestCase):
+    """The archives without a version in their name, which `moult update` is fed with."""
+
+    def is_green(self, version, public):
+        files = {"linux": b"linux " + version.encode(), "mac": b"mac " + version.encode()}
+        names = {"moult-linux-x86_64.tar.gz": files["linux"], "moult-macos-arm64.tar.gz": files["mac"], **public}
+        with patch.object(published, "bad", 0), contextlib.redirect_stdout(io.StringIO()):
+            published.unnamed(version, files, lambda _, name: names[name])
+            return not published.bad
+
+    def test_same_bytes(self):
+        self.assertTrue(self.is_green("0.7.3", {}))
+        self.assertTrue(self.is_green("0.10.0", {}))
+
+    def test_other_bytes(self):
+        for version in ("0.7.3", "0.10.0", "1.0.0"):
+            self.assertFalse(self.is_green(version, {"moult-linux-x86_64.tar.gz": b"linux 0.7.2"}))
+            self.assertFalse(self.is_green(version, {"moult-macos-arm64.tar.gz": b"linux " + version.encode()}))
+
+    def test_a_missing_file_is_an_error(self):
+        def missing(_, name):
+            raise urllib.error.HTTPError("made up", 404, "Not Found", None, None)
+        with self.assertRaises(urllib.error.HTTPError):
+            published.unnamed("0.7.3", {}, missing)
+
+    def test_releases_before_have_none(self):
+        self.assertTrue(self.is_green("0.7.2", {"moult-linux-x86_64.tar.gz": b""}))
+
+
 class InstallLine(unittest.TestCase):
     def setUp(self):
         room = tempfile.TemporaryDirectory()

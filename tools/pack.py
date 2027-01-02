@@ -117,6 +117,8 @@ def build(args, work):
             "README": (readme.encode(), 0o644),
         })
         names.append(name)
+        # The same bytes under a name that stays, for the line of `moult update`.
+        (work / f"moult-{target}.tar.gz").write_bytes((work / name).read_bytes())
     bundle = f"moult-{version}.mcpb"
     write_bundle(work / bundle, version, programs, license_text)
     names.append(bundle)
