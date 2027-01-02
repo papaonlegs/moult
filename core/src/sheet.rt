@@ -163,8 +163,20 @@ fn facts(out: &mut String, note: &Shown, shared: &'static str) {
     }
     if !note.age.is_empty() {
         raw(out, "<span>");
-        text(out, note.age.as_str());
-        raw(out, " old</span>");
+        ago(out, note.age.as_str(), " old");
+        raw(out, "</span>");
+    }
+}
+
+/// An age as `show::age` gives it. Of its units only seconds end in an s.
+fn ago(out: &mut String, age: &str, after: &'static str) {
+    if age.ends_with('s') {
+        raw(out, "just now");
+    } else {
+        text(out, age);
+        if !age.starts_with('[') {
+            raw(out, after);
+        }
     }
 }
 
@@ -267,15 +279,14 @@ fn push_session(out: &mut String, one: &Session) {
     raw(out, "</p><span class=\"when\">");
     if !one.written.is_empty() {
         raw(out, "written ");
-        text(out, one.written.as_str());
-        raw(out, " ago, ");
+        ago(out, one.written.as_str(), " ago");
+        raw(out, ", ");
     }
     if one.heard.is_empty() {
         raw(out, "not heard from since");
     } else {
         raw(out, "last heard ");
-        text(out, one.heard.as_str());
-        raw(out, " ago");
+        ago(out, one.heard.as_str(), " ago");
     }
     raw(out, "</span></li>");
 }

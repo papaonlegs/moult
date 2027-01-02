@@ -822,6 +822,8 @@ MUTATIONS = [
      "    all.sort_by(|(_, a), (_, b)| (a.head.recorded, a.head.id).cmp(&(b.head.recorded, b.head.id)));\n", "", PAGE),
     ("the page calls a refusal a yes", "store/src/paged.rt",
      "if Line::of(note, now).denied() { \"a no\" }", "if false { \"a no\" }", PAGE),
+    ("the page calls an old entry new", "core/src/sheet.rt",
+     "    if age.ends_with('s') {", "    if !age.is_empty() {", (CORE, "after a minute the page says how old it is")),
     ("a rule that may not have been followed stands below the others", "store/src/paged.rt",
      "(!seen.contains_key(&a.head.id), a.head.id).cmp(&(!seen.contains_key(&b.head.id), b.head.id))", "b.head.id.cmp(&a.head.id)", CHECKS),
     ("a search waits for a busy store once more, to see if it is damaged", "mcp/src/lib.rt",
