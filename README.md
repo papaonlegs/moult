@@ -137,6 +137,7 @@ All of them, and the faults that we know of: [docs/limits.md](docs/limits.md).
 - [Moult over SSH](docs/remote.md), and [over HTTP](docs/http.md)
 - [What is proved, tested and assumed](docs/proofs.md)
 - [Backups](docs/backups.md)
+- [Updating](docs/updating.md)
 - [Building it yourself](docs/building.md)
 
 ## Licence
