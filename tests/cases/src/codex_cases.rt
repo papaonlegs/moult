@@ -71,6 +71,27 @@ fn archived(dir: &str, author: &str, text: &str) -> Result<Notes, Error> {
     Ok(notes)
 }
 
+/// The page is made from the notes as they are when its file is there.
+#[unconfined]
+fn page_after_purge(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "codex-page");
+    let dir = path(dir.as_str(), "/store");
+    let mut first = Notes::create(dir.as_str())?;
+    for text in ["Shall the nightjar sail?", "Shall the sluice open?"] {
+        let mut asked = Draft::new(Kind::Question, "wren", TIME, Body::new(text));
+        asked.to = String::from("user");
+        first.remember(asked, TIME)?;
+    }
+    let mut beside = Notes::open(dir.as_str())?;
+    beside.purge(Trust::User, "user", 1, TIME + 10)?;
+    let mut ask = Ask::new("", 5);
+    ask.at = TIME + 20;
+    let file = moult_store::paged::write(&mut first, &ask)?;
+    let page = fs::read(file.as_str()).unwrap_or(Vec::new());
+    t.check(holds(page.as_slice(), "sluice") && !holds(page.as_slice(), "nightjar"), "a page has no text that was purged after the store was opened");
+    Ok(())
+}
+
 /// 1. A copy is of one store at one moment, whatever happens beside it.
 #[unconfined]
 fn copies(t: &mut Tally, base: &str) -> Result<(), Error> {
@@ -838,6 +859,8 @@ fn run(t: &mut Tally, done: Result<(), Error>, label: &str) {
 
 #[unconfined]
 pub fn all(t: &mut Tally, base: &str) {
+    let done = page_after_purge(t, base);
+    run(t, done, "a page beside a purge runs through");
     let done = copies(t, base);
     run(t, done, "copies beside other work run through");
     let done = ids(t, base);

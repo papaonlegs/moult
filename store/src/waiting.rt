@@ -30,7 +30,7 @@ pub struct Waiting {
 
 /// The current notes of these kinds in the scopes of the search.
 #[unconfined]
-fn all_of(notes: &Notes, ask: &Ask, kinds: &[Kind], to: &str, disputed: bool) -> Result<Vec<Note>, Error> {
+pub(crate) fn all_of(notes: &Notes, ask: &Ask, kinds: &[Kind], to: &str, disputed: bool) -> Result<Vec<Note>, Error> {
     let mut wanted = ask.clone();
     wanted.kinds = kinds.to_vec();
     wanted.to = String::from(to);
@@ -194,7 +194,7 @@ fn push_part(out: &mut String, part: &Part<'_>, most: usize, now: u64) {
 
 /// What was seen, as it was seen: nobody knows whether another session or a script did
 /// what is missing here.
-fn said_of(check: &Option<Check>, report: &Report, now: u64) -> String {
+pub(crate) fn said_of(check: &Option<Check>, report: &Report, now: u64) -> String {
     let mut out = String::new();
     if report.guarded {
         out.push_str(if report.like { "something that looks like a step its guard is about was started, and Moult hadn't asked you" } else { "a step its guard is about was started, and Moult hadn't asked you" });

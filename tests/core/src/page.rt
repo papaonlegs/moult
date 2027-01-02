@@ -1,0 +1,40 @@
+//! Cases for the page of what waits. Every note in here is made up.
+
+use moult_core::sheet::{Ruled, Session, Sheet, Shown, sheet};
+use moult_core::show::age;
+
+use crate::{NOW, Tally, has_text};
+
+/// A page with one rule and one session, both as old as this.
+fn aged(then: u64) -> String {
+    let when = age(NOW, then);
+    let note = Shown { id: 7, what: "", age: when.clone(), place: String::new(), who: String::new(), text: String::from("Oil the crane in spring."), all: 0 };
+    sheet(&Sheet {
+        made: String::from("a day"),
+        is_part: false,
+        waits: Vec::new(),
+        waiting: 0,
+        rules: vec![Ruled { note, seen: Vec::new() }],
+        ruled: 1,
+        to_look_at: 0,
+        heard: String::new(),
+        sessions: vec![Session { name: String::from("heron"), status: String::from("At the weir."), written: when.clone(), heard: when }],
+        known: 1,
+    })
+}
+
+#[unconfined]
+pub(crate) fn run(t: &mut Tally) {
+    for (seconds, rule, session, label) in [
+        (0, "<span>just now</span>", "written just now, last heard just now<", "what is new is from just now on the page"),
+        (59, "<span>just now</span>", "written just now, last heard just now<", "and 59 seconds later still"),
+        (60, "<span>1min old</span>", "written 1min ago, last heard 1min ago<", "after a minute the page says how old it is"),
+        (7200, "<span>2h old</span>", "written 2h ago, last heard 2h ago<", "the same in hours"),
+        (259200, "<span>3d old</span>", "written 3d ago, last heard 3d ago<", "and in days"),
+    ] {
+        let page = aged(NOW.saturating_sub(seconds));
+        t.check(has_text(page.as_str(), rule) && has_text(page.as_str(), session), label);
+    }
+    let page = aged(NOW.saturating_add(864000));
+    t.check(has_text(page.as_str(), "<span>[a time to come]</span>") && has_text(page.as_str(), "written [a time to come], last heard [a time to come]<"), "a time still to come is neither old nor ago on the page");
+}

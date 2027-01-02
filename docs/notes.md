@@ -205,7 +205,8 @@ that came by a Moult before 0.6.1 or by a restored export have no place yet: a f
 same name elsewhere that shares a paragraph with them can mark them, until their own file
 is imported again. The text that you bring has to be the file's own of that moment: if the file
 changed, or another process brought it meanwhile, the import is refused and can be
-run again. `moult export` writes everything as Markdown that `moult restore` reads
+run again. An empty file is an error too, and changes none of its earlier notes.
+`moult export` writes everything as Markdown that `moult restore` reads
 back.
 
 **For agents without Moult** you can mark rules and decisions that `moult agents-md`
