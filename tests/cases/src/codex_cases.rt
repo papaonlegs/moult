@@ -77,8 +77,11 @@ fn page_after_purge(t: &mut Tally, base: &str) -> Result<(), Error> {
     let dir = fresh(base, "codex-page");
     let dir = path(dir.as_str(), "/store");
     let mut first = Notes::create(dir.as_str())?;
-    first.remember(Draft::new(Kind::Question, "wren", TIME, Body::new("Shall the nightjar sail?")), TIME)?;
-    first.remember(Draft::new(Kind::Question, "wren", TIME, Body::new("Shall the sluice open?")), TIME)?;
+    for text in ["Shall the nightjar sail?", "Shall the sluice open?"] {
+        let mut asked = Draft::new(Kind::Question, "wren", TIME, Body::new(text));
+        asked.to = String::from("user");
+        first.remember(asked, TIME)?;
+    }
     let mut beside = Notes::open(dir.as_str())?;
     beside.purge(Trust::User, "user", 1, TIME + 10)?;
     let mut ask = Ask::new("", 5);
