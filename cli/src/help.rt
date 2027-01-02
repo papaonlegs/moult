@@ -120,9 +120,10 @@ It finds words, not meanings: try another word if one finds nothing.
 Without a terminal it is stored as what a session says that you said.
 
 " },
-    Command { name: "watch", takes: "[ID]", about: "have Moult look after a step whether a rule of yours was followed", options: "--before --needs --guarded --off --try", more: "\
-It stops nothing and tells no session; what it saw stands in `moult waiting`. It
-compares words, so it can't see what a script or another session did.
+    Command { name: "watch", takes: "[ID]", about: "after a step, report if a rule of yours may not have been followed", options: "--before --needs --guarded --off --try", more: "\
+It reports afterwards and stops nothing; to stop a step or be asked, use `moult guard`.
+What it saw stands in `moult waiting`, and no session is told. It compares words, so it
+can't see what a script or another session did.
 
   moult watch 7 --before \"git push\" --needs \"bazel test\"
                   was there a `bazel test` in this session before the push

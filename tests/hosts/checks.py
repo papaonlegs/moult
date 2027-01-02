@@ -114,8 +114,8 @@ def main(moult):
         push, flash = int(numbers()["push"]), int(numbers()["flash"])
         assert hooks() == {"start", "prompt", "compact", "tool", "after"}, hooks()
         # No command has the name of another: the older one wouldn't be reached.
-        names = re.findall(r"^  ([a-z][a-z-]*)\b", run(moult, "help"), re.M)
-        assert len(names) > 40 and len(names) == len(set(names)) and "The store is" not in run(moult, "watch") and "notes" in run(moult, "check"), names
+        taken = re.findall(r"^  ([a-z][a-z-]*)\b", run(moult, "help"), re.M)
+        assert len(taken) > 40 and len(taken) == len(set(taken)) and "The store is" not in run(moult, "watch") and "notes" in run(moult, "check"), taken
         text = run(moult, "waiting", "--everywhere")
         assert "no program has told Moult of a step yet" in text, text
         listed = run(moult, "watch")
