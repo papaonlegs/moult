@@ -20,6 +20,7 @@ mod session;
 mod suggestions;
 mod setup;
 mod terminal;
+mod update;
 
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
@@ -2353,6 +2354,7 @@ fn run() -> Result<(), Stop> {
         "hook" => hook(rest),
         "check" => check(rest),
         "backup" => backup(rest),
+        "update" => update::update(rest),
         "mcp" => mcp(rest),
         "gen" => generate(rest),
         "selftest" => {

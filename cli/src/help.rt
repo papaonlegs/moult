@@ -29,7 +29,7 @@ const ABOUT_NOTE: &str = "  --source S      where it comes from: a file with its
 ";
 
 /// An empty name begins a group.
-pub const COMMANDS: [Command; 51] = [
+pub const COMMANDS: [Command; 52] = [
     Command { name: "", takes: "", about: "Begin", options: "", more: "" },
     Command { name: "setup", takes: "[PROGRAM]", about: "have a program use Moult; without a name, list them", options: "--check --undo --yes --remote --project", more: "\
 It shows what it would change in the program's settings and asks before it
@@ -227,6 +227,15 @@ A JSON file in the format artificial-persona.memory.v1 is taken too. Without
 " },
     Command { name: "backup", takes: "FOLDER", about: "write a copy of the store into a new folder", options: "", more: "" },
     Command { name: "", takes: "", about: "Look after it", options: "", more: "" },
+    Command { name: "update", takes: "[FILE]", about: "put a newer Moult in place, which you fetched", options: "--back", more: "\
+  moult update         prints the line that fetches the newest release
+  ... | moult update   checks that it came whole, asks you, copies your notes
+  --back               puts the version from before in place again
+
+  Only you at a terminal. Moult never looks for a new version by itself. That
+  the file is really ours rests on GitHub and your connection: there is no
+  signature yet.
+" },
     Command { name: "doctor", takes: "", about: "is the store whole, and what to do if not", options: "--into", more: "  --into FOLDER   save what can be read of a damaged store there
 " },
     Command { name: "feedback", takes: "[feature|bug] TEXT...", about: "draft a GitHub issue from your feedback", options: "--anyway", more: "  --anyway   include text that looks like a key or password\n  --         take the following arguments literally\n  Send security reports privately at https://github.com/papaonlegs/moult/security/advisories/new\n" },
@@ -329,11 +338,12 @@ fn is_note(command: &Command) -> bool {
 /// What somebody may have meant who typed a command that isn't there.
 pub fn meant(name: &str) -> String {
     let mut out = String::from(match name {
-        "update" | "edit" | "replace" | "change" => "to change a note, store a new one in its place: moult remember --kind KIND --replaces ID TEXT",
+        "edit" | "replace" | "change" => "to change a note, store a new one in its place: moult remember --kind KIND --replaces ID TEXT",
         "add" | "new" | "store" | "save" | "note" | "write" => "to store a note: moult remember --kind KIND TEXT",
         "show" | "cat" | "read" | "view" | "open" => "to read a note: moult get ID",
         "find" | "grep" | "query" => "to find notes: moult search QUERY",
         "ls" => "to see the newest notes: moult list",
+        "upgrade" => "for a newer Moult: moult update",
         "delete" | "rm" | "remove" => "a note that was wrong: moult withdraw ID. Out of the way: moult archive ID. Its text destroyed for good: moult purge ID",
         "install" | "configure" | "config" => "to have a program use Moult: moult setup",
         "undo" => "to take Moult out of a program: moult setup PROGRAM --undo. A note out of the archive: moult unarchive ID",

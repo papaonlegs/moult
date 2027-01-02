@@ -1,0 +1,313 @@
+//! `moult update`: puts a newer Moult in this one's place, from a release file that the
+//! person's own shell fetched. Moult opens no connection for it and starts no program.
+//!
+//! Only a person at a terminal: a code is asked for, and no tool, hook or text for
+//! agents leads here. That stops a mistake, not a program that sets out to cheat.
+
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+use moult_core::show::safe;
+use moult_mcp::VERSION;
+use moult_store::host::real_folder;
+use moult_store::{Error, Notes, all_seen, before};
+use moult_update::{MOST_PACKED, Release, holds, numbers, read};
+
+use crate::args::Args;
+use crate::help::meant;
+use crate::setup::as_called;
+use crate::terminal::{Consent, ask, ask_beside_a_pipe, is_typed};
+use crate::{Stop, folder, is_yes, now, say, usage};
+
+/// The program from before, with its version behind this. It lies beside the new one.
+const KEPT: &str = ".moult-before-";
+/// A program that isn't in place yet.
+const NEW: &str = ".moult-new-";
+const DAY: u64 = 86400;
+const MOST_NAMED: usize = 12;
+
+#[unconfined]
+fn system() -> &'static str {
+    if crate::on_a_mac() { "macos-arm64" } else { "linux-x86_64" }
+}
+
+#[unconfined]
+fn nothing_done(why: &str) -> Stop {
+    Stop::Failed(format!("{}. Nothing was changed", why))
+}
+
+#[unconfined]
+fn kind_of(what: &str, why: io::Error) -> Stop {
+    nothing_done(format!("{}: {}", what, Error::Io(why.kind()).message()).as_str())
+}
+
+/// Where this program lies: its folder and its name, with no link on the way.
+#[unconfined]
+fn place() -> Result<(String, String), Stop> {
+    let unknown = || nothing_done("can't tell where this program is");
+    let path = match std::env::current_exe() {
+        Ok(path) => String::from(fs::canonicalize(path).map_err(|_| unknown())?.to_str().ok_or_else(unknown)?),
+        // On a Mac Rattle's library can't say. Then it is the name this was called by.
+        Err(_) => by_name(as_called().ok_or_else(unknown)?)?,
+    };
+    if path.contains("/Cellar/") {
+        return Err(nothing_done("this Moult came with Homebrew, which also updates it: brew upgrade moult"));
+    }
+    let (folder, name) = path.rsplit_once('/').ok_or_else(unknown)?;
+    Ok((String::from(folder), String::from(name)))
+}
+
+/// A folder says where it is on a Mac too; a link to a file doesn't say where it leads.
+/// A name is no proof, so the file has to hold a Moult of this version.
+#[unconfined]
+fn by_name(called: String) -> Result<String, Stop> {
+    let unknown = || nothing_done("can't tell where this program is. Call it by its whole path");
+    let (folder, name) = called.rsplit_once('/').ok_or_else(unknown)?;
+    let path = format!("{}/{}", real_folder(if folder.is_empty() { "/" } else { folder }).map_err(|_| unknown())?.trim_end_matches('/'), name);
+    let about = fs::symlink_metadata(path.as_str()).map_err(|_| unknown())?;
+    if about.file_type().is_symlink() {
+        return Err(nothing_done(format!("{} is a link, and on a Mac Moult can't see where it leads. If it came with Homebrew: brew upgrade moult. If not, call the program itself by its whole path", path).as_str()));
+    }
+    if !about.is_file() || !holds(system(), fs::read(path.as_str()).map_err(|_| unknown())?.as_slice(), VERSION) {
+        return Err(unknown());
+    }
+    Ok(path)
+}
+
+/// `None` if nobody hands a file over.
+#[unconfined]
+fn incoming(args: &Args) -> Result<Option<Vec<u8>>, Stop> {
+    let all = match args.rest.first() {
+        Some(file) => drain(&mut File::open(file.as_str()).map_err(|why| kind_of(file.as_str(), why))?),
+        None if is_typed() => return Ok(None),
+        None => drain(&mut io::stdin()),
+    };
+    all.map(|all| Some(all)).map_err(|why| kind_of("the file couldn't be read", why))
+}
+
+/// All of it, or a little more than a release file can have.
+#[unconfined]
+fn drain<R: Read>(source: &mut R) -> io::Result<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut part: Vec<u8> = vec![0; 65536];
+    while out.len() <= MOST_PACKED {
+        match source.read(part.as_mut_slice()) {
+            Ok(0) => break,
+            Ok(n) => out.extend_from_slice(part.get(..n).unwrap_or(&[])),
+            Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
+            Err(why) => return Err(why),
+        }
+    }
+    Ok(out)
+}
+
+/// The program that is kept from before, and its version. An update that was stopped can
+/// leave two: this version itself isn't the one before, and of others the newest is.
+#[unconfined]
+fn kept(folder: &str) -> Option<(String, String)> {
+    let mut found: Option<String> = None;
+    for entry in fs::read_dir(folder).ok()? {
+        let name = entry.ok()?.file_name();
+        let Some(version) = name.to_str().and_then(|name| name.strip_prefix(KEPT)) else {
+            continue;
+        };
+        if numbers(version).is_some() && version != VERSION && found.as_ref().is_none_or(|best| numbers(version) > numbers(best.as_str())) {
+            found = Some(String::from(version));
+        }
+    }
+    found.map(|version| (format!("{}/{}{}", folder, KEPT, version), version))
+}
+
+/// Takes away what begins so, but for one. Only files, and only in this folder.
+#[unconfined]
+fn sweep(folder: &str, beginning: &str, but: &str) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let name = entry?.file_name();
+        if let Some(name) = name.to_str().filter(|name| name.starts_with(beginning) && *name != but) {
+            fs::remove_file(format!("{}/{}", folder, name).as_str())?;
+        }
+    }
+    Ok(())
+}
+
+/// A program as a new file that is wholly on the disk, never over one that is there.
+#[unconfined]
+fn lay(path: &str, program: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o700).open(path)?;
+    file.write_all(program)?;
+    file.set_permissions(fs::Permissions::from_mode(0o755))?;
+    file.sync_all()
+}
+
+/// Keeps this program under its version, for the way back.
+#[unconfined]
+fn keep_this(folder: &str, name: &str) -> io::Result<()> {
+    let to = format!("{}{}", KEPT, VERSION);
+    let new = format!("{}/{}{}", folder, NEW, VERSION);
+    lay(new.as_str(), fs::read(format!("{}/{}", folder, name).as_str())?.as_slice())?;
+    fs::rename(new.as_str(), format!("{}/{}", folder, to).as_str())
+}
+
+/// Sessions that Moult heard from in the last day. They keep their program until they
+/// are started again.
+#[unconfined]
+fn heard(dir: &str) -> String {
+    let now = now();
+    let mut names: Vec<String> = all_seen(dir).unwrap_or(Vec::new()).into_iter().filter(|one| one.at.saturating_add(DAY) >= now).map(|one| one.session).collect();
+    names.sort();
+    names.dedup();
+    let more = names.len().saturating_sub(MOST_NAMED);
+    names.truncate(MOST_NAMED);
+    let mut out = names.join(", ");
+    if more > 0 {
+        out.push_str(format!(" and {} more", more).as_str());
+    }
+    out
+}
+
+#[unconfined]
+fn how() -> String {
+    format!("This is Moult {}. Moult never looks for a newer one. This line fetches the newest release and hands it to Moult:\n\n    curl -fsSL https://github.com/papaonlegs/moult/releases/latest/download/moult-{}.tar.gz | moult update\n\nMoult then checks that the file came whole, asks you for a code, copies your notes, and keeps this version for `moult update --back`.\n", VERSION, system())
+}
+
+/// The number of a note, as it is typed or copied.
+#[total]
+fn is_id(word: &str) -> bool {
+    let digits = word.strip_prefix("#").unwrap_or(word);
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+#[unconfined]
+fn agreed(consent: Consent) -> Result<(), Stop> {
+    match consent {
+        Consent::Given => Ok(()),
+        Consent::Refused => Err(nothing_done("the code wasn't typed")),
+        Consent::NobodyThere => Err(nothing_done("only the user at a terminal can update Moult")),
+    }
+}
+
+#[unconfined]
+pub fn update(given: Vec<String>) -> Result<(), Stop> {
+    // Who names a note wants to change it, as the tool of that name does.
+    if given.first().is_some_and(|first| is_id(first.as_str())) {
+        return Err(usage(format!("update puts a newer Moult in place, not a note; {}", meant("change")).as_str()));
+    }
+    let args = Args::read(given, &["--dir", "--back"]).map_err(Stop::Usage)?;
+    let is_back = is_yes(&args, "--back")?;
+    if args.rest.len() > if is_back { 0 } else { 1 } {
+        return Err(usage("update takes one release file at most, and none with --back"));
+    }
+    let (at, name) = place()?;
+    if is_back {
+        return back(&args, at.as_str(), name.as_str());
+    }
+    let Some(packed) = incoming(&args)? else {
+        say(how().as_str());
+        return Ok(());
+    };
+    if packed.is_empty() {
+        return Err(nothing_done(if args.rest.is_empty() { "nothing came through the pipe. `moult update` alone, at a terminal, prints the line to copy" } else { "the file is empty" }));
+    }
+    let release = read(packed.as_slice()).map_err(|flaw| nothing_done(flaw.message()))?;
+    drop(packed);
+    if release.system.as_str() != system() {
+        return Err(nothing_done(format!("that Moult is for {}, and this computer needs {}", release.system, system()).as_str()));
+    }
+    if numbers(release.version.as_str()) <= numbers(VERSION) {
+        return Err(nothing_done(format!("the file has Moult {}, and this is {}", release.version, VERSION).as_str()));
+    }
+    bring(&args, at.as_str(), name.as_str(), &release)
+}
+
+/// One update at a time in this folder, and only while this program still lies there:
+/// another one may have been done while this one waited for its file. Then what lies
+/// there isn't this version, and would be kept as if it were.
+#[unconfined]
+fn alone(at: &str, name: &str) -> Result<File, Stop> {
+    let lock = File::open(at).map_err(|why| kind_of(at, why))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Err(nothing_done("another `moult update` is running")),
+        Err(TryLockError::Error(why)) => return Err(kind_of(at, why)),
+    }
+    match place() {
+        Ok((folder, same)) if folder.as_str() == at && same.as_str() == name => Ok(lock),
+        _ => Err(nothing_done("this program isn't in its place any more, perhaps because another `moult update` was quicker")),
+    }
+}
+
+#[unconfined]
+fn bring(args: &Args, at: &str, name: &str, release: &Release) -> Result<(), Stop> {
+    let _lock = alone(at, name)?;
+    let staged = format!("{}/{}{}", at, NEW, release.version);
+    sweep(at, NEW, "").map_err(|why| kind_of(at, why))?;
+    // First of all: whoever can't write here needs no code.
+    lay(staged.as_str(), release.program.as_slice()).map_err(|why| {
+        let _ = fs::remove_file(staged.as_str());
+        kind_of(at, why)
+    })?;
+    let done = swap(args, at, name, release, staged.as_str());
+    if done.is_err() {
+        let _ = fs::remove_file(staged.as_str());
+    }
+    done
+}
+
+#[unconfined]
+fn swap(args: &Args, at: &str, name: &str, release: &Release, staged: &str) -> Result<(), Stop> {
+    let dir = folder(args)?;
+    let mut notes = match Notes::open(dir.as_str()) {
+        Ok(notes) => Some(notes),
+        Err(Error::NoStore) => None,
+        Err(why) => return Err(nothing_done(why.message().as_str())),
+    };
+    let mut text = format!("From {} to {}.\nProgram: {}/{}\n", VERSION, release.version, at, name);
+    text.push_str("The file came whole. Who made it, Moult can't tell: that rests on GitHub and on your connection.\n");
+    text.push_str(if notes.is_some() { "First a copy of your notes: " } else { "There are no notes to copy in " });
+    text.push_str(if notes.is_some() { before::folder(dir.as_str()) } else { dir.clone() }.as_str());
+    text.push_str("\nThis version stays for the way back: moult update --back\n");
+    let sessions = heard(dir.as_str());
+    if !sessions.is_empty() {
+        text.push_str(format!("These sessions keep this version until you start them again: {}\n", sessions).as_str());
+    }
+    let question = "Moult will put this version in its own place:";
+    agreed(if args.rest.is_empty() { ask_beside_a_pipe(question, text.as_str()) } else { ask(question, text.as_str()) })?;
+    let copy = match &mut notes {
+        Some(notes) => Some(before::keep(notes).map_err(|why| nothing_done(format!("the copy of the notes failed: {}", why.message()).as_str()))?),
+        None => None,
+    };
+    let is_as_it_was = |why: io::Error| Stop::Failed(format!("the new version couldn't be put in place: {}. The program is as it was; only the copy of your notes is new", Error::Io(why.kind()).message()));
+    keep_this(at, name).map_err(is_as_it_was)?;
+    fs::rename(staged, format!("{}/{}", at, name).as_str()).map_err(is_as_it_was)?;
+    // From here on the new one is in place. What fails now is said, and undoes nothing.
+    let _ = sweep(at, KEPT, format!("{}{}", KEPT, VERSION).as_str());
+    let _ = File::open(at).and_then(|folder| folder.sync_all());
+    say(format!("Moult {} is in place of {}.\n", release.version, VERSION).as_str());
+    if let Some(copy) = copy {
+        say(format!("A copy of your notes is in {}. `moult purge` removes it, and the next update replaces it.\n", safe(copy.as_str(), false)).as_str());
+    }
+    say("To go back: moult update --back\n");
+    Ok(())
+}
+
+/// Puts the kept program in place, and keeps this one. The notes stay as they are.
+#[unconfined]
+fn back(args: &Args, at: &str, name: &str) -> Result<(), Stop> {
+    let _lock = alone(at, name)?;
+    let Some((path, version)) = kept(at) else {
+        return Err(nothing_done("no version from before is kept here"));
+    };
+    let mut text = format!("From {} to {}.\nProgram: {}/{}\nYour notes stay as they are.\n", VERSION, version, at, name);
+    let sessions = folder(args).map(|dir| heard(dir.as_str())).unwrap_or(String::new());
+    if !sessions.is_empty() {
+        text.push_str(format!("These sessions keep this version until you start them again: {}\n", sessions).as_str());
+    }
+    agreed(ask("Moult will put the version from before in its own place:", text.as_str()))?;
+    sweep(at, NEW, "").map_err(|why| kind_of(at, why))?;
+    keep_this(at, name).map_err(|why| kind_of("this version couldn't be kept", why))?;
+    fs::rename(path.as_str(), format!("{}/{}", at, name).as_str()).map_err(|why| kind_of(at, why))?;
+    let _ = File::open(at).and_then(|folder| folder.sync_all());
+    say(format!("Moult {} is in place of {}. Forward again: moult update --back\n", version, VERSION).as_str());
+    Ok(())
+}

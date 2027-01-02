@@ -28,6 +28,7 @@ pub mod checks;
 mod guards;
 pub mod host;
 pub mod paged;
+pub mod before;
 pub mod projects;
 mod published;
 mod rules;
@@ -1554,6 +1555,7 @@ fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View) -
     // month comes before the others, because it doesn't mend.
     let swept = rules::sweep(dir);
     let paged = paged::remove(dir);
+    let kept = before::remove(dir);
     let months = archive::drop_all(dir, &ids);
     let snapshot = writer.checkpoint().map_err(refusal);
     if let Err(Error::DamagedArchive(month)) = months {
@@ -1561,6 +1563,7 @@ fn finish_purge(dir: &str, writer: &mut rattle_store::Writer<'_>, view: &View) -
     }
     swept?;
     paged?;
+    kept?;
     months?;
     snapshot?;
     let mut batch = Batch::new();
@@ -2735,8 +2738,40 @@ impl Notes {
         done.map(|()| out)
     }
 
+    /// The same into an empty folder that is there. If somebody takes it away
+    /// meanwhile, it isn't made again: this fails, and nothing is left of the copy.
+    #[unconfined]
+    pub(crate) fn copy_into(&mut self, dir: &str) -> Result<Summary, Error> {
+        let texts = self.settled()?;
+        let out = summed(self.store.state(), &texts)?;
+        self.lay_out(dir, texts)?;
+        self.write_within(dir).map(|()| out)
+    }
+
+    /// The store itself, without the texts of its archive, into a folder that has to be
+    /// there. The library makes a folder that is missing. From inside it can't: a folder
+    /// that was taken away stays away, and no file gets into it.
+    #[unconfined]
+    pub fn write_within(&self, dir: &str) -> Result<(), Error> {
+        let here = std::env::current_dir().map_err(|why| Error::Io(why.kind()))?;
+        std::env::set_current_dir(dir).map_err(|why| Error::Io(why.kind()))?;
+        let done = self.store.copy_to(".", patience()).map_err(refusal);
+        std::env::set_current_dir(&here).map_err(|why| Error::Io(why.kind()))?;
+        done
+    }
+
     #[unconfined]
     fn fill_copy(&mut self, dir: &str, texts: Texts) -> Result<(), Error> {
+        self.lay_out(dir, texts)?;
+        // Last, so that a copy that was cut short holds no store and passes for none.
+        self.store.copy_to(dir, patience()).map_err(refusal)?;
+        rules::publish(dir, self.store.state(), &self.view);
+        Ok(())
+    }
+
+    /// Everything of a copy but the store itself.
+    #[unconfined]
+    fn lay_out(&self, dir: &str, texts: Texts) -> Result<(), Error> {
         shut(dir)?;
         let mut by_month: BTreeMap<u64, Vec<(u64, Vec<u8>)>> = BTreeMap::new();
         for (id, (month, bytes)) in texts.into_iter() {
@@ -2748,9 +2783,6 @@ impl Notes {
         projects::copy_list(self.dir.as_str(), dir)?;
         suggested::copy(self.dir.as_str(), dir)?;
         rules::pass_cut(self.dir.as_str(), dir)?;
-        // Last, so that a copy that was cut short holds no store and passes for none.
-        self.store.copy_to(dir, patience()).map_err(refusal)?;
-        rules::publish(dir, self.store.state(), &self.view);
         Ok(())
     }
 

@@ -216,7 +216,7 @@ fn homes() -> Result<Homes, Stop> {
 /// Where this program is, by the name it was called by: a path, or the first
 /// such file on the PATH. For a Mac, where Rattle's library can't say.
 #[unconfined]
-fn as_called() -> Option<String> {
+pub fn as_called() -> Option<String> {
     let name = std::env::try_args().ok()?.next()?;
     if name.starts_with("/") {
         return Some(name);

@@ -1,0 +1,138 @@
+//! What is in a release file of Moult that somebody fetched, and whether it came whole.
+//! Pure: it is given the bytes and does no IO.
+//!
+//! Whole is all it can say. Who made the file, it can't tell: there is no signature.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use rattle_gzip::{GzipError, gunzip_limited};
+use rattle_tar::{entries, read_file};
+
+/// A release file is smaller than this, packed and unpacked.
+pub const MOST_PACKED: usize = 24 * 1024 * 1024;
+pub const MOST_UNPACKED: usize = 32 * 1024 * 1024;
+
+/// The files of a release, and no other.
+const FILES: [&str; 3] = ["moult", "LICENSE", "README"];
+
+/// A plain file, as tar has it, now and in old archives.
+const PLAIN: [u8; 2] = [b'0', 0];
+
+#[derive(Drop)]
+pub struct Release {
+    pub version: String,
+    /// Such as linux-x86_64.
+    pub system: String,
+    pub program: Vec<u8>,
+}
+
+#[derive(Drop, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Flaw {
+    /// It isn't packed as a release is: an error page, for instance.
+    NotPacked,
+    /// Its end is missing, or what is in it doesn't fit its checksum.
+    NotWhole,
+    TooLong,
+    /// It is whole, but no release of Moult.
+    NotMoult,
+    /// The version in its README isn't in its program, or the program is for another system than it says.
+    Mixed,
+}
+
+impl Flaw {
+    pub fn message(self) -> &'static str {
+        match self {
+            Flaw::NotPacked => "that isn't a release file of Moult",
+            Flaw::NotWhole => "the file didn't come whole. Fetch it again",
+            Flaw::TooLong => "the file is longer than any release of Moult",
+            Flaw::NotMoult => "the file came whole, but it isn't a release of Moult",
+            Flaw::Mixed => "the program in the file isn't the one that its README names",
+        }
+    }
+}
+
+/// Three numbers with dots between them, as Moult's versions are.
+pub fn numbers(version: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = version.split('.');
+    let first = number(parts.next()?)?;
+    let second = number(parts.next()?)?;
+    let third = number(parts.next()?)?;
+    if parts.next().is_some() { None } else { Some((first, second, third)) }
+}
+
+/// At most six digits, and no 0 before others.
+fn number(text: &str) -> Option<u64> {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() || bytes.len() > 6 || bytes.len() > 1 && bytes.first() == Some(&b'0') {
+        return None;
+    }
+    let mut out: u64 = 0;
+    for &byte in bytes.iter() {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        out = out.saturating_mul(10).saturating_add(byte.saturating_sub(b'0') as u64);
+    }
+    Some(out)
+}
+
+/// Version and system from the first line, `Moult 0.7.3 for linux-x86_64.`
+fn named(readme: &str) -> Option<(&str, &str)> {
+    let line = readme.lines().next()?;
+    let (version, system) = line.strip_prefix("Moult ")?.strip_suffix(".")?.split_once(" for ")?;
+    numbers(version)?;
+    Some((version, system))
+}
+
+/// Whether a file begins like a program for that system.
+fn is_program(system: &str, bytes: &[u8]) -> bool {
+    match system {
+        // ELF, 64 bits, little end first; an executable, fixed or movable; for x86-64.
+        "linux-x86_64" => bytes.starts_with(&[0x7f, b'E', b'L', b'F', 2, 1, 1]) && matches!(bytes.get(16..20), Some([2 | 3, 0, 62, 0])),
+        // Mach-O, 64 bits; for arm64; an executable.
+        "macos-arm64" => bytes.starts_with(&[0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0, 0, 1]) && bytes.get(12..16) == Some(&[2, 0, 0, 0]),
+        _ => false,
+    }
+}
+
+/// Whether these bytes are somewhere in the others.
+fn has(all: &[u8], wanted: &[u8]) -> bool {
+    !wanted.is_empty() && all.windows(wanted.len()).any(|here| here == wanted)
+}
+
+/// Whether this is a program of that version for that system, as far as its bytes say.
+pub fn holds(system: &str, program: &[u8], version: &str) -> bool {
+    is_program(system, program) && has(program, version.as_bytes())
+}
+
+/// Opens a release file. Nothing of it is used before all of it is checked.
+pub fn read(packed: &[u8]) -> Result<Release, Flaw> {
+    if packed.len() > MOST_PACKED {
+        return Err(Flaw::TooLong);
+    }
+    let all = match gunzip_limited(packed, MOST_UNPACKED) {
+        Ok(all) => all,
+        Err(GzipError::BadMagic | GzipError::BadMethod) => return Err(Flaw::NotPacked),
+        Err(GzipError::TooLarge) => return Err(Flaw::TooLong),
+        Err(_) => return Err(Flaw::NotWhole),
+    };
+    // Each of the three once, as a plain file, and nothing beside them.
+    let inside = entries(all.as_slice());
+    if inside.len() != FILES.len() || !FILES.iter().all(|name| inside.iter().any(|one| one.name.as_slice() == name.as_bytes() && PLAIN.contains(&one.kind))) {
+        return Err(Flaw::NotMoult);
+    }
+    let (Some(program), Some(readme)) = (read_file(all.as_slice(), b"moult"), read_file(all.as_slice(), b"README")) else {
+        return Err(Flaw::NotMoult);
+    };
+    let Ok(readme) = String::from_utf8(readme) else {
+        return Err(Flaw::NotMoult);
+    };
+    let Some((version, system)) = named(readme.as_str()) else {
+        return Err(Flaw::NotMoult);
+    };
+    if !holds(system, program.as_slice(), version) {
+        return Err(Flaw::Mixed);
+    }
+    Ok(Release { version: String::from(version), system: String::from(system), program })
+}

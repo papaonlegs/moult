@@ -56,6 +56,7 @@ retry python3 tests/hosts/retry.py
 disputed python3 tests/hosts/disputed.py
 waiting python3 tests/hosts/waiting.py
 page python3 tests/hosts/page.py
+update python3 tests/hosts/update.py
 checks python3 tests/hosts/checks.py
 together python3 tests/hosts/together.py
 projects bash tests/hosts/projects.sh

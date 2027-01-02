@@ -1,0 +1,170 @@
+//! The release file that `moult update` is handed: whole and of Moult, or refused.
+
+use std::fs;
+
+use moult_core::Kind;
+use moult_store::{Error, Notes};
+use moult_update::{Flaw, MOST_PACKED, Release, numbers, read};
+use rattle_gzip::crc32;
+
+use crate::{TIME, Tally, fresh, note};
+
+/// One file of a tar archive.
+#[total]
+fn member(out: &mut Vec<u8>, name: &str, kind: u8, data: &[u8]) {
+    let mut head: Vec<u8> = vec![0; 512];
+    put(&mut head, 0, name.as_bytes());
+    put(&mut head, 100, b"0000755\0");
+    put(&mut head, 108, b"0000000\0");
+    put(&mut head, 116, b"0000000\0");
+    put(&mut head, 124, format!("{:011o}\0", data.len()).as_bytes());
+    put(&mut head, 136, b"00000000000\0");
+    put(&mut head, 148, b"        ");
+    put(&mut head, 156, &[kind]);
+    put(&mut head, 257, b"ustar\x0000");
+    let mut sum: u32 = 0;
+    for &byte in head.iter() {
+        sum = sum.saturating_add(byte as u32);
+    }
+    put(&mut head, 148, format!("{:06o}\0 ", sum).as_bytes());
+    out.extend_from_slice(head.as_slice());
+    out.extend_from_slice(data);
+    for _ in 0..512usize.saturating_sub(data.len() % 512) % 512 {
+        out.push(0);
+    }
+}
+
+#[total]
+fn put(head: &mut Vec<u8>, at: usize, bytes: &[u8]) {
+    for (offset, &byte) in bytes.iter().enumerate() {
+        if let Some(place) = head.get_mut(at.saturating_add(offset)) {
+            *place = byte;
+        }
+    }
+}
+
+/// Packed without making it smaller, so that every byte stands there as it is.
+#[total]
+fn gzip(plain: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 1];
+    let long = (plain.len() % 65536) as u16;
+    out.extend_from_slice(&long.to_le_bytes());
+    out.extend_from_slice(&(!long).to_le_bytes());
+    out.extend_from_slice(plain);
+    out.extend_from_slice(&crc32(plain).to_le_bytes());
+    out.extend_from_slice(&((plain.len() % 65536) as u32).to_le_bytes());
+    out
+}
+
+/// The first bytes of a program for Linux, with a version in it.
+#[total]
+fn program(version: &str) -> Vec<u8> {
+    let mut out: Vec<u8> = vec![0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 62, 0];
+    out.extend_from_slice(version.as_bytes());
+    out
+}
+
+#[total]
+fn packed(readme: &str, program: &[u8], end: usize) -> Vec<u8> {
+    let mut all: Vec<u8> = Vec::new();
+    member(&mut all, "moult", b'0', program);
+    member(&mut all, "LICENSE", b'0', b"MIT\n");
+    member(&mut all, "README", b'0', readme.as_bytes());
+    all.resize(all.len().saturating_add(end), 0);
+    gzip(all.as_slice())
+}
+
+#[total]
+fn is_it(found: &Result<Release, Flaw>, version: &str) -> bool {
+    match found {
+        Ok(one) => one.version.as_str() == version && one.system.as_str() == "linux-x86_64" && one.program.as_slice() == program(version).as_slice(),
+        Err(_) => false,
+    }
+}
+
+/// Whether it was refused, and for just this.
+#[total]
+fn is(found: Result<Release, Flaw>, wanted: Flaw) -> bool {
+    match found {
+        Ok(_) => false,
+        Err(flaw) => flaw == wanted,
+    }
+}
+
+/// A purge can take the folder of the copy away at any moment, also just before the store
+/// is written into it. Here that moment isn't left to chance.
+#[unconfined]
+fn taken_away(t: &mut Tally, base: &str) -> Result<(), Error> {
+    let dir = fresh(base, "update-within");
+    let mut notes = Notes::create(dir.as_str())?;
+    notes.remember(note(Kind::Fact, "The winch is oiled."), TIME)?;
+    let to = fresh(base, "update-within-copy");
+    let here = std::env::current_dir().ok();
+    notes.write_within(to.as_str())?;
+    t.check(Notes::open(to.as_str())?.heads().len() == 1 && here.is_some() && std::env::current_dir().ok() == here, "the store is written into a folder that is there, and Moult works where it did before");
+    let _ = fs::remove_dir_all(to.as_str());
+    let refused = notes.write_within(to.as_str()).is_err();
+    t.check(refused && fs::symlink_metadata(to.as_str()).is_err() && std::env::current_dir().ok() == here, "a folder that was taken away isn't made again for the copy of an update");
+    let _ = fs::remove_dir_all(dir.as_str());
+    Ok(())
+}
+
+#[unconfined]
+pub fn run(t: &mut Tally, base: &str) {
+    if taken_away(t, base).is_err() {
+        t.check(false, "the cases of a copy that is taken away run to their end");
+    }
+    for (text, wanted) in [("0.7.3", Some((0, 7, 3))), ("10.0.999999", Some((10, 0, 999999))), ("0.7", None), ("0.7.3.1", None), ("0.7.3-rc1", None), ("0.07.3", None), ("0.7.+3", None), ("0..3", None), ("", None), ("0.7.1000000", None), (" 0.7.3", None)] {
+        t.check(numbers(text) == wanted, format!("the version {:?} is read right", text).as_str());
+    }
+    t.check(numbers("0.10.0") > numbers("0.9.9") && numbers("1.0.0") > numbers("0.99.99"), "versions are compared by number, not by letter");
+
+    let good = packed("Moult 9.8.7 for linux-x86_64.\n", program("9.8.7").as_slice(), 1024);
+    t.check(is_it(&read(good.as_slice()), "9.8.7"), "a release file is read");
+    let mut passed = 0usize;
+    for end in 0..good.len() {
+        if read(good.get(..end).unwrap_or(&[])).is_ok() {
+            passed = passed.saturating_add(1);
+        }
+    }
+    t.check(passed == 0, "a release file that was cut at any byte is refused");
+    // In no checksum, and read by nothing: the time and the system that packed it (4 to 9), and
+    // the bits that fill up the first byte of a block that is stored as it is (10).
+    let mut wrong = 0usize;
+    let mut same = 0usize;
+    for place in 0..good.len() {
+        let mut other = good.clone();
+        if let Some(byte) = other.get_mut(place) {
+            *byte ^= 0x10;
+        }
+        match read(other.as_slice()) {
+            Err(_) => {}
+            found if is_it(&found, "9.8.7") && place >= 4 && place <= 10 => same = same.saturating_add(1),
+            _ => wrong = wrong.saturating_add(1),
+        }
+    }
+    t.check(wrong == 0 && same == 7, "a changed bit in any byte of a release file never gives another release");
+
+    let readme = "Moult 9.8.7 for linux-x86_64.\n";
+    t.check(is(read(b"<!DOCTYPE html>"), Flaw::NotPacked), "an error page is no release file");
+    t.check(is(read(vec![0; MOST_PACKED.saturating_add(1)].as_slice()), Flaw::TooLong), "a file that is too long is refused unread");
+    t.check(is(read(packed(readme, program("9.8.6").as_slice(), 1024).as_slice()), Flaw::Mixed), "the program has to hold the version of the README");
+    t.check(is(read(packed("Moult 9.8.7 for macos-arm64.\n", program("9.8.7").as_slice(), 1024).as_slice()), Flaw::Mixed), "the program has to be for the system of the README");
+    for line in ["Moult 9.8 for linux-x86_64.\n", "Moult 9.8.7 for linux-x86_64\n", "moult 9.8.7 for linux-x86_64.\n", "\nMoult 9.8.7 for linux-x86_64.\n", ""] {
+        t.check(is(read(packed(line, program("9.8.7").as_slice(), 1024).as_slice()), Flaw::NotMoult), format!("the README may not begin with {:?}", line).as_str());
+    }
+    for (kind, label) in [(b'1', "a hard link"), (b'2', "a link"), (b'5', "a folder"), (b'x', "a header of its own")] {
+        let mut all: Vec<u8> = Vec::new();
+        member(&mut all, "moult", kind, program("9.8.7").as_slice());
+        member(&mut all, "LICENSE", b'0', b"MIT\n");
+        member(&mut all, "README", b'0', readme.as_bytes());
+        all.resize(all.len().saturating_add(1024), 0);
+        t.check(is(read(gzip(all.as_slice()).as_slice()), Flaw::NotMoult), format!("{} is no program", label).as_str());
+    }
+    let mut all: Vec<u8> = Vec::new();
+    member(&mut all, "moult", b'0', program("9.8.7").as_slice());
+    member(&mut all, "LICENSE", b'2', b"");
+    member(&mut all, "README", b'0', readme.as_bytes());
+    all.resize(all.len().saturating_add(1024), 0);
+    t.check(is(read(gzip(all.as_slice()).as_slice()), Flaw::NotMoult), "each file of a release is a plain one, the licence too");
+}

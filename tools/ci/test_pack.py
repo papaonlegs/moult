@@ -35,6 +35,7 @@ class Packing(unittest.TestCase):
                 self.assertEqual(hashlib.sha256((out / artifact).read_bytes()).hexdigest(), stored)
             for target, program in zip(pack.PLATFORMS, (linux, mac)):
                 name = f"moult-9.8.7-{target}.tar.gz"
+                self.assertEqual((out / f"moult-{target}.tar.gz").read_bytes(), (out / name).read_bytes())
                 with tarfile.open(out / name) as archive:
                     self.assertEqual(archive.extractfile("moult").read(), program.read_bytes())
                     self.assertEqual(archive.getmember("moult").mode, 0o755)

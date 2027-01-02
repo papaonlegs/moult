@@ -68,6 +68,7 @@ BINARY = "bazel-bin/cli/moult"
 
 WAITING = ["python3", "tests/hosts/waiting.py"]
 PAGE = ["python3", "tests/hosts/page.py"]
+UPDATE = ["python3", "tests/hosts/update.py"]
 CHECKS = ["python3", "tests/hosts/checks.py"]
 HELD_BEFORE = """        let Some((mut file, name)) = begin(folder.as_str())? else {
             continue;
@@ -455,30 +456,12 @@ MUTATIONS = [
     ("a settings folder gets the system's rights", 'cli/src/setup.rt',
      "fs::DirBuilder::new().recursive(true).mode(0o700).create(", "fs::DirBuilder::new().recursive(true).create(", COPIES),
     ("a backup's store is written before the rest of it", 'store/src/lib.rt',
-     "        let mut by_month: BTreeMap<u64, Vec<(u64, Vec<u8>)>> = BTreeMap::new();\n"
-     "        for (id, (month, bytes)) in texts.into_iter() {\n"
-     "            by_month.entry(month).or_insert(Vec::new()).push((id, bytes));\n"
-     "        }\n"
-     "        for (&month, texts) in by_month.iter() {\n"
-     "            archive::add(dir, month, texts)?;\n"
-     "        }\n"
-     "        projects::copy_list(self.dir.as_str(), dir)?;\n"
-     "        suggested::copy(self.dir.as_str(), dir)?;\n"
-     "        rules::pass_cut(self.dir.as_str(), dir)?;\n"
+     "        self.lay_out(dir, texts)?;\n"
      "        // Last, so that a copy that was cut short holds no store and passes for none.\n"
      "        self.store.copy_to(dir, patience()).map_err(refusal)?;\n",
+     "        shut(dir)?;\n"
      "        self.store.copy_to(dir, patience()).map_err(refusal)?;\n"
-     "        let mut by_month: BTreeMap<u64, Vec<(u64, Vec<u8>)>> = BTreeMap::new();\n"
-     "        for (id, (month, bytes)) in texts.into_iter() {\n"
-     "            by_month.entry(month).or_insert(Vec::new()).push((id, bytes));\n"
-     "        }\n"
-     "        for (&month, texts) in by_month.iter() {\n"
-     "            archive::add(dir, month, texts)?;\n"
-     "        }\n"
-     "        projects::copy_list(self.dir.as_str(), dir)?;\n"
-     "        suggested::copy(self.dir.as_str(), dir)?;\n"
-     "        rules::pass_cut(self.dir.as_str(), dir)?;\n"
-     "        // Last, so that a copy that was cut short holds no store and passes for none.\n", COPIES),
+     "        self.lay_out(dir, texts)?;\n", COPIES),
     ("Qwen Code's switch for all hooks goes unseen", "setup/src/programs.rt",
      '"qwen" if is(&["disableAllHooks"], "true")', '"qwen" if is(&["disableAllHooks"], "never")', EDGES),
     ("Qwen Code gets no hook before a tool call", "setup/src/programs.rt",
@@ -856,6 +839,48 @@ MUTATIONS = [
      "        if self.is_busy {\n            return Err(why);", "        if false {\n            return Err(why);", HOLDS),
     ("each note of a call waits for a busy store anew", "mcp/src/lib.rt",
      "            Err(why) if self.is_busy => return Some(", "            Err(why) if false => return Some(", HOLDS),
+    ("a release file with more than its three files is taken", "update/src/lib.rt",
+     "    if inside.len() != FILES.len() || ", "    if ", UPDATE),
+    ("a link passes for a file of a release", "update/src/lib.rt",
+     " && PLAIN.contains(&one.kind)", "", (CASES, "each file of a release is a plain one, the licence too")),
+    ("the program may be for another system than its README says", "update/src/lib.rt",
+     "    is_program(system, program) && has(", "    has(", UPDATE),
+    ("the program may be of another version than its README says", "update/src/lib.rt",
+     " && has(program, version.as_bytes())\n", "\n", UPDATE),
+    ("versions are compared by letter", "cli/src/update.rt",
+     "    if numbers(release.version.as_str()) <= numbers(VERSION) {", "    if numbers(release.version.as_str()) == numbers(VERSION) {", UPDATE),
+    ("Moult for another system is put in place", "cli/src/update.rt",
+     "    if release.system.as_str() != system() {", "    if false {", UPDATE),
+    ("an update in Homebrew's folder", "cli/src/update.rt",
+     '    if path.contains("/Cellar/") {', "    if false {", UPDATE),
+    ("who wants to change a note by update is told about files", "cli/src/update.rt",
+     "    if given.first().is_some_and(|first| is_id(first.as_str())) {", "    if false {", TERMINAL),
+    ("an update without the person's code", "cli/src/update.rt",
+     """        Consent::Refused => Err(nothing_done("the code wasn't typed")),""", "        Consent::Refused => Ok(()),", UPDATE),
+    ("two updates at once", "cli/src/update.rt",
+     """        Err(TryLockError::WouldBlock) => return Err(nothing_done("another `moult update` is running")),""", "        Err(TryLockError::WouldBlock) => {}", UPDATE),
+    ("an update that was overtaken keeps the new program as the old one", "cli/src/update.rt",
+     "    match place() {\n", "    match Ok::<(String, String), Stop>((String::from(at), String::from(name))) {\n", UPDATE),
+    ("a download that failed ends as if all were well", "cli/src/update.rt",
+     "    let Some(packed) = incoming(&args)? else {", "    let Some(packed) = incoming(&args)?.filter(|all| !all.is_empty()) else {", UPDATE),
+    ("a question that goes into a file counts as seen", "cli/src/terminal.rt",
+     """    if !(io::stdout().is_terminal() || is_a_ttys("/dev/fd/1")) {""", "    if false {", UPDATE),
+    ("the program before isn't kept", "cli/src/update.rt",
+     """    keep_this(at, name).map_err(is_as_it_was)?;
+    fs::rename(staged,""", "    fs::rename(staged,", UPDATE),
+    ("an update that was stopped leads back to the wrong version", "cli/src/update.rt",
+     " && version != VERSION && found.as_ref().is_none_or(|best| numbers(version) > numbers(best.as_str()))", " && found.as_ref().is_none_or(|best| numbers(version) < numbers(best.as_str()))", UPDATE),
+    ("an update without a copy of the notes", "cli/src/update.rt",
+     "    let copy = match &mut notes {", "    let mut nobody: Option<Notes> = None;\n    let copy = match &mut nobody {", UPDATE),
+    ("a purge leaves the copy from before an update", "store/src/lib.rt",
+     "    let kept = before::remove(dir);\n", "    let kept: Result<(), Error> = Ok(());\n", UPDATE),
+    ("the copy's folder comes back after a purge", "store/src/lib.rt",
+     """        std::env::set_current_dir(dir).map_err(|why| Error::Io(why.kind()))?;
+        let done = self.store.copy_to(".", patience())""", """        let done = self.store.copy_to(dir, patience())""", [CASES, "a folder that was taken away isn't made again for the copy of an update"]),
+    ("the copy of an update takes a folder of the user's", "store/src/before.rt",
+     "    take(dir, to, false)?;\n", "    take(dir, to, true)?;\n", UPDATE),
+    ("what a stopped purge leaves of the copy counts as somebody else's", "store/src/before.rt",
+     "        match fs::rename(path, old.as_str()) {", "        match emptied(path).map_err(|_| io::Error::from(io::ErrorKind::Other)) {", UPDATE),
     ("undo leaves the hook after a step in settings of TOML", "setup/src/toml.rt",
      "\"compact\", \"tool\", \"after\"]", "\"compact\", \"tool\"]", CHECKS),
     ("a check of a guard stays when the guard's word is purged", "core/src/record.rt",

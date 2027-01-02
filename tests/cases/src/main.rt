@@ -22,6 +22,7 @@ mod mcp_cases;
 mod now_cases;
 mod published_cases;
 mod red_cases;
+mod update_cases;
 mod retry_cases;
 mod run_cases;
 mod review_cases;
@@ -111,6 +112,7 @@ fn main() -> u8 {
     mcp_cases::all(&mut t, base.as_str());
     hostile_cases::all(&mut t, base.as_str());
     red_cases::all(&mut t, base.as_str());
+    update_cases::run(&mut t, base.as_str());
     retry_cases::all(&mut t, base.as_str());
     run_cases::all(&mut t, base.as_str());
     review_cases::all(&mut t, base.as_str());

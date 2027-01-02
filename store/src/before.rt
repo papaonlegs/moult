@@ -1,0 +1,158 @@
+//! The copy of the store that `moult update` makes before it puts another version in
+//! place. It lies beside the store. There is one: the next update replaces it.
+//!
+//! Nobody asked for it by name, so a purge takes it away, as it does the page.
+
+use std::fs;
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+
+use crate::{Error, Notes, guards};
+
+/// So often it is begun again when a purge took it away.
+const TRIES: usize = 3;
+/// So often a folder is emptied that is being filled.
+const ROUNDS: usize = 20;
+
+/// Where it lies, whoever comes to the store by whichever name.
+#[unconfined]
+pub fn folder(dir: &str) -> String {
+    let mut out = guards::led(dir);
+    while out.ends_with('/') {
+        out.pop();
+    }
+    out.push_str(".before");
+    out
+}
+
+/// The same while it is being written.
+#[unconfined]
+fn unfinished(dir: &str) -> String {
+    let mut out = folder(dir);
+    out.push_str("-new");
+    out
+}
+
+/// The same while it is being taken away. Only we give this name, so what a stop leaves
+/// under it is ours, whichever of its files are gone.
+#[unconfined]
+fn leaving(dir: &str) -> String {
+    let mut out = folder(dir);
+    out.push_str("-old");
+    out
+}
+
+/// Takes a folder of ours away, with the list of guards beside it. A link isn't followed,
+/// and what has no store in it is somebody else's, unless only we give such a name.
+///
+/// What tells that it is ours lies inside, and goes in any order. So it gets another name
+/// first, in one step.
+#[unconfined]
+fn take(dir: &str, path: &str, is_ours: bool) -> Result<(), Error> {
+    let old = leaving(dir);
+    let mut left = ROUNDS;
+    loop {
+        emptied(old.as_str())?;
+        match fs::symlink_metadata(path) {
+            Ok(about) if about.is_dir() => {}
+            Ok(_) => return Ok(()),
+            // A name that is too long for a folder is the name of none.
+            Err(why) if why.kind() == io::ErrorKind::InvalidFilename => return Ok(()),
+            // A list of guards alone is what a stop left of a copy.
+            Err(why) if why.kind() == io::ErrorKind::NotFound => return emptied(guards::beside(path).as_str()),
+            Err(why) => return Err(Error::Io(why.kind())),
+        }
+        if !is_ours && !["store.snap", "store.log"].iter().any(|name| fs::symlink_metadata(format!("{}/{}", path, name).as_str()).is_ok()) {
+            return Ok(());
+        }
+        match fs::rename(path, old.as_str()) {
+            Ok(()) => {
+                let beside = emptied(guards::beside(path).as_str());
+                emptied(old.as_str())?;
+                return beside;
+            }
+            // As long as the name it has while it is written. So no copy of ours got here.
+            Err(why) if why.kind() == io::ErrorKind::InvalidFilename => return Ok(()),
+            Err(why) if left == 0 => return Err(Error::Io(why.kind())),
+            // Another one took it just now, or is taking one away itself.
+            Err(_) => left -= 1,
+        }
+    }
+}
+
+/// Takes a folder away, also if somebody still puts files into it. What isn't a folder
+/// isn't ours.
+#[unconfined]
+fn emptied(path: &str) -> Result<(), Error> {
+    if fs::symlink_metadata(path).is_ok_and(|about| !about.is_dir()) {
+        return Ok(());
+    }
+    let mut left = ROUNDS;
+    loop {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            // A name that is too long for a folder is the name of none.
+            Err(why) if why.kind() == io::ErrorKind::InvalidFilename => return Ok(()),
+            Err(why) if why.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(path).is_err() => return Ok(()),
+            Err(why) if left == 0 => return Err(Error::Io(why.kind())),
+            Err(_) => left -= 1,
+        }
+    }
+}
+
+/// Takes the copy away. First the one that is being written: if it gets its name
+/// meanwhile, it is found under that. And last what an update is taking away itself.
+#[unconfined]
+pub fn remove(dir: &str) -> Result<(), Error> {
+    take(dir, unfinished(dir).as_str(), true)?;
+    take(dir, folder(dir).as_str(), false)?;
+    emptied(leaving(dir).as_str())
+}
+
+/// Makes the copy, reads it back and gives its folder. The one before goes only now.
+///
+/// Its folder is there before the notes are read. So a purge comes either before the
+/// reading, or it finds the folder and takes it away, and then it is made again.
+#[unconfined]
+pub fn keep(notes: &mut Notes) -> Result<String, Error> {
+    let dir = String::from(notes.dir());
+    let (to, new) = (folder(dir.as_str()), unfinished(dir.as_str()));
+    for _ in 0..TRIES {
+        take(dir.as_str(), new.as_str(), true)?;
+        fs::DirBuilder::new().mode(0o700).create(new.as_str()).map_err(|why| Error::Io(why.kind()))?;
+        let done = written(notes, dir.as_str(), new.as_str(), to.as_str());
+        let is_gone = fs::symlink_metadata(new.as_str()).is_err();
+        match done {
+            Ok(()) => return Ok(to),
+            // Taken away under our hands.
+            Err(_) if is_gone => {}
+            Err(why) => {
+                let _ = take(dir.as_str(), new.as_str(), true);
+                return Err(why);
+            }
+        }
+    }
+    // The purges took the copies. What was put beside one since goes too.
+    remove(dir.as_str())?;
+    Err(Error::Busy)
+}
+
+#[unconfined]
+fn written(notes: &mut Notes, dir: &str, new: &str, to: &str) -> Result<(), Error> {
+    let io = |why: io::Error| Error::Io(why.kind());
+    let there = notes.copy_into(new)?;
+    if Notes::open(new)?.summary()? != there {
+        return Err(Error::Io(io::ErrorKind::InvalidData));
+    }
+    take(dir, to, false)?;
+    // Before the list of guards gets its name. An empty folder is nobody's loss.
+    let _ = fs::remove_dir(to);
+    if fs::symlink_metadata(to).is_ok() {
+        return Err(Error::Io(io::ErrorKind::AlreadyExists));
+    }
+    let guarded = guards::beside(new);
+    if fs::symlink_metadata(guarded.as_str()).is_ok() {
+        fs::rename(guarded.as_str(), guards::beside(to).as_str()).map_err(io)?;
+    }
+    fs::rename(new, to).map_err(io)
+}

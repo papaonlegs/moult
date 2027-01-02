@@ -9,6 +9,7 @@ rattle_binary(
         "//mcp:moult_mcp",
         "//setup:moult_setup",
         "//store:moult_store",
+        "//update:moult_update",
         "@exo_http_rt//:exo_http_rt",
         "@rattle//library/std",
     ],

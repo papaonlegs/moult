@@ -140,7 +140,8 @@ What Moult doesn't do, and what is known to be wrong with it.
   "the piece"`.
 - Of passwords and keys it knows some common shapes and leaves those out. Others
   pass.
-- Purging can't reach backups, exports, or old blocks of the disk. In the
+- Purging can't reach backups, exports, or old blocks of the disk. The copy that `moult
+  update` makes it does reach, and takes it away. In the
   store's folder it doesn't touch what a restore put aside (`replaced-...`) or
   notes that were refused after a repair (`queue/*.refused`); it names them.
 - After a purge or a restore, `moult serve` lets go of the old text and writes over

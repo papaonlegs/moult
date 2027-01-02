@@ -92,6 +92,15 @@ def git(*args):
     return subprocess.run(["git", "-C", str(ROOT), *args], check=True, capture_output=True).stdout
 
 
+def unnamed(version, files, fetch):
+    """From 0.7.3 on, each program's archive is there a second time under a name without the
+    version, for the line of `moult update`: the same bytes."""
+    if tuple(map(int, version.split("."))) < (0, 7, 3):
+        return
+    for kind, name in (("linux", "moult-linux-x86_64.tar.gz"), ("mac", "moult-macos-arm64.tar.gz")):
+        check(f"{name} is the archive of {version}", fetch(version, name) == files[kind])
+
+
 def release(tag):
     version = tag.removeprefix("v")
     names = {kind: f"moult-{version}{end}" for kind, end in dict(linux="-linux-x86_64.tar.gz", mac="-macos-arm64.tar.gz", bundle=".mcpb", source=".tar.gz").items()}
@@ -103,6 +112,8 @@ def release(tag):
         if kind != "source":
             there = packed(files[kind])
             check(f"{name} holds these files with these rights, and no other", there == (BUNDLE if kind == "bundle" else PROGRAM), there)
+
+    unnamed(version, files, fetched)
 
     def from_tar(data):
         with tarfile.open(fileobj=io.BytesIO(data)) as archive:
