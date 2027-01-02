@@ -456,30 +456,12 @@ MUTATIONS = [
     ("a settings folder gets the system's rights", 'cli/src/setup.rt',
      "fs::DirBuilder::new().recursive(true).mode(0o700).create(", "fs::DirBuilder::new().recursive(true).create(", COPIES),
     ("a backup's store is written before the rest of it", 'store/src/lib.rt',
-     "        let mut by_month: BTreeMap<u64, Vec<(u64, Vec<u8>)>> = BTreeMap::new();\n"
-     "        for (id, (month, bytes)) in texts.into_iter() {\n"
-     "            by_month.entry(month).or_insert(Vec::new()).push((id, bytes));\n"
-     "        }\n"
-     "        for (&month, texts) in by_month.iter() {\n"
-     "            archive::add(dir, month, texts)?;\n"
-     "        }\n"
-     "        projects::copy_list(self.dir.as_str(), dir)?;\n"
-     "        suggested::copy(self.dir.as_str(), dir)?;\n"
-     "        rules::pass_cut(self.dir.as_str(), dir)?;\n"
+     "        self.lay_out(dir, texts)?;\n"
      "        // Last, so that a copy that was cut short holds no store and passes for none.\n"
      "        self.store.copy_to(dir, patience()).map_err(refusal)?;\n",
+     "        shut(dir)?;\n"
      "        self.store.copy_to(dir, patience()).map_err(refusal)?;\n"
-     "        let mut by_month: BTreeMap<u64, Vec<(u64, Vec<u8>)>> = BTreeMap::new();\n"
-     "        for (id, (month, bytes)) in texts.into_iter() {\n"
-     "            by_month.entry(month).or_insert(Vec::new()).push((id, bytes));\n"
-     "        }\n"
-     "        for (&month, texts) in by_month.iter() {\n"
-     "            archive::add(dir, month, texts)?;\n"
-     "        }\n"
-     "        projects::copy_list(self.dir.as_str(), dir)?;\n"
-     "        suggested::copy(self.dir.as_str(), dir)?;\n"
-     "        rules::pass_cut(self.dir.as_str(), dir)?;\n"
-     "        // Last, so that a copy that was cut short holds no store and passes for none.\n", COPIES),
+     "        self.lay_out(dir, texts)?;\n", COPIES),
     ("Qwen Code's switch for all hooks goes unseen", "setup/src/programs.rt",
      '"qwen" if is(&["disableAllHooks"], "true")', '"qwen" if is(&["disableAllHooks"], "never")', EDGES),
     ("Qwen Code gets no hook before a tool call", "setup/src/programs.rt",

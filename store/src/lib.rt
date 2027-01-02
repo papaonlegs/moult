@@ -2776,7 +2776,8 @@ impl Notes {
         }
         projects::copy_list(self.dir.as_str(), dir)?;
         suggested::copy(self.dir.as_str(), dir)?;
-        rules::pass_cut(self.dir.as_str(), dir)
+        rules::pass_cut(self.dir.as_str(), dir)?;
+        Ok(())
     }
 
     /// What decisions know of every record, in order of ids.
