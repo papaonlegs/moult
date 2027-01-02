@@ -245,8 +245,17 @@ def stopped(moult, root):
         tries += 1
         word = f"Nightjar-{tries}-{dice.randrange(10**6)}"
         number = run(moult, "remember", "--kind", "question", "--to", "user", f"Shall the {word} sail?").strip().lstrip("#")
+        folder.mkdir(mode=0o700, exist_ok=True)
+        (folder / "mine.txt").write_text("the user's")
+        before = set(folder.glob("*"))
         page = subprocess.Popen([moult, "waiting", "--page"], text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-        time.sleep(dice.uniform(0, usual))
+        # Every second time as soon as the file is there, the others at any moment.
+        # A file of the user's keeps the folder, so a page that is gone shows by itself.
+        if tries % 2 == 0:
+            while page.poll() is None and not set(folder.glob("*")) - before:
+                pass
+        else:
+            time.sleep(dice.uniform(0, usual))
         page.send_signal(signal.SIGSTOP)
         # Whoever is stopped with the store in its hand would hold up the purge, too.
         printed = bool(select.select([page.stdout], [], [], 0)[0])
@@ -273,6 +282,7 @@ def stopped(moult, root):
             assert not left, f"try {tries}, stop {held}: the purged text is in {left}"
     assert held == 15, f"only {held} of {tries} tries were stopped without the store in hand"
     # One can fall between the program's last look and its answer.
+    assert (folder / "mine.txt").read_text() == "the user's"
     assert gone <= 1, f"{gone} of {held} times there was no page at the address it gave"
 
 
