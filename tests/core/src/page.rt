@@ -23,6 +23,7 @@ fn aged(then: u64) -> String {
     })
 }
 
+#[unconfined]
 pub(crate) fn run(t: &mut Tally) {
     for (seconds, rule, session, label) in [
         (0, "<span>just now</span>", "written just now, last heard just now<", "what is new is from just now on the page"),
