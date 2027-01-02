@@ -49,11 +49,12 @@ many terminals open with a click. To open it at once: `open "$(moult waiting --p
   session's own status and when Moult last heard from it. Where the page leaves some out, it
   says how many.
 - Under each entry is the command that settles it. A click selects all of it, to copy, and
-  so does the Tab key. Nothing
-  on the page changes a note.
+  so does the Tab key. Nothing on the page changes a note.
 - It is a picture of that moment. It doesn't follow what happens later; run the command again.
-- It has no script, and its policy forbids a browser to load or send anything. What sessions
+- It has no script, and its policy tells the browser to load and send nothing. What sessions
   wrote is shown as text, also if it looks like HTML.
+- Tried on 2 January 2027 on Linux in Chromium 141, Firefox 142 and WebKit 26, which Safari is
+  built on. Safari itself wasn't tried.
 
 The file lies beside the store, in a folder with its name and `.page`, readable by you only.
 The next page replaces it, `moult purge` removes it, and `moult waiting --page --off` takes it
